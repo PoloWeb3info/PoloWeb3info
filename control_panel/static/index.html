@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trading Bot</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Sora:wght@300;400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="atmosphere" aria-hidden="true"></div>
+
+    <section id="login-gate" class="gate hidden">
+      <div class="gate-card">
+        <h1 class="brand">Trading Bot</h1>
+        <p class="tagline">Enter the control password to monitor the Spot Grid.</p>
+        <form id="login-form">
+          <label class="field">
+            Password
+            <input type="password" name="password" autocomplete="current-password" required />
+          </label>
+          <button class="btn-primary" type="submit">Enter</button>
+        </form>
+      </div>
+    </section>
+
+    <main id="app" class="shell hidden">
+      <header class="brand-block">
+        <h1 class="brand">Trading Bot</h1>
+        <p class="tagline">
+          Spot Grid control — live paper status, start/stop, and a few safe knobs.
+        </p>
+      </header>
+
+      <section class="panel" aria-labelledby="status-label">
+        <div class="panel-head">
+          <div class="live">
+            <span id="live-dot" class="pulse" aria-hidden="true"></span>
+            <span id="status-label">Live status</span>
+          </div>
+          <div class="meta" id="updated-meta">—</div>
+        </div>
+
+        <div class="metrics" id="metrics">
+          <div class="metric">
+            <span class="label">Mode</span>
+            <div class="value" id="m-mode">—</div>
+          </div>
+          <div class="metric">
+            <span class="label">Symbol</span>
+            <div class="value" id="m-symbol">—</div>
+          </div>
+          <div class="metric">
+            <span class="label">Price</span>
+            <div class="value" id="m-price">—</div>
+          </div>
+          <div class="metric">
+            <span class="label">Equity</span>
+            <div class="value" id="m-equity">—</div>
+          </div>
+          <div class="metric">
+            <span class="label">Open orders</span>
+            <div class="value" id="m-orders">—</div>
+          </div>
+          <div class="metric">
+            <span class="label">PnL</span>
+            <div class="value" id="m-pnl">—</div>
+          </div>
+          <div class="metric span-2">
+            <span class="label">Grid range</span>
+            <div class="value" id="m-range">—</div>
+          </div>
+        </div>
+
+        <div class="flags" id="flags"></div>
+
+        <div class="actions">
+          <button class="btn-primary" id="btn-start" type="button">Start</button>
+          <button class="btn-danger" id="btn-stop" type="button">Stop</button>
+          <button class="btn-warn" id="btn-kill-on" type="button">Kill switch on</button>
+          <button class="btn-ghost" id="btn-kill-off" type="button">Kill switch off</button>
+          <button class="btn-ghost" id="btn-refresh" type="button">Refresh</button>
+          <button class="btn-ghost" id="btn-logout" type="button">Logout</button>
+        </div>
+      </section>
+
+      <section class="section panel" aria-labelledby="env-title">
+        <h2 id="env-title">Safe knobs</h2>
+        <p>
+          Edits <code>.env</code> then recreates the container. Live trading stays blocked from
+          this panel.
+        </p>
+        <form id="env-form">
+          <div class="form-grid">
+            <label class="field">
+              Paper
+              <select name="PAPER" id="env-paper">
+                <option value="true">true</option>
+                <option value="false">false</option>
+              </select>
+            </label>
+            <label class="field">
+              Grid lower
+              <input name="GRID_LOWER" id="env-lower" inputmode="decimal" />
+            </label>
+            <label class="field">
+              Grid upper
+              <input name="GRID_UPPER" id="env-upper" inputmode="decimal" />
+            </label>
+            <label class="field">
+              Order size
+              <input name="ORDER_SIZE" id="env-size" inputmode="decimal" />
+            </label>
+          </div>
+          <div class="actions" style="border-top: none; margin-top: 1rem; padding-top: 0">
+            <button class="btn-primary" type="submit">Save &amp; restart</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

@@ -78,10 +78,24 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+## Control panel
+
+Web UI on port **8080** (service `control-panel`):
+
+```bash
+# set CONTROL_PANEL_PASSWORD in .env (default change-me)
+docker compose up -d --build control-panel
+# open http://HOST:8080
+```
+
+Open the host firewall for TCP 8080 (`ufw allow 8080/tcp`).  
+The panel mounts the Docker socket to start/stop/recreate `grid-bot` — treat the panel password as sensitive.
+
 ## Layout
 
 ```
 binance_spot_grid/   # Python package
+control_panel/       # FastAPI web control panel
 config.yaml          # defaults
 .env.example
 Dockerfile
