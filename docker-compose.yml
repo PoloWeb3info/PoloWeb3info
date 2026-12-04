@@ -1,0 +1,25 @@
+services:
+  grid-bot:
+    build: .
+    container_name: binance-spot-grid
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PAPER: "${PAPER:-true}"
+      SYMBOL: "${SYMBOL:-BTC/USDT}"
+      BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
+      BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
+      GRID_LOWER: "${GRID_LOWER:-90000}"
+      GRID_UPPER: "${GRID_UPPER:-110000}"
+      GRID_LEVELS: "${GRID_LEVELS:-10}"
+      ORDER_SIZE: "${ORDER_SIZE:-0.0001}"
+      MAX_POSITION: "${MAX_POSITION:-0.001}"
+      MAX_OPEN_ORDERS: "${MAX_OPEN_ORDERS:-20}"
+      MAX_DAILY_LOSS_USDT: "${MAX_DAILY_LOSS_USDT:-25}"
+      KILL_SWITCH: "${KILL_SWITCH:-false}"
+    volumes:
+      - ./data:/app/data
+      - ./config.yaml:/app/config.yaml:ro
+    # Default: leave stopped after create; start explicitly when ready.
+    # docker compose up -d

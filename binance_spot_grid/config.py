@@ -1,0 +1,165 @@
+"""Configuration loading from YAML + environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+from dotenv import load_dotenv
+
+
+@dataclass
+class GridConfig:
+    lower_price: float = 90_000.0
+    upper_price: float = 110_000.0
+    levels: int = 10
+    order_size: float = 0.0001  # BTC per grid level (safe small default)
+    geometric: bool = False  # False = arithmetic spacing
+
+
+@dataclass
+class RiskConfig:
+    max_position: float = 0.001  # max base asset held
+    max_open_orders: int = 20
+    max_daily_loss_usdt: float = 25.0
+    kill_switch: bool = False
+
+
+@dataclass
+class BotConfig:
+    symbol: str = "BTC/USDT"
+    paper: bool = True
+    poll_interval_sec: float = 5.0
+    status_path: str = "data/status.json"
+    log_path: str = "data/bot.log"
+    paper_start_price: float = 100_000.0
+    paper_base_balance: float = 0.0
+    paper_quote_balance: float = 1_000.0
+    api_key: str = ""
+    api_secret: str = ""
+    grid: GridConfig = field(default_factory=GridConfig)
+    risk: RiskConfig = field(default_factory=RiskConfig)
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _as_float(value: Any, default: float) -> float:
+    if value is None or value == "":
+        return default
+    return float(value)
+
+
+def _as_int(value: Any, default: int) -> int:
+    if value is None or value == "":
+        return default
+    return int(value)
+
+
+def load_config(
+    config_path: str | Path | None = None,
+    env_path: str | Path | None = None,
+) -> BotConfig:
+    """Load config.yaml then overlay environment variables."""
+    load_dotenv(env_path or ".env")
+
+    raw: dict[str, Any] = {}
+    path = Path(config_path or os.getenv("CONFIG_PATH", "config.yaml"))
+    if path.exists():
+        with path.open("r", encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh) or {}
+
+    grid_raw = raw.get("grid") or {}
+    risk_raw = raw.get("risk") or {}
+
+    cfg = BotConfig(
+        symbol=str(os.getenv("SYMBOL") or raw.get("symbol") or "BTC/USDT"),
+        paper=_as_bool(os.getenv("PAPER"), _as_bool(raw.get("paper"), True)),
+        poll_interval_sec=_as_float(
+            os.getenv("POLL_INTERVAL_SEC"),
+            _as_float(raw.get("poll_interval_sec"), 5.0),
+        ),
+        status_path=str(
+            os.getenv("STATUS_PATH") or raw.get("status_path") or "data/status.json"
+        ),
+        log_path=str(os.getenv("LOG_PATH") or raw.get("log_path") or "data/bot.log"),
+        paper_start_price=_as_float(
+            os.getenv("PAPER_START_PRICE"),
+            _as_float(raw.get("paper_start_price"), 100_000.0),
+        ),
+        paper_base_balance=_as_float(
+            os.getenv("PAPER_BASE_BALANCE"),
+            _as_float(raw.get("paper_base_balance"), 0.0),
+        ),
+        paper_quote_balance=_as_float(
+            os.getenv("PAPER_QUOTE_BALANCE"),
+            _as_float(raw.get("paper_quote_balance"), 1_000.0),
+        ),
+        api_key=os.getenv("BINANCE_API_KEY", ""),
+        api_secret=os.getenv("BINANCE_API_SECRET", ""),
+        grid=GridConfig(
+            lower_price=_as_float(
+                os.getenv("GRID_LOWER"),
+                _as_float(grid_raw.get("lower_price"), 90_000.0),
+            ),
+            upper_price=_as_float(
+                os.getenv("GRID_UPPER"),
+                _as_float(grid_raw.get("upper_price"), 110_000.0),
+            ),
+            levels=_as_int(
+                os.getenv("GRID_LEVELS"),
+                _as_int(grid_raw.get("levels"), 10),
+            ),
+            order_size=_as_float(
+                os.getenv("ORDER_SIZE"),
+                _as_float(grid_raw.get("order_size"), 0.0001),
+            ),
+            geometric=_as_bool(
+                os.getenv("GRID_GEOMETRIC"),
+                _as_bool(grid_raw.get("geometric"), False),
+            ),
+        ),
+        risk=RiskConfig(
+            max_position=_as_float(
+                os.getenv("MAX_POSITION"),
+                _as_float(risk_raw.get("max_position"), 0.001),
+            ),
+            max_open_orders=_as_int(
+                os.getenv("MAX_OPEN_ORDERS"),
+                _as_int(risk_raw.get("max_open_orders"), 20),
+            ),
+            max_daily_loss_usdt=_as_float(
+                os.getenv("MAX_DAILY_LOSS_USDT"),
+                _as_float(risk_raw.get("max_daily_loss_usdt"), 25.0),
+            ),
+            kill_switch=_as_bool(
+                os.getenv("KILL_SWITCH"),
+                _as_bool(risk_raw.get("kill_switch"), False),
+            ),
+        ),
+    )
+    _validate(cfg)
+    return cfg
+
+
+def _validate(cfg: BotConfig) -> None:
+    if cfg.grid.lower_price <= 0 or cfg.grid.upper_price <= 0:
+        raise ValueError("grid prices must be positive")
+    if cfg.grid.upper_price <= cfg.grid.lower_price:
+        raise ValueError("upper_price must be greater than lower_price")
+    if cfg.grid.levels < 2:
+        raise ValueError("levels must be >= 2")
+    if cfg.grid.order_size <= 0:
+        raise ValueError("order_size must be positive")
+    if cfg.risk.max_position <= 0:
+        raise ValueError("max_position must be positive")
+    if not cfg.paper and (not cfg.api_key or not cfg.api_secret):
+        raise ValueError("live mode requires BINANCE_API_KEY and BINANCE_API_SECRET")
