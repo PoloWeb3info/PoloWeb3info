@@ -463,6 +463,12 @@ select {
   gap: 0.65rem;
 }
 
+@media (max-width: 720px) {
+  .pair-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 .hint {
   margin: 0 0 0.75rem;
   color: var(--text-muted);

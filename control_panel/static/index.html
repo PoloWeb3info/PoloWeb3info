@@ -103,24 +103,17 @@
           <div class="panel">
             <div class="panel-h"><h2>Find a pair</h2></div>
             <p class="hint">
-              Search Binance spot, set grid (±10% suggest), start on that symbol. Default stays paper.
+              Search <strong>Spot</strong> or <strong>Alpha listed</strong> (Binance Alpha program
+              tokens — live API). Paper default. Alpha-venue live trading is not wired yet.
             </p>
             <form id="pair-form" autocomplete="off">
-              <div class="pair-row">
+              <div class="pair-row" style="grid-template-columns: 8.5rem 7.5rem minmax(0, 1fr)">
                 <label class="field">
-                  Pair
-                  <div class="typeahead">
-                    <input
-                      id="pair-input"
-                      placeholder="Search e.g. ETH/USDT"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded="false"
-                      aria-controls="pair-list"
-                      autocomplete="off"
-                    />
-                    <ul id="pair-list" class="typeahead-list hidden" role="listbox"></ul>
-                  </div>
+                  Market
+                  <select id="pair-source">
+                    <option value="spot">Spot</option>
+                    <option value="alpha" selected>Alpha listed</option>
+                  </select>
                 </label>
                 <label class="field">
                   Quote
@@ -132,7 +125,26 @@
                     <option value="ETH">ETH</option>
                   </select>
                 </label>
+                <label class="field">
+                  Pair
+                  <div class="typeahead">
+                    <input
+                      id="pair-input"
+                      placeholder="Search e.g. SHARE or ALPHA_1287"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="pair-list"
+                      autocomplete="off"
+                    />
+                    <ul id="pair-list" class="typeahead-list hidden" role="listbox"></ul>
+                  </div>
+                </label>
               </div>
+              <p class="hint" id="alpha-hint" style="margin-top: 0.55rem">
+                Alpha list from Binance public token API. Selecting starts a <em>paper</em> grid using
+                Alpha prices (not the old ALPHA/USDT spot ticker).
+              </p>
               <div class="form-grid cols-4" style="margin-top: 0.65rem">
                 <label class="field">
                   Last price

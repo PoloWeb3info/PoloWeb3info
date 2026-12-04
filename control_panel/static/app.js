@@ -219,10 +219,16 @@
       const li = document.createElement("li");
       li.setAttribute("role", "option");
       if (i === activeIdx) li.classList.add("active");
-      const badge = p.tradable === false ? ` · ${p.status || "halted"}` : "";
+      const isAlpha = p.source === "binance_alpha" || p.alpha_id;
+      const badge = isAlpha
+        ? ` · ${p.alpha_id || "Alpha"}${p.listing_cex ? " · CEX" : ""}`
+        : p.tradable === false
+          ? ` · ${p.status || "halted"}`
+          : "";
+      const paperOnly = isAlpha || p.tradable === false;
       li.innerHTML = `<span>${p.symbol}${
-        p.tradable === false ? ' <span class="muted">(paper only)</span>' : ""
-      }</span><span class="muted">${p.base} · ${p.quote}${badge}</span>`;
+        paperOnly ? ' <span class="muted">(paper)</span>' : ""
+      }</span><span class="muted">${isAlpha ? p.name || p.base : p.base} · ${p.quote}${badge}</span>`;
       li.addEventListener("mousedown", (e) => {
         e.preventDefault();
         selectPair(p.symbol);
@@ -233,18 +239,31 @@
     $("pair-input").setAttribute("aria-expanded", "true");
   }
 
+  function marketSource() {
+    return ($("pair-source") && $("pair-source").value) || "spot";
+  }
+
+  function syncAlphaHint() {
+    const hint = $("alpha-hint");
+    if (!hint) return;
+    hint.classList.toggle("hidden", marketSource() !== "alpha");
+  }
+
   async function searchPairs(q) {
     const params = new URLSearchParams({
       q: q || "",
       quote: $("pair-quote").value || "",
       limit: "40",
+      source: marketSource(),
     });
     const data = await api(`/api/markets?${params}`);
     renderPairList(data.pairs || []);
   }
 
   async function loadTicker(symbol) {
-    const data = await api(`/api/ticker?symbol=${encodeURIComponent(symbol)}`);
+    const data = await api(
+      `/api/ticker?symbol=${encodeURIComponent(symbol)}&source=${encodeURIComponent(marketSource())}`
+    );
     $("pair-price").value = String(data.price);
     $("pair-lower").value = String(data.suggest_lower);
     $("pair-upper").value = String(data.suggest_upper);
@@ -444,6 +463,14 @@
   $("pair-quote").addEventListener("change", () => {
     searchPairs($("pair-input").value.trim()).catch((err) => toast(err.message, true));
   });
+  $("pair-source").addEventListener("change", () => {
+    syncAlphaHint();
+    hidePairList();
+    $("pair-input").value = "";
+    $("pair-price").value = "";
+    searchPairs("").catch((err) => toast(err.message, true));
+  });
+  syncAlphaHint();
   $("pair-input").addEventListener("keydown", (e) => {
     if ($("pair-list").classList.contains("hidden") || !currentHits.length) return;
     if (e.key === "ArrowDown") {
@@ -482,12 +509,13 @@
     e.preventDefault();
     const symbol = $("pair-input").value.trim();
     if (!symbol) return toast("Choose a Binance pair", true);
-    await runAction(
+    const data = await runAction(
       () =>
         api("/api/bot/start-pair", {
           method: "POST",
           body: JSON.stringify({
             symbol,
+            source: marketSource(),
             GRID_LOWER: $("pair-lower").value || null,
             GRID_UPPER: $("pair-upper").value || null,
             ORDER_SIZE: $("pair-size").value || null,
@@ -496,6 +524,7 @@
         }),
       `Started ${symbol}`
     );
+    if (data && data.note) toast(data.note);
   });
 
   (async () => {

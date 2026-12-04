@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import alpha_markets
 from . import auth
 from . import balances
 from . import docker_ops
@@ -45,6 +46,7 @@ class KillSwitchBody(BaseModel):
 
 class StartPairBody(BaseModel):
     symbol: str
+    source: str = Field(default="spot", description="spot | alpha")
     GRID_LOWER: str | None = None
     GRID_UPPER: str | None = None
     ORDER_SIZE: str | None = None
@@ -296,16 +298,52 @@ async def api_markets(
     limit: int = 80,
     refresh: bool = False,
     trading_only: bool = False,
+    source: str = "spot",
     _: None = Depends(auth.require_auth),
 ) -> dict[str, Any]:
+    """source=spot → exchangeInfo pairs; source=alpha → Binance Alpha program token list."""
+    src = (source or "spot").strip().lower()
+    query = q.strip().upper().replace("-", "/").replace("_", "/")
+    quote_f = quote.strip().upper()
+    lim = max(1, min(limit, 200))
+
+    if src == "alpha":
+        try:
+            tokens = alpha_markets.list_alpha_tokens(force=refresh, include_offline=False)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        filtered: list[dict[str, Any]] = []
+        for p in tokens:
+            if quote_f and p["quote"] != quote_f:
+                continue
+            if query:
+                hay = (
+                    f"{p['symbol']} {p['name']} {p['alpha_id']} {p['alpha_trade_symbol']} "
+                    f"{p['base']} {p.get('cex_coin_name') or ''} {p.get('chain') or ''}"
+                )
+                if query.replace("/", "") not in hay.upper().replace("/", ""):
+                    continue
+            filtered.append(p)
+            if len(filtered) >= lim:
+                break
+        return {
+            "source": "alpha",
+            "count": len(filtered),
+            "total": len(tokens),
+            "pairs": filtered,
+            "note": (
+                "Binance Alpha program tokens (live fetch). Paper uses Alpha prices. "
+                "Live Alpha-venue trading (ALPHA_<id>USDT) is not supported by this spot grid bot yet; "
+                "live only if the token later lists on regular spot."
+            ),
+        }
+
     try:
         pairs = markets.list_spot_pairs(force=refresh, trading_only=trading_only)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=f"Binance markets unavailable: {exc}") from exc
 
-    query = q.strip().upper().replace("-", "/").replace("_", "/")
-    quote_f = quote.strip().upper()
-    filtered: list[dict[str, Any]] = []
+    filtered = []
     for p in pairs:
         if quote_f and p["quote"] != quote_f:
             continue
@@ -314,23 +352,48 @@ async def api_markets(
             if query.replace("/", "") not in hay.replace("/", ""):
                 continue
         filtered.append(p)
-        if len(filtered) >= max(1, min(limit, 200)):
+        if len(filtered) >= lim:
             break
-    return {"count": len(filtered), "total": len(pairs), "pairs": filtered}
+    return {"source": "spot", "count": len(filtered), "total": len(pairs), "pairs": filtered}
 
 
 @app.get("/api/ticker")
 async def api_ticker(
     symbol: str,
+    source: str = "spot",
     _: None = Depends(auth.require_auth),
 ) -> dict[str, Any]:
+    src = (source or "spot").strip().lower()
     try:
+        if src == "alpha":
+            tok = alpha_markets.find_alpha_token(symbol)
+            if not tok:
+                raise ValueError(f"Unknown Alpha token: {symbol}")
+            try:
+                price = alpha_markets.fetch_alpha_ticker_price(tok["alpha_trade_symbol"])
+            except RuntimeError:
+                price = float(tok["price"] or 0)
+            if price <= 0:
+                raise RuntimeError("Alpha price unavailable")
+            lower, upper = markets.suggest_grid(price)
+            return {
+                "source": "alpha",
+                "symbol": tok["symbol"],
+                "alpha_id": tok["alpha_id"],
+                "alpha_trade_symbol": tok["alpha_trade_symbol"],
+                "name": tok["name"],
+                "price": price,
+                "suggest_lower": lower,
+                "suggest_upper": upper,
+                "listing_cex": tok["listing_cex"],
+            }
         sym = markets.normalize_ccxt_symbol(symbol)
         price = markets.fetch_last_price(sym)
         lower, upper = markets.suggest_grid(price)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
+        "source": "spot",
         "symbol": sym,
         "price": price,
         "suggest_lower": lower,
@@ -344,34 +407,82 @@ async def api_bot_start_pair(
     _: None = Depends(auth.require_auth),
 ) -> dict[str, Any]:
     """Switch SYMBOL (+ optional grid knobs), keep PAPER as-is (default true), restart bot."""
-    try:
-        sym = markets.normalize_ccxt_symbol(body.symbol)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
     path = docker_ops.env_path()
     current = env_file.read_env(path)
     paper_now = (current.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
+    src = (body.source or "spot").strip().lower()
+    note = None
+    pair_meta: dict[str, Any] | None = None
+    alpha_meta: dict[str, Any] | None = None
 
-    pair_meta = markets.find_pair(sym)
-    if not markets.pair_exists(sym, require_trading=not paper_now):
+    if src == "alpha":
+        alpha_meta = alpha_markets.find_alpha_token(body.symbol)
+        if not alpha_meta:
+            raise HTTPException(status_code=400, detail=f"Unknown Binance Alpha token: {body.symbol}")
+        if alpha_meta.get("offline"):
+            raise HTTPException(status_code=400, detail=f"{alpha_meta['symbol']} is offline on Alpha")
+        # Live Alpha venue not supported by spot CCXT bot
         if not paper_now:
+            # Allow live only if graduated to spot under cexCoinName
+            cex = alpha_meta.get("cex_coin_name") or ""
+            if not (alpha_meta.get("listing_cex") and cex and markets.pair_exists(f"{cex}/USDT", require_trading=True)):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Live Alpha-venue trading is not supported by this spot grid bot. "
+                        "Stay in paper, or use a token that has graduated to regular spot (listingCex)."
+                    ),
+                )
+            sym = f"{cex}/USDT"
+            try:
+                price = markets.fetch_last_price(sym)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            note = f"Graduated Alpha token — using spot {sym}"
+        else:
+            sym = alpha_meta["symbol"]
+            try:
+                price = alpha_markets.fetch_alpha_ticker_price(alpha_meta["alpha_trade_symbol"])
+            except RuntimeError:
+                price = float(alpha_meta.get("price") or 0)
+            if price <= 0:
+                raise HTTPException(status_code=502, detail="Alpha price unavailable")
+            note = (
+                f"Paper on Binance Alpha token {alpha_meta['name']} "
+                f"({alpha_meta['alpha_id']} / {alpha_meta['alpha_trade_symbol']}). "
+                "Not live Alpha-venue orders."
+            )
+    else:
+        try:
+            sym = markets.normalize_ccxt_symbol(body.symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        pair_meta = markets.find_pair(sym)
+        if not markets.pair_exists(sym, require_trading=not paper_now):
+            if not paper_now:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{sym} is not an active Binance spot TRADING market (cannot start live).",
+                )
+            raise HTTPException(status_code=400, detail=f"Unknown Binance spot pair: {sym}")
+
+        if not paper_now and pair_meta and not pair_meta.get("tradable"):
             raise HTTPException(
                 status_code=400,
-                detail=f"{sym} is not an active Binance spot TRADING market (cannot start live).",
+                detail=f"{sym} status is {pair_meta.get('status')} — switch to paper or pick a TRADING pair.",
             )
-        raise HTTPException(status_code=400, detail=f"Unknown Binance spot pair: {sym}")
 
-    if not paper_now and pair_meta and not pair_meta.get("tradable"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"{sym} status is {pair_meta.get('status')} — switch to paper or pick a TRADING pair.",
-        )
+        try:
+            price = markets.fetch_last_price(sym)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=f"ticker unavailable: {exc}") from exc
 
-    try:
-        price = markets.fetch_last_price(sym)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=f"ticker unavailable: {exc}") from exc
+        if pair_meta and not pair_meta.get("tradable"):
+            note = (
+                f"{sym} is {pair_meta.get('status')} on Binance spot — paper simulation only "
+                "(not live-tradable)."
+            )
 
     updates: dict[str, str] = {"SYMBOL": sym}
     if "PAPER" not in current:
@@ -380,15 +491,19 @@ async def api_bot_start_pair(
     if body.ORDER_SIZE:
         updates["ORDER_SIZE"] = body.ORDER_SIZE
     elif price < 1:
-        # Cheap alts need larger base size than BTC defaults
         updates["ORDER_SIZE"] = "50" if price < 0.05 else "1"
+    elif src == "alpha":
+        updates["ORDER_SIZE"] = "10"
 
-    order_size = float(updates.get("ORDER_SIZE") or body.ORDER_SIZE or current.get("ORDER_SIZE") or "0.0001")
+    order_size = float(
+        updates.get("ORDER_SIZE") or body.ORDER_SIZE or current.get("ORDER_SIZE") or "0.0001"
+    )
     if body.MAX_POSITION:
         updates["MAX_POSITION"] = body.MAX_POSITION
     else:
-        # Allow at least a few filled levels of inventory
-        updates["MAX_POSITION"] = str(max(order_size * 5, float(current.get("MAX_POSITION") or 0) or order_size))
+        updates["MAX_POSITION"] = str(
+            max(order_size * 5, float(current.get("MAX_POSITION") or 0) or order_size)
+        )
 
     if body.GRID_LOWER and body.GRID_UPPER:
         updates["GRID_LOWER"] = body.GRID_LOWER
@@ -407,14 +522,9 @@ async def api_bot_start_pair(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     restart_result = docker_ops.restart_bot()
-    note = None
-    if pair_meta and not pair_meta.get("tradable"):
-        note = (
-            f"{sym} is {pair_meta.get('status')} on Binance spot — paper simulation only "
-            "(not live-tradable)."
-        )
     return {
         "ok": restart_result.ok,
+        "source": src,
         "symbol": sym,
         "price": price,
         "values": values,
@@ -422,8 +532,10 @@ async def api_bot_start_pair(
         "stderr": restart_result.stderr,
         "container_running": docker_ops.container_running(),
         "paper": paper_now,
-        "market_status": (pair_meta or {}).get("status"),
-        "tradable": bool((pair_meta or {}).get("tradable", paper_now)),
+        "market_status": (pair_meta or alpha_meta or {}).get("status"),
+        "alpha_id": (alpha_meta or {}).get("alpha_id"),
+        "alpha_trade_symbol": (alpha_meta or {}).get("alpha_trade_symbol"),
+        "tradable": bool((pair_meta or {}).get("tradable")) if src == "spot" else False,
         "note": note,
     }
 
