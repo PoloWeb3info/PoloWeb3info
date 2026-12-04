@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -33,6 +32,7 @@ class EnvUpdate(BaseModel):
     ORDER_SIZE: str | None = None
     KILL_SWITCH: str | None = None
     PAPER_START_PRICE: str | None = None
+    confirm_live: bool = False
     restart: bool = Field(default=True)
 
 
@@ -50,6 +50,33 @@ class StartPairBody(BaseModel):
         default=True,
         description="If true and grid bounds omitted, set ±10% around last price",
     )
+
+
+class ApiKeysBody(BaseModel):
+    api_key: str
+    api_secret: str
+    restart: bool = False
+
+
+class ModeBody(BaseModel):
+    paper: bool
+    confirm_live: bool = False
+    restart: bool = True
+
+
+def _require_live_allowed(path: Path, *, confirm_live: bool) -> None:
+    """Live mode only when keys exist and user explicitly confirms."""
+    status = env_file.secrets_status(path)
+    if not status["keys_ready"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Save Binance API key + secret before enabling live trading.",
+        )
+    if not confirm_live:
+        raise HTTPException(
+            status_code=400,
+            detail="confirm_live required — live trading uses real funds (spot only; no withdraw).",
+        )
 
 
 def _read_status() -> dict[str, Any]:
@@ -124,10 +151,104 @@ async def api_env_get(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
     path = docker_ops.env_path()
     full = env_file.read_env(path)
     values = env_file.read_safe_env(path)
-    # Always surface SYMBOL even if only in full env / defaults
     if "SYMBOL" not in values and full.get("SYMBOL"):
         values["SYMBOL"] = full["SYMBOL"]
-    return {"path": str(path), "values": values}
+    return {
+        "path": str(path),
+        "values": values,
+        "secrets": env_file.secrets_status(path),
+    }
+
+
+@app.get("/api/keys")
+async def api_keys_get(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
+    # Masked status only — never returns raw secrets.
+    return env_file.secrets_status(docker_ops.env_path())
+
+
+@app.post("/api/keys")
+async def api_keys_save(
+    body: ApiKeysBody,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    path = docker_ops.env_path()
+    try:
+        env_file.update_env(
+            path,
+            {
+                "BINANCE_API_KEY": body.api_key.strip(),
+                "BINANCE_API_SECRET": body.api_secret.strip(),
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    restart_result = None
+    if body.restart:
+        restart_result = docker_ops.restart_bot()
+    return {
+        "ok": True,
+        "secrets": env_file.secrets_status(path),
+        "restart": (
+            {
+                "ok": restart_result.ok,
+                "stdout": restart_result.stdout,
+                "stderr": restart_result.stderr,
+            }
+            if restart_result
+            else None
+        ),
+    }
+
+
+@app.delete("/api/keys")
+async def api_keys_clear(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
+    path = docker_ops.env_path()
+    # Force paper when clearing keys
+    env_file.update_env(path, {"PAPER": "true"})
+    secrets = env_file.clear_api_keys(path)
+    restart_result = docker_ops.restart_bot()
+    return {
+        "ok": True,
+        "secrets": secrets,
+        "values": env_file.read_safe_env(path),
+        "restart": {
+            "ok": restart_result.ok,
+            "stdout": restart_result.stdout,
+            "stderr": restart_result.stderr,
+        },
+    }
+
+
+@app.post("/api/mode")
+async def api_mode(
+    body: ModeBody,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    path = docker_ops.env_path()
+    if not body.paper:
+        _require_live_allowed(path, confirm_live=body.confirm_live)
+    values = env_file.update_env(path, {"PAPER": "true" if body.paper else "false"})
+    restart_result = None
+    if body.restart:
+        restart_result = docker_ops.restart_bot()
+    return {
+        "ok": True,
+        "values": values,
+        "secrets": env_file.secrets_status(path),
+        "restart": (
+            {
+                "ok": restart_result.ok,
+                "stdout": restart_result.stdout,
+                "stderr": restart_result.stderr,
+            }
+            if restart_result
+            else None
+        ),
+        "container_running": docker_ops.container_running(),
+        "warning": None
+        if body.paper
+        else "LIVE mode — real spot funds at risk. Ensure API key has no withdraw permission.",
+    }
 
 
 @app.get("/api/markets")
@@ -306,26 +427,15 @@ async def api_env_update(
     updates = {
         k: v
         for k, v in body.model_dump().items()
-        if k != "restart" and v is not None and str(v).strip() != ""
+        if k not in {"restart", "confirm_live"} and v is not None and str(v).strip() != ""
     }
     if not updates:
         raise HTTPException(status_code=400, detail="No env updates provided")
 
-    # Soft safety: refuse enabling live trading from the panel by default.
-    if updates.get("PAPER", "").lower() in {"false", "0", "no", "off"}:
-        allow_live = os.getenv("ALLOW_LIVE_FROM_PANEL", "false").lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
-        if not allow_live:
-            raise HTTPException(
-                status_code=400,
-                detail="Refusing PAPER=false from panel (keep paper mode). Set ALLOW_LIVE_FROM_PANEL=true to override.",
-            )
-
     path = docker_ops.env_path()
+    if updates.get("PAPER", "").lower() in {"false", "0", "no", "off"}:
+        _require_live_allowed(path, confirm_live=body.confirm_live)
+
     try:
         values = env_file.update_env(path, updates)
     except ValueError as exc:
@@ -337,6 +447,7 @@ async def api_env_update(
     return {
         "ok": True,
         "values": values,
+        "secrets": env_file.secrets_status(path),
         "restart": (
             {
                 "ok": restart_result.ok,
@@ -348,3 +459,4 @@ async def api_env_update(
         ),
         "container_running": docker_ops.container_running(),
     }
+

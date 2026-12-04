@@ -1,11 +1,12 @@
-"""Safe .env read/update for a small allowlist of knobs."""
+"""Safe .env read/update for allowlisted knobs + API secrets."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
-# Only these keys may be edited via the control panel.
+# Non-secret knobs editable via the control panel.
 SAFE_KEYS = frozenset(
     {
         "PAPER",
@@ -15,6 +16,14 @@ SAFE_KEYS = frozenset(
         "ORDER_SIZE",
         "KILL_SWITCH",
         "PAPER_START_PRICE",
+    }
+)
+
+# Writable but never returned in cleartext via API.
+SECRET_KEYS = frozenset(
+    {
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
     }
 )
 
@@ -36,6 +45,28 @@ def read_env(path: Path) -> dict[str, str]:
     return out
 
 
+def mask_secret(value: str | None) -> str:
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "••••••••"
+    return f"{value[:4]}…{value[-4:]}"
+
+
+def secrets_status(path: Path) -> dict[str, Any]:
+    """Public status for API keys — never includes full secrets."""
+    full = read_env(path)
+    key = full.get("BINANCE_API_KEY", "").strip()
+    secret = full.get("BINANCE_API_SECRET", "").strip()
+    return {
+        "has_api_key": bool(key),
+        "has_api_secret": bool(secret),
+        "keys_ready": bool(key and secret),
+        "api_key_hint": mask_secret(key) if key else "",
+        "api_secret_hint": "••••••••" if secret else "",
+    }
+
+
 def read_safe_env(path: Path) -> dict[str, str]:
     full = read_env(path)
     return {k: full[k] for k in SAFE_KEYS if k in full}
@@ -43,13 +74,23 @@ def read_safe_env(path: Path) -> dict[str, str]:
 
 def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
     """Update allowlisted keys in-place; preserve comments/order for other lines."""
-    bad = set(updates) - SAFE_KEYS
+    allowed = SAFE_KEYS | SECRET_KEYS
+    bad = set(updates) - allowed
     if bad:
         raise ValueError(f"unsafe keys refused: {sorted(bad)}")
 
     cleaned: dict[str, str] = {}
     for key, value in updates.items():
         val = str(value).strip()
+        if key in SECRET_KEYS:
+            # Empty allowed only via clear_api_keys(); normal saves require non-empty.
+            if val:
+                if "…" in val or "•" in val or val.lower() in {"null", "undefined", "changeme"}:
+                    raise ValueError(f"{key} looks invalid")
+                cleaned[key] = val
+            else:
+                cleaned[key] = ""
+            continue
         if key == "PAPER":
             low = val.lower()
             if low not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
@@ -63,7 +104,6 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
         elif key == "SYMBOL":
             sym = val.upper().replace("-", "/").replace("_", "/")
             if "/" not in sym:
-                # bare BTCUSDT style
                 from .markets import binance_to_ccxt
 
                 sym = binance_to_ccxt(sym)
@@ -111,4 +151,11 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
     if text and not text.endswith("\n"):
         text += "\n"
     path.write_text(text, encoding="utf-8")
+    # Never return secret values
     return read_safe_env(path)
+
+
+def clear_api_keys(path: Path) -> dict[str, Any]:
+    """Remove Binance API credentials from .env (does not return secrets)."""
+    update_env(path, {"BINANCE_API_KEY": "", "BINANCE_API_SECRET": ""})
+    return secrets_status(path)

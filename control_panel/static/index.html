@@ -7,183 +7,232 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
-    <div class="atmosphere" aria-hidden="true"></div>
-
     <section id="login-gate" class="gate hidden">
       <div class="gate-card">
         <h1 class="brand">Trading Bot</h1>
-        <p class="tagline">Enter the control password to monitor the Spot Grid.</p>
+        <p class="tagline">Spot Grid control panel — enter password to continue.</p>
         <form id="login-form">
           <label class="field">
             Password
             <input type="password" name="password" autocomplete="current-password" required />
           </label>
-          <button class="btn-primary" type="submit">Enter</button>
+          <button class="btn btn-primary" type="submit">Log in</button>
         </form>
       </div>
     </section>
 
-    <main id="app" class="shell hidden">
-      <header class="brand-block">
-        <h1 class="brand">Trading Bot</h1>
-        <p class="tagline">
-          Spot Grid control — pick any Binance pair, tune the grid, start in paper.
-        </p>
+    <div id="app" class="app-shell hidden">
+      <header class="topbar">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">TB</div>
+          <div>
+            <h1>Trading Bot</h1>
+            <div class="sub">Binance Spot Grid · control</div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="pill" id="run-pill"
+            ><span class="dot" id="live-dot"></span><span id="run-label">—</span></span
+          >
+          <span class="pill paper" id="mode-pill">paper</span>
+          <button class="btn btn-ghost" id="btn-refresh" type="button">Refresh</button>
+          <button class="btn btn-ghost" id="btn-logout" type="button">Logout</button>
+        </div>
       </header>
 
-      <section class="panel" aria-labelledby="status-label">
-        <div class="panel-head">
-          <div class="live">
-            <span id="live-dot" class="pulse" aria-hidden="true"></span>
-            <span id="status-label">Live status</span>
-          </div>
-          <div class="meta" id="updated-meta">—</div>
-        </div>
-
-        <div class="metrics" id="metrics">
-          <div class="metric">
-            <span class="label">Mode</span>
-            <div class="value" id="m-mode">—</div>
-          </div>
-          <div class="metric">
-            <span class="label">Symbol</span>
-            <div class="value" id="m-symbol">—</div>
-          </div>
-          <div class="metric">
-            <span class="label">Price</span>
-            <div class="value" id="m-price">—</div>
-          </div>
-          <div class="metric">
-            <span class="label">Equity</span>
-            <div class="value" id="m-equity">—</div>
-          </div>
-          <div class="metric">
-            <span class="label">Open orders</span>
-            <div class="value" id="m-orders">—</div>
-          </div>
-          <div class="metric">
-            <span class="label">PnL</span>
-            <div class="value" id="m-pnl">—</div>
-          </div>
-          <div class="metric span-2">
-            <span class="label">Grid range</span>
-            <div class="value" id="m-range">—</div>
-          </div>
-        </div>
-
-        <div class="flags" id="flags"></div>
-
-        <div class="actions">
-          <button class="btn-primary" id="btn-start" type="button">Start</button>
-          <button class="btn-danger" id="btn-stop" type="button">Stop</button>
-          <button class="btn-warn" id="btn-kill-on" type="button">Kill switch on</button>
-          <button class="btn-ghost" id="btn-kill-off" type="button">Kill switch off</button>
-          <button class="btn-ghost" id="btn-refresh" type="button">Refresh</button>
-          <button class="btn-ghost" id="btn-logout" type="button">Logout</button>
-        </div>
-      </section>
-
-      <section class="section panel" aria-labelledby="pair-title">
-        <h2 id="pair-title">Find a pair</h2>
-        <p>
-          Search Binance spot markets, set grid bounds (or auto ±10%), then start the bot on that
-          symbol. Stays in paper unless you already run live.
-        </p>
-        <form id="pair-form" autocomplete="off">
-          <div class="pair-row">
-            <label class="field pair-search">
-              Pair
-              <div class="typeahead">
-                <input
-                  id="pair-input"
-                  name="symbol"
-                  placeholder="Search e.g. ETH/USDT or SOL"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="false"
-                  aria-controls="pair-list"
-                  autocomplete="off"
-                />
-                <ul id="pair-list" class="typeahead-list hidden" role="listbox"></ul>
+      <div class="workspace">
+        <section class="col col-left">
+          <div class="panel">
+            <div class="panel-h">
+              <h2>Live status</h2>
+              <div class="meta" id="updated-meta">—</div>
+            </div>
+            <div class="metrics">
+              <div class="metric">
+                <span class="label">Mode</span>
+                <div class="value" id="m-mode">—</div>
               </div>
-            </label>
-            <label class="field">
-              Quote filter
-              <select id="pair-quote">
-                <option value="USDT" selected>USDT</option>
-                <option value="">All</option>
-                <option value="USDC">USDC</option>
-                <option value="BTC">BTC</option>
-                <option value="ETH">ETH</option>
-                <option value="BNB">BNB</option>
-              </select>
-            </label>
+              <div class="metric">
+                <span class="label">Symbol</span>
+                <div class="value" id="m-symbol">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Price</span>
+                <div class="value" id="m-price">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Equity</span>
+                <div class="value" id="m-equity">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Open orders</span>
+                <div class="value" id="m-orders">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">PnL</span>
+                <div class="value" id="m-pnl">—</div>
+              </div>
+              <div class="metric span-2">
+                <span class="label">Grid range</span>
+                <div class="value" id="m-range">—</div>
+              </div>
+            </div>
+            <div class="flags" id="flags"></div>
+            <div class="actions">
+              <button class="btn btn-primary" id="btn-start" type="button">Start</button>
+              <button class="btn btn-danger" id="btn-stop" type="button">Stop</button>
+              <button class="btn btn-warn" id="btn-kill-on" type="button">Kill on</button>
+              <button class="btn btn-ghost" id="btn-kill-off" type="button">Kill off</button>
+            </div>
           </div>
-          <div class="form-grid" style="margin-top: 0.85rem">
-            <label class="field">
-              Last price
-              <input id="pair-price" readonly placeholder="—" />
-            </label>
-            <label class="field">
-              Grid lower
-              <input id="pair-lower" name="GRID_LOWER" inputmode="decimal" />
-            </label>
-            <label class="field">
-              Grid upper
-              <input id="pair-upper" name="GRID_UPPER" inputmode="decimal" />
-            </label>
-            <label class="field">
-              Order size
-              <input id="pair-size" name="ORDER_SIZE" inputmode="decimal" />
-            </label>
-          </div>
-          <div class="actions" style="border-top: none; margin-top: 1rem; padding-top: 0">
-            <button class="btn-ghost" id="btn-suggest" type="button">Suggest ±10%</button>
-            <button class="btn-primary" type="submit">Start on this pair</button>
-          </div>
-        </form>
-      </section>
 
-      <section class="section panel" aria-labelledby="env-title">
-        <h2 id="env-title">Safe knobs</h2>
-        <p>
-          Edits <code>.env</code> then recreates the container. Live trading stays blocked from
-          this panel.
-        </p>
-        <form id="env-form">
-          <div class="form-grid">
-            <label class="field">
-              Paper
-              <select name="PAPER" id="env-paper">
-                <option value="true">true</option>
-                <option value="false">false</option>
-              </select>
-            </label>
-            <label class="field">
-              Grid lower
-              <input name="GRID_LOWER" id="env-lower" inputmode="decimal" />
-            </label>
-            <label class="field">
-              Grid upper
-              <input name="GRID_UPPER" id="env-upper" inputmode="decimal" />
-            </label>
-            <label class="field">
-              Order size
-              <input name="ORDER_SIZE" id="env-size" inputmode="decimal" />
-            </label>
+          <div class="panel">
+            <div class="panel-h"><h2>Find a pair</h2></div>
+            <p class="hint">
+              Search Binance spot, set grid (±10% suggest), start on that symbol. Default stays paper.
+            </p>
+            <form id="pair-form" autocomplete="off">
+              <div class="pair-row">
+                <label class="field">
+                  Pair
+                  <div class="typeahead">
+                    <input
+                      id="pair-input"
+                      placeholder="Search e.g. ETH/USDT"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="pair-list"
+                      autocomplete="off"
+                    />
+                    <ul id="pair-list" class="typeahead-list hidden" role="listbox"></ul>
+                  </div>
+                </label>
+                <label class="field">
+                  Quote
+                  <select id="pair-quote">
+                    <option value="USDT" selected>USDT</option>
+                    <option value="">All</option>
+                    <option value="USDC">USDC</option>
+                    <option value="BTC">BTC</option>
+                    <option value="ETH">ETH</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-grid cols-4" style="margin-top: 0.65rem">
+                <label class="field">
+                  Last price
+                  <input id="pair-price" readonly placeholder="—" />
+                </label>
+                <label class="field">
+                  Grid lower
+                  <input id="pair-lower" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Grid upper
+                  <input id="pair-upper" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Order size
+                  <input id="pair-size" inputmode="decimal" />
+                </label>
+              </div>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.65rem">
+                <button class="btn btn-ghost" id="btn-suggest" type="button">Suggest ±10%</button>
+                <button class="btn btn-primary" type="submit">Start on this pair</button>
+              </div>
+            </form>
           </div>
-          <div class="actions" style="border-top: none; margin-top: 1rem; padding-top: 0">
-            <button class="btn-primary" type="submit">Save &amp; restart</button>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Safe knobs</h2></div>
+            <form id="env-form">
+              <div class="form-grid cols-4">
+                <label class="field">
+                  Grid lower
+                  <input id="env-lower" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Grid upper
+                  <input id="env-upper" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Order size
+                  <input id="env-size" inputmode="decimal" />
+                </label>
+                <div></div>
+              </div>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem">
+                <button class="btn btn-primary" type="submit">Save &amp; restart</button>
+              </div>
+            </form>
           </div>
-        </form>
-      </section>
-    </main>
+        </section>
+
+        <aside class="col col-right">
+          <div class="panel">
+            <div class="panel-h"><h2>Trading mode</h2></div>
+            <p class="hint">
+              Default is <strong style="color: var(--green)">paper</strong>. Live needs API keys and
+              an explicit confirm — spot trade only, no withdraw.
+            </p>
+            <div class="mode-row">
+              <button class="btn btn-primary" id="btn-paper" type="button">Paper</button>
+              <button class="btn btn-danger" id="btn-live" type="button" disabled>Enable live…</button>
+            </div>
+            <div class="warn-box danger-box" id="live-warn">
+              Live uses real funds. Create a Binance API key with <strong>spot trade only</strong> —
+              never enable withdraw. You must confirm before switching.
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Binance API keys</h2></div>
+            <p class="hint">
+              Saved to server <code>.env</code> as <code>BINANCE_API_KEY</code> /
+              <code>BINANCE_API_SECRET</code>. Masked after save — never shown in full again.
+            </p>
+            <div class="keys-status" id="keys-status">Keys: not set</div>
+            <form id="keys-form" autocomplete="off">
+              <div class="form-grid">
+                <label class="field" style="grid-column: 1 / -1">
+                  API key
+                  <input
+                    id="api-key"
+                    type="password"
+                    name="api_key"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Paste API key"
+                  />
+                </label>
+                <label class="field" style="grid-column: 1 / -1">
+                  API secret
+                  <input
+                    id="api-secret"
+                    type="password"
+                    name="api_secret"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Paste API secret"
+                  />
+                </label>
+              </div>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem">
+                <button class="btn btn-primary" type="submit">Save keys</button>
+                <button class="btn btn-ghost" id="btn-clear-keys" type="button">Clear keys</button>
+              </div>
+            </form>
+          </div>
+        </aside>
+      </div>
+    </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <script src="/static/app.js"></script>

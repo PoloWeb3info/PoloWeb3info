@@ -28,7 +28,7 @@ def test_refuses_unsafe_keys(tmp_path: Path) -> None:
     path = tmp_path / ".env"
     path.write_text("PAPER=true\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unsafe"):
-        update_env(path, {"BINANCE_API_SECRET": "x"})
+        update_env(path, {"RANDOM_EVIL_KEY": "x"})
 
 
 def test_upper_must_exceed_lower(tmp_path: Path) -> None:

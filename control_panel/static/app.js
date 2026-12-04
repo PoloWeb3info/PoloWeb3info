@@ -5,13 +5,14 @@
   let searchTimer = null;
   let activeIdx = -1;
   let currentHits = [];
+  let secrets = { keys_ready: false };
 
   function toast(msg, isError = false) {
     toastEl.textContent = msg;
     toastEl.classList.toggle("error", !!isError);
     toastEl.classList.add("show");
     clearTimeout(toastEl._t);
-    toastEl._t = setTimeout(() => toastEl.classList.remove("show"), 3200);
+    toastEl._t = setTimeout(() => toastEl.classList.remove("show"), 3400);
   }
 
   async function api(path, options = {}) {
@@ -61,45 +62,54 @@
   }
 
   function setBusy(busy) {
-    const ids = [
-      "btn-start",
-      "btn-stop",
-      "btn-kill-on",
-      "btn-kill-off",
-      "btn-refresh",
-      "btn-suggest",
-      "env-form",
-      "pair-form",
-    ];
-    for (const id of ids) {
-      const el = $(id);
-      if (!el) continue;
-      if (el.tagName === "FORM") {
-        el.querySelectorAll("button,input,select").forEach((n) => {
-          n.disabled = busy;
-        });
-      } else {
-        el.disabled = busy;
-      }
+    document.querySelectorAll("#app button, #app input, #app select").forEach((el) => {
+      if (el.id === "btn-logout") return;
+      el.disabled = busy;
+    });
+    // Re-apply live button gate after busy ends
+    if (!busy) updateLiveButton();
+  }
+
+  function updateLiveButton() {
+    const btn = $("btn-live");
+    btn.disabled = !secrets.keys_ready;
+    btn.title = secrets.keys_ready
+      ? "Switch to live trading (confirmation required)"
+      : "Save API keys first";
+  }
+
+  function renderSecrets(s) {
+    secrets = s || { keys_ready: false };
+    const el = $("keys-status");
+    if (secrets.keys_ready) {
+      el.innerHTML = `Keys saved · <code>${secrets.api_key_hint || "••••"}</code> · secret masked`;
+    } else if (secrets.has_api_key || secrets.has_api_secret) {
+      el.textContent = "Incomplete — save both key and secret";
+    } else {
+      el.textContent = "Keys: not set";
     }
+    updateLiveButton();
   }
 
   function renderStatus(s) {
     const running = !!(s.container_running ?? s.running);
     const halted = !!s.risk_halted || !!s.kill_switch;
+    const mode = (s.mode || "paper").toString();
+    const isLive = mode === "live";
+
     const dot = $("live-dot");
     dot.classList.toggle("off", !running);
     dot.classList.toggle("warn", running && halted);
-    $("status-label").textContent = running
-      ? halted
-        ? "Halted"
-        : "Live status"
-      : "Stopped";
+    $("run-label").textContent = running ? (halted ? "halted" : "running") : "stopped";
 
-    const mode = (s.mode || "—").toString();
+    const modePill = $("mode-pill");
+    modePill.textContent = mode;
+    modePill.classList.toggle("live", isLive);
+    modePill.classList.toggle("paper", !isLive);
+
     const modeEl = $("m-mode");
     modeEl.textContent = mode;
-    modeEl.className = "value " + (mode === "live" ? "mode-live" : "mode-paper");
+    modeEl.className = "value " + (isLive ? "mode-live" : "mode-paper");
 
     $("m-symbol").textContent = s.symbol || "—";
     $("m-price").textContent = fmtNum(s.price, 2);
@@ -111,10 +121,7 @@
     pnlEl.textContent = fmtNum(pnl, 4) + " USDT";
     pnlEl.className = "value " + (pnl > 0 ? "pos" : pnl < 0 ? "neg" : "");
 
-    const lower = s.lower ?? "—";
-    const upper = s.upper ?? "—";
-    $("m-range").textContent = `${fmtNum(lower, 0)} → ${fmtNum(upper, 0)}`;
-
+    $("m-range").textContent = `${fmtNum(s.lower, 0)} → ${fmtNum(s.upper, 0)}`;
     $("updated-meta").textContent =
       s.available === false
         ? s.error || "status unavailable"
@@ -122,12 +129,11 @@
 
     const flags = $("flags");
     flags.innerHTML = "";
-    const items = [
+    for (const [k, v, hot] of [
       ["container", running ? "up" : "down", !running],
       ["kill_switch", s.kill_switch ? "on" : "off", !!s.kill_switch],
       ["risk_halted", s.risk_halted ? "yes" : "no", !!s.risk_halted],
-    ];
-    for (const [k, v, hot] of items) {
+    ]) {
       const span = document.createElement("span");
       span.className = "flag" + (hot ? " on" : "");
       span.textContent = `${k}: ${v}`;
@@ -150,12 +156,12 @@
   async function loadEnv() {
     const data = await api("/api/env");
     const v = data.values || {};
-    $("env-paper").value = (v.PAPER || "true").toLowerCase() === "false" ? "false" : "true";
     $("env-lower").value = v.GRID_LOWER || "";
     $("env-upper").value = v.GRID_UPPER || "";
     $("env-size").value = v.ORDER_SIZE || "";
     if (!$("pair-size").value) $("pair-size").value = v.ORDER_SIZE || "0.0001";
     if (!$("pair-input").value && v.SYMBOL) $("pair-input").value = v.SYMBOL;
+    renderSecrets(data.secrets || (await api("/api/keys")));
   }
 
   function hidePairList() {
@@ -179,7 +185,6 @@
     pairs.forEach((p, i) => {
       const li = document.createElement("li");
       li.setAttribute("role", "option");
-      li.dataset.symbol = p.symbol;
       if (i === activeIdx) li.classList.add("active");
       li.innerHTML = `<span>${p.symbol}</span><span class="muted">${p.base} · ${p.quote}</span>`;
       li.addEventListener("mousedown", (e) => {
@@ -193,10 +198,9 @@
   }
 
   async function searchPairs(q) {
-    const quote = $("pair-quote").value;
     const params = new URLSearchParams({
       q: q || "",
-      quote: quote || "",
+      quote: $("pair-quote").value || "",
       limit: "40",
     });
     const data = await api(`/api/markets?${params}`);
@@ -238,6 +242,26 @@
     $("login-gate").classList.remove("hidden");
   }
 
+  async function runAction(fn, okMsg) {
+    setBusy(true);
+    try {
+      const data = await fn();
+      if (data && data.ok === false) {
+        throw new Error(data.stderr || data.stdout || "Action failed");
+      }
+      toast(okMsg);
+      if (data?.secrets) renderSecrets(data.secrets);
+      await refreshStatus();
+      await loadEnv();
+      return data;
+    } catch (err) {
+      toast(err.message, true);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -258,30 +282,12 @@
   $("btn-refresh").addEventListener("click", async () => {
     try {
       await refreshStatus();
-      toast("Status refreshed");
+      await loadEnv();
+      toast("Refreshed");
     } catch (err) {
       toast(err.message, true);
     }
   });
-
-  async function runAction(fn, okMsg) {
-    setBusy(true);
-    try {
-      const data = await fn();
-      if (data && data.ok === false) {
-        throw new Error(data.stderr || data.stdout || "Action failed");
-      }
-      toast(okMsg);
-      await refreshStatus();
-      await loadEnv();
-      return data;
-    } catch (err) {
-      toast(err.message, true);
-      return null;
-    } finally {
-      setBusy(false);
-    }
-  }
 
   $("btn-start").addEventListener("click", () =>
     runAction(() => api("/api/bot/start", { method: "POST" }), "Bot starting")
@@ -310,71 +316,124 @@
     )
   );
 
+  $("btn-paper").addEventListener("click", () =>
+    runAction(
+      () =>
+        api("/api/mode", {
+          method: "POST",
+          body: JSON.stringify({ paper: true, restart: true }),
+        }),
+      "Paper mode"
+    )
+  );
+
+  $("btn-live").addEventListener("click", async () => {
+    if (!secrets.keys_ready) {
+      toast("Save API keys first", true);
+      return;
+    }
+    const ok = window.confirm(
+      "Enable LIVE trading?\n\nReal spot funds will be used.\nAPI key must be spot-trade only (no withdraw).\n\nClick OK to confirm."
+    );
+    if (!ok) return;
+    await runAction(
+      () =>
+        api("/api/mode", {
+          method: "POST",
+          body: JSON.stringify({ paper: false, confirm_live: true, restart: true }),
+        }),
+      "LIVE mode enabled"
+    );
+  });
+
+  $("keys-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const apiKey = $("api-key").value.trim();
+    const apiSecret = $("api-secret").value.trim();
+    if (!apiKey || !apiSecret) {
+      toast("Both key and secret required", true);
+      return;
+    }
+    await runAction(
+      () =>
+        api("/api/keys", {
+          method: "POST",
+          body: JSON.stringify({
+            api_key: apiKey,
+            api_secret: apiSecret,
+            restart: false,
+          }),
+        }),
+      "API keys saved"
+    );
+    // Clear inputs — never leave secrets in the DOM fields
+    $("api-key").value = "";
+    $("api-secret").value = "";
+  });
+
+  $("btn-clear-keys").addEventListener("click", async () => {
+    if (!window.confirm("Clear Binance API keys and force paper mode?")) return;
+    await runAction(() => api("/api/keys", { method: "DELETE" }), "Keys cleared · paper");
+    $("api-key").value = "";
+    $("api-secret").value = "";
+  });
+
   $("env-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const body = {
-      PAPER: $("env-paper").value,
-      GRID_LOWER: $("env-lower").value,
-      GRID_UPPER: $("env-upper").value,
-      ORDER_SIZE: $("env-size").value,
-      restart: true,
-    };
     await runAction(
-      () => api("/api/env", { method: "POST", body: JSON.stringify(body) }),
+      () =>
+        api("/api/env", {
+          method: "POST",
+          body: JSON.stringify({
+            GRID_LOWER: $("env-lower").value,
+            GRID_UPPER: $("env-upper").value,
+            ORDER_SIZE: $("env-size").value,
+            restart: true,
+          }),
+        }),
       "Saved & restarted"
     );
   });
 
-  // Pair finder
   $("pair-input").addEventListener("input", () => {
     clearTimeout(searchTimer);
-    const q = $("pair-input").value.trim();
     searchTimer = setTimeout(() => {
-      searchPairs(q).catch((err) => toast(err.message, true));
+      searchPairs($("pair-input").value.trim()).catch((err) => toast(err.message, true));
     }, 180);
   });
-
   $("pair-input").addEventListener("focus", () => {
-    const q = $("pair-input").value.trim();
-    searchPairs(q).catch(() => {});
+    searchPairs($("pair-input").value.trim()).catch(() => {});
   });
-
-  $("pair-input").addEventListener("blur", () => {
-    setTimeout(hidePairList, 120);
-  });
-
+  $("pair-input").addEventListener("blur", () => setTimeout(hidePairList, 120));
   $("pair-quote").addEventListener("change", () => {
     searchPairs($("pair-input").value.trim()).catch((err) => toast(err.message, true));
   });
-
   $("pair-input").addEventListener("keydown", (e) => {
     if ($("pair-list").classList.contains("hidden") || !currentHits.length) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       activeIdx = Math.min(activeIdx + 1, currentHits.length - 1);
-      [...$("pair-list").children].forEach((li, i) =>
-        li.classList.toggle("active", i === activeIdx)
-      );
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       activeIdx = Math.max(activeIdx - 1, 0);
-      [...$("pair-list").children].forEach((li, i) =>
-        li.classList.toggle("active", i === activeIdx)
-      );
     } else if (e.key === "Enter" && activeIdx >= 0) {
       e.preventDefault();
       selectPair(currentHits[activeIdx].symbol);
+      return;
     } else if (e.key === "Escape") {
       hidePairList();
+      return;
+    } else {
+      return;
     }
+    [...$("pair-list").children].forEach((li, i) =>
+      li.classList.toggle("active", i === activeIdx)
+    );
   });
 
   $("btn-suggest").addEventListener("click", async () => {
     const sym = $("pair-input").value.trim();
-    if (!sym) {
-      toast("Pick a pair first", true);
-      return;
-    }
+    if (!sym) return toast("Pick a pair first", true);
     try {
       await loadTicker(sym);
       toast("Suggested ±10% grid");
@@ -386,19 +445,19 @@
   $("pair-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const symbol = $("pair-input").value.trim();
-    if (!symbol) {
-      toast("Choose a Binance pair", true);
-      return;
-    }
-    const body = {
-      symbol,
-      GRID_LOWER: $("pair-lower").value || null,
-      GRID_UPPER: $("pair-upper").value || null,
-      ORDER_SIZE: $("pair-size").value || null,
-      auto_grid: !($("pair-lower").value && $("pair-upper").value),
-    };
+    if (!symbol) return toast("Choose a Binance pair", true);
     await runAction(
-      () => api("/api/bot/start-pair", { method: "POST", body: JSON.stringify(body) }),
+      () =>
+        api("/api/bot/start-pair", {
+          method: "POST",
+          body: JSON.stringify({
+            symbol,
+            GRID_LOWER: $("pair-lower").value || null,
+            GRID_UPPER: $("pair-upper").value || null,
+            ORDER_SIZE: $("pair-size").value || null,
+            auto_grid: !($("pair-lower").value && $("pair-upper").value),
+          }),
+        }),
       `Started ${symbol}`
     );
   });
@@ -406,11 +465,8 @@
   (async () => {
     try {
       const me = await api("/api/me");
-      if (me.authenticated) {
-        await showApp();
-      } else {
-        showLogin();
-      }
+      if (me.authenticated) await showApp();
+      else showLogin();
     } catch {
       showLogin();
     }
