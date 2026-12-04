@@ -192,10 +192,12 @@
     }
     box.classList.remove("hidden");
     box.innerHTML = `
-      <strong>Volume gen</strong> · max spread ${fmtNum(vg.max_spread_pct, 4)}% ·
-      interval ${fmtNum(vg.min_interval_sec, 0)}s · side ${vg.side_mode}<br/>
-      trades ${vg.trades ?? 0} · quote vol ${fmtNum(vg.volume_quote, 2)} ·
-      fees est ${fmtNum(vg.fees_paid_est, 4)} ·
+      <strong>Volume gen (fee-only RT)</strong> · max spread ${fmtNum(vg.max_spread_pct, 4)}% ·
+      interval ${fmtNum(vg.min_interval_sec, 0)}s · size ${fmtNum(vg.order_size, 6)}<br/>
+      round-trips ${vg.round_trips ?? 0} · fills ${vg.trades ?? 0} ·
+      quote vol ${fmtNum(vg.volume_quote, 2)} · fees est ${fmtNum(vg.fees_paid_est, 4)} ·
+      latency ${vg.last_latency_ms == null ? "—" : fmtNum(vg.last_latency_ms, 1) + "ms"} ·
+      bid/ask qty ${fmtNum(vg.last_bid_qty, 4)}/${fmtNum(vg.last_ask_qty, 4)} ·
       last spread ${vg.last_spread_pct == null ? "—" : fmtNum(vg.last_spread_pct, 6) + "%"} ·
       ${vg.last_skip_reason || "ready"}
     `;
@@ -203,7 +205,7 @@
       $("vg-enabled").checked = true;
       if (vg.max_spread_pct != null) $("vg-spread").value = String(vg.max_spread_pct);
       if (vg.min_interval_sec != null) $("vg-interval").value = String(vg.min_interval_sec);
-      if (vg.side_mode) $("vg-side").value = vg.side_mode;
+      if (vg.order_size != null && $("vg-size")) $("vg-size").value = String(vg.order_size);
     }
   }
 
@@ -325,7 +327,7 @@
     }
     if (v.VOLUME_GEN_MAX_SPREAD_PCT) $("vg-spread").value = v.VOLUME_GEN_MAX_SPREAD_PCT;
     if (v.VOLUME_GEN_MIN_INTERVAL_SEC) $("vg-interval").value = v.VOLUME_GEN_MIN_INTERVAL_SEC;
-    if (v.VOLUME_GEN_SIDE_MODE) $("vg-side").value = v.VOLUME_GEN_SIDE_MODE;
+    if (v.VOLUME_GEN_ORDER_SIZE && $("vg-size")) $("vg-size").value = v.VOLUME_GEN_ORDER_SIZE;
     const vgOn = (v.STRATEGY || "") === "volume_gen" || v.VOLUME_GEN === "true";
     if (!$("vg-enabled").dataset.userTouched) $("vg-enabled").checked = vgOn;
     if (v.SYMBOL) setWatch(v.SYMBOL, v.MARKET_SOURCE || "spot");
@@ -600,6 +602,11 @@
       return;
     }
     const symbol = $("pair-input").value.trim() || watchSymbol || null;
+    const size =
+      ($("vg-size") && $("vg-size").value.trim()) ||
+      $("pair-size").value ||
+      $("env-size").value ||
+      null;
     await runAction(
       () =>
         api("/api/bot/volume-gen", {
@@ -608,15 +615,15 @@
             enabled,
             max_spread_pct: Number($("vg-spread").value || 0.001),
             min_interval_sec: Number($("vg-interval").value || 15),
-            side_mode: $("vg-side").value,
-            order_size: $("pair-size").value || $("env-size").value || null,
+            side_mode: "alternate",
+            order_size: size,
             market_source: marketSource(),
             symbol,
             acknowledge_risk: $("vg-ack").checked,
             restart: true,
           }),
         }),
-      enabled ? "Volume generator ON (paper-first)" : "Strategy → grid"
+      enabled ? "Volume generator ON — fee-only round-trip (paper-first)" : "Strategy → grid"
     );
     delete $("vg-enabled").dataset.userTouched;
   });

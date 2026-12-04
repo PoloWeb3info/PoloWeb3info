@@ -95,7 +95,7 @@ The panel mounts the Docker socket to start/stop/recreate `grid-bot` — treat t
 
 **Order book:** right-side live depth (spot `depth` / Alpha `fullDepth`).
 
-**Volume generator:** opt-in strategy that places one small taker only when book spread ≤ 0.001% (rate-limited; never self-matches). Paper-first; ToS risk note in the panel. See `binance_spot_grid/volume_gen.py`.
+**Volume generator:** opt-in fee-only round-trip — when spread ≤ 0.001% and the same size is on best bid **and** ask, buy+sell near-instantly against the book (rate-limited; residual: partial fills / latency). Paper-first; ToS risk note in the panel. See `binance_spot_grid/volume_gen.py`.
 
 ## Layout
 

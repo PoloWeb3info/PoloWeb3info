@@ -417,8 +417,9 @@ async def api_volume_gen(
             status_code=400,
             detail=(
                 "acknowledge_risk required — volume generation can violate exchange ToS if abused. "
-                "This mode places at most one small taker when book spread ≤ limit; "
-                "it never places buy+sell against itself."
+                "Fee-only round-trip: when spread ≤ limit and the same size is on best bid AND ask, "
+                "buy+sell near-instantly against the book. Residual risk: partial fills, latency, "
+                "tiny spread loss."
             ),
         )
 
@@ -472,9 +473,10 @@ async def api_volume_gen(
         ),
         "container_running": docker_ops.container_running(),
         "warning": (
-            "Volume generator is opt-in. Places one small taker only when spread ≤ "
-            f"{body.max_spread_pct}% with rate limits. Do not use for wash-looking activity. "
-            "Paper simulates fills from the live book; live uses real funds."
+            "Volume generator is opt-in fee-only round-trip: requires spread ≤ "
+            f"{body.max_spread_pct}% and the same size on best bid+ask, then buy+sell "
+            "near-instantly (external liquidity). Rate-limited. Residual: partial fills / latency. "
+            "Paper simulates both legs; live uses real funds. Do not abuse for wash-looking volume."
         ),
     }
 

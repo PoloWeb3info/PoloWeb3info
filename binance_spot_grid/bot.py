@@ -43,7 +43,6 @@ class GridBot:
             enabled=config.strategy == "volume_gen" or config.volume_gen.enabled,
             max_spread_pct=config.volume_gen.max_spread_pct,
             min_interval_sec=config.volume_gen.min_interval_sec,
-            side_mode=config.volume_gen.side_mode,  # type: ignore[arg-type]
             order_size=size,
         )
 
@@ -136,22 +135,31 @@ class GridBot:
     def _vg_status(self) -> dict[str, Any]:
         return {
             "enabled": True,
+            "mode": "round_trip",
+            "intent": "fee_only",
             "max_spread_pct": self._vg_cfg.max_spread_pct,
             "min_interval_sec": self._vg_cfg.min_interval_sec,
-            "side_mode": self._vg_cfg.side_mode,
             "order_size": self._vg_cfg.order_size,
             "trades": self._vg_state.trades,
+            "round_trips": self._vg_state.round_trips,
             "volume_base": self._vg_state.volume_base,
             "volume_quote": self._vg_state.volume_quote,
             "fees_paid_est": self._vg_state.fees_paid,
             "skipped_wide": self._vg_state.skipped_wide,
             "skipped_rate": self._vg_state.skipped_rate,
+            "skipped_liquidity": self._vg_state.skipped_liquidity,
+            "partial_or_stuck": self._vg_state.partial_or_stuck,
             "last_skip_reason": self._vg_state.last_skip_reason,
             "last_spread_pct": self._vg_state.last_spread_pct,
+            "last_latency_ms": self._vg_state.last_latency_ms,
+            "last_bid_qty": self._vg_state.last_bid_qty,
+            "last_ask_qty": self._vg_state.last_ask_qty,
             "last_side": self._vg_state.last_side,
             "market_source": self.config.market_source,
             "tos_note": (
-                "Opt-in tight-spread taker only. Does not place buy+sell against itself. "
+                "Opt-in fee-only round-trip: buy ask + sell bid when spread ≤ limit and "
+                "same size is on both best levels. Takes external liquidity (not self-match). "
+                "Residual risk: partial fills, latency, tiny spread loss. "
                 "Abusive volume generation may violate exchange ToS — use responsibly."
             ),
         }
@@ -277,24 +285,35 @@ class GridBot:
             self._running = False
             return
 
-        order = evaluate_and_trade(
+        def _refresh() -> dict[str, Any]:
+            return fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=5,
+            )
+
+        orders = evaluate_and_trade(
             exchange=self.exchange,
             symbol=self.config.symbol,
             book=book,
             cfg=self._vg_cfg,
             state=self._vg_state,
+            # Paper: no mid-flight refresh (instant). Live: re-check before leg 2.
+            refresh_book=None if self.config.paper else _refresh,
         )
-        if order and order.filled > 0:
-            self._fills += 1
+        for order in orders:
+            if order.filled > 0:
+                self._fills += 1
 
         self._write_status(price)
         if self._cycle % 12 == 0:
             logger.info(
-                "vg cycle=%d price=%.6f spread=%s trades=%d skip=%s",
+                "vg cycle=%d price=%.6f spread=%s rts=%d latency=%sms skip=%s",
                 self._cycle,
                 price,
                 self._vg_state.last_spread_pct,
-                self._vg_state.trades,
+                self._vg_state.round_trips,
+                self._vg_state.last_latency_ms,
                 self._vg_state.last_skip_reason or "ok",
             )
 

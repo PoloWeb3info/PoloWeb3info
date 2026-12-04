@@ -178,14 +178,15 @@
           <div class="panel">
             <div class="panel-h"><h2>Volume generator</h2></div>
             <div class="warn-box danger-box">
-              Opt-in helper: places <strong>one</strong> small taker only when live book spread ≤
-              max (default <strong>0.001%</strong>). Never places buy+sell against itself. Abusive
-              volume generation can violate exchange ToS — paper first; live needs keys.
+              Fee-only intent: when spread ≤ <strong>0.001%</strong> and the <strong>same size</strong>
+              is on best bid <em>and</em> best ask, place buy+sell near-instantly (~10–20ms) against
+              the book (external liquidity — not self-match). Residual risk: partial fills, latency,
+              tiny spread loss. Abusive volume gen can violate ToS — paper first; live needs keys.
             </div>
             <form id="vg-form">
               <label class="check-row">
                 <input type="checkbox" id="vg-enabled" />
-                <span>Volume generator — 0.001% max spread</span>
+                <span>Volume generator — round-trip at ≤0.001% (same size both sides)</span>
               </label>
               <div class="form-grid cols-3" style="margin-top: 0.65rem">
                 <label class="field">
@@ -197,17 +198,13 @@
                   <input id="vg-interval" inputmode="decimal" value="15" />
                 </label>
                 <label class="field">
-                  Side mode
-                  <select id="vg-side">
-                    <option value="alternate" selected>Alternate</option>
-                    <option value="buy">Buy only</option>
-                    <option value="sell">Sell only</option>
-                  </select>
+                  Order size
+                  <input id="vg-size" inputmode="decimal" placeholder="uses pair size" />
                 </label>
               </div>
               <label class="check-row" style="margin-top: 0.75rem">
                 <input type="checkbox" id="vg-ack" />
-                <span>I understand the ToS / wash-looking risk and opt in</span>
+                <span>I understand fee-only intent, residual risk, and ToS — opt in</span>
               </label>
               <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.55rem">
                 <button class="btn btn-primary" type="submit">Apply strategy</button>
