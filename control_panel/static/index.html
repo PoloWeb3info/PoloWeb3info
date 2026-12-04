@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Sora:wght@300;400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/static/styles.css" />
@@ -33,7 +33,7 @@
       <header class="brand-block">
         <h1 class="brand">Trading Bot</h1>
         <p class="tagline">
-          Spot Grid control — live paper status, start/stop, and a few safe knobs.
+          Spot Grid control — pick any Binance pair, tune the grid, start in paper.
         </p>
       </header>
 
@@ -87,6 +87,67 @@
           <button class="btn-ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="btn-ghost" id="btn-logout" type="button">Logout</button>
         </div>
+      </section>
+
+      <section class="section panel" aria-labelledby="pair-title">
+        <h2 id="pair-title">Find a pair</h2>
+        <p>
+          Search Binance spot markets, set grid bounds (or auto ±10%), then start the bot on that
+          symbol. Stays in paper unless you already run live.
+        </p>
+        <form id="pair-form" autocomplete="off">
+          <div class="pair-row">
+            <label class="field pair-search">
+              Pair
+              <div class="typeahead">
+                <input
+                  id="pair-input"
+                  name="symbol"
+                  placeholder="Search e.g. ETH/USDT or SOL"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="pair-list"
+                  autocomplete="off"
+                />
+                <ul id="pair-list" class="typeahead-list hidden" role="listbox"></ul>
+              </div>
+            </label>
+            <label class="field">
+              Quote filter
+              <select id="pair-quote">
+                <option value="USDT" selected>USDT</option>
+                <option value="">All</option>
+                <option value="USDC">USDC</option>
+                <option value="BTC">BTC</option>
+                <option value="ETH">ETH</option>
+                <option value="BNB">BNB</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid" style="margin-top: 0.85rem">
+            <label class="field">
+              Last price
+              <input id="pair-price" readonly placeholder="—" />
+            </label>
+            <label class="field">
+              Grid lower
+              <input id="pair-lower" name="GRID_LOWER" inputmode="decimal" />
+            </label>
+            <label class="field">
+              Grid upper
+              <input id="pair-upper" name="GRID_UPPER" inputmode="decimal" />
+            </label>
+            <label class="field">
+              Order size
+              <input id="pair-size" name="ORDER_SIZE" inputmode="decimal" />
+            </label>
+          </div>
+          <div class="actions" style="border-top: none; margin-top: 1rem; padding-top: 0">
+            <button class="btn-ghost" id="btn-suggest" type="button">Suggest ±10%</button>
+            <button class="btn-primary" type="submit">Start on this pair</button>
+          </div>
+        </form>
       </section>
 
       <section class="section panel" aria-labelledby="env-title">

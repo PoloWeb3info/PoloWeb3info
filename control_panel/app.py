@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from . import auth
 from . import docker_ops
 from . import env_file
+from . import markets
 
 
 app = FastAPI(title="Trading Bot Control Panel", docs_url=None, redoc_url=None)
@@ -26,16 +27,29 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 class EnvUpdate(BaseModel):
     PAPER: str | None = None
+    SYMBOL: str | None = None
     GRID_LOWER: str | None = None
     GRID_UPPER: str | None = None
     ORDER_SIZE: str | None = None
     KILL_SWITCH: str | None = None
+    PAPER_START_PRICE: str | None = None
     restart: bool = Field(default=True)
 
 
 class KillSwitchBody(BaseModel):
     enabled: bool
     restart: bool = True
+
+
+class StartPairBody(BaseModel):
+    symbol: str
+    GRID_LOWER: str | None = None
+    GRID_UPPER: str | None = None
+    ORDER_SIZE: str | None = None
+    auto_grid: bool = Field(
+        default=True,
+        description="If true and grid bounds omitted, set ±10% around last price",
+    )
 
 
 def _read_status() -> dict[str, Any]:
@@ -108,7 +122,121 @@ async def api_status(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
 @app.get("/api/env")
 async def api_env_get(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
     path = docker_ops.env_path()
-    return {"path": str(path), "values": env_file.read_safe_env(path)}
+    full = env_file.read_env(path)
+    values = env_file.read_safe_env(path)
+    # Always surface SYMBOL even if only in full env / defaults
+    if "SYMBOL" not in values and full.get("SYMBOL"):
+        values["SYMBOL"] = full["SYMBOL"]
+    return {"path": str(path), "values": values}
+
+
+@app.get("/api/markets")
+async def api_markets(
+    q: str = "",
+    quote: str = "",
+    limit: int = 80,
+    refresh: bool = False,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    try:
+        pairs = markets.list_spot_pairs(force=refresh)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=f"Binance markets unavailable: {exc}") from exc
+
+    query = q.strip().upper().replace("-", "/").replace("_", "/")
+    quote_f = quote.strip().upper()
+    filtered: list[dict[str, str]] = []
+    for p in pairs:
+        if quote_f and p["quote"] != quote_f:
+            continue
+        if query:
+            hay = f"{p['symbol']} {p['binance']} {p['base']} {p['quote']}"
+            if query.replace("/", "") not in hay.replace("/", ""):
+                continue
+        filtered.append(p)
+        if len(filtered) >= max(1, min(limit, 200)):
+            break
+    return {"count": len(filtered), "total": len(pairs), "pairs": filtered}
+
+
+@app.get("/api/ticker")
+async def api_ticker(
+    symbol: str,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    try:
+        sym = markets.normalize_ccxt_symbol(symbol)
+        price = markets.fetch_last_price(sym)
+        lower, upper = markets.suggest_grid(price)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "symbol": sym,
+        "price": price,
+        "suggest_lower": lower,
+        "suggest_upper": upper,
+    }
+
+
+@app.post("/api/bot/start-pair")
+async def api_bot_start_pair(
+    body: StartPairBody,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    """Switch SYMBOL (+ optional grid knobs), keep PAPER as-is (default true), restart bot."""
+    try:
+        sym = markets.normalize_ccxt_symbol(body.symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not markets.pair_exists(sym):
+        raise HTTPException(status_code=400, detail=f"Unknown Binance spot pair: {sym}")
+
+    path = docker_ops.env_path()
+    current = env_file.read_env(path)
+    paper_now = (current.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
+
+    try:
+        price = markets.fetch_last_price(sym)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=f"ticker unavailable: {exc}") from exc
+
+    updates: dict[str, str] = {"SYMBOL": sym}
+    # Never force live — preserve existing PAPER (usually true)
+    if "PAPER" not in current:
+        updates["PAPER"] = "true"
+    # Do not flip PAPER to false here.
+
+    if body.ORDER_SIZE:
+        updates["ORDER_SIZE"] = body.ORDER_SIZE
+
+    if body.GRID_LOWER and body.GRID_UPPER:
+        updates["GRID_LOWER"] = body.GRID_LOWER
+        updates["GRID_UPPER"] = body.GRID_UPPER
+    elif body.auto_grid:
+        lower, upper = markets.suggest_grid(price)
+        updates["GRID_LOWER"] = str(lower)
+        updates["GRID_UPPER"] = str(upper)
+
+    if paper_now or updates.get("PAPER") == "true":
+        updates["PAPER_START_PRICE"] = str(price)
+
+    try:
+        values = env_file.update_env(path, updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    restart_result = docker_ops.restart_bot()
+    return {
+        "ok": restart_result.ok,
+        "symbol": sym,
+        "price": price,
+        "values": values,
+        "stdout": restart_result.stdout,
+        "stderr": restart_result.stderr,
+        "container_running": docker_ops.container_running(),
+        "paper": paper_now,
+    }
 
 
 @app.post("/api/bot/start")

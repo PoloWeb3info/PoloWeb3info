@@ -18,6 +18,7 @@ services:
       MAX_OPEN_ORDERS: "${MAX_OPEN_ORDERS:-20}"
       MAX_DAILY_LOSS_USDT: "${MAX_DAILY_LOSS_USDT:-25}"
       KILL_SWITCH: "${KILL_SWITCH:-false}"
+      PAPER_START_PRICE: "${PAPER_START_PRICE:-}"
     volumes:
       - ./data:/app/data
       - ./config.yaml:/app/config.yaml:ro

@@ -14,8 +14,9 @@
   --glass: rgba(14, 24, 20, 0.55);
   --line: rgba(232, 239, 233, 0.12);
   --shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
-  --font-brand: "Fraunces", "Times New Roman", serif;
-  --font-ui: "Sora", "Segoe UI", sans-serif;
+  /* BinancePlex-like geometric sans (public stand-in) */
+  --font-brand: "IBM Plex Sans", "Inter", "Segoe UI", sans-serif;
+  --font-ui: "IBM Plex Sans", "Inter", "Segoe UI", sans-serif;
 }
 
 *,
@@ -69,10 +70,10 @@ body {
 
 .brand {
   font-family: var(--font-brand);
-  font-weight: 500;
-  font-size: clamp(2.8rem, 8vw, 4.6rem);
-  line-height: 0.95;
-  letter-spacing: -0.03em;
+  font-weight: 600;
+  font-size: clamp(2.4rem, 7vw, 3.8rem);
+  line-height: 1.05;
+  letter-spacing: -0.04em;
   margin: 0;
   background: linear-gradient(120deg, var(--paper) 20%, var(--copper-hot) 95%);
   -webkit-background-clip: text;
@@ -170,11 +171,13 @@ body {
 }
 
 .metric .value {
-  font-family: var(--font-brand);
-  font-size: clamp(1.25rem, 3vw, 1.7rem);
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: clamp(1.15rem, 2.6vw, 1.45rem);
   letter-spacing: -0.02em;
   line-height: 1.15;
   word-break: break-word;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric .value.mode-paper {
@@ -267,10 +270,66 @@ button:disabled {
 
 .section h2 {
   margin: 0 0 0.35rem;
-  font-family: var(--font-brand);
-  font-size: 1.35rem;
-  font-weight: 500;
+  font-family: var(--font-ui);
+  font-size: 1.15rem;
+  font-weight: 600;
   letter-spacing: -0.02em;
+}
+
+.pair-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.85rem;
+}
+
+@media (min-width: 720px) {
+  .pair-row {
+    grid-template-columns: minmax(0, 1fr) 9rem;
+  }
+}
+
+.pair-search {
+  min-width: 0;
+}
+
+.typeahead {
+  position: relative;
+}
+
+.typeahead-list {
+  position: absolute;
+  z-index: 12;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0.35rem 0;
+  list-style: none;
+  background: #101a16;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.typeahead-list li {
+  padding: 0.55rem 0.75rem;
+  cursor: pointer;
+  font-size: 0.92rem;
+  color: var(--paper);
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.typeahead-list li:hover,
+.typeahead-list li.active {
+  background: rgba(61, 154, 126, 0.18);
+}
+
+.typeahead-list .muted {
+  color: var(--mist);
+  font-size: 0.78rem;
 }
 
 .section p {

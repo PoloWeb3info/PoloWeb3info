@@ -2,6 +2,9 @@
   const $ = (id) => document.getElementById(id);
   const toastEl = $("toast");
   let refreshTimer = null;
+  let searchTimer = null;
+  let activeIdx = -1;
+  let currentHits = [];
 
   function toast(msg, isError = false) {
     toastEl.textContent = msg;
@@ -58,14 +61,17 @@
   }
 
   function setBusy(busy) {
-    for (const id of [
+    const ids = [
       "btn-start",
       "btn-stop",
       "btn-kill-on",
       "btn-kill-off",
       "btn-refresh",
+      "btn-suggest",
       "env-form",
-    ]) {
+      "pair-form",
+    ];
+    for (const id of ids) {
       const el = $(id);
       if (!el) continue;
       if (el.tagName === "FORM") {
@@ -109,9 +115,10 @@
     const upper = s.upper ?? "—";
     $("m-range").textContent = `${fmtNum(lower, 0)} → ${fmtNum(upper, 0)}`;
 
-    $("updated-meta").textContent = s.available === false
-      ? s.error || "status unavailable"
-      : `updated ${fmtTime(s.updated_at)} · cycle ${s.cycle ?? "—"}`;
+    $("updated-meta").textContent =
+      s.available === false
+        ? s.error || "status unavailable"
+        : `updated ${fmtTime(s.updated_at)} · cycle ${s.cycle ?? "—"}`;
 
     const flags = $("flags");
     flags.innerHTML = "";
@@ -147,6 +154,72 @@
     $("env-lower").value = v.GRID_LOWER || "";
     $("env-upper").value = v.GRID_UPPER || "";
     $("env-size").value = v.ORDER_SIZE || "";
+    if (!$("pair-size").value) $("pair-size").value = v.ORDER_SIZE || "0.0001";
+    if (!$("pair-input").value && v.SYMBOL) $("pair-input").value = v.SYMBOL;
+  }
+
+  function hidePairList() {
+    const list = $("pair-list");
+    list.classList.add("hidden");
+    list.innerHTML = "";
+    $("pair-input").setAttribute("aria-expanded", "false");
+    activeIdx = -1;
+    currentHits = [];
+  }
+
+  function renderPairList(pairs) {
+    const list = $("pair-list");
+    currentHits = pairs;
+    activeIdx = pairs.length ? 0 : -1;
+    if (!pairs.length) {
+      hidePairList();
+      return;
+    }
+    list.innerHTML = "";
+    pairs.forEach((p, i) => {
+      const li = document.createElement("li");
+      li.setAttribute("role", "option");
+      li.dataset.symbol = p.symbol;
+      if (i === activeIdx) li.classList.add("active");
+      li.innerHTML = `<span>${p.symbol}</span><span class="muted">${p.base} · ${p.quote}</span>`;
+      li.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        selectPair(p.symbol);
+      });
+      list.appendChild(li);
+    });
+    list.classList.remove("hidden");
+    $("pair-input").setAttribute("aria-expanded", "true");
+  }
+
+  async function searchPairs(q) {
+    const quote = $("pair-quote").value;
+    const params = new URLSearchParams({
+      q: q || "",
+      quote: quote || "",
+      limit: "40",
+    });
+    const data = await api(`/api/markets?${params}`);
+    renderPairList(data.pairs || []);
+  }
+
+  async function loadTicker(symbol) {
+    const data = await api(`/api/ticker?symbol=${encodeURIComponent(symbol)}`);
+    $("pair-price").value = String(data.price);
+    $("pair-lower").value = String(data.suggest_lower);
+    $("pair-upper").value = String(data.suggest_upper);
+    return data;
+  }
+
+  async function selectPair(symbol) {
+    $("pair-input").value = symbol;
+    hidePairList();
+    try {
+      await loadTicker(symbol);
+      toast(`Loaded ${symbol}`);
+    } catch (err) {
+      toast(err.message, true);
+    }
   }
 
   async function showApp() {
@@ -201,8 +274,10 @@
       toast(okMsg);
       await refreshStatus();
       await loadEnv();
+      return data;
     } catch (err) {
       toast(err.message, true);
+      return null;
     } finally {
       setBusy(false);
     }
@@ -247,6 +322,84 @@
     await runAction(
       () => api("/api/env", { method: "POST", body: JSON.stringify(body) }),
       "Saved & restarted"
+    );
+  });
+
+  // Pair finder
+  $("pair-input").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    const q = $("pair-input").value.trim();
+    searchTimer = setTimeout(() => {
+      searchPairs(q).catch((err) => toast(err.message, true));
+    }, 180);
+  });
+
+  $("pair-input").addEventListener("focus", () => {
+    const q = $("pair-input").value.trim();
+    searchPairs(q).catch(() => {});
+  });
+
+  $("pair-input").addEventListener("blur", () => {
+    setTimeout(hidePairList, 120);
+  });
+
+  $("pair-quote").addEventListener("change", () => {
+    searchPairs($("pair-input").value.trim()).catch((err) => toast(err.message, true));
+  });
+
+  $("pair-input").addEventListener("keydown", (e) => {
+    if ($("pair-list").classList.contains("hidden") || !currentHits.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      activeIdx = Math.min(activeIdx + 1, currentHits.length - 1);
+      [...$("pair-list").children].forEach((li, i) =>
+        li.classList.toggle("active", i === activeIdx)
+      );
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      activeIdx = Math.max(activeIdx - 1, 0);
+      [...$("pair-list").children].forEach((li, i) =>
+        li.classList.toggle("active", i === activeIdx)
+      );
+    } else if (e.key === "Enter" && activeIdx >= 0) {
+      e.preventDefault();
+      selectPair(currentHits[activeIdx].symbol);
+    } else if (e.key === "Escape") {
+      hidePairList();
+    }
+  });
+
+  $("btn-suggest").addEventListener("click", async () => {
+    const sym = $("pair-input").value.trim();
+    if (!sym) {
+      toast("Pick a pair first", true);
+      return;
+    }
+    try {
+      await loadTicker(sym);
+      toast("Suggested ±10% grid");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $("pair-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const symbol = $("pair-input").value.trim();
+    if (!symbol) {
+      toast("Choose a Binance pair", true);
+      return;
+    }
+    const body = {
+      symbol,
+      GRID_LOWER: $("pair-lower").value || null,
+      GRID_UPPER: $("pair-upper").value || null,
+      ORDER_SIZE: $("pair-size").value || null,
+      auto_grid: !($("pair-lower").value && $("pair-upper").value),
+    };
+    await runAction(
+      () => api("/api/bot/start-pair", { method: "POST", body: JSON.stringify(body) }),
+      `Started ${symbol}`
     );
   });
 

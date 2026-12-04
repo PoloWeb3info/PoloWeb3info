@@ -9,14 +9,17 @@ from pathlib import Path
 SAFE_KEYS = frozenset(
     {
         "PAPER",
+        "SYMBOL",
         "GRID_LOWER",
         "GRID_UPPER",
         "ORDER_SIZE",
         "KILL_SWITCH",
+        "PAPER_START_PRICE",
     }
 )
 
 _LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]+/[A-Z0-9]+$")
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -44,7 +47,6 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
     if bad:
         raise ValueError(f"unsafe keys refused: {sorted(bad)}")
 
-    # Soft guardrails — never silently flip to live from the panel without PAPER=true.
     cleaned: dict[str, str] = {}
     for key, value in updates.items():
         val = str(value).strip()
@@ -52,14 +54,23 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             low = val.lower()
             if low not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
                 raise ValueError("PAPER must be true/false")
-            # Normalize; panel may set false but we warn in API — allow write.
             cleaned[key] = "true" if low in {"true", "1", "yes", "on"} else "false"
         elif key == "KILL_SWITCH":
             low = val.lower()
             if low not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
                 raise ValueError("KILL_SWITCH must be true/false")
             cleaned[key] = "true" if low in {"true", "1", "yes", "on"} else "false"
-        elif key in {"GRID_LOWER", "GRID_UPPER", "ORDER_SIZE"}:
+        elif key == "SYMBOL":
+            sym = val.upper().replace("-", "/").replace("_", "/")
+            if "/" not in sym:
+                # bare BTCUSDT style
+                from .markets import binance_to_ccxt
+
+                sym = binance_to_ccxt(sym)
+            if not _SYMBOL_RE.match(sym):
+                raise ValueError("SYMBOL must look like BTC/USDT")
+            cleaned[key] = sym
+        elif key in {"GRID_LOWER", "GRID_UPPER", "ORDER_SIZE", "PAPER_START_PRICE"}:
             num = float(val)
             if num <= 0:
                 raise ValueError(f"{key} must be positive")
