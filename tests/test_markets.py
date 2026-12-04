@@ -31,6 +31,24 @@ def test_suggest_grid() -> None:
     lo, hi = suggest_grid(100.0, 0.10)
     assert lo == 90.0
     assert hi == 110.0
+    lo2, hi2 = suggest_grid(0.01, 0.10)
+    assert lo2 < 0.01 < hi2
+
+
+def test_alpha_pair_listed_or_priceable() -> None:
+    from control_panel.markets import find_pair, fetch_last_price, list_spot_pairs, pair_exists
+
+    pairs = list_spot_pairs(force=True)
+    alpha = [p for p in pairs if p["symbol"] == "ALPHA/USDT"]
+    assert alpha, "ALPHA/USDT should appear (even if BREAK) for paper search"
+    assert alpha[0]["status"] in {"BREAK", "TRADING", "HALT"}
+    assert pair_exists("ALPHA/USDT", require_trading=False)
+    # Live gate: BREAK is not tradable
+    assert pair_exists("ALPHA/USDT", require_trading=True) is (alpha[0].get("tradable") is True)
+    price = fetch_last_price("ALPHA/USDT")
+    assert price > 0
+    meta = find_pair("ALPHA/USDT")
+    assert meta is not None
 
 
 def test_symbol_in_safe_env(tmp_path) -> None:

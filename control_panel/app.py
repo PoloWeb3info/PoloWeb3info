@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import auth
+from . import balances
 from . import docker_ops
 from . import env_file
 from . import markets
@@ -79,6 +80,27 @@ def _require_live_allowed(path: Path, *, confirm_live: bool) -> None:
         )
 
 
+def _attach_live_balances(data: dict[str, Any]) -> None:
+    """When live + keys present, attach free spot balances (never secrets)."""
+    if (data.get("mode") or "").lower() != "live":
+        data["live_balances"] = None
+        return
+    path = docker_ops.env_path()
+    full = env_file.read_env(path)
+    key = full.get("BINANCE_API_KEY", "").strip()
+    secret = full.get("BINANCE_API_SECRET", "").strip()
+    if not key or not secret:
+        data["live_balances"] = {"error": "API keys not configured"}
+        return
+    try:
+        raw = balances.fetch_spot_balances(key, secret)
+        symbol = str(data.get("symbol") or full.get("SYMBOL") or "BTC/USDT")
+        summary = balances.available_for_symbol(raw, symbol)
+        data["live_balances"] = summary
+    except (ValueError, RuntimeError) as exc:
+        data["live_balances"] = {"error": str(exc)}
+
+
 def _read_status() -> dict[str, Any]:
     path = docker_ops.status_path()
     if not path.exists():
@@ -86,6 +108,8 @@ def _read_status() -> dict[str, Any]:
             "available": False,
             "error": f"status file missing: {path}",
             "container_running": docker_ops.container_running(),
+            "is_paper": True,
+            "live_balances": None,
         }
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -94,11 +118,23 @@ def _read_status() -> dict[str, Any]:
             "available": False,
             "error": str(exc),
             "container_running": docker_ops.container_running(),
+            "is_paper": True,
+            "live_balances": None,
         }
     data["available"] = True
     data["status_path"] = str(path)
     data["container_running"] = docker_ops.container_running()
     data["server_time"] = time.time()
+    is_paper = (data.get("mode") or "paper").lower() != "live"
+    data["is_paper"] = is_paper
+    data["orders_label"] = "Paper orders (simulated)" if is_paper else "Open orders"
+    data["equity_label"] = "Paper equity (simulated)" if is_paper else "Equity"
+    data["simulation_note"] = (
+        "PAPER mode: open orders and equity are local simulations — not real Binance orders or balances."
+        if is_paper
+        else None
+    )
+    _attach_live_balances(data)
     return data
 
 
@@ -257,16 +293,17 @@ async def api_markets(
     quote: str = "",
     limit: int = 80,
     refresh: bool = False,
+    trading_only: bool = False,
     _: None = Depends(auth.require_auth),
 ) -> dict[str, Any]:
     try:
-        pairs = markets.list_spot_pairs(force=refresh)
+        pairs = markets.list_spot_pairs(force=refresh, trading_only=trading_only)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=f"Binance markets unavailable: {exc}") from exc
 
     query = q.strip().upper().replace("-", "/").replace("_", "/")
     quote_f = quote.strip().upper()
-    filtered: list[dict[str, str]] = []
+    filtered: list[dict[str, Any]] = []
     for p in pairs:
         if quote_f and p["quote"] != quote_f:
             continue
@@ -310,12 +347,24 @@ async def api_bot_start_pair(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if not markets.pair_exists(sym):
-        raise HTTPException(status_code=400, detail=f"Unknown Binance spot pair: {sym}")
-
     path = docker_ops.env_path()
     current = env_file.read_env(path)
     paper_now = (current.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
+
+    pair_meta = markets.find_pair(sym)
+    if not markets.pair_exists(sym, require_trading=not paper_now):
+        if not paper_now:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{sym} is not an active Binance spot TRADING market (cannot start live).",
+            )
+        raise HTTPException(status_code=400, detail=f"Unknown Binance spot pair: {sym}")
+
+    if not paper_now and pair_meta and not pair_meta.get("tradable"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{sym} status is {pair_meta.get('status')} — switch to paper or pick a TRADING pair.",
+        )
 
     try:
         price = markets.fetch_last_price(sym)
@@ -323,10 +372,8 @@ async def api_bot_start_pair(
         raise HTTPException(status_code=502, detail=f"ticker unavailable: {exc}") from exc
 
     updates: dict[str, str] = {"SYMBOL": sym}
-    # Never force live — preserve existing PAPER (usually true)
     if "PAPER" not in current:
         updates["PAPER"] = "true"
-    # Do not flip PAPER to false here.
 
     if body.ORDER_SIZE:
         updates["ORDER_SIZE"] = body.ORDER_SIZE
@@ -348,6 +395,12 @@ async def api_bot_start_pair(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     restart_result = docker_ops.restart_bot()
+    note = None
+    if pair_meta and not pair_meta.get("tradable"):
+        note = (
+            f"{sym} is {pair_meta.get('status')} on Binance spot — paper simulation only "
+            "(not live-tradable)."
+        )
     return {
         "ok": restart_result.ok,
         "symbol": sym,
@@ -357,6 +410,9 @@ async def api_bot_start_pair(
         "stderr": restart_result.stderr,
         "container_running": docker_ops.container_running(),
         "paper": paper_now,
+        "market_status": (pair_meta or {}).get("status"),
+        "tradable": bool((pair_meta or {}).get("tradable", paper_now)),
+        "note": note,
     }
 
 

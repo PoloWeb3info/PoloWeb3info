@@ -96,6 +96,7 @@
     const halted = !!s.risk_halted || !!s.kill_switch;
     const mode = (s.mode || "paper").toString();
     const isLive = mode === "live";
+    const isPaper = s.is_paper !== undefined ? !!s.is_paper : !isLive;
 
     const dot = $("live-dot");
     dot.classList.toggle("off", !running);
@@ -103,25 +104,53 @@
     $("run-label").textContent = running ? (halted ? "halted" : "running") : "stopped";
 
     const modePill = $("mode-pill");
-    modePill.textContent = mode;
+    modePill.textContent = isPaper ? "paper · simulated" : "live";
     modePill.classList.toggle("live", isLive);
     modePill.classList.toggle("paper", !isLive);
 
+    $("sim-banner").classList.toggle("hidden", !isPaper);
+
     const modeEl = $("m-mode");
-    modeEl.textContent = mode;
+    modeEl.textContent = isPaper ? "paper (sim)" : "live";
     modeEl.className = "value " + (isLive ? "mode-live" : "mode-paper");
 
+    $("lbl-equity").textContent = s.equity_label || (isPaper ? "Paper equity" : "Equity");
+    $("lbl-orders").textContent = s.orders_label || (isPaper ? "Paper orders" : "Open orders");
+
     $("m-symbol").textContent = s.symbol || "—";
-    $("m-price").textContent = fmtNum(s.price, 2);
-    $("m-equity").textContent = fmtNum(s.equity_usdt, 2) + " USDT";
-    $("m-orders").textContent = s.open_orders ?? "—";
+    $("m-price").textContent = fmtNum(s.price, s.price < 1 ? 6 : 2);
+    $("m-equity").textContent =
+      fmtNum(s.equity_usdt, 2) + " USDT" + (isPaper ? " · sim" : "");
+    $("m-orders").textContent =
+      (s.open_orders ?? "—") + (isPaper ? " · simulated" : "");
 
     const pnl = Number(s.realized_pnl_usdt ?? 0);
     const pnlEl = $("m-pnl");
-    pnlEl.textContent = fmtNum(pnl, 4) + " USDT";
+    pnlEl.textContent = fmtNum(pnl, 4) + " USDT" + (isPaper ? " · sim" : "");
     pnlEl.className = "value " + (pnl > 0 ? "pos" : pnl < 0 ? "neg" : "");
 
-    $("m-range").textContent = `${fmtNum(s.lower, 0)} → ${fmtNum(s.upper, 0)}`;
+    // Live available balance
+    const availEl = $("m-avail");
+    const lblAvail = $("lbl-avail");
+    const lb = s.live_balances;
+    if (isLive && lb && !lb.error) {
+      lblAvail.textContent = `Available ${lb.quote_asset || "USDT"}`;
+      availEl.textContent = fmtNum(lb.quote_free, 4);
+      if (lb.base_free > 0) {
+        availEl.textContent += ` · ${fmtNum(lb.base_free, 6)} ${lb.base_asset}`;
+      }
+    } else if (isLive && lb && lb.error) {
+      lblAvail.textContent = "Available";
+      availEl.textContent = "—";
+    } else {
+      lblAvail.textContent = "Sim quote bal";
+      availEl.textContent = fmtNum(s.quote, 2) + " USDT · sim";
+    }
+
+    $("m-range").textContent = `${fmtNum(s.lower, s.lower < 1 ? 6 : 0)} → ${fmtNum(
+      s.upper,
+      s.upper < 1 ? 6 : 0
+    )}`;
     $("updated-meta").textContent =
       s.available === false
         ? s.error || "status unavailable"
@@ -129,13 +158,17 @@
 
     const flags = $("flags");
     flags.innerHTML = "";
-    for (const [k, v, hot] of [
+    const items = [
       ["container", running ? "up" : "down", !running],
       ["kill_switch", s.kill_switch ? "on" : "off", !!s.kill_switch],
       ["risk_halted", s.risk_halted ? "yes" : "no", !!s.risk_halted],
-    ]) {
+    ];
+    if (isPaper) {
+      items.push(["simulation", "paper orders ≠ exchange", false]);
+    }
+    for (const [k, v, hot] of items) {
       const span = document.createElement("span");
-      span.className = "flag" + (hot ? " on" : "");
+      span.className = "flag" + (hot ? " on" : "") + (k === "simulation" ? " warn" : "");
       span.textContent = `${k}: ${v}`;
       flags.appendChild(span);
     }
@@ -186,7 +219,10 @@
       const li = document.createElement("li");
       li.setAttribute("role", "option");
       if (i === activeIdx) li.classList.add("active");
-      li.innerHTML = `<span>${p.symbol}</span><span class="muted">${p.base} · ${p.quote}</span>`;
+      const badge = p.tradable === false ? ` · ${p.status || "halted"}` : "";
+      li.innerHTML = `<span>${p.symbol}${
+        p.tradable === false ? ' <span class="muted">(paper only)</span>' : ""
+      }</span><span class="muted">${p.base} · ${p.quote}${badge}</span>`;
       li.addEventListener("mousedown", (e) => {
         e.preventDefault();
         selectPair(p.symbol);

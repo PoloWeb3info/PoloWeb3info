@@ -53,6 +53,10 @@
               <h2>Live status</h2>
               <div class="meta" id="updated-meta">—</div>
             </div>
+            <div id="sim-banner" class="warn-box hidden">
+              PAPER mode — numbers below are <strong>simulated</strong> (local paper exchange). Not
+              real Binance orders or balances.
+            </div>
             <div class="metrics">
               <div class="metric">
                 <span class="label">Mode</span>
@@ -67,18 +71,22 @@
                 <div class="value" id="m-price">—</div>
               </div>
               <div class="metric">
-                <span class="label">Equity</span>
+                <span class="label" id="lbl-equity">Paper equity</span>
                 <div class="value" id="m-equity">—</div>
               </div>
               <div class="metric">
-                <span class="label">Open orders</span>
+                <span class="label" id="lbl-orders">Paper orders</span>
                 <div class="value" id="m-orders">—</div>
               </div>
               <div class="metric">
                 <span class="label">PnL</span>
                 <div class="value" id="m-pnl">—</div>
               </div>
-              <div class="metric span-2">
+              <div class="metric" id="metric-avail">
+                <span class="label" id="lbl-avail">Available</span>
+                <div class="value" id="m-avail">—</div>
+              </div>
+              <div class="metric">
                 <span class="label">Grid range</span>
                 <div class="value" id="m-range">—</div>
               </div>

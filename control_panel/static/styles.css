@@ -473,7 +473,7 @@ select {
 }
 
 .warn-box {
-  margin: 0.65rem 0 0;
+  margin: 0 0 0.75rem;
   padding: 0.65rem 0.75rem;
   border-radius: var(--radius);
   border: 1px solid rgba(240, 185, 11, 0.35);
