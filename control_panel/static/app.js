@@ -2,10 +2,13 @@
   const $ = (id) => document.getElementById(id);
   const toastEl = $("toast");
   let refreshTimer = null;
+  let bookTimer = null;
   let searchTimer = null;
   let activeIdx = -1;
   let currentHits = [];
   let secrets = { keys_ready: false };
+  let watchSymbol = "";
+  let watchSource = "spot";
 
   function toast(msg, isError = false) {
     toastEl.textContent = msg;
@@ -48,6 +51,15 @@
     });
   }
 
+  function priceDigits(p) {
+    const n = Number(p);
+    if (!n || Number.isNaN(n)) return 2;
+    if (n < 0.01) return 8;
+    if (n < 1) return 6;
+    if (n < 100) return 4;
+    return 2;
+  }
+
   function fmtTime(ts) {
     if (!ts) return "—";
     const d = new Date(Number(ts) * 1000);
@@ -66,7 +78,6 @@
       if (el.id === "btn-logout") return;
       el.disabled = busy;
     });
-    // Re-apply live button gate after busy ends
     if (!busy) updateLiveButton();
   }
 
@@ -89,6 +100,111 @@
       el.textContent = "Keys: not set";
     }
     updateLiveButton();
+  }
+
+  function renderBookRows(el, levels, side) {
+    el.innerHTML = "";
+    const maxQty = Math.max(...levels.map((l) => l.qty), 1e-12);
+    const rows = side === "asks" ? [...levels].reverse() : levels;
+    for (const lvl of rows) {
+      const row = document.createElement("div");
+      row.className = "book-row";
+      const depth = document.createElement("div");
+      depth.className = "depth";
+      depth.style.width = `${Math.min(100, (lvl.qty / maxQty) * 100)}%`;
+      depth.style.marginLeft = "auto";
+      const d = priceDigits(lvl.price);
+      row.innerHTML = `<span class="px">${fmtNum(lvl.price, d)}</span><span>${fmtNum(
+        lvl.qty,
+        4
+      )}</span><span>${fmtNum(lvl.price * lvl.qty, 2)}</span>`;
+      row.prepend(depth);
+      el.appendChild(row);
+    }
+  }
+
+  function renderOrderbook(book) {
+    if (!book) return;
+    const d = priceDigits(book.mid || book.best_ask || book.best_bid);
+    $("book-meta").textContent = `${book.symbol || watchSymbol} · ${book.source || watchSource}`;
+    $("book-mid").textContent = book.mid != null ? fmtNum(book.mid, d) : "—";
+    const sp = book.spread_pct;
+    $("book-spread-val").textContent =
+      sp == null ? "—" : `${fmtNum(sp, 6)}% (${fmtNum(book.spread, d + 2)})`;
+    const pill = $("book-spread-pill");
+    if (sp == null) {
+      pill.textContent = "n/a";
+      pill.className = "pill";
+    } else if (book.within_volume_gen_spread) {
+      pill.textContent = "≤ 0.001%";
+      pill.className = "pill ok";
+    } else {
+      pill.textContent = "wide";
+      pill.className = "pill wide";
+    }
+    renderBookRows($("book-asks"), (book.asks || []).slice(0, 14), "asks");
+    renderBookRows($("book-bids"), (book.bids || []).slice(0, 14), "bids");
+    $("book-foot").textContent =
+      book.source === "alpha"
+        ? `Alpha fullDepth · ${book.alpha_trade_symbol || ""} · updated live`
+        : "Spot depth · updated live";
+  }
+
+  async function refreshOrderbook() {
+    if (!watchSymbol) return;
+    const params = new URLSearchParams({
+      symbol: watchSymbol,
+      source: watchSource,
+      limit: "20",
+    });
+    const book = await api(`/api/orderbook?${params}`);
+    renderOrderbook(book);
+    return book;
+  }
+
+  function setWatch(symbol, source) {
+    watchSymbol = symbol || "";
+    watchSource = source || marketSource();
+    clearInterval(bookTimer);
+    if (!watchSymbol) {
+      $("book-meta").textContent = "Select a pair";
+      return;
+    }
+    refreshOrderbook().catch((err) => {
+      $("book-meta").textContent = err.message;
+    });
+    bookTimer = setInterval(() => {
+      refreshOrderbook().catch(() => {});
+    }, 1500);
+  }
+
+  function renderVgStatus(s) {
+    const box = $("vg-status");
+    const vg = s.volume_gen;
+    const strat = s.strategy || (vg ? "volume_gen" : "grid");
+    $("m-strategy").textContent = strat;
+    const pill = $("strategy-pill");
+    pill.textContent = strat === "volume_gen" ? "volume gen" : "grid";
+    if (strat !== "volume_gen" || !vg) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <strong>Volume gen</strong> · max spread ${fmtNum(vg.max_spread_pct, 4)}% ·
+      interval ${fmtNum(vg.min_interval_sec, 0)}s · side ${vg.side_mode}<br/>
+      trades ${vg.trades ?? 0} · quote vol ${fmtNum(vg.volume_quote, 2)} ·
+      fees est ${fmtNum(vg.fees_paid_est, 4)} ·
+      last spread ${vg.last_spread_pct == null ? "—" : fmtNum(vg.last_spread_pct, 6) + "%"} ·
+      ${vg.last_skip_reason || "ready"}
+    `;
+    if (!$("vg-enabled").dataset.userTouched) {
+      $("vg-enabled").checked = true;
+      if (vg.max_spread_pct != null) $("vg-spread").value = String(vg.max_spread_pct);
+      if (vg.min_interval_sec != null) $("vg-interval").value = String(vg.min_interval_sec);
+      if (vg.side_mode) $("vg-side").value = vg.side_mode;
+    }
   }
 
   function renderStatus(s) {
@@ -118,7 +234,7 @@
     $("lbl-orders").textContent = s.orders_label || (isPaper ? "Paper orders" : "Open orders");
 
     $("m-symbol").textContent = s.symbol || "—";
-    $("m-price").textContent = fmtNum(s.price, s.price < 1 ? 6 : 2);
+    $("m-price").textContent = fmtNum(s.price, priceDigits(s.price));
     $("m-equity").textContent =
       fmtNum(s.equity_usdt, 2) + " USDT" + (isPaper ? " · sim" : "");
     $("m-orders").textContent =
@@ -129,7 +245,6 @@
     pnlEl.textContent = fmtNum(pnl, 4) + " USDT" + (isPaper ? " · sim" : "");
     pnlEl.className = "value " + (pnl > 0 ? "pos" : pnl < 0 ? "neg" : "");
 
-    // Live available balance
     const availEl = $("m-avail");
     const lblAvail = $("lbl-avail");
     const lb = s.live_balances;
@@ -147,9 +262,9 @@
       availEl.textContent = fmtNum(s.quote, 2) + " USDT · sim";
     }
 
-    $("m-range").textContent = `${fmtNum(s.lower, s.lower < 1 ? 6 : 0)} → ${fmtNum(
+    $("m-range").textContent = `${fmtNum(s.lower, priceDigits(s.lower))} → ${fmtNum(
       s.upper,
-      s.upper < 1 ? 6 : 0
+      priceDigits(s.upper)
     )}`;
     $("updated-meta").textContent =
       s.available === false
@@ -178,6 +293,16 @@
       span.textContent = s.halt_reason;
       flags.appendChild(span);
     }
+
+    renderVgStatus(s);
+
+    if (s.symbol && (!watchSymbol || watchSymbol === s.symbol)) {
+      const src = s.market_source || watchSource || "spot";
+      if (watchSymbol !== s.symbol || watchSource !== src) {
+        if (!$("pair-input").value) $("pair-input").value = s.symbol;
+        setWatch(s.symbol, src);
+      }
+    }
   }
 
   async function refreshStatus() {
@@ -194,6 +319,16 @@
     $("env-size").value = v.ORDER_SIZE || "";
     if (!$("pair-size").value) $("pair-size").value = v.ORDER_SIZE || "0.0001";
     if (!$("pair-input").value && v.SYMBOL) $("pair-input").value = v.SYMBOL;
+    if (v.MARKET_SOURCE && $("pair-source")) {
+      $("pair-source").value = v.MARKET_SOURCE;
+      syncAlphaHint();
+    }
+    if (v.VOLUME_GEN_MAX_SPREAD_PCT) $("vg-spread").value = v.VOLUME_GEN_MAX_SPREAD_PCT;
+    if (v.VOLUME_GEN_MIN_INTERVAL_SEC) $("vg-interval").value = v.VOLUME_GEN_MIN_INTERVAL_SEC;
+    if (v.VOLUME_GEN_SIDE_MODE) $("vg-side").value = v.VOLUME_GEN_SIDE_MODE;
+    const vgOn = (v.STRATEGY || "") === "volume_gen" || v.VOLUME_GEN === "true";
+    if (!$("vg-enabled").dataset.userTouched) $("vg-enabled").checked = vgOn;
+    if (v.SYMBOL) setWatch(v.SYMBOL, v.MARKET_SOURCE || "spot");
     renderSecrets(data.secrets || (await api("/api/keys")));
   }
 
@@ -267,6 +402,7 @@
     $("pair-price").value = String(data.price);
     $("pair-lower").value = String(data.suggest_lower);
     $("pair-upper").value = String(data.suggest_upper);
+    setWatch(symbol, marketSource());
     return data;
   }
 
@@ -293,6 +429,7 @@
 
   function showLogin() {
     clearInterval(refreshTimer);
+    clearInterval(bookTimer);
     $("app").classList.add("hidden");
     $("login-gate").classList.remove("hidden");
   }
@@ -306,6 +443,7 @@
       }
       toast(okMsg);
       if (data?.secrets) renderSecrets(data.secrets);
+      if (data?.warning) toast(data.warning);
       await refreshStatus();
       await loadEnv();
       return data;
@@ -338,6 +476,7 @@
     try {
       await refreshStatus();
       await loadEnv();
+      await refreshOrderbook().catch(() => {});
       toast("Refreshed");
     } catch (err) {
       toast(err.message, true);
@@ -421,7 +560,6 @@
         }),
       "API keys saved"
     );
-    // Clear inputs — never leave secrets in the DOM fields
     $("api-key").value = "";
     $("api-secret").value = "";
   });
@@ -447,6 +585,55 @@
           }),
         }),
       "Saved & restarted"
+    );
+  });
+
+  $("vg-enabled").addEventListener("change", () => {
+    $("vg-enabled").dataset.userTouched = "1";
+  });
+
+  $("vg-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const enabled = $("vg-enabled").checked;
+    if (enabled && !$("vg-ack").checked) {
+      toast("Check the ToS / risk acknowledgement first", true);
+      return;
+    }
+    const symbol = $("pair-input").value.trim() || watchSymbol || null;
+    await runAction(
+      () =>
+        api("/api/bot/volume-gen", {
+          method: "POST",
+          body: JSON.stringify({
+            enabled,
+            max_spread_pct: Number($("vg-spread").value || 0.001),
+            min_interval_sec: Number($("vg-interval").value || 15),
+            side_mode: $("vg-side").value,
+            order_size: $("pair-size").value || $("env-size").value || null,
+            market_source: marketSource(),
+            symbol,
+            acknowledge_risk: $("vg-ack").checked,
+            restart: true,
+          }),
+        }),
+      enabled ? "Volume generator ON (paper-first)" : "Strategy → grid"
+    );
+    delete $("vg-enabled").dataset.userTouched;
+  });
+
+  $("btn-vg-off").addEventListener("click", async () => {
+    $("vg-enabled").checked = false;
+    await runAction(
+      () =>
+        api("/api/bot/volume-gen", {
+          method: "POST",
+          body: JSON.stringify({
+            enabled: false,
+            acknowledge_risk: true,
+            restart: true,
+          }),
+        }),
+      "Back to grid strategy"
     );
   });
 
@@ -522,9 +709,10 @@
             auto_grid: !($("pair-lower").value && $("pair-upper").value),
           }),
         }),
-      `Started ${symbol}`
+      `Started grid ${symbol}`
     );
     if (data && data.note) toast(data.note);
+    setWatch(symbol, marketSource());
   });
 
   (async () => {

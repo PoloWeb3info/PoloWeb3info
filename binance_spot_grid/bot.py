@@ -1,4 +1,4 @@
-"""Spot grid bot orchestration loop."""
+"""Spot grid bot orchestration loop (+ optional volume-gen strategy)."""
 
 from __future__ import annotations
 
@@ -14,8 +14,10 @@ from .grid import (
     initial_orders,
     paired_order_after_fill,
 )
+from .market_data import fetch_orderbook_for_symbol
 from .risk import RiskManager
 from .status import write_status
+from .volume_gen import VolumeGenConfig, VolumeGenState, evaluate_and_trade
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,15 @@ class GridBot:
         self._fills = 0
         self._cycle = 0
         self._buy_cost_basis: dict[int, float] = {}  # level -> avg buy price
+        self._vg_state = VolumeGenState()
+        size = config.volume_gen.order_size or config.grid.order_size
+        self._vg_cfg = VolumeGenConfig(
+            enabled=config.strategy == "volume_gen" or config.volume_gen.enabled,
+            max_spread_pct=config.volume_gen.max_spread_pct,
+            min_interval_sec=config.volume_gen.min_interval_sec,
+            side_mode=config.volume_gen.side_mode,  # type: ignore[arg-type]
+            order_size=size,
+        )
 
     def _make_exchange(self) -> Exchange:
         if self.config.paper:
@@ -54,6 +65,17 @@ class GridBot:
         return bal["quote"] + bal["base"] * price
 
     def bootstrap(self) -> None:
+        if self._vg_cfg.enabled:
+            logger.info(
+                "volume_gen mode — no grid bootstrap (max_spread=%.4f%% interval=%.0fs)",
+                self._vg_cfg.max_spread_pct,
+                self._vg_cfg.min_interval_sec,
+            )
+            price = self._current_price()
+            self.risk.bootstrap_equity(self.equity_usdt(price))
+            self._write_status(price, {"strategy": "volume_gen", "volume_gen": self._vg_status()})
+            return
+
         price = self.exchange.fetch_ticker_price(self.config.symbol)
         equity = self.equity_usdt(price)
         self.risk.bootstrap_equity(equity)
@@ -94,6 +116,45 @@ class GridBot:
                 level_index=spec["level_index"],
             )
             bal = self.exchange.fetch_balance()
+
+    def _current_price(self) -> float:
+        try:
+            book = fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=5,
+            )
+            if book.get("mid"):
+                mid = float(book["mid"])
+                if self.config.paper and hasattr(self.exchange, "set_price"):
+                    self.exchange.set_price(mid)  # type: ignore[attr-defined]
+                return mid
+        except Exception:
+            logger.debug("book price unavailable; falling back to ticker", exc_info=True)
+        return self.exchange.fetch_ticker_price(self.config.symbol)
+
+    def _vg_status(self) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "max_spread_pct": self._vg_cfg.max_spread_pct,
+            "min_interval_sec": self._vg_cfg.min_interval_sec,
+            "side_mode": self._vg_cfg.side_mode,
+            "order_size": self._vg_cfg.order_size,
+            "trades": self._vg_state.trades,
+            "volume_base": self._vg_state.volume_base,
+            "volume_quote": self._vg_state.volume_quote,
+            "fees_paid_est": self._vg_state.fees_paid,
+            "skipped_wide": self._vg_state.skipped_wide,
+            "skipped_rate": self._vg_state.skipped_rate,
+            "last_skip_reason": self._vg_state.last_skip_reason,
+            "last_spread_pct": self._vg_state.last_spread_pct,
+            "last_side": self._vg_state.last_side,
+            "market_source": self.config.market_source,
+            "tos_note": (
+                "Opt-in tight-spread taker only. Does not place buy+sell against itself. "
+                "Abusive volume generation may violate exchange ToS — use responsibly."
+            ),
+        }
 
     def _handle_fill(self, order: Order) -> None:
         self._fills += 1
@@ -173,12 +234,75 @@ class GridBot:
             "halt_reason": self.risk.state.halt_reason,
             "realized_pnl_usdt": self.risk.state.realized_pnl_usdt,
             "kill_switch": self.config.risk.kill_switch,
+            "strategy": "volume_gen" if self._vg_cfg.enabled else "grid",
+            "market_source": self.config.market_source,
         }
+        if self._vg_cfg.enabled:
+            payload["volume_gen"] = self._vg_status()
         if extra:
             payload.update(extra)
         write_status(self.config.status_path, payload)
 
+    def _run_volume_gen_once(self) -> None:
+        self._cycle += 1
+        try:
+            book = fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=5,
+            )
+        except Exception as exc:
+            logger.warning("orderbook fetch failed: %s", exc)
+            price = self.exchange.fetch_ticker_price(self.config.symbol)
+            self._vg_state.last_skip_reason = f"book_error:{exc}"
+            self._write_status(price)
+            return
+
+        price = float(book.get("mid") or book.get("best_ask") or book.get("best_bid") or 0)
+        if price <= 0:
+            price = self.exchange.fetch_ticker_price(self.config.symbol)
+        elif self.config.paper and hasattr(self.exchange, "set_price"):
+            self.exchange.set_price(price)  # type: ignore[attr-defined]
+
+        bal = self.exchange.fetch_balance()
+        equity = bal["quote"] + bal["base"] * price
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=bal["base"],
+            open_orders=0,
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("halted: %s", reason)
+            self._write_status(price, {"halted": True})
+            self._running = False
+            return
+
+        order = evaluate_and_trade(
+            exchange=self.exchange,
+            symbol=self.config.symbol,
+            book=book,
+            cfg=self._vg_cfg,
+            state=self._vg_state,
+        )
+        if order and order.filled > 0:
+            self._fills += 1
+
+        self._write_status(price)
+        if self._cycle % 12 == 0:
+            logger.info(
+                "vg cycle=%d price=%.6f spread=%s trades=%d skip=%s",
+                self._cycle,
+                price,
+                self._vg_state.last_spread_pct,
+                self._vg_state.trades,
+                self._vg_state.last_skip_reason or "ok",
+            )
+
     def run_once(self) -> None:
+        if self._vg_cfg.enabled:
+            self._run_volume_gen_once()
+            return
+
         self._cycle += 1
         price = self.exchange.fetch_ticker_price(self.config.symbol)
         bal = self.exchange.fetch_balance()
@@ -224,12 +348,11 @@ class GridBot:
         signal.signal(signal.SIGTERM, _stop)
 
         logger.info(
-            "starting grid bot symbol=%s paper=%s levels=%d range=[%.2f, %.2f]",
+            "starting bot strategy=%s symbol=%s paper=%s market_source=%s",
+            "volume_gen" if self._vg_cfg.enabled else "grid",
             self.config.symbol,
             self.config.paper,
-            self.config.grid.levels,
-            self.config.grid.lower_price,
-            self.config.grid.upper_price,
+            self.config.market_source,
         )
         self.bootstrap()
 

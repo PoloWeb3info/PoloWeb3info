@@ -41,6 +41,7 @@
             ><span class="dot" id="live-dot"></span><span id="run-label">—</span></span
           >
           <span class="pill paper" id="mode-pill">paper</span>
+          <span class="pill" id="strategy-pill">grid</span>
           <button class="btn btn-ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="btn btn-ghost" id="btn-logout" type="button">Logout</button>
         </div>
@@ -61,6 +62,10 @@
               <div class="metric">
                 <span class="label">Mode</span>
                 <div class="value" id="m-mode">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Strategy</span>
+                <div class="value" id="m-strategy">—</div>
               </div>
               <div class="metric">
                 <span class="label">Symbol</span>
@@ -92,6 +97,7 @@
               </div>
             </div>
             <div class="flags" id="flags"></div>
+            <div id="vg-status" class="vg-status hidden"></div>
             <div class="actions">
               <button class="btn btn-primary" id="btn-start" type="button">Start</button>
               <button class="btn btn-danger" id="btn-stop" type="button">Stop</button>
@@ -103,16 +109,16 @@
           <div class="panel">
             <div class="panel-h"><h2>Find a pair</h2></div>
             <p class="hint">
-              Search <strong>Spot</strong> or <strong>Alpha listed</strong> (Binance Alpha program
-              tokens — live API). Paper default. Alpha-venue live trading is not wired yet.
+              Search <strong>Spot</strong> or <strong>Alpha listed</strong>. Selecting a pair drives
+              the live order book on the right. Paper default.
             </p>
             <form id="pair-form" autocomplete="off">
               <div class="pair-row" style="grid-template-columns: 8.5rem 7.5rem minmax(0, 1fr)">
                 <label class="field">
                   Market
                   <select id="pair-source">
-                    <option value="spot">Spot</option>
-                    <option value="alpha" selected>Alpha listed</option>
+                    <option value="spot" selected>Spot</option>
+                    <option value="alpha">Alpha listed</option>
                   </select>
                 </label>
                 <label class="field">
@@ -130,7 +136,7 @@
                   <div class="typeahead">
                     <input
                       id="pair-input"
-                      placeholder="Search e.g. SHARE or ALPHA_1287"
+                      placeholder="Search e.g. BTC/USDT or SHARE"
                       role="combobox"
                       aria-autocomplete="list"
                       aria-expanded="false"
@@ -141,9 +147,8 @@
                   </div>
                 </label>
               </div>
-              <p class="hint" id="alpha-hint" style="margin-top: 0.55rem">
-                Alpha list from Binance public token API. Selecting starts a <em>paper</em> grid using
-                Alpha prices (not the old ALPHA/USDT spot ticker).
+              <p class="hint hidden" id="alpha-hint" style="margin-top: 0.55rem">
+                Alpha list from Binance public token API. Paper uses Alpha prices / fullDepth book.
               </p>
               <div class="form-grid cols-4" style="margin-top: 0.65rem">
                 <label class="field">
@@ -165,7 +170,48 @@
               </div>
               <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.65rem">
                 <button class="btn btn-ghost" id="btn-suggest" type="button">Suggest ±10%</button>
-                <button class="btn btn-primary" type="submit">Start on this pair</button>
+                <button class="btn btn-primary" type="submit">Start grid on pair</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Volume generator</h2></div>
+            <div class="warn-box danger-box">
+              Opt-in helper: places <strong>one</strong> small taker only when live book spread ≤
+              max (default <strong>0.001%</strong>). Never places buy+sell against itself. Abusive
+              volume generation can violate exchange ToS — paper first; live needs keys.
+            </div>
+            <form id="vg-form">
+              <label class="check-row">
+                <input type="checkbox" id="vg-enabled" />
+                <span>Volume generator — 0.001% max spread</span>
+              </label>
+              <div class="form-grid cols-3" style="margin-top: 0.65rem">
+                <label class="field">
+                  Max spread %
+                  <input id="vg-spread" inputmode="decimal" value="0.001" />
+                </label>
+                <label class="field">
+                  Min interval (s)
+                  <input id="vg-interval" inputmode="decimal" value="15" />
+                </label>
+                <label class="field">
+                  Side mode
+                  <select id="vg-side">
+                    <option value="alternate" selected>Alternate</option>
+                    <option value="buy">Buy only</option>
+                    <option value="sell">Sell only</option>
+                  </select>
+                </label>
+              </div>
+              <label class="check-row" style="margin-top: 0.75rem">
+                <input type="checkbox" id="vg-ack" />
+                <span>I understand the ToS / wash-looking risk and opt in</span>
+              </label>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.55rem">
+                <button class="btn btn-primary" type="submit">Apply strategy</button>
+                <button class="btn btn-ghost" id="btn-vg-off" type="button">Back to grid</button>
               </div>
             </form>
           </div>
@@ -193,9 +239,7 @@
               </div>
             </form>
           </div>
-        </section>
 
-        <aside class="col col-right">
           <div class="panel">
             <div class="panel-h"><h2>Trading mode</h2></div>
             <p class="hint">
@@ -249,6 +293,31 @@
                 <button class="btn btn-ghost" id="btn-clear-keys" type="button">Clear keys</button>
               </div>
             </form>
+          </div>
+        </section>
+
+        <aside class="col col-book">
+          <div class="panel book-panel">
+            <div class="panel-h">
+              <h2>Order book</h2>
+              <div class="meta" id="book-meta">Select a pair</div>
+            </div>
+            <div class="book-spread" id="book-spread">
+              <span>Spread</span>
+              <strong id="book-spread-val">—</strong>
+              <span class="pill" id="book-spread-pill">—</span>
+            </div>
+            <div class="book-head">
+              <span>Price</span>
+              <span>Size</span>
+              <span>Total</span>
+            </div>
+            <div class="book-asks" id="book-asks"></div>
+            <div class="book-mid" id="book-mid">—</div>
+            <div class="book-bids" id="book-bids"></div>
+            <p class="hint book-foot" id="book-foot">
+              Spot: Binance depth · Alpha: fullDepth. Polls while a pair is selected.
+            </p>
           </div>
         </aside>
       </div>

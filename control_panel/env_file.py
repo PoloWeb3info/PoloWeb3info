@@ -17,6 +17,14 @@ SAFE_KEYS = frozenset(
         "MAX_POSITION",
         "KILL_SWITCH",
         "PAPER_START_PRICE",
+        "STRATEGY",
+        "MARKET_SOURCE",
+        "VOLUME_GEN",
+        "VOLUME_GEN_MAX_SPREAD_PCT",
+        "VOLUME_GEN_MIN_INTERVAL_SEC",
+        "VOLUME_GEN_SIDE_MODE",
+        "VOLUME_GEN_ORDER_SIZE",
+        "POLL_INTERVAL_SEC",
     }
 )
 
@@ -102,6 +110,26 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             if low not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
                 raise ValueError("KILL_SWITCH must be true/false")
             cleaned[key] = "true" if low in {"true", "1", "yes", "on"} else "false"
+        elif key == "VOLUME_GEN":
+            low = val.lower()
+            if low not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
+                raise ValueError("VOLUME_GEN must be true/false")
+            cleaned[key] = "true" if low in {"true", "1", "yes", "on"} else "false"
+        elif key == "STRATEGY":
+            low = val.lower()
+            if low not in {"grid", "volume_gen"}:
+                raise ValueError("STRATEGY must be grid or volume_gen")
+            cleaned[key] = low
+        elif key == "MARKET_SOURCE":
+            low = val.lower()
+            if low not in {"spot", "alpha"}:
+                raise ValueError("MARKET_SOURCE must be spot or alpha")
+            cleaned[key] = low
+        elif key == "VOLUME_GEN_SIDE_MODE":
+            low = val.lower()
+            if low not in {"buy", "sell", "alternate"}:
+                raise ValueError("VOLUME_GEN_SIDE_MODE must be buy, sell, or alternate")
+            cleaned[key] = low
         elif key == "SYMBOL":
             sym = val.upper().replace("-", "/").replace("_", "/")
             if "/" not in sym:
@@ -117,6 +145,10 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             "ORDER_SIZE",
             "MAX_POSITION",
             "PAPER_START_PRICE",
+            "VOLUME_GEN_MAX_SPREAD_PCT",
+            "VOLUME_GEN_MIN_INTERVAL_SEC",
+            "VOLUME_GEN_ORDER_SIZE",
+            "POLL_INTERVAL_SEC",
         }:
             num = float(val)
             if num <= 0:

@@ -29,6 +29,18 @@ class RiskConfig:
 
 
 @dataclass
+class VolumeGenBotConfig:
+    """Tight-spread volume helper (opt-in). See volume_gen.py ToS note."""
+
+    enabled: bool = False
+    max_spread_pct: float = 0.001
+    min_interval_sec: float = 15.0
+    side_mode: str = "alternate"  # buy | sell | alternate
+    # empty → use grid.order_size
+    order_size: float | None = None
+
+
+@dataclass
 class BotConfig:
     symbol: str = "BTC/USDT"
     paper: bool = True
@@ -40,8 +52,12 @@ class BotConfig:
     paper_quote_balance: float = 1_000.0
     api_key: str = ""
     api_secret: str = ""
+    # spot | alpha — which public book the volume helper / paper prices watch
+    market_source: str = "spot"
+    strategy: str = "grid"  # grid | volume_gen
     grid: GridConfig = field(default_factory=GridConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
+    volume_gen: VolumeGenBotConfig = field(default_factory=VolumeGenBotConfig)
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -79,6 +95,30 @@ def load_config(
 
     grid_raw = raw.get("grid") or {}
     risk_raw = raw.get("risk") or {}
+    vg_raw = raw.get("volume_gen") or {}
+
+    strategy = str(
+        os.getenv("STRATEGY") or raw.get("strategy") or "grid"
+    ).strip().lower()
+    if _as_bool(os.getenv("VOLUME_GEN"), False):
+        strategy = "volume_gen"
+
+    side_mode = str(
+        os.getenv("VOLUME_GEN_SIDE_MODE")
+        or vg_raw.get("side_mode")
+        or "alternate"
+    ).strip().lower()
+    if side_mode not in {"buy", "sell", "alternate"}:
+        side_mode = "alternate"
+
+    vg_size_env = os.getenv("VOLUME_GEN_ORDER_SIZE")
+    vg_order_size: float | None
+    if vg_size_env not in (None, ""):
+        vg_order_size = float(vg_size_env)
+    elif vg_raw.get("order_size") not in (None, ""):
+        vg_order_size = float(vg_raw["order_size"])
+    else:
+        vg_order_size = None
 
     cfg = BotConfig(
         symbol=str(os.getenv("SYMBOL") or raw.get("symbol") or "BTC/USDT"),
@@ -105,6 +145,12 @@ def load_config(
         ),
         api_key=os.getenv("BINANCE_API_KEY", ""),
         api_secret=os.getenv("BINANCE_API_SECRET", ""),
+        market_source=str(
+            os.getenv("MARKET_SOURCE") or raw.get("market_source") or "spot"
+        )
+        .strip()
+        .lower(),
+        strategy=strategy,
         grid=GridConfig(
             lower_price=_as_float(
                 os.getenv("GRID_LOWER"),
@@ -145,20 +191,42 @@ def load_config(
                 _as_bool(risk_raw.get("kill_switch"), False),
             ),
         ),
+        volume_gen=VolumeGenBotConfig(
+            enabled=strategy == "volume_gen",
+            max_spread_pct=_as_float(
+                os.getenv("VOLUME_GEN_MAX_SPREAD_PCT"),
+                _as_float(vg_raw.get("max_spread_pct"), 0.001),
+            ),
+            min_interval_sec=_as_float(
+                os.getenv("VOLUME_GEN_MIN_INTERVAL_SEC"),
+                _as_float(vg_raw.get("min_interval_sec"), 15.0),
+            ),
+            side_mode=side_mode,
+            order_size=vg_order_size,
+        ),
     )
     _validate(cfg)
     return cfg
 
 
 def _validate(cfg: BotConfig) -> None:
-    if cfg.grid.lower_price <= 0 or cfg.grid.upper_price <= 0:
-        raise ValueError("grid prices must be positive")
-    if cfg.grid.upper_price <= cfg.grid.lower_price:
-        raise ValueError("upper_price must be greater than lower_price")
-    if cfg.grid.levels < 2:
-        raise ValueError("levels must be >= 2")
+    if cfg.strategy not in {"grid", "volume_gen"}:
+        raise ValueError("strategy must be grid or volume_gen")
+    if cfg.market_source not in {"spot", "alpha"}:
+        raise ValueError("market_source must be spot or alpha")
+    if cfg.strategy == "grid":
+        if cfg.grid.lower_price <= 0 or cfg.grid.upper_price <= 0:
+            raise ValueError("grid prices must be positive")
+        if cfg.grid.upper_price <= cfg.grid.lower_price:
+            raise ValueError("upper_price must be greater than lower_price")
+        if cfg.grid.levels < 2:
+            raise ValueError("levels must be >= 2")
     if cfg.grid.order_size <= 0:
         raise ValueError("order_size must be positive")
+    if cfg.volume_gen.max_spread_pct <= 0:
+        raise ValueError("volume_gen max_spread_pct must be positive")
+    if cfg.volume_gen.min_interval_sec < 1:
+        raise ValueError("volume_gen min_interval_sec must be >= 1")
     if cfg.risk.max_position <= 0:
         raise ValueError("max_position must be positive")
     if not cfg.paper and (not cfg.api_key or not cfg.api_secret):

@@ -43,6 +43,16 @@ class Exchange(ABC):
         level_index: int | None = None,
     ) -> Order: ...
 
+    def create_taker_order(
+        self,
+        symbol: str,
+        side: str,
+        amount: float,
+        price: float,
+    ) -> Order:
+        """Immediate/marketable fill helper. Default: limit then force-match in paper."""
+        return self.create_limit_order(symbol, side, amount, price)
+
     @abstractmethod
     def cancel_order(self, order_id: str, symbol: str) -> None: ...
 
@@ -159,6 +169,43 @@ class PaperExchange(Exchange):
         self._match_orders()
         return order
 
+    def create_taker_order(
+        self,
+        symbol: str,
+        side: str,
+        amount: float,
+        price: float,
+    ) -> Order:
+        """Paper: fill immediately at given price (simulates taking top of book)."""
+        px = max(1e-12, float(price))
+        fee = amount * px * self.fee_rate
+        if side == "buy":
+            cost = amount * px + fee
+            if self.quote < cost:
+                raise RuntimeError("paper taker buy: insufficient quote")
+            self.quote -= cost
+            self.base += amount
+        elif side == "sell":
+            if self.base < amount:
+                raise RuntimeError("paper taker sell: insufficient base")
+            self.base -= amount
+            self.quote += amount * px - fee
+        else:
+            raise ValueError(f"invalid side: {side}")
+        self.price = px
+        order = Order(
+            id=self._next_id(),
+            symbol=symbol,
+            side=side,
+            price=px,
+            amount=amount,
+            status="closed",
+            filled=amount,
+        )
+        self._fill_queue.append(order)
+        logger.info("paper taker %s %s @ %s x %s", side, symbol, px, amount)
+        return order
+
     def cancel_order(self, order_id: str, symbol: str) -> None:
         order = self._orders.get(order_id)
         if order and order.status == "open":
@@ -248,6 +295,36 @@ class BinanceExchange(Exchange):
             level_index=level_index,
         )
         self._level_map[order.id] = level_index
+        return order
+
+    def create_taker_order(
+        self,
+        symbol: str,
+        side: str,
+        amount: float,
+        price: float,
+    ) -> Order:
+        """Live: IOC limit at top-of-book (single side — never paired self-trade)."""
+        raw: dict[str, Any] = self._exchange.create_order(
+            symbol,
+            "limit",
+            side,
+            amount,
+            price,
+            {"timeInForce": "IOC"},
+        )
+        order = Order(
+            id=str(raw["id"]),
+            symbol=symbol,
+            side=side,
+            price=float(raw.get("average") or raw.get("price") or price),
+            amount=float(raw.get("filled") or raw.get("amount") or amount),
+            status=str(raw.get("status") or "closed"),
+            filled=float(raw.get("filled") or 0.0),
+        )
+        self._level_map[order.id] = None
+        if order.filled > 0:
+            self._seen_fills.add(order.id)
         return order
 
     def cancel_order(self, order_id: str, symbol: str) -> None:

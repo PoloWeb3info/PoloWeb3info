@@ -18,6 +18,7 @@ from . import balances
 from . import docker_ops
 from . import env_file
 from . import markets
+from . import orderbook
 
 
 app = FastAPI(title="Trading Bot Control Panel", docs_url=None, redoc_url=None)
@@ -35,8 +36,28 @@ class EnvUpdate(BaseModel):
     MAX_POSITION: str | None = None
     KILL_SWITCH: str | None = None
     PAPER_START_PRICE: str | None = None
+    STRATEGY: str | None = None
+    MARKET_SOURCE: str | None = None
+    VOLUME_GEN: str | None = None
+    VOLUME_GEN_MAX_SPREAD_PCT: str | None = None
+    VOLUME_GEN_MIN_INTERVAL_SEC: str | None = None
+    VOLUME_GEN_SIDE_MODE: str | None = None
+    VOLUME_GEN_ORDER_SIZE: str | None = None
+    POLL_INTERVAL_SEC: str | None = None
     confirm_live: bool = False
     restart: bool = Field(default=True)
+
+
+class VolumeGenBody(BaseModel):
+    enabled: bool
+    max_spread_pct: float = Field(default=0.001, gt=0, le=1.0)
+    min_interval_sec: float = Field(default=15.0, ge=1.0, le=3600.0)
+    side_mode: str = Field(default="alternate")
+    order_size: str | None = None
+    market_source: str | None = None
+    symbol: str | None = None
+    acknowledge_risk: bool = False
+    restart: bool = True
 
 
 class KillSwitchBody(BaseModel):
@@ -357,6 +378,107 @@ async def api_markets(
     return {"source": "spot", "count": len(filtered), "total": len(pairs), "pairs": filtered}
 
 
+@app.get("/api/orderbook")
+async def api_orderbook(
+    symbol: str,
+    source: str = "spot",
+    limit: int = 20,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    """Live bids/asks for the right-side monitor (spot depth or Alpha fullDepth)."""
+    try:
+        book = orderbook.fetch_orderbook(symbol, source=source, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    max_spread = 0.001
+    book["within_volume_gen_spread"] = orderbook.spread_within_limit(book, max_spread)
+    book["volume_gen_max_spread_pct"] = max_spread
+    return book
+
+
+@app.post("/api/bot/volume-gen")
+async def api_volume_gen(
+    body: VolumeGenBody,
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    """Enable/disable tight-spread volume helper. Paper by default; live needs keys+confirm elsewhere."""
+    path = docker_ops.env_path()
+    current = env_file.read_env(path)
+    paper_now = (current.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
+
+    side = (body.side_mode or "alternate").strip().lower()
+    if side not in {"buy", "sell", "alternate"}:
+        raise HTTPException(status_code=400, detail="side_mode must be buy, sell, or alternate")
+
+    if body.enabled and not body.acknowledge_risk:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "acknowledge_risk required — volume generation can violate exchange ToS if abused. "
+                "This mode places at most one small taker when book spread ≤ limit; "
+                "it never places buy+sell against itself."
+            ),
+        )
+
+    if body.enabled and not paper_now:
+        status = env_file.secrets_status(path)
+        if not status["keys_ready"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Live volume-gen requires API keys. Switch to paper or save keys first.",
+            )
+
+    updates: dict[str, str] = {
+        "STRATEGY": "volume_gen" if body.enabled else "grid",
+        "VOLUME_GEN": "true" if body.enabled else "false",
+        "VOLUME_GEN_MAX_SPREAD_PCT": str(body.max_spread_pct),
+        "VOLUME_GEN_MIN_INTERVAL_SEC": str(body.min_interval_sec),
+        "VOLUME_GEN_SIDE_MODE": side,
+        "POLL_INTERVAL_SEC": "3" if body.enabled else current.get("POLL_INTERVAL_SEC", "5"),
+    }
+    if body.order_size:
+        updates["VOLUME_GEN_ORDER_SIZE"] = body.order_size
+        updates["ORDER_SIZE"] = body.order_size
+    if body.market_source:
+        updates["MARKET_SOURCE"] = body.market_source.strip().lower()
+    if body.symbol:
+        updates["SYMBOL"] = body.symbol
+
+    # Keep paper unless user already on live with keys
+    if "PAPER" not in current:
+        updates["PAPER"] = "true"
+
+    try:
+        values = env_file.update_env(path, updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    restart_result = docker_ops.restart_bot() if body.restart else None
+    return {
+        "ok": True,
+        "enabled": body.enabled,
+        "paper": paper_now,
+        "values": values,
+        "restart": (
+            {
+                "ok": restart_result.ok,
+                "stdout": restart_result.stdout,
+                "stderr": restart_result.stderr,
+            }
+            if restart_result
+            else None
+        ),
+        "container_running": docker_ops.container_running(),
+        "warning": (
+            "Volume generator is opt-in. Places one small taker only when spread ≤ "
+            f"{body.max_spread_pct}% with rate limits. Do not use for wash-looking activity. "
+            "Paper simulates fills from the live book; live uses real funds."
+        ),
+    }
+
+
 @app.get("/api/ticker")
 async def api_ticker(
     symbol: str,
@@ -484,7 +606,10 @@ async def api_bot_start_pair(
                 "(not live-tradable)."
             )
 
-    updates: dict[str, str] = {"SYMBOL": sym}
+    updates: dict[str, str] = {
+        "SYMBOL": sym,
+        "MARKET_SOURCE": "alpha" if src == "alpha" else "spot",
+    }
     if "PAPER" not in current:
         updates["PAPER"] = "true"
 
