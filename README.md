@@ -91,6 +91,8 @@ docker compose up -d --build control-panel
 Open the host firewall for TCP 8080 (`ufw allow 8080/tcp`).  
 The panel mounts the Docker socket to start/stop/recreate `grid-bot` — treat the panel password as sensitive.
 
+**Alpha listed:** the pair finder can load Binance Alpha *program* tokens (live public token-list API, not the spot `ALPHA/USDT` ticker). Search/start those in **paper** by default; live Alpha-venue orders are not wired into this spot bot yet. See `control_panel/alpha_markets.py`.
+
 ## Layout
 
 ```
