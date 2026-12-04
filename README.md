@@ -93,6 +93,10 @@ The panel mounts the Docker socket to start/stop/recreate `grid-bot` — treat t
 
 **Alpha listed:** the pair finder can load Binance Alpha *program* tokens (live public token-list API, not the spot `ALPHA/USDT` ticker). Search/start those in **paper** by default; live Alpha-venue orders are not wired into this spot bot yet. See `control_panel/alpha_markets.py`.
 
+**Order book:** right-side live depth (spot `depth` / Alpha `fullDepth`).
+
+**Volume generator:** opt-in strategy that places one small taker only when book spread ≤ 0.001% (rate-limited; never self-matches). Paper-first; ToS risk note in the panel. See `binance_spot_grid/volume_gen.py`.
+
 ## Layout
 
 ```
