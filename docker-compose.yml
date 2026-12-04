@@ -15,6 +15,7 @@ services:
       GRID_LEVELS: "${GRID_LEVELS:-10}"
       ORDER_SIZE: "${ORDER_SIZE:-0.0001}"
       MAX_POSITION: "${MAX_POSITION:-0.001}"
+      # echoed so panel updates to MAX_POSITION / PAPER_START_PRICE apply on recreate
       MAX_OPEN_ORDERS: "${MAX_OPEN_ORDERS:-20}"
       MAX_DAILY_LOSS_USDT: "${MAX_DAILY_LOSS_USDT:-25}"
       KILL_SWITCH: "${KILL_SWITCH:-false}"

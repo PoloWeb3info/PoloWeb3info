@@ -85,13 +85,14 @@ class PaperExchange(Exchange):
 
         for _ in range(steps):
             shock = random.uniform(-self.volatility, self.volatility)
-            self.price = max(1.0, self.price * (1.0 + shock))
+            # Floor must allow sub-$1 alts (e.g. ALPHA ~0.01), not clamp to 1.0
+            self.price = max(1e-12, self.price * (1.0 + shock))
             self._tick += 1
             self._match_orders()
         return self.price
 
     def set_price(self, price: float) -> None:
-        self.price = max(1.0, price)
+        self.price = max(1e-12, price)
         self._match_orders()
 
     def _match_orders(self) -> None:

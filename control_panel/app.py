@@ -31,6 +31,7 @@ class EnvUpdate(BaseModel):
     GRID_LOWER: str | None = None
     GRID_UPPER: str | None = None
     ORDER_SIZE: str | None = None
+    MAX_POSITION: str | None = None
     KILL_SWITCH: str | None = None
     PAPER_START_PRICE: str | None = None
     confirm_live: bool = False
@@ -47,6 +48,7 @@ class StartPairBody(BaseModel):
     GRID_LOWER: str | None = None
     GRID_UPPER: str | None = None
     ORDER_SIZE: str | None = None
+    MAX_POSITION: str | None = None
     auto_grid: bool = Field(
         default=True,
         description="If true and grid bounds omitted, set ±10% around last price",
@@ -377,6 +379,16 @@ async def api_bot_start_pair(
 
     if body.ORDER_SIZE:
         updates["ORDER_SIZE"] = body.ORDER_SIZE
+    elif price < 1:
+        # Cheap alts need larger base size than BTC defaults
+        updates["ORDER_SIZE"] = "50" if price < 0.05 else "1"
+
+    order_size = float(updates.get("ORDER_SIZE") or body.ORDER_SIZE or current.get("ORDER_SIZE") or "0.0001")
+    if body.MAX_POSITION:
+        updates["MAX_POSITION"] = body.MAX_POSITION
+    else:
+        # Allow at least a few filled levels of inventory
+        updates["MAX_POSITION"] = str(max(order_size * 5, float(current.get("MAX_POSITION") or 0) or order_size))
 
     if body.GRID_LOWER and body.GRID_UPPER:
         updates["GRID_LOWER"] = body.GRID_LOWER

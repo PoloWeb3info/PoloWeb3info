@@ -14,6 +14,7 @@ SAFE_KEYS = frozenset(
         "GRID_LOWER",
         "GRID_UPPER",
         "ORDER_SIZE",
+        "MAX_POSITION",
         "KILL_SWITCH",
         "PAPER_START_PRICE",
     }
@@ -110,7 +111,13 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             if not _SYMBOL_RE.match(sym):
                 raise ValueError("SYMBOL must look like BTC/USDT")
             cleaned[key] = sym
-        elif key in {"GRID_LOWER", "GRID_UPPER", "ORDER_SIZE", "PAPER_START_PRICE"}:
+        elif key in {
+            "GRID_LOWER",
+            "GRID_UPPER",
+            "ORDER_SIZE",
+            "MAX_POSITION",
+            "PAPER_START_PRICE",
+        }:
             num = float(val)
             if num <= 0:
                 raise ValueError(f"{key} must be positive")
