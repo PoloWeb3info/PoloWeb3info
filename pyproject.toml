@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "binance-spot-grid"
+version = "0.1.0"
+description = "Binance Spot Grid trading bot (paper + live)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "ccxt>=4.4.0",
+  "PyYAML>=6.0.1",
+  "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+binance-spot-grid = "binance_spot_grid.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["binance_spot_grid*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

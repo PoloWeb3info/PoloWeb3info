@@ -1,0 +1,24 @@
+# Binance Spot Grid Bot — safe paper defaults
+symbol: BTC/USDT
+paper: true
+poll_interval_sec: 5
+status_path: data/status.json
+log_path: data/bot.log
+
+# Paper simulator starting state
+paper_start_price: 100000
+paper_base_balance: 0
+paper_quote_balance: 1000
+
+grid:
+  lower_price: 90000
+  upper_price: 110000
+  levels: 10
+  order_size: 0.0001   # BTC per level — keep small
+  geometric: false
+
+risk:
+  max_position: 0.001  # max BTC held
+  max_open_orders: 20
+  max_daily_loss_usdt: 25
+  kill_switch: false
