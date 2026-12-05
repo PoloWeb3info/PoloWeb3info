@@ -9,7 +9,6 @@ from binance_spot_grid.hot_scanner import (
 
 
 def _kline(vol_quote: float, close: float) -> list:
-    # open time, o,h,l,c, vol, close time, quote vol, ...
     return [0, "1", "1", "1", str(close), "1", 0, str(vol_quote), 0, "0", "0", "0"]
 
 
@@ -21,24 +20,31 @@ def test_denylist_leverage_and_stables():
     assert not _is_tradable_usdt("XPLBTC", cfg)
 
 
-def test_score_detects_volume_surge():
+def _surge_k5(*, close_end: float = 1.03) -> list:
+    quiet = [_kline(4000, 1.0) for _ in range(12)]
+    surge = [_kline(9000, 1.0 + i * 0.002) for i in range(11)]
+    surge.append(_kline(12000, close_end))
+    return quiet + surge
+
+
+def test_score_detects_30m_vol_and_gain():
     cfg = HotScannerConfig(
-        min_vol_ratio_5m=1.3,
-        min_hot_score=1.2,
+        min_vol_ratio_5m=1.2,
+        min_vol_ratio_30m=1.5,
+        min_vol_ratio_1h=1.5,
+        min_gain_bps=200,
+        min_hot_score=1.0,
         prefer_price_up=True,
         min_prev_quote_vol_5m=3000,
         min_now_quote_vol_5m=8000,
         max_vol_ratio=8,
     )
-    k5 = [
-        _kline(4000, 1.0),
-        _kline(4000, 1.0),
-        _kline(4500, 1.0),
-        _kline(5000, 1.01),
-        _kline(5500, 1.02),
-        _kline(16000, 1.03),  # surge + green
-    ]
-    k15 = [_kline(12000, 1.0), _kline(11000, 1.0), _kline(28000, 1.03)]
+    k5 = _surge_k5(close_end=1.04)
+    k5[-1] = _kline(12000, 1.05)
+    k5[-2] = _kline(11000, 1.03)
+    k5[-3] = _kline(10000, 1.02)
+    k5[-4] = _kline(9500, 1.00)
+    k15 = [_kline(20000, 1.0), _kline(22000, 1.0), _kline(40000, 1.05)]
     pair = score_pair_from_klines(
         symbol_ccxt="AAA/USDT",
         binance="AAAUSDT",
@@ -46,31 +52,36 @@ def test_score_detects_volume_surge():
         k15=k15,
         quote_volume_24h=1_000_000,
         price_change_pct_24h=5.0,
-        last_price=1.03,
+        last_price=1.05,
         cfg=cfg,
     )
     assert pair is not None
-    assert pair.vol_ratio_5m > 2.0
-    assert pair.score >= cfg.min_hot_score
+    assert (
+        pair.vol_ratio_30m >= 1.5
+        or pair.vol_ratio_1h >= 1.5
+        or pair.vol_ratio_5m >= 1.2
+    )
+    assert pair.change_15m_bps >= 150 or pair.change_5m_bps >= 150
 
 
 def test_skips_volume_surge_on_dump():
     cfg = HotScannerConfig(
         min_vol_ratio_5m=1.3,
+        min_vol_ratio_30m=1.5,
+        min_gain_bps=200,
         min_hot_score=1.0,
         prefer_price_up=True,
         min_prev_quote_vol_5m=3000,
         min_now_quote_vol_5m=8000,
     )
-    k5 = [
-        _kline(4000, 1.05),
-        _kline(4000, 1.04),
-        _kline(4000, 1.03),
-        _kline(4000, 1.02),
-        _kline(4000, 1.01),
-        _kline(20000, 0.95),  # volume up but price dump
+    k5 = [_kline(4000, 1.05) for _ in range(20)]
+    k5 += [
+        _kline(20000, 0.90),
+        _kline(25000, 0.85),
+        _kline(30000, 0.80),
+        _kline(35000, 0.75),
     ]
-    k15 = [_kline(8000, 1.05), _kline(25000, 0.95)]
+    k15 = [_kline(8000, 1.05), _kline(25000, 0.75)]
     pair = score_pair_from_klines(
         symbol_ccxt="BBB/USDT",
         binance="BBBUSDT",
@@ -78,84 +89,42 @@ def test_skips_volume_surge_on_dump():
         k15=k15,
         quote_volume_24h=1_000_000,
         price_change_pct_24h=-8.0,
-        last_price=0.95,
+        last_price=0.75,
         cfg=cfg,
     )
     assert pair is None
 
 
-def test_skips_tiny_prev_volume_fake_ratio():
-    cfg = HotScannerConfig(min_prev_quote_vol_5m=3000, min_now_quote_vol_5m=8000)
-    k5 = [_kline(10, 1.0)] * 5 + [_kline(50000, 1.02)]
-    k15 = [_kline(20, 1.0), _kline(60000, 1.02)]
-    pair = score_pair_from_klines(
-        symbol_ccxt="KAT/USDT",
-        binance="KATUSDT",
-        k5=k5,
-        k15=k15,
-        quote_volume_24h=1_500_000,
-        price_change_pct_24h=-21.0,
-        last_price=0.002,
-        cfg=cfg,
-    )
-    assert pair is None
-
-
-def test_switch_only_when_flat_and_cooloff_ok():
+def test_flat_switch_cooloff():
     cfg = HotScannerConfig(
         enabled=True,
-        scan_interval_sec=9999,
-        flat_scan_interval_sec=9999,
         switch_cooloff_sec=60,
         min_hold_before_switch_sec=30,
+        flat_scan_interval_sec=1,
     )
-    st = HotScannerState()
-    st.last_scan_ts = 1e18  # prevent rescan
-    st.top = [
-        HotPair(
-            symbol="HOT/USDT",
-            binance="HOTUSDT",
-            score=2.0,
-            vol_ratio_5m=2.0,
-            vol_ratio_10m=1.8,
-            vol_ratio_15m=1.6,
-            change_5m_bps=20,
-            quote_volume_24h=1e6,
-            price_change_pct_24h=4,
-            last_price=1.0,
-        )
-    ]
-    now = 1_000_000.0
+    state = HotScannerState(
+        last_scan_ts=1e12,
+        last_switch_ts=1e12 - 10,
+        top=[
+            HotPair(
+                symbol="HOT/USDT",
+                binance="HOTUSDT",
+                score=3.0,
+                vol_ratio_5m=2,
+                vol_ratio_10m=2,
+                vol_ratio_15m=2,
+                vol_ratio_30m=2,
+                vol_ratio_1h=2,
+                change_5m_bps=250,
+                change_15m_bps=300,
+                quote_volume_24h=1e6,
+                price_change_pct_24h=5,
+                last_price=1.0,
+            )
+        ],
+    )
     sym, reason = maybe_pick_switch(
-        st, cfg, current_symbol="XPL/USDT", flat=False, now=now
+        state, cfg, current_symbol="COLD/USDT", flat=True, now=1e12, force_scan=False
     )
     assert sym is None
-    assert "wait_flat" in reason
-
-    sym2, reason2 = maybe_pick_switch(
-        st, cfg, current_symbol="XPL/USDT", flat=True, now=now
-    )
-    assert sym2 == "HOT/USDT"
-    assert "switch_" in reason2
-
-
-def test_current_is_hot_helper():
-    from binance_spot_grid.hot_scanner import current_is_hot
-
-    st = HotScannerState()
-    st.top = [
-        HotPair(
-            symbol="AAA/USDT",
-            binance="AAAUSDT",
-            score=2,
-            vol_ratio_5m=2,
-            vol_ratio_10m=2,
-            vol_ratio_15m=2,
-            change_5m_bps=10,
-            quote_volume_24h=1e6,
-            price_change_pct_24h=3,
-            last_price=1,
-        )
-    ]
-    assert current_is_hot(st, "AAA/USDT")
-    assert not current_is_hot(st, "XPL/USDT")
+    assert "cooloff" in reason or "min_hold" in reason

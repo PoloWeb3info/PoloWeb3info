@@ -292,6 +292,19 @@ class BinanceExchange(Exchange):
             "quote_free": float(free.get(self.quote_asset, 0.0) or 0.0),
         }
 
+    def fetch_balance_for_symbol(self, symbol: str) -> dict[str, float]:
+        """Balance for an arbitrary BASE/QUOTE spot symbol (multi-pair grids)."""
+        base, quote = symbol.split("/")
+        bal = self._exchange.fetch_balance()
+        free = bal.get("free") or {}
+        total = bal.get("total") or {}
+        return {
+            "base": float(total.get(base, free.get(base, 0.0)) or 0.0),
+            "quote": float(total.get(quote, free.get(quote, 0.0)) or 0.0),
+            "base_free": float(free.get(base, 0.0) or 0.0),
+            "quote_free": float(free.get(quote, 0.0) or 0.0),
+        }
+
     def create_limit_order(
         self,
         symbol: str,

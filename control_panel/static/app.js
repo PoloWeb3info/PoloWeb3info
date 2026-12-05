@@ -353,7 +353,7 @@
     }
     if (blurb && strat === "smart_grid") {
       blurb.innerHTML =
-        "Fee-aware grid: step ≥3× fees, fine-tick liquid pairs only, post-only ladder. No IOC noise scalp.";
+        "Multi-pair hot grids: +50% vol (30m/1h) + ~2% gain → concurrent 20/10/6 USDT ladders (3–5 rungs). Fine-tick only.";
     } else if (blurb && strat === "momentum") {
       blurb.innerHTML =
         "Multi-venue IOC (local pump off by default). Session PnL = equity − start; realized nets fees.";
@@ -361,12 +361,25 @@
     const sg = s.smart_grid;
     const mmBoxEarly = $("mm-status");
     if (mmBoxEarly && strat === "smart_grid" && sg) {
-      mmBoxEarly.innerHTML = `
-        <strong>Smart grid</strong> · ${sg.last_reason || "—"} ·
-        step ${fmtNum(sg.step_bps, 0)} bps · tick ${fmtNum(sg.tick_bps, 1)} bps ·
-        range ${fmtNum(sg.lower, priceDigits(sg.lower))} → ${fmtNum(sg.upper, priceDigits(sg.upper))} ·
-        inv ${fmtNum(sg.inventory, 4)}
-      `;
+      if (sg.multi && Array.isArray(sg.pairs) && sg.pairs.length) {
+        const rows = sg.pairs
+          .map((p) => {
+            const tag = p.cold ? "cold" : `R${p.rank || "?"}`;
+            return `<div class="mm-line"><strong>${p.symbol || "—"}</strong> · ${tag} · $${fmtNum(
+              p.budget_usdt,
+              0
+            )} · ${p.levels || "?"} lvl · placed ${p.placed || 0} · ${p.last_reason || ""}</div>`;
+          })
+          .join("");
+        mmBoxEarly.innerHTML = `<strong>Multi smart grid</strong> · ${sg.last_reason || "—"} ${rows}`;
+      } else {
+        mmBoxEarly.innerHTML = `
+          <strong>Smart grid</strong> · ${sg.last_reason || "—"} ·
+          step ${fmtNum(sg.step_bps, 0)} bps · tick ${fmtNum(sg.tick_bps, 1)} bps ·
+          range ${fmtNum(sg.lower, priceDigits(sg.lower))} → ${fmtNum(sg.upper, priceDigits(sg.upper))} ·
+          inv ${fmtNum(sg.inventory, 4)}
+        `;
+      }
     }
 
     const momBox = $("mom-status");
@@ -382,7 +395,10 @@
           const tops = top
             .map(
               (p) =>
-                `${p.symbol} (${fmtNum(p.score, 2)}·5m×${fmtNum(p.vol_ratio_5m, 2)})`
+                `${p.symbol} (30m×${fmtNum(p.vol_ratio_30m ?? p.vol_ratio_5m, 2)}·${fmtNum(
+                  (p.change_15m_bps ?? p.change_5m_bps ?? 0) / 100,
+                  1
+                )}%)`
             )
             .join(" · ");
           hotHtml = `<div style="margin-top:0.35rem"><strong>Hot auto-pair</strong> · ${
@@ -400,6 +416,27 @@
           realized ${fmtNum(mom.realized_pnl, 4)} USDT
           ${hotHtml}
         `;
+      } else if (strat === "smart_grid") {
+        const hot = s.hot_scanner;
+        if (hot && hot.enabled) {
+          momBox.classList.remove("hidden");
+          const top = Array.isArray(hot.top) ? hot.top.slice(0, 5) : [];
+          const tops = top
+            .map(
+              (p) =>
+                `${p.symbol} (30m×${fmtNum(p.vol_ratio_30m ?? p.vol_ratio_5m, 2)}·${fmtNum(
+                  (p.change_15m_bps ?? p.change_5m_bps ?? 0) / 100,
+                  1
+                )}%)`
+            )
+            .join(" · ");
+          momBox.innerHTML = `<strong>Hot multi-pair</strong> · ${
+            hot.last_reason || "—"
+          }${tops ? ` · ${tops}` : ""}`;
+        } else {
+          momBox.classList.add("hidden");
+          momBox.innerHTML = "";
+        }
       } else {
         momBox.classList.add("hidden");
         momBox.innerHTML = "";

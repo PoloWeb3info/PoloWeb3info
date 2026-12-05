@@ -50,10 +50,14 @@ from .hot_scanner import (
     current_is_hot,
     hot_status,
     maybe_pick_switch,
+    pick_multi_hot,
 )
 from .smart_grid import (
+    MultiGridBook,
     SmartGridConfig,
     SmartGridState,
+    allocate_pair_slots,
+    multi_grid_status,
     plan_grid,
     smart_grid_status,
     symbol_tradeable,
@@ -184,12 +188,16 @@ class GridBot:
             max_vol_ratio=float(os.getenv("HOT_MAX_VOL_RATIO") or 8),
             max_tick_bps=float(os.getenv("HOT_MAX_TICK_BPS") or 10),
             min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.05),
-            scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 90),
-            flat_scan_interval_sec=float(os.getenv("HOT_FLAT_SCAN_SEC") or 40),
-            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 180),
+            min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
+            min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
+            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 200),
+            scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 45),
+            flat_scan_interval_sec=float(os.getenv("HOT_FLAT_SCAN_SEC") or 25),
+            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 90),
             min_hold_before_switch_sec=float(
-                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 180
+                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 60
             ),
+            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 3)),
             block_cold_rebuy=str(os.getenv("HOT_BLOCK_COLD_REBUY") or "1")
             .strip()
             .lower()
@@ -203,6 +211,17 @@ class GridBot:
         )
         self._hot_state = HotScannerState(current_symbol=config.symbol)
         self._sg_state = SmartGridState()
+        self._sg_book = MultiGridBook()
+        _budgets = tuple(
+            float(x)
+            for x in str(os.getenv("SG_PAIR_BUDGETS") or "20,10,6").split(",")
+            if x.strip()
+        ) or (20.0, 10.0, 6.0)
+        _levels = tuple(
+            int(float(x))
+            for x in str(os.getenv("SG_PAIR_LEVELS") or "5,4,3").split(",")
+            if x.strip()
+        ) or (5, 4, 3)
         self._sg_cfg = SmartGridConfig(
             maker_fee=float(os.getenv("MM_MAKER_FEE") or mm.maker_fee or 0.001),
             taker_fee=float(os.getenv("MOM_TAKER_FEE") or 0.001),
@@ -214,6 +233,12 @@ class GridBot:
             range_stop_bps=float(os.getenv("SG_RANGE_STOP_BPS") or 180.0),
             requote_bps=float(os.getenv("SG_REQUOTE_BPS") or 25.0),
             min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
+            multi_enabled=str(os.getenv("SG_MULTI_PAIR") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
+            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 3)),
+            pair_budgets_usdt=_budgets,
+            pair_levels=_levels,
+            reserve_frac=float(os.getenv("SG_RESERVE_FRAC") or 0.25),
         )
 
     def _make_exchange(self) -> Exchange:
@@ -1397,95 +1422,61 @@ class GridBot:
                 self._mom_state.realized_pnl,
             )
 
-    def _resolve_tick_size(self, mid: float) -> float:
-        tick = float(self._mom_cfg.tick_size or 0.0)
+    def _resolve_tick_size(self, mid: float, symbol: str | None = None) -> float:
+        sym = symbol or self.config.symbol
+        tick = float(self._mom_cfg.tick_size or 0.0) if sym == self.config.symbol else 0.0
         if hasattr(self.exchange, "fetch_tick_size"):
             try:
-                t = float(self.exchange.fetch_tick_size(self.config.symbol))  # type: ignore[attr-defined]
+                t = float(self.exchange.fetch_tick_size(sym))  # type: ignore[attr-defined]
                 if t > 0:
                     tick = t
             except Exception:
-                logger.debug("tick fetch failed", exc_info=True)
+                logger.debug("tick fetch failed %s", sym, exc_info=True)
         if tick <= 0:
             tick = max(mid * 1e-4, 1e-8)
         return tick
 
-    def _run_smart_grid_once(self) -> None:
-        """Fee-aware resting grid (research: step ≥3× fees, fine-tick only)."""
-        self._cycle += 1
-        mid = self._current_price()
-        bal = self.exchange.fetch_balance()
-        inv0 = float(bal.get("base") or 0.0)
-        if self._maybe_hot_pair_switch(mid=mid, inv=inv0):
-            mid = self._current_price()
-            bal = self.exchange.fetch_balance()
-        equity = self.equity_usdt(mid)
-        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
-        ok, reason = self.risk.check(
-            equity_usdt=equity,
-            base_position=float(bal.get("base") or 0.0),
-            open_orders=len(open_orders),
-        )
-        if not ok and self.risk.state.halted:
-            logger.error("smart_grid halted: %s", reason)
-            if hasattr(self.exchange, "cancel_all"):
-                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
-            self._write_status(
-                mid,
-                {
-                    "strategy": "smart_grid",
-                    "halted": True,
-                    "halt_reason": self.risk.state.halt_reason,
-                    "smart_grid": smart_grid_status(
-                        self._sg_state, self._sg_cfg, mid, float(bal.get("base") or 0)
-                    ),
-                },
-            )
-            self._running = False
-            return
+    def _bal_for_symbol(self, symbol: str) -> dict[str, float]:
+        if hasattr(self.exchange, "fetch_balance_for_symbol"):
+            try:
+                return self.exchange.fetch_balance_for_symbol(symbol)  # type: ignore[attr-defined]
+            except Exception:
+                logger.debug("balance_for_symbol failed", exc_info=True)
+        # Fallback: only accurate for primary symbol
+        if symbol == self.config.symbol:
+            return self.exchange.fetch_balance()
+        return {"base": 0.0, "quote": 0.0, "base_free": 0.0, "quote_free": 0.0}
 
-        tick = self._resolve_tick_size(mid)
-        self._mom_cfg.tick_size = tick
+    def _price_for_symbol(self, symbol: str) -> float:
+        if symbol == self.config.symbol:
+            return self._current_price()
+        return float(self.exchange.fetch_ticker_price(symbol))
+
+    def _quote_grid_on_symbol(
+        self,
+        *,
+        symbol: str,
+        state: SmartGridState,
+        budget_usdt: float,
+        levels: int,
+        quote_free: float,
+        equity: float,
+    ) -> tuple[int, dict[str, Any]]:
+        """Cancel+requote one symbol's post-only ladder. Returns (placed, row)."""
+        mid = self._price_for_symbol(symbol)
+        tick = self._resolve_tick_size(mid, symbol)
+        bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
-        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        state.symbol = symbol
         ok_sym, why = symbol_tradeable(mid, tick, self._sg_cfg)
         if not ok_sym:
-            # Coarse tick (BANK-like) — do not quote; try hot switch when flat
-            self._sg_state.last_reason = why
-            if inv * mid >= self._sg_cfg.min_notional and hasattr(
-                self.exchange, "create_taker_order"
-            ):
-                # Flatten unsafe symbol inventory once
-                try:
-                    px = max(tick, mid * 0.998)
-                    size = math.floor(inv * 10) / 10
-                    if size * px >= self._sg_cfg.min_notional:
-                        order = self.exchange.create_taker_order(
-                            self.config.symbol, "sell", size, px
-                        )
-                        if float(order.filled or 0) > 0:
-                            self._record_fill(order, strategy="smart_grid")
-                            logger.warning(
-                                "smart_grid flatten unsafe %s tick_bps=%.1f filled=%.1f",
-                                self.config.symbol,
-                                sg_tick_bps(tick, mid),
-                                float(order.filled or 0),
-                            )
-                except Exception:
-                    logger.exception("smart_grid flatten failed")
+            state.last_reason = why
             if hasattr(self.exchange, "cancel_all"):
-                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
-            self._write_status(
-                mid,
-                {
-                    "strategy": "smart_grid",
-                    "smart_grid": smart_grid_status(
-                        self._sg_state, self._sg_cfg, mid, inv
-                    ),
-                    "hot_scanner": hot_status(self._hot_state, self._hot_cfg),
-                },
-            )
-            return
+                try:
+                    self.exchange.cancel_all(symbol)  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            return 0, smart_grid_status(state, self._sg_cfg, mid, inv)
 
         desired = plan_grid(
             mid=mid,
@@ -1494,54 +1485,59 @@ class GridBot:
             equity=equity,
             tick_size=tick,
             cfg=self._sg_cfg,
-            state=self._sg_state,
+            state=state,
+            budget_usdt=budget_usdt,
+            levels_override=levels,
         )
-        # Emergency taker flatten
         if desired and desired[0].get("taker") and desired[0]["side"] == "sell":
             if hasattr(self.exchange, "cancel_all"):
-                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+                self.exchange.cancel_all(symbol)  # type: ignore[attr-defined]
             d0 = desired[0]
             try:
-                size = math.floor(float(d0["amount"]) * 10) / 10
+                size = math.floor(float(d0["amount"]) * 1000) / 1000
                 px = float(d0["price"])
                 if size * px >= self._sg_cfg.min_notional and hasattr(
                     self.exchange, "create_taker_order"
                 ):
-                    order = self.exchange.create_taker_order(
-                        self.config.symbol, "sell", size, px
-                    )
+                    # Temporarily point exchange base for ledger clarity
+                    prev = self.config.symbol
+                    self.config.symbol = symbol
+                    if isinstance(self.exchange, BinanceExchange):
+                        self.exchange.base_asset, self.exchange.quote_asset = symbol.split(
+                            "/"
+                        )
+                    order = self.exchange.create_taker_order(symbol, "sell", size, px)
                     if float(order.filled or 0) > 0:
                         self._record_fill(order, strategy="smart_grid")
                         logger.info(
-                            "smart_grid RANGE STOP sell %.1f @ %.8f",
+                            "smart_grid RANGE STOP %s sell %.4f",
+                            symbol,
                             float(order.filled or 0),
-                            float(order.price),
+                        )
+                    self.config.symbol = prev
+                    if isinstance(self.exchange, BinanceExchange):
+                        self.exchange.base_asset, self.exchange.quote_asset = prev.split(
+                            "/"
                         )
             except Exception:
-                logger.exception("smart_grid range stop failed")
-            self._write_status(
-                mid,
-                {
-                    "strategy": "smart_grid",
-                    "smart_grid": smart_grid_status(
-                        self._sg_state, self._sg_cfg, mid, inv
-                    ),
-                },
-            )
-            return
+                logger.exception("smart_grid range stop %s failed", symbol)
+            return 0, smart_grid_status(state, self._sg_cfg, mid, inv)
 
-        # Requote: cancel all then place post-only ladder
         if hasattr(self.exchange, "cancel_all"):
-            self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            try:
+                self.exchange.cancel_all(symbol)  # type: ignore[attr-defined]
+            except Exception:
+                logger.debug("cancel_all %s failed", symbol, exc_info=True)
+
         placed = 0
         for d in desired:
             try:
-                amt = math.floor(float(d["amount"]) * 10) / 10
+                amt = float(d["amount"])
                 px = float(d["price"])
                 if amt * px < self._sg_cfg.min_notional:
                     continue
                 self.exchange.create_limit_order(
-                    self.config.symbol,
+                    symbol,
                     str(d["side"]),
                     amt,
                     px,
@@ -1550,18 +1546,205 @@ class GridBot:
                 )
                 placed += 1
             except Exception:
-                logger.debug("smart_grid place failed", exc_info=True)
-        bal2 = self.exchange.fetch_balance()
+                logger.debug("smart_grid place %s failed", symbol, exc_info=True)
+        bal2 = self._bal_for_symbol(symbol)
+        row = smart_grid_status(
+            state, self._sg_cfg, mid, float(bal2.get("base") or 0.0)
+        )
+        row["placed"] = placed
+        row["budget_usdt"] = budget_usdt
+        row["levels"] = levels
+        return placed, row
+
+    def _run_smart_grid_once(self) -> None:
+        """Multi-pair fee-aware grids on concurrent hot names (20/10/6 USDT slots)."""
+        self._cycle += 1
+        mid = self._current_price()
+        bal = self.exchange.fetch_balance()
+        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        equity = self.equity_usdt(mid)
+
+        open_n = len(self.exchange.fetch_open_orders(self.config.symbol))
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=float(bal.get("base") or 0.0),
+            open_orders=open_n,
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("smart_grid halted: %s", reason)
+            for sym in list(self._sg_book.pairs.keys()) + [self.config.symbol]:
+                if hasattr(self.exchange, "cancel_all"):
+                    try:
+                        self.exchange.cancel_all(sym)  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+            self._running = False
+            return
+
+        pair_rows: list[dict[str, Any]] = []
+        total_placed = 0
+
+        if self._sg_cfg.multi_enabled and self._hot_cfg.enabled:
+            hot = pick_multi_hot(self._hot_state, self._hot_cfg, force_scan=True)
+            # Filter coarse ticks before allocating capital
+            meta: list[dict[str, Any]] = []
+            for p in hot:
+                try:
+                    px = float(p.last_price or self._price_for_symbol(p.symbol))
+                    tick = self._resolve_tick_size(px, p.symbol)
+                    ok_t, why_t = symbol_tradeable(px, tick, self._sg_cfg)
+                    if not ok_t:
+                        logger.info("skip hot %s (%s)", p.symbol, why_t)
+                        continue
+                    meta.append(
+                        {
+                            "symbol": p.symbol,
+                            "score": p.score,
+                            "change_15m_bps": p.change_15m_bps,
+                            "vol_ratio_30m": p.vol_ratio_30m,
+                        }
+                    )
+                except Exception:
+                    logger.debug("hot filter %s failed", p.symbol, exc_info=True)
+
+            slots = allocate_pair_slots(
+                symbols_meta=meta, equity=equity, cfg=self._sg_cfg
+            )
+            want = {s.symbol for s in slots}
+
+            # Keep inventory on cold pairs until sold (asks only / no new bids)
+            for sym, st in list(self._sg_book.pairs.items()):
+                if sym in want:
+                    continue
+                b = self._bal_for_symbol(sym)
+                px = self._price_for_symbol(sym)
+                inv_n = float(b.get("base") or 0.0) * px
+                if inv_n >= self._sg_cfg.min_notional:
+                    placed, row = self._quote_grid_on_symbol(
+                        symbol=sym,
+                        state=st,
+                        budget_usdt=0.0,  # no new bids — asks via inventory
+                        levels=3,
+                        quote_free=quote_free,
+                        equity=equity,
+                    )
+                    row["cold"] = True
+                    pair_rows.append(row)
+                    total_placed += placed
+                else:
+                    if hasattr(self.exchange, "cancel_all"):
+                        try:
+                            self.exchange.cancel_all(sym)  # type: ignore[attr-defined]
+                        except Exception:
+                            pass
+                    del self._sg_book.pairs[sym]
+
+            # Fresh quote free after cancels
+            quote_free = float(
+                self.exchange.fetch_balance().get("quote_free")
+                or self.exchange.fetch_balance().get("quote")
+                or 0.0
+            )
+            for slot in slots:
+                st = self._sg_book.pairs.get(slot.symbol) or SmartGridState(
+                    symbol=slot.symbol
+                )
+                self._sg_book.pairs[slot.symbol] = st
+                placed, row = self._quote_grid_on_symbol(
+                    symbol=slot.symbol,
+                    state=st,
+                    budget_usdt=slot.budget_usdt,
+                    levels=slot.levels,
+                    quote_free=quote_free,
+                    equity=equity,
+                )
+                row["rank"] = slot.rank
+                row["score"] = slot.score
+                row["change_15m_bps"] = slot.change_15m_bps
+                row["vol_ratio_30m"] = slot.vol_ratio_30m
+                pair_rows.append(row)
+                total_placed += placed
+                # Reduce remaining free quote estimate for next slot
+                quote_free = max(0.0, quote_free - slot.budget_usdt)
+
+            if slots:
+                primary = slots[0].symbol
+                if primary != self.config.symbol:
+                    old = self.config.symbol
+                    self.config.symbol = primary
+                    if isinstance(self.exchange, BinanceExchange):
+                        self.exchange.base_asset, self.exchange.quote_asset = primary.split(
+                            "/"
+                        )
+                    self._hot_state.current_symbol = primary
+                    self._persist_active_symbol(primary)
+                    logger.info(
+                        "MULTI HOT primary %s → %s slots=%s",
+                        old,
+                        primary,
+                        [(s.symbol, s.budget_usdt, s.levels) for s in slots],
+                    )
+            else:
+                self._sg_book.last_reason = "multi_no_fine_tick_hot"
+
+            if slots:
+                self._sg_book.last_reason = (
+                    f"multi_{len(slots)}_placed_{total_placed}_"
+                    + ",".join(f"{s.symbol}:{s.budget_usdt:g}" for s in slots)
+                )
+            mid = self._current_price()
+            open_total = 0
+            for r in pair_rows:
+                sym = str(r.get("symbol") or "")
+                if not sym:
+                    continue
+                try:
+                    open_total += len(self.exchange.fetch_open_orders(sym))
+                except Exception:
+                    pass
+            self._write_status(
+                mid,
+                {
+                    "strategy": "smart_grid",
+                    "smart_grid": multi_grid_status(
+                        self._sg_book, self._sg_cfg, pair_rows
+                    ),
+                    "hot_scanner": hot_status(self._hot_state, self._hot_cfg),
+                    "open_orders": open_total,
+                },
+            )
+            if self._cycle % 5 == 0:
+                logger.info(
+                    "multi_grid cycle=%d equity=%.2f placed=%d reason=%s",
+                    self._cycle,
+                    equity,
+                    total_placed,
+                    self._sg_book.last_reason,
+                )
+            return
+
+        # ---- single-pair fallback (multi off) ----
+        bal = self.exchange.fetch_balance()
+        inv0 = float(bal.get("base") or 0.0)
+        if self._maybe_hot_pair_switch(mid=mid, inv=inv0):
+            mid = self._current_price()
+            bal = self.exchange.fetch_balance()
+        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        equity = self.equity_usdt(mid)
+        self._sg_state.symbol = self.config.symbol
+        placed, row = self._quote_grid_on_symbol(
+            symbol=self.config.symbol,
+            state=self._sg_state,
+            budget_usdt=min(equity * 0.7, quote_free * 0.85),
+            levels=self._sg_cfg.levels,
+            quote_free=quote_free,
+            equity=equity,
+        )
         self._write_status(
             mid,
             {
                 "strategy": "smart_grid",
-                "smart_grid": smart_grid_status(
-                    self._sg_state,
-                    self._sg_cfg,
-                    mid,
-                    float(bal2.get("base") or 0.0),
-                ),
+                "smart_grid": row,
                 "hot_scanner": hot_status(self._hot_state, self._hot_cfg),
                 "lower": self._sg_state.lower,
                 "upper": self._sg_state.upper,
@@ -1569,10 +1752,9 @@ class GridBot:
         )
         if self._cycle % 10 == 0:
             logger.info(
-                "smart_grid cycle=%d mid=%.8f step=%.0fbps placed=%d reason=%s",
+                "smart_grid cycle=%d mid=%.8f placed=%d reason=%s",
                 self._cycle,
                 mid,
-                self._sg_state.step_bps,
                 placed,
                 self._sg_state.last_reason,
             )

@@ -1,7 +1,9 @@
-"""Hot Binance spot pair scanner (5m / 10m / 15m volume surge).
+"""Hot Binance spot pair scanner (volume surge + early price move).
 
-Finds USDT pairs where recent volume is rising vs the prior window, ranks them,
-and suggests an auto-switch target. Long-only bots should prefer volume↑ + price↑.
+User criteria:
+  - Volume ≥50% higher vs prior 30m–1h window
+  - Last 5–15m gain ≥ ~2% (first-move / pump)
+  - Fine-tick liquid USDT pairs only (caller enforces tick)
 
 Public data via data-api.binance.vision (works where api.binance.com is geo-blocked).
 """
@@ -15,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any
 
-from .market_data import _http_get_json, ccxt_to_binance
+from .market_data import _http_get_json
 
 logger = logging.getLogger(__name__)
 
@@ -49,27 +51,31 @@ _STABLE_BASES = {
 class HotScannerConfig:
     enabled: bool = False
     quote_asset: str = "USDT"
-    min_quote_volume_24h: float = 400_000.0
-    min_trades_24h: int = 2_000
+    min_quote_volume_24h: float = 800_000.0
+    min_trades_24h: int = 3_000
     candidate_pool: int = 40
     kline_workers: int = 8
     min_vol_ratio_5m: float = 1.25
-    min_hot_score: float = 1.15
-    min_prev_quote_vol_5m: float = 2_000.0  # avoid 0→spike fake ratios on new listings
+    min_vol_ratio_30m: float = 1.50  # +50% vs prior 30m
+    min_vol_ratio_1h: float = 1.50  # +50% vs prior 1h
+    min_gain_bps: float = 200.0  # ≥2% in 5m or 15m
+    min_hot_score: float = 1.20
+    min_prev_quote_vol_5m: float = 2_000.0
     min_now_quote_vol_5m: float = 5_000.0
-    max_vol_ratio: float = 8.0  # cap extreme ratios for ranking stability
-    max_tick_bps: float = 10.0  # BANK=100bps/tick → instant stop-loss death
-    min_last_price: float = 0.05  # skip ultra-penny noise names
+    max_vol_ratio: float = 8.0
+    max_tick_bps: float = 10.0
+    min_last_price: float = 0.05
     prefer_price_up: bool = True
     max_spread_bps: float = 35.0
-    scan_interval_sec: float = 60.0
-    flat_scan_interval_sec: float = 25.0  # rescan faster when ready to switch
-    switch_cooloff_sec: float = 120.0
-    min_hold_before_switch_sec: float = 180.0
-    block_cold_rebuy: bool = True  # don't rebuy current if it's not in hot top
-    rotate_cold_position: bool = False  # IOC rotate was pure fee churn
+    scan_interval_sec: float = 45.0
+    flat_scan_interval_sec: float = 25.0
+    switch_cooloff_sec: float = 90.0
+    min_hold_before_switch_sec: float = 60.0
+    block_cold_rebuy: bool = True
+    rotate_cold_position: bool = False
+    max_active_pairs: int = 3  # concurrent multi-grid slots
     denylist: tuple[str, ...] = ()
-    allowlist: tuple[str, ...] = ()  # if set, only these bases
+    allowlist: tuple[str, ...] = ()
 
 
 @dataclass
@@ -80,7 +86,10 @@ class HotPair:
     vol_ratio_5m: float
     vol_ratio_10m: float
     vol_ratio_15m: float
+    vol_ratio_30m: float
+    vol_ratio_1h: float
     change_5m_bps: float
+    change_15m_bps: float
     quote_volume_24h: float
     price_change_pct_24h: float
     last_price: float
@@ -138,7 +147,6 @@ def _ccxt_symbol(binance_symbol: str, quote: str = "USDT") -> str:
 
 
 def _kline_quote_vols(rows: list[Any]) -> list[float]:
-    """Kline index 7 = quote asset volume."""
     out: list[float] = []
     for row in rows or []:
         try:
@@ -197,17 +205,22 @@ def score_pair_from_klines(
     vols5 = _kline_quote_vols(k5)
     closes5 = _kline_closes(k5)
     vols15 = _kline_quote_vols(k15)
-    if len(vols5) < 4 or len(vols15) < 2 or len(closes5) < 2:
+    closes15 = _kline_closes(k15)
+    # Need ~24×5m for prior+current 1h, and ≥2×15m
+    if len(vols5) < 14 or len(vols15) < 2 or len(closes5) < 4:
         return None
 
-    # Exclude forming candle partially? Use completed: drop last if wanted.
-    # Keep last as "current" surge (more reactive for hot discovery).
     v5_now, v5_prev = vols5[-1], vols5[-2]
     v10_now = vols5[-1] + vols5[-2]
     v10_prev = vols5[-3] + vols5[-4]
     v15_now, v15_prev = vols15[-1], vols15[-2]
 
-    # Absolute floors — ratio-only picks ghost/new listings (e.g. KAT r5=300×)
+    # 30m = 6×5m, 1h = 12×5m vs prior window
+    v30_now = sum(vols5[-6:])
+    v30_prev = sum(vols5[-12:-6])
+    v1h_now = sum(vols5[-12:])
+    v1h_prev = sum(vols5[-24:-12]) if len(vols5) >= 24 else sum(vols5[-18:-12]) * 2
+
     if v5_prev < cfg.min_prev_quote_vol_5m or v5_now < cfg.min_now_quote_vol_5m:
         return None
     if v15_prev < cfg.min_prev_quote_vol_5m * 0.8:
@@ -217,23 +230,52 @@ def score_pair_from_klines(
     r5 = _ratio(v5_now, v5_prev, cap=cap)
     r10 = _ratio(v10_now, v10_prev, cap=cap)
     r15 = _ratio(v15_now, v15_prev, cap=cap)
+    r30 = _ratio(v30_now, v30_prev, cap=cap)
+    r1h = _ratio(v1h_now, v1h_prev, cap=cap)
 
-    chg_bps = 0.0
+    chg_5 = 0.0
     if closes5[-2] > 0:
-        chg_bps = (closes5[-1] - closes5[-2]) / closes5[-2] * 10_000
+        chg_5 = (closes5[-1] - closes5[-2]) / closes5[-2] * 10_000
+    # ~15m change from 5m closes (3 bars) and/or 15m candle
+    chg_15 = 0.0
+    if len(closes5) >= 4 and closes5[-4] > 0:
+        chg_15 = (closes5[-1] - closes5[-4]) / closes5[-4] * 10_000
+    if len(closes15) >= 2 and closes15[-2] > 0:
+        c15b = (closes15[-1] - closes15[-2]) / closes15[-2] * 10_000
+        chg_15 = max(chg_15, c15b)
 
-    if cfg.prefer_price_up and chg_bps < -15:
-        # Volume dump / panic — skip for long-only
+    if cfg.prefer_price_up and chg_5 < -15 and chg_15 < 0:
         return None
-    if cfg.prefer_price_up and price_change_pct_24h <= -15 and chg_bps < 5:
-        # Already bleeding on the day — don't chase dump volume
-        return None
-    if r5 < cfg.min_vol_ratio_5m and r15 < cfg.min_vol_ratio_5m:
+    if cfg.prefer_price_up and price_change_pct_24h <= -20 and chg_15 < cfg.min_gain_bps * 0.5:
         return None
 
-    # Hot score: volume surge primary, mild boost for green 5m
-    chg_n = max(-1.0, min(1.0, chg_bps / 40.0))
-    score = 0.40 * r5 + 0.25 * r10 + 0.25 * r15 + 0.10 * (1.0 + chg_n)
+    # Must show either short surge OR 30m/1h +50% volume
+    vol_ok = (
+        r5 >= cfg.min_vol_ratio_5m
+        or r15 >= cfg.min_vol_ratio_5m
+        or r30 >= cfg.min_vol_ratio_30m
+        or r1h >= cfg.min_vol_ratio_1h
+    )
+    if not vol_ok:
+        return None
+    # Prefer first-move pumps: ≥2% in 5m or 15m (soft: allow strong vol with ≥0.8%)
+    gain_hard = chg_5 >= cfg.min_gain_bps or chg_15 >= cfg.min_gain_bps
+    gain_soft = (chg_5 >= cfg.min_gain_bps * 0.4 or chg_15 >= cfg.min_gain_bps * 0.4) and (
+        r30 >= cfg.min_vol_ratio_30m or r1h >= cfg.min_vol_ratio_1h
+    )
+    if not (gain_hard or gain_soft):
+        return None
+
+    # Score: weight longer volume windows + early gain
+    gain_n = max(-1.0, min(2.0, max(chg_5, chg_15) / 100.0))
+    score = (
+        0.18 * r5
+        + 0.12 * r10
+        + 0.12 * r15
+        + 0.22 * r30
+        + 0.18 * r1h
+        + 0.18 * (1.0 + gain_n)
+    )
     if score < cfg.min_hot_score:
         return None
 
@@ -244,7 +286,10 @@ def score_pair_from_klines(
         vol_ratio_5m=float(r5),
         vol_ratio_10m=float(r10),
         vol_ratio_15m=float(r15),
-        change_5m_bps=float(chg_bps),
+        vol_ratio_30m=float(r30),
+        vol_ratio_1h=float(r1h),
+        change_5m_bps=float(chg_5),
+        change_15m_bps=float(chg_15),
         quote_volume_24h=float(quote_volume_24h),
         price_change_pct_24h=float(price_change_pct_24h),
         last_price=float(last_price),
@@ -279,7 +324,6 @@ def _prefilter_tickers(
                 "priceChangePercent": chg,
             }
         )
-    # Prefer liquid names that are already moving today
     rows.sort(
         key=lambda r: (
             abs(float(r["priceChangePercent"])),
@@ -291,7 +335,7 @@ def _prefilter_tickers(
 
 
 def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
-    """Scan Binance USDT spot for 5/10/15m volume hot pairs."""
+    """Scan Binance USDT spot for 30m/1h volume + 5–15m gain hot pairs."""
     tickers = fetch_all_usdt_tickers()
     candidates = _prefilter_tickers(tickers, cfg)
     if not candidates:
@@ -302,8 +346,8 @@ def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
     def _one(row: dict[str, Any]) -> HotPair | None:
         binance = str(row["symbol"])
         try:
-            k5 = fetch_klines(binance, interval="5m", limit=6)
-            k15 = fetch_klines(binance, interval="15m", limit=4)
+            k5 = fetch_klines(binance, interval="5m", limit=26)
+            k15 = fetch_klines(binance, interval="15m", limit=6)
             return score_pair_from_klines(
                 symbol_ccxt=_ccxt_symbol(binance, cfg.quote_asset),
                 binance=binance,
@@ -370,29 +414,28 @@ def maybe_pick_switch(
 
     best = top[0]
     if best.symbol == current_symbol:
-        state.last_reason = f"stay_{best.symbol}_score_{best.score:.2f}"
+        state.last_reason = f"stay_{current_symbol}_score_{best.score:.2f}"
         return None, state.last_reason
 
     if not flat:
-        state.last_reason = f"wait_flat_for_{best.symbol}"
+        state.last_reason = f"hold_inventory_want_{best.symbol}"
         return None, state.last_reason
 
     if ts - state.last_switch_ts < cfg.switch_cooloff_sec:
         state.last_reason = "switch_cooloff"
         return None, state.last_reason
 
-    if (
-        state.last_switch_ts > 0
-        and ts - state.last_switch_ts < cfg.min_hold_before_switch_sec
-    ):
+    # min hold on current symbol (multi-pair mode uses slots, not this)
+    if state.last_switch_ts > 0 and ts - state.last_switch_ts < cfg.min_hold_before_switch_sec:
         state.last_reason = "min_hold_symbol"
         return None, state.last_reason
 
-    state.last_reason = (
+    reason = (
         f"switch_{current_symbol}_to_{best.symbol}_score_{best.score:.2f}"
-        f"_r5_{best.vol_ratio_5m:.2f}"
+        f"_r30_{best.vol_ratio_30m:.2f}_g15_{best.change_15m_bps:.0f}"
     )
-    return best.symbol, state.last_reason
+    state.last_reason = reason
+    return best.symbol, reason
 
 
 def current_is_hot(state: HotScannerState, symbol: str, *, top_n: int = 5) -> bool:
@@ -400,15 +443,46 @@ def current_is_hot(state: HotScannerState, symbol: str, *, top_n: int = 5) -> bo
     return symbol in tops
 
 
+def pick_multi_hot(
+    state: HotScannerState,
+    cfg: HotScannerConfig,
+    *,
+    force_scan: bool = False,
+    now: float | None = None,
+) -> list[HotPair]:
+    """Refresh scan and return top-N hot pairs for concurrent grids."""
+    if not cfg.enabled:
+        return []
+    ts = time.time() if now is None else now
+    need = force_scan or (ts - state.last_scan_ts >= cfg.flat_scan_interval_sec) or not state.top
+    if need:
+        try:
+            state.top = scan_hot_pairs(cfg)
+            state.last_scan_ts = ts
+            state.scans += 1
+            state.last_error = ""
+        except Exception as exc:  # noqa: BLE001
+            state.last_error = str(exc)
+            state.last_reason = f"scan_error:{exc}"
+            logger.warning("hot scan failed: %s", exc)
+            return list(state.top or [])[: max(1, int(cfg.max_active_pairs))]
+    n = max(1, int(cfg.max_active_pairs))
+    state.last_reason = f"multi_top_{n}_" + ",".join(p.symbol for p in (state.top or [])[:n])
+    return list(state.top or [])[:n]
+
+
 def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
     return {
-        "enabled": cfg.enabled,
-        "scans": state.scans,
-        "last_scan_ts": state.last_scan_ts,
-        "last_switch_ts": state.last_switch_ts,
+        "enabled": bool(cfg.enabled),
         "current_symbol": state.current_symbol,
         "last_reason": state.last_reason,
         "last_error": state.last_error or None,
+        "last_scan_ts": state.last_scan_ts,
+        "last_switch_ts": state.last_switch_ts,
+        "scans": state.scans,
+        "max_active_pairs": int(cfg.max_active_pairs),
+        "min_gain_bps": float(cfg.min_gain_bps),
+        "min_vol_ratio_30m": float(cfg.min_vol_ratio_30m),
         "top": [
             {
                 "symbol": p.symbol,
@@ -416,15 +490,18 @@ def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
                 "vol_ratio_5m": round(p.vol_ratio_5m, 3),
                 "vol_ratio_10m": round(p.vol_ratio_10m, 3),
                 "vol_ratio_15m": round(p.vol_ratio_15m, 3),
+                "vol_ratio_30m": round(p.vol_ratio_30m, 3),
+                "vol_ratio_1h": round(p.vol_ratio_1h, 3),
                 "change_5m_bps": round(p.change_5m_bps, 1),
+                "change_15m_bps": round(p.change_15m_bps, 1),
                 "quote_volume_24h": round(p.quote_volume_24h, 0),
                 "price_change_pct_24h": round(p.price_change_pct_24h, 2),
                 "last_price": p.last_price,
             }
-            for p in state.top[:8]
+            for p in (state.top or [])[:8]
         ],
         "note": (
-            "Auto hot-pair: Binance USDT spot volume surge 5m/10m/15m. "
-            "Switches only when flat; denylists leverage/stables; long-only."
+            "Auto hot multi-pair: +50% vol vs prior 30m/1h AND ~2%+ gain in 5–15m. "
+            "Concurrent small grids (6/10/20 USDT). Fine-tick only."
         ),
     }
