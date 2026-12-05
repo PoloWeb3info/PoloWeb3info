@@ -233,8 +233,9 @@
       hint.textContent =
         "PAPER: showing bot ledger (simulated). API tab loads Binance myTrades when keys are saved — separate from paper fills.";
     } else {
+      const syms = Array.isArray(data.symbols) ? data.symbols.join(", ") : data.symbol;
       hint.textContent =
-        "LIVE: Auto prefers Binance myTrades when keys work; bot ledger still available.";
+        `LIVE Auto: Binance myTrades for hot pairs (${syms || "—"}). Old XPL rows = past fills; new pairs appear after grid fills. Bot ledger tab = all strategies.`;
     }
     if (data.api_error && tradeSource === "binance") {
       toast(data.api_error, true);
@@ -495,14 +496,19 @@
       body.innerHTML = `<tr class="empty-row"><td colspan="7">No exchange open orders in paper mode</td></tr>`;
       return;
     }
-    meta.textContent = `${orders.length} open · ${s.symbol || ""}`;
+    const multiSyms = Array.isArray(s.exchange_open_orders_symbols)
+      ? s.exchange_open_orders_symbols
+      : [];
+    meta.textContent = multiSyms.length
+      ? `${orders.length} open · ${multiSyms.join(" · ")}`
+      : `${orders.length} open · ${s.symbol || ""}`;
     if (hint) {
       hint.textContent = orders.length
-        ? "Live Binance open orders for the active symbol (refreshes with status)."
-        : "No resting orders on the exchange for this symbol.";
+        ? "Live Binance open orders across hot multi-pair slots (refreshes with status)."
+        : "No resting orders on the exchange for active hot pairs.";
     }
     if (!orders.length) {
-      body.innerHTML = `<tr class="empty-row"><td colspan="7">No open orders</td></tr>`;
+      body.innerHTML = `<tr class="empty-row"><td colspan="8">No open orders</td></tr>`;
       return;
     }
     body.innerHTML = orders
@@ -510,6 +516,7 @@
         const side = (o.side || "").toLowerCase();
         const sideCls = side === "buy" ? "side-buy" : side === "sell" ? "side-sell" : "";
         return `<tr>
+          <td>${o.symbol || "—"}</td>
           <td class="${sideCls}">${side || "—"}</td>
           <td>${fmtNum(o.price, priceDigits(o.price))}</td>
           <td>${fmtNum(o.amount, 4)}</td>
@@ -663,10 +670,17 @@
 
     renderStrategyStatus(s);
 
-    if (s.symbol && (!watchSymbol || watchSymbol === s.symbol)) {
+    // Hot multi-grid: always follow bot primary pair (don't stick on old XPL)
+    if (s.symbol) {
       const src = s.market_source || watchSource || "spot";
-      if (watchSymbol !== s.symbol || watchSource !== src) {
-        if (!$("pair-input").value) $("pair-input").value = s.symbol;
+      const followBot =
+        s.strategy === "smart_grid" ||
+        s.strategy === "momentum" ||
+        !watchSymbol ||
+        watchSymbol === s.symbol;
+      if (followBot && (watchSymbol !== s.symbol || watchSource !== src)) {
+        const inp = $("pair-input");
+        if (inp) inp.value = s.symbol;
         setWatch(s.symbol, src);
       }
     }
