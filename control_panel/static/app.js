@@ -354,7 +354,7 @@
     }
     if (blurb && strat === "smart_grid") {
       blurb.innerHTML =
-        "Multi-pair hot grids + 0.25% trailing SL (ratchets up with pump; TP lifts too). Pause buys while long.";
+        "Multi-pair hot grids + 0.25% trailing SL only (no maker TP). SL ratchets up with pump; IOC on hit.";
     } else if (blurb && strat === "momentum") {
       blurb.innerHTML =
         "Multi-venue IOC (local pump off by default). Session PnL = equity − start; realized nets fees.";

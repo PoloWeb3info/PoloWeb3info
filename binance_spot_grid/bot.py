@@ -244,13 +244,15 @@ class GridBot:
             .strip()
             .lower()
             in {"1", "true", "yes", "on"},
+            use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "0").strip().lower()
+            in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
             trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25%
             giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 25.0),
             stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 25.0),  # = trail floor
             max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),  # off
             max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
-        )
+        }
 
     def _make_exchange(self) -> Exchange:
         if self.config.market_source == "alpha" and not self.config.paper:

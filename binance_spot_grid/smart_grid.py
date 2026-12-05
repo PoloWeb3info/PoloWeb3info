@@ -37,12 +37,13 @@ class SmartGridConfig:
     pair_budgets_usdt: tuple[float, ...] = (20.0, 10.0, 6.0)
     pair_levels: tuple[int, ...] = (5, 4, 3)
     reserve_frac: float = 0.25  # keep cash buffer
-    # --- Trailing SL / rising TP (all pairs) ---
+    # --- Trailing SL only (no maker TP) — all pairs ---
     pause_buys_when_long: bool = True
-    take_profit_bps: float = 35.0  # initial maker TP above entry; trails up with pump
+    use_maker_tp: bool = False  # user: TP thakbe na — exit only via trailing SL
+    take_profit_bps: float = 35.0  # unused when use_maker_tp=False
     trail_sl_bps: float = 25.0  # 0.25%: SL = peak_mid − 0.25% (ratchets up only)
     stop_loss_bps: float = 25.0  # floor SL at entry − 0.25% before trail engages
-    giveback_bps: float = 25.0  # kept for compat; trailing SL is primary exit
+    giveback_bps: float = 25.0  # unused; trailing SL is the exit
     max_hold_sec: float = 0.0  # 0 = disabled
     max_inv_frac: float = 0.45  # pause new risk when inventory ≥ this of equity
 
@@ -245,14 +246,18 @@ def inventory_exit_decision(
             "reason": state.inv_guard_reason,
         }
 
-    # 3) Rising maker TP: above entry by tp, but also tracks pump (near mid)
+    # 3) No maker TP — hold until trailing SL hits (user request)
+    if not cfg.use_maker_tp:
+        state.inv_guard_reason = (
+            f"hold_trail_sl{sl:.6g}_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
+        )
+        return None
+
+    # Optional maker TP path (disabled by default)
     tp = max(float(cfg.take_profit_bps), round_trip_fee_bps(cfg) * 1.15, trail)
     base_tp = entry * (1.0 + tp / 10_000)
-    # Chase pump: TP sits slightly above current mid so it lifts with price
     chase_tp = mid * (1.0 + max(8.0, min(trail, 20.0)) / 10_000)
-    # Never below base TP once in profit zone; never below mid*1.0002 for post-only
     sell_px = max(base_tp, chase_tp, mid * 1.0002)
-    # Soft cap: don't park absurdly far (2× trail above mid)
     sell_px = min(sell_px, mid * (1.0 + max(trail * 2, tp) / 10_000))
     sell_px = max(tick_size, round(sell_px / tick_size) * tick_size)
     state.inv_guard_reason = (
@@ -309,7 +314,7 @@ def plan_grid(
     inv_notional = inventory * mid
     long = inv_notional >= floor_n
 
-    # Inventory-first: exit / TP before any new risk
+    # Inventory-first: trailing SL exit (no maker TP by default)
     if long:
         exit_o = inventory_exit_decision(
             mid=mid,
@@ -323,12 +328,15 @@ def plan_grid(
         if exit_o and exit_o.get("taker"):
             state.last_reason = str(exit_o.get("reason") or "inv_taker_exit")
             return [exit_o]
-        # Pause buys while holding (Gunbot/OKX: don't add bag into dump)
+        # Pause buys while holding; hold flat until trail SL hits
         if cfg.pause_buys_when_long:
             budget_usdt = 0.0
         if exit_o and not exit_o.get("taker"):
             state.last_reason = str(exit_o.get("reason") or "inv_maker_tp")
             return [exit_o]
+        # Trail-only hold: no resting sell limits
+        state.last_reason = state.inv_guard_reason or "hold_trail_sl_only"
+        return []
 
     if budget_usdt is None:
         budget = min(quote_free * cfg.quote_frac, equity * 0.9)
@@ -394,8 +402,8 @@ def smart_grid_status(
         "max_hold_sec": cfg.max_hold_sec,
         "take_profit_bps": cfg.take_profit_bps,
         "note": (
-            "Trailing SL 0.25%: SL = peak−0.25% (ratchets up only); "
-            "maker TP lifts with pump; pause buys while long."
+            "Trailing SL 0.25% only (no maker TP): SL = peak−0.25% ratchets up; "
+            "IOC sell on hit; pause buys while long."
         ),
     }
 

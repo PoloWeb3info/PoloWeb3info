@@ -101,9 +101,11 @@ def test_trail_sl_starts_at_entry_minus_025():
 
 
 def test_trail_sl_ratchets_up_with_pump():
-    cfg = SmartGridConfig(trail_sl_bps=25, stop_loss_bps=25, take_profit_bps=35, max_hold_sec=0)
+    cfg = SmartGridConfig(
+        trail_sl_bps=25, stop_loss_bps=25, use_maker_tp=False, max_hold_sec=0
+    )
     st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975)
-    # Pump to 1.02 → SL should rise to 1.02 * 0.9975 = 1.01745
+    # Pump to 1.02 → SL rises; no maker TP → hold (None)
     d = inventory_exit_decision(
         mid=1.02,
         inventory=20.0,
@@ -112,10 +114,9 @@ def test_trail_sl_ratchets_up_with_pump():
         state=st,
         now=10.0,
     )
-    assert d is not None and d.get("taker") is False
-    assert st.trail_sl_px >= 1.017  # ratcheted up
+    assert d is None
+    assert st.trail_sl_px >= 1.017
     assert st.peak_px >= 1.02
-    # Dump to just above old SL but below new trail → exit
     d2 = inventory_exit_decision(
         mid=1.017,
         inventory=20.0,
@@ -128,25 +129,26 @@ def test_trail_sl_ratchets_up_with_pump():
 
 
 def test_trail_sl_never_moves_down():
-    cfg = SmartGridConfig(trail_sl_bps=25, max_hold_sec=0, take_profit_bps=35)
+    cfg = SmartGridConfig(trail_sl_bps=25, max_hold_sec=0, use_maker_tp=False)
     st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.05, trail_sl_px=1.047375)
-    inventory_exit_decision(
-        mid=1.03,  # pullback but above SL
+    d = inventory_exit_decision(
+        mid=1.049,  # pullback but still above SL 1.047375
         inventory=20.0,
         tick_size=0.0001,
         cfg=cfg,
         state=st,
         now=20.0,
     )
-    assert st.trail_sl_px >= 1.047  # did not drop with mid
+    assert d is None  # still above trail SL, no TP
+    assert st.trail_sl_px >= 1.047
 
 
-def test_pause_buys_when_long():
+def test_pause_buys_when_long_no_tp():
     cfg = SmartGridConfig(
         pause_buys_when_long=True,
-        max_hold_sec=9999,
+        use_maker_tp=False,
+        max_hold_sec=0,
         trail_sl_bps=25,
-        take_profit_bps=35,
         stop_loss_bps=25,
         min_notional=5,
         max_tick_bps=50,
@@ -168,6 +170,6 @@ def test_pause_buys_when_long():
         levels_override=3,
         now=110.0,
     )
-    assert orders
-    assert all(o["side"] == "sell" for o in orders)
-    assert not any(o["side"] == "buy" for o in orders)
+    # Hold only — no buys, no maker sells until trail hits
+    assert orders == []
+    assert "trail" in (st.last_reason or st.inv_guard_reason)
