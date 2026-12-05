@@ -40,9 +40,10 @@ from .momentum import (
     fuse_score,
     momentum_status,
     note_momentum_fill,
-    update_bybit as momentum_update_bybit,
+    update_multi_venue,
     update_vol as momentum_update_vol,
 )
+from .venues import fetch_multi_venue_mids
 from .risk import RiskManager
 from .status import write_status
 from .trades import append_trade, list_trades, trades_path_from_status
@@ -117,19 +118,22 @@ class GridBot:
         self._mom_state = MomentumState()
         self._mom_cfg = MomentumConfig(
             taker_fee=float(os.getenv("MOM_TAKER_FEE") or mm.maker_fee or 0.001),
-            min_edge_bps=float(os.getenv("MOM_MIN_EDGE_BPS") or 25.0),
-            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.55),
-            sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.45),
-            bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.40),
-            position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.45),
-            max_position_frac=float(os.getenv("MOM_MAX_POSITION_FRAC") or 0.70),
-            take_profit_bps=float(os.getenv("MOM_TAKE_PROFIT_BPS") or 35.0),
-            stop_loss_bps=float(os.getenv("MOM_STOP_LOSS_BPS") or 45.0),
-            cooloff_sec=float(os.getenv("MOM_COOLOFF_SEC") or 45.0),
-            dump_cooloff_sec=float(os.getenv("MOM_DUMP_COOLOFF_SEC") or 60.0),
+            min_edge_bps=float(os.getenv("MOM_MIN_EDGE_BPS") or 18.0),
+            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.48),
+            sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.40),
+            bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.35),
+            position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.35),
+            max_position_frac=float(os.getenv("MOM_MAX_POSITION_FRAC") or 0.55),
+            take_profit_bps=float(os.getenv("MOM_TAKE_PROFIT_BPS") or 28.0),
+            stop_loss_bps=float(os.getenv("MOM_STOP_LOSS_BPS") or 40.0),
+            cooloff_sec=float(os.getenv("MOM_COOLOFF_SEC") or 50.0),
+            dump_cooloff_sec=float(os.getenv("MOM_DUMP_COOLOFF_SEC") or 70.0),
             vol_brake_sigma=float(os.getenv("MOM_VOL_BRAKE_SIGMA") or 0.0035),
             bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 10.0),
             bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 12.0),
+            venue_basis_bps=float(os.getenv("VENUE_BASIS_BPS") or 8.0),
+            venue_ret_bps=float(os.getenv("VENUE_RET_BPS") or 10.0),
+            min_venue_agree=int(float(os.getenv("MIN_VENUE_AGREE") or 2)),
             tick_size=float(mm.tick_size or 0.00001),
         )
 
@@ -171,12 +175,14 @@ class GridBot:
                 self._mom_state.entry_px = price
                 self._mom_state.entry_ts = time.time()
             logger.info(
-                "momentum mode — IOC scalp buy>=%.2f sell<=%.2f tp=%.0fbps sl=%.0fbps frac=%.2f",
+                "momentum multi-venue IOC — buy>=%.2f sell<=%.2f tp=%.0fbps sl=%.0fbps "
+                "frac=%.2f min_venues=%d (Bybit+MEXC+OKX+Coinbase)",
                 self._mom_cfg.buy_score,
                 self._mom_cfg.sell_score,
                 self._mom_cfg.take_profit_bps,
                 self._mom_cfg.stop_loss_bps,
                 self._mom_cfg.position_frac,
+                self._mom_cfg.min_venue_agree,
             )
             return
 
@@ -920,14 +926,19 @@ class GridBot:
         momentum_update_vol(self._mom_state, mid)
 
         ctx = self._mm_book_ctx(mid)
-        bybit_mid = ctx.get("bybit_mid")
-        # Force bybit fetch even if MM bybit flag off
-        if bybit_mid is None:
-            try:
-                bybit_mid = float(fetch_bybit_mid(self.config.symbol)["mid"])
-            except Exception:
-                bybit_mid = None
-        momentum_update_bybit(self._mom_state, mid, bybit_mid)
+        try:
+            venue_mids = fetch_multi_venue_mids(self.config.symbol)
+        except Exception:
+            logger.debug("multi-venue fetch failed", exc_info=True)
+            venue_mids = {}
+        if not venue_mids and ctx.get("bybit_mid"):
+            venue_mids = {"bybit": float(ctx["bybit_mid"])}
+        update_multi_venue(
+            self._mom_state,
+            binance_mid=mid,
+            venue_mids=venue_mids,
+            cfg=self._mom_cfg,
+        )
 
         # Local trend from MM dual-EMA helper state (lightweight)
         update_vol(self._mm_state, mid, self._mm_cfg)

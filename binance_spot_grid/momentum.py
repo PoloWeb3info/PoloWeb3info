@@ -24,19 +24,22 @@ Action = Literal["buy", "sell", "hold"]
 class MomentumConfig:
     maker_fee: float = 0.001  # used as fee estimate; taker often same tier
     taker_fee: float = 0.001
-    min_edge_bps: float = 25.0  # min expected move vs round-trip fees
-    buy_score: float = 0.55
-    sell_score: float = -0.45
-    bounce_buy_score: float = 0.40  # after dump cooloff
-    position_frac: float = 0.45  # fraction of free quote per entry
-    max_position_frac: float = 0.70  # of equity in base
-    take_profit_bps: float = 35.0  # after 2× fee (~20) need ~15 net
-    stop_loss_bps: float = 45.0
-    cooloff_sec: float = 45.0
-    dump_cooloff_sec: float = 60.0
+    min_edge_bps: float = 18.0  # smaller-but-real: consensus trades
+    buy_score: float = 0.48
+    sell_score: float = -0.40
+    bounce_buy_score: float = 0.35  # after dump cooloff
+    position_frac: float = 0.35  # smaller size = survive fees better
+    max_position_frac: float = 0.55
+    take_profit_bps: float = 28.0  # modest TP above ~20bps RT fees
+    stop_loss_bps: float = 40.0
+    cooloff_sec: float = 50.0
+    dump_cooloff_sec: float = 70.0
     vol_brake_sigma: float = 0.0035
     bybit_lead_bps: float = 10.0
     bybit_ret_bps: float = 12.0
+    venue_basis_bps: float = 8.0
+    venue_ret_bps: float = 10.0
+    min_venue_agree: int = 2  # ≥2 of Bybit/MEXC/OKX/Coinbase must agree
     tick_size: float = 0.00001
     min_notional: float = 6.0
 
@@ -64,6 +67,14 @@ class MomentumState:
     last_mid: float | None = None
     dump_cooloff_until: float = 0.0
     signals: dict[str, float] = field(default_factory=dict)
+    venue_mids: dict[str, float] = field(default_factory=dict)
+    venue_last: dict[str, float] = field(default_factory=dict)
+    venue_ret: dict[str, float] = field(default_factory=dict)
+    venue_votes_buy: int = 0
+    venue_votes_sell: int = 0
+    venue_consensus_ret: float = 0.0
+    venue_consensus_basis: float = 0.0
+    venues_ok: int = 0
 
 
 def update_vol(state: MomentumState, mid: float, alpha: float = 0.12) -> None:
@@ -91,6 +102,45 @@ def update_bybit(state: MomentumState, binance_mid: float, bybit_mid: float | No
     state.bybit_last_mid = bybit_mid
 
 
+def update_multi_venue(
+    state: MomentumState,
+    *,
+    binance_mid: float,
+    venue_mids: dict[str, float],
+    cfg: MomentumConfig,
+) -> None:
+    """Update per-venue EWMA returns + buy/sell votes (consensus filter)."""
+    state.venue_mids = dict(venue_mids or {})
+    state.venues_ok = len(state.venue_mids)
+    if "bybit" in state.venue_mids:
+        update_bybit(state, binance_mid, state.venue_mids["bybit"])
+    votes_buy = votes_sell = 0
+    rets: list[float] = []
+    bases: list[float] = []
+    for name, mid in state.venue_mids.items():
+        if mid <= 0 or binance_mid <= 0:
+            continue
+        last = state.venue_last.get(name)
+        if last and last > 0:
+            r = (mid - last) / last * 10_000
+            if abs(r) >= 0.5:
+                prev = state.venue_ret.get(name, 0.0)
+                state.venue_ret[name] = 0.65 * prev + 0.35 * r
+        state.venue_last[name] = mid
+        ret = float(state.venue_ret.get(name, 0.0))
+        basis = (mid - binance_mid) / binance_mid * 10_000
+        rets.append(ret)
+        bases.append(basis)
+        if ret >= cfg.venue_ret_bps * 0.5 or basis >= cfg.venue_basis_bps:
+            votes_buy += 1
+        if ret <= -cfg.venue_ret_bps * 0.5 or basis <= -cfg.venue_basis_bps:
+            votes_sell += 1
+    state.venue_votes_buy = votes_buy
+    state.venue_votes_sell = votes_sell
+    state.venue_consensus_ret = sum(rets) / len(rets) if rets else 0.0
+    state.venue_consensus_basis = sum(bases) / len(bases) if bases else 0.0
+
+
 def fuse_score(
     state: MomentumState,
     *,
@@ -99,23 +149,44 @@ def fuse_score(
     trend_bps: float,
     cfg: MomentumConfig,
 ) -> float:
-    """Blend Bybit lead + tape + book + local trend → [-1, 1]."""
+    """Blend multi-venue consensus + tape + book + local trend → [-1, 1]."""
     state.flow = flow
     state.trend_bps = trend_bps
     bybit_basis_n = max(-1.0, min(1.0, state.bybit_basis_bps / max(cfg.bybit_lead_bps, 1.0)))
     bybit_ret_n = max(-1.0, min(1.0, state.bybit_ret_bps / max(cfg.bybit_ret_bps, 1.0)))
+    cons_ret_n = max(
+        -1.0, min(1.0, state.venue_consensus_ret / max(cfg.venue_ret_bps, 1.0))
+    )
+    cons_basis_n = max(
+        -1.0, min(1.0, state.venue_consensus_basis / max(cfg.venue_basis_bps, 1.0))
+    )
+    vote_n = 0.0
+    if state.venues_ok > 0:
+        vote_n = (state.venue_votes_buy - state.venue_votes_sell) / max(
+            state.venues_ok, 1
+        )
     trend_n = max(-1.0, min(1.0, trend_bps / 20.0))
     flow_n = max(-1.0, min(1.0, flow))
     imb_n = max(-1.0, min(1.0, imbalance))
+    # Research: venue consensus outweighs single-lead noise
     score = (
-        0.30 * bybit_ret_n
-        + 0.25 * bybit_basis_n
-        + 0.25 * flow_n
-        + 0.12 * imb_n
-        + 0.08 * trend_n
+        0.22 * cons_ret_n
+        + 0.18 * cons_basis_n
+        + 0.15 * vote_n
+        + 0.12 * bybit_ret_n
+        + 0.08 * bybit_basis_n
+        + 0.15 * flow_n
+        + 0.06 * imb_n
+        + 0.04 * trend_n
     )
     state.last_score = max(-1.0, min(1.0, score))
     state.signals = {
+        "cons_ret_n": cons_ret_n,
+        "cons_basis_n": cons_basis_n,
+        "vote_n": vote_n,
+        "votes_buy": float(state.venue_votes_buy),
+        "votes_sell": float(state.venue_votes_sell),
+        "venues_ok": float(state.venues_ok),
         "bybit_basis_n": bybit_basis_n,
         "bybit_ret_n": bybit_ret_n,
         "flow_n": flow_n,
@@ -157,37 +228,46 @@ def decide(
     inv_notional = inventory * mid
     long = inv_notional >= cfg.min_notional
 
+    agree = max(1, int(cfg.min_venue_agree))
+
     if long and state.entry_px > 0:
         pnl_bps = (mid - state.entry_px) / state.entry_px * 10_000
         if pnl_bps >= cfg.take_profit_bps:
             return "sell", f"take_profit_{pnl_bps:.0f}bps", inventory
         if pnl_bps <= -cfg.stop_loss_bps:
             return "sell", f"stop_loss_{pnl_bps:.0f}bps", inventory
-        # Dump signal while long → exit early (profit-on-down path vs holding)
-        if score <= cfg.sell_score:
-            return "sell", f"dump_exit_score_{score:.2f}", inventory
+        # Dump exit: score OR multi-venue sell votes (safer than single Bybit)
+        if score <= cfg.sell_score and state.venue_votes_sell >= max(1, agree - 1):
+            return "sell", f"dump_exit_score_{score:.2f}_v{state.venue_votes_sell}", inventory
+        if state.venue_votes_sell >= agree and score < 0:
+            return "sell", f"dump_venue_votes_{state.venue_votes_sell}", inventory
 
     if long:
         return "hold", "hold_long", 0.0
 
-    # Flat — look for entries
+    # Flat — require multi-venue agreement (smaller but more reliable edge)
+    if state.venues_ok >= 2 and state.venue_votes_buy < agree:
+        return "hold", f"wait_venue_votes_{state.venue_votes_buy}/{agree}", 0.0
+
     if now < state.dump_cooloff_until:
-        # After a dump exit, only bounce buys
-        if score >= cfg.bounce_buy_score and score > 0:
+        if (
+            score >= cfg.bounce_buy_score
+            and score > 0
+            and state.venue_votes_buy >= max(1, agree - 1)
+        ):
             size = _buy_size(quote_free, equity, mid, cfg)
             if size > 0:
-                return "buy", f"bounce_buy_{score:.2f}", size
+                return "buy", f"bounce_buy_{score:.2f}_v{state.venue_votes_buy}", size
         return "hold", "dump_cooloff", 0.0
 
-    if score >= cfg.buy_score:
-        # Need expected edge > fees
-        if abs(score) * 40.0 < fee_rt_bps + cfg.min_edge_bps * 0.25:
+    if score >= cfg.buy_score and state.venue_votes_buy >= agree:
+        if abs(score) * 50.0 < fee_rt_bps + cfg.min_edge_bps * 0.2:
             return "hold", "edge_too_thin", 0.0
         size = _buy_size(quote_free, equity, mid, cfg)
         if size > 0:
-            return "buy", f"pump_buy_{score:.2f}", size
+            return "buy", f"pump_consensus_{score:.2f}_v{state.venue_votes_buy}", size
 
-    return "hold", f"wait_score_{score:.2f}", 0.0
+    return "hold", f"wait_score_{score:.2f}_v{state.venue_votes_buy}", 0.0
 
 
 def _buy_size(quote_free: float, equity: float, mid: float, cfg: MomentumConfig) -> float:
@@ -248,7 +328,7 @@ def momentum_status(state: MomentumState, cfg: MomentumConfig, mid: float, inven
         u = (mid - state.entry_px) / state.entry_px * 10_000
     return {
         "enabled": True,
-        "style": "momentum_scalp_ioc",
+        "style": "multi_venue_consensus_ioc",
         "score": state.last_score,
         "signals": state.signals,
         "regime": state.regime,
@@ -258,6 +338,12 @@ def momentum_status(state: MomentumState, cfg: MomentumConfig, mid: float, inven
         "bybit_mid": state.bybit_mid,
         "bybit_basis_bps": state.bybit_basis_bps,
         "bybit_ret_bps": state.bybit_ret_bps,
+        "venue_mids": state.venue_mids,
+        "venues_ok": state.venues_ok,
+        "venue_votes_buy": state.venue_votes_buy,
+        "venue_votes_sell": state.venue_votes_sell,
+        "venue_consensus_ret": state.venue_consensus_ret,
+        "venue_consensus_basis": state.venue_consensus_basis,
         "entry_px": state.entry_px,
         "unrealized_bps": u,
         "inventory": inventory,
@@ -270,8 +356,10 @@ def momentum_status(state: MomentumState, cfg: MomentumConfig, mid: float, inven
         "dump_cooloff_until": state.dump_cooloff_until,
         "take_profit_bps": cfg.take_profit_bps,
         "stop_loss_bps": cfg.stop_loss_bps,
+        "min_venue_agree": cfg.min_venue_agree,
         "note": (
-            "Directional IOC scalp: fuse Bybit+tape+book → market buy on pump, "
-            "market sell on dump/TP/SL; bounce re-entry after dump. Spot long-only."
+            "Multi-venue consensus IOC (Bybit+MEXC+OKX+Coinbase): ≥2 venues must "
+            "agree before buy; dump/TP/SL sell. Smaller size/TP — reliability over "
+            "ms lead-lag (not tradeable on public API)."
         ),
     }
