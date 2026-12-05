@@ -10,20 +10,29 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261205b" />
   </head>
   <body>
-    <section id="login-gate" class="gate hidden">
+    <!-- Visible by default so a JS failure / session wipe never leaves a blank page -->
+    <section id="login-gate" class="gate">
       <div class="gate-card">
         <h1 class="brand">Trading Bot</h1>
         <p class="tagline">Spot Grid control panel — enter password to continue.</p>
         <form id="login-form">
           <label class="field">
             Password
-            <input type="password" name="password" autocomplete="current-password" required />
+            <input
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              required
+            />
           </label>
           <button class="btn btn-primary" type="submit">Log in</button>
         </form>
+        <p class="hint" style="margin-top: 0.85rem">
+          If the panel looks empty after a deploy, refresh and log in again.
+        </p>
       </div>
     </section>
 
@@ -408,6 +417,6 @@
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=20261205b"></script>
   </body>
 </html>

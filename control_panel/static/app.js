@@ -39,6 +39,16 @@
       data = { detail: text };
     }
     if (!res.ok) {
+      // Session dies on panel restart — bounce back to login instead of blank polls
+      if (
+        res.status === 401 &&
+        path !== "/api/login" &&
+        path !== "/api/me" &&
+        !$("app").classList.contains("hidden")
+      ) {
+        showLogin();
+        toast("Session expired — please log in again", true);
+      }
       const detail = data?.detail || res.statusText || "Request failed";
       throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     }
