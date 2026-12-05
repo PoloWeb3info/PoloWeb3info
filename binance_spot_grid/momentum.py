@@ -25,24 +25,27 @@ class MomentumConfig:
     maker_fee: float = 0.001  # used as fee estimate; taker often same tier
     taker_fee: float = 0.001
     min_edge_bps: float = 12.0
-    buy_score: float = 0.35
-    sell_score: float = -0.25  # sell faster on down (hold up / sell down)
-    bounce_buy_score: float = 0.28
-    position_frac: float = 0.55  # meaningful size vs Binance $5 min
-    max_position_frac: float = 0.85
-    take_profit_bps: float = 25.0
-    stop_loss_bps: float = 35.0
-    cooloff_sec: float = 20.0  # buys only — never blocks sells
-    dump_cooloff_sec: float = 45.0
+    buy_score: float = 0.28  # was 0.35 — missed clear pumps at ~0.28–0.34
+    sell_score: float = -0.30  # softer noise sells; real dump still exits
+    bounce_buy_score: float = 0.20
+    strong_buy_score: float = 0.15  # ≥3 venue buy votes → fast pump entry
+    position_frac: float = 0.65
+    max_position_frac: float = 0.90
+    take_profit_bps: float = 28.0
+    stop_loss_bps: float = 40.0
+    min_hold_sec: float = 45.0  # anti-whipsaw: no soft sell right after buy
+    cooloff_sec: float = 8.0  # buys only — never blocks sells
+    dump_cooloff_sec: float = 35.0
     vol_brake_sigma: float = 0.0045
     bybit_lead_bps: float = 10.0
     bybit_ret_bps: float = 12.0
-    venue_basis_bps: float = 5.0
-    venue_ret_bps: float = 6.0
+    venue_basis_bps: float = 4.0  # slightly more sensitive lead
+    venue_ret_bps: float = 5.0
     min_venue_agree: int = 2
-    bounce_arm_sec: float = 180.0
+    bounce_arm_sec: float = 120.0
     tick_size: float = 0.00001
     min_notional: float = 5.0  # Binance spot min; was 6 → tiny buys looked "flat"
+    ioc_slip_bps: float = 25.0  # thin alt books need room or IOC fills dust
 
 
 @dataclass
@@ -205,6 +208,19 @@ def fuse_score(
     return state.last_score
 
 
+def _effective_buy_score(state: MomentumState, cfg: MomentumConfig) -> float:
+    """Lower bar when many venues agree or external lead is clear."""
+    if state.venue_votes_buy >= 3 and state.venue_votes_sell == 0:
+        return cfg.strong_buy_score
+    if (
+        state.venue_votes_buy >= 2
+        and state.venue_votes_sell == 0
+        and state.venue_consensus_basis >= cfg.venue_basis_bps
+    ):
+        return min(cfg.buy_score, cfg.bounce_buy_score)
+    return cfg.buy_score
+
+
 def decide(
     state: MomentumState,
     *,
@@ -217,7 +233,8 @@ def decide(
 ) -> tuple[Action, str, float]:
     """Trend-follow: buy/hold on up, sell on down. No grid bounds — mid only.
 
-    Cooloff blocks new buys only — sells always allowed when holding.
+    Cooloff blocks new buys only — sells always allowed when holding
+    (except soft anti-whipsaw min-hold right after entry).
     """
     now = time.time()
     state.inv_base = inventory
@@ -241,16 +258,30 @@ def decide(
     if long:
         entry = state.entry_px if state.entry_px > 0 else mid
         pnl_bps = (mid - entry) / entry * 10_000
+        held_sec = (now - state.entry_ts) if state.entry_ts > 0 else 9999.0
+        in_min_hold = held_sec < cfg.min_hold_sec
+
         if pnl_bps >= cfg.take_profit_bps:
             return "sell", f"take_profit_{pnl_bps:.0f}bps", inventory
         if pnl_bps <= -cfg.stop_loss_bps:
             return "sell", f"stop_loss_{pnl_bps:.0f}bps", inventory
-        # Down move → sell (user: down time a sell)
-        if state.venue_votes_sell >= agree:
+
+        # Anti-whipsaw: right after buy, ignore soft dump votes unless deep red
+        if in_min_hold and pnl_bps > -cfg.stop_loss_bps * 0.6:
+            return "hold", f"min_hold_{held_sec:.0f}s_pnl_{pnl_bps:.0f}bps", 0.0
+
+        # Down move → sell (user: down time a sell). Prefer real red / strong dump.
+        hard_dump = state.venue_votes_sell >= max(agree + 1, 3) and score <= cfg.sell_score
+        soft_dump = state.venue_votes_sell >= agree and pnl_bps <= 0
+        if hard_dump or soft_dump:
             return "sell", f"down_venue_votes_{state.venue_votes_sell}", inventory
-        if score <= cfg.sell_score and state.venue_votes_sell >= 1:
+        if score <= cfg.sell_score and state.venue_votes_sell >= 1 and pnl_bps <= 0:
             return "sell", f"down_score_{score:.2f}_v{state.venue_votes_sell}", inventory
-        if score <= cfg.sell_score * 1.2 and state.venue_consensus_ret < -cfg.venue_ret_bps * 0.5:
+        if (
+            score <= cfg.sell_score
+            and state.venue_consensus_ret < -cfg.venue_ret_bps * 0.5
+            and pnl_bps <= 0
+        ):
             return "sell", f"down_consensus_ret_{state.venue_consensus_ret:.1f}", inventory
         # Up / flat → hold
         return "hold", f"hold_up_pnl_{pnl_bps:.0f}bps", 0.0
@@ -267,6 +298,18 @@ def decide(
 
     bounce_armed = now < state.bounce_armed_until or now < state.dump_cooloff_until
     need_votes = max(1, agree - 1) if bounce_armed else agree
+    # Strong multi-venue pump: clear bounce arm and enter faster
+    strong_pump = (
+        state.venue_votes_buy >= 3
+        and state.venue_votes_sell == 0
+        and score >= cfg.strong_buy_score
+    )
+    if strong_pump:
+        state.bounce_armed_until = 0.0
+        bounce_armed = False
+        need_votes = agree
+
+    buy_need = _effective_buy_score(state, cfg)
 
     if bounce_armed and state.venue_votes_sell == 0:
         if score >= cfg.bounce_buy_score and state.venue_votes_buy >= need_votes:
@@ -278,12 +321,13 @@ def decide(
     if state.venues_ok >= 2 and state.venue_votes_buy < need_votes:
         return "hold", f"wait_venue_votes_{state.venue_votes_buy}/{need_votes}", 0.0
 
-    if score >= cfg.buy_score and state.venue_votes_buy >= need_votes:
-        if abs(score) * 55.0 < fee_rt_bps * 0.5:
+    if score >= buy_need and state.venue_votes_buy >= need_votes:
+        if abs(score) * 55.0 < fee_rt_bps * 0.35:
             return "hold", "edge_too_thin", 0.0
         size = _buy_size(quote_free, equity, mid, cfg)
         if size > 0:
-            return "buy", f"pump_consensus_{score:.2f}_v{state.venue_votes_buy}", size
+            tag = "strong_pump" if strong_pump else "pump_consensus"
+            return "buy", f"{tag}_{score:.2f}_v{state.venue_votes_buy}", size
 
     return "hold", f"wait_score_{score:.2f}_v{state.venue_votes_buy}", 0.0
 
@@ -376,9 +420,10 @@ def momentum_status(state: MomentumState, cfg: MomentumConfig, mid: float, inven
         "take_profit_bps": cfg.take_profit_bps,
         "stop_loss_bps": cfg.stop_loss_bps,
         "min_venue_agree": cfg.min_venue_agree,
+        "min_hold_sec": cfg.min_hold_sec,
         "note": (
-            "Multi-venue consensus IOC (Bybit+MEXC+OKX+Coinbase): ≥2 venues must "
-            "agree before buy; dump/TP/SL sell. Smaller size/TP — reliability over "
-            "ms lead-lag (not tradeable on public API)."
+            "Advanced multi-venue IOC: fast entry on ≥3-venue pump, anti-whipsaw "
+            "min-hold, aggressive IOC slip for thin books, hold while green / sell "
+            "on real dump. Spot long-only — profit not guaranteed."
         ),
     }

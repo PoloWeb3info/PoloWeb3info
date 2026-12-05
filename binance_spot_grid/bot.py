@@ -119,23 +119,27 @@ class GridBot:
         self._mom_cfg = MomentumConfig(
             taker_fee=float(os.getenv("MOM_TAKER_FEE") or mm.maker_fee or 0.001),
             min_edge_bps=float(os.getenv("MOM_MIN_EDGE_BPS") or 12.0),
-            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.35),
-            sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.25),
-            bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.28),
-            position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.55),
-            max_position_frac=float(os.getenv("MOM_MAX_POSITION_FRAC") or 0.85),
-            take_profit_bps=float(os.getenv("MOM_TAKE_PROFIT_BPS") or 25.0),
-            stop_loss_bps=float(os.getenv("MOM_STOP_LOSS_BPS") or 35.0),
-            cooloff_sec=float(os.getenv("MOM_COOLOFF_SEC") or 20.0),
-            dump_cooloff_sec=float(os.getenv("MOM_DUMP_COOLOFF_SEC") or 45.0),
+            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.28),
+            sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.30),
+            bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.20),
+            strong_buy_score=float(os.getenv("MOM_STRONG_BUY_SCORE") or 0.15),
+            position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.65),
+            max_position_frac=float(os.getenv("MOM_MAX_POSITION_FRAC") or 0.90),
+            take_profit_bps=float(os.getenv("MOM_TAKE_PROFIT_BPS") or 28.0),
+            stop_loss_bps=float(os.getenv("MOM_STOP_LOSS_BPS") or 40.0),
+            min_hold_sec=float(os.getenv("MOM_MIN_HOLD_SEC") or 45.0),
+            cooloff_sec=float(os.getenv("MOM_COOLOFF_SEC") or 8.0),
+            dump_cooloff_sec=float(os.getenv("MOM_DUMP_COOLOFF_SEC") or 35.0),
             vol_brake_sigma=float(os.getenv("MOM_VOL_BRAKE_SIGMA") or 0.0045),
             bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 10.0),
             bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 12.0),
-            venue_basis_bps=float(os.getenv("VENUE_BASIS_BPS") or 5.0),
-            venue_ret_bps=float(os.getenv("VENUE_RET_BPS") or 6.0),
+            venue_basis_bps=float(os.getenv("VENUE_BASIS_BPS") or 4.0),
+            venue_ret_bps=float(os.getenv("VENUE_RET_BPS") or 5.0),
             min_venue_agree=int(float(os.getenv("MIN_VENUE_AGREE") or 2)),
+            bounce_arm_sec=float(os.getenv("MOM_BOUNCE_ARM_SEC") or 120.0),
             tick_size=float(mm.tick_size or 0.00001),
             min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
+            ioc_slip_bps=float(os.getenv("MOM_IOC_SLIP_BPS") or 25.0),
         )
 
     def _make_exchange(self) -> Exchange:
@@ -176,12 +180,15 @@ class GridBot:
                 self._mom_state.entry_px = price
                 self._mom_state.entry_ts = time.time()
             logger.info(
-                "momentum multi-venue IOC — buy>=%.2f sell<=%.2f tp=%.0fbps sl=%.0fbps "
-                "frac=%.2f min_venues=%d (Bybit+MEXC+OKX+Coinbase)",
+                "momentum advanced IOC — buy>=%.2f strong>=%.2f sell<=%.2f "
+                "tp=%.0fbps sl=%.0fbps hold=%.0fs slip=%.0fbps frac=%.2f min_venues=%d",
                 self._mom_cfg.buy_score,
+                self._mom_cfg.strong_buy_score,
                 self._mom_cfg.sell_score,
                 self._mom_cfg.take_profit_bps,
                 self._mom_cfg.stop_loss_bps,
+                self._mom_cfg.min_hold_sec,
+                self._mom_cfg.ioc_slip_bps,
                 self._mom_cfg.position_frac,
                 self._mom_cfg.min_venue_agree,
             )
@@ -974,33 +981,52 @@ class GridBot:
         tick = self._mom_cfg.tick_size
 
         if action == "buy" and size > 0 and hasattr(self.exchange, "create_taker_order"):
-            # IOC buy at ask + 2 ticks (take liquidity)
-            px = float(best_ask) + 2 * tick
+            # Thin XPL book: IOC at ask + slip (old +2 ticks → dust partials ~$5)
+            slip = max(float(best_ask) * self._mom_cfg.ioc_slip_bps / 10_000.0, 8 * tick)
+            px = float(best_ask) + slip
             try:
-                # lot step ~0.1
                 size = math.floor(size * 10) / 10
+                target = size
+                filled_total = 0.0
+                vwap_num = 0.0
                 if size * px >= self._mom_cfg.min_notional:
-                    order = self.exchange.create_taker_order(
-                        self.config.symbol, "buy", size, px
-                    )
-                    filled = float(order.filled or 0.0)
-                    if filled > 0:
-                        fill_px = float(order.price)
+                    for attempt in range(2):
+                        order = self.exchange.create_taker_order(
+                            self.config.symbol, "buy", size, px
+                        )
+                        filled = float(order.filled or 0.0)
+                        if filled <= 0:
+                            break
+                        filled_total += filled
+                        vwap_num += float(order.price) * filled
+                        self._fills += 1
+                        self._record_fill(order, strategy="momentum")
+                        remain = target - filled_total
+                        if remain * px < self._mom_cfg.min_notional:
+                            break
+                        # Top-up once if partial (common on thin alts)
+                        size = math.floor(remain * 10) / 10
+                        px = px + slip
+                        bal_q = self.exchange.fetch_balance()
+                        qf = float(bal_q.get("quote_free", bal_q.get("quote") or 0.0))
+                        if qf < self._mom_cfg.min_notional:
+                            break
+                    if filled_total > 0:
+                        fill_px = vwap_num / filled_total
                         note_momentum_fill(
                             self._mom_state,
                             side="buy",
                             price=fill_px,
-                            amount=filled,
+                            amount=filled_total,
                             cfg=self._mom_cfg,
                         )
-                        self._fills += 1
-                        self._record_fill(order, strategy="momentum")
                         logger.info(
-                            "momentum BUY %.1f @ %.8f score=%.2f reason=%s",
-                            filled,
+                            "momentum BUY %.1f @ %.8f score=%.2f reason=%s target=%.1f",
+                            filled_total,
                             fill_px,
                             score,
                             reason,
+                            target,
                         )
                     else:
                         logger.info("momentum buy IOC unfilled reason=%s", reason)
@@ -1008,7 +1034,8 @@ class GridBot:
                 logger.exception("momentum buy failed")
 
         elif action == "sell" and size > 0 and hasattr(self.exchange, "create_taker_order"):
-            px = max(tick, float(best_bid) - 2 * tick)
+            slip = max(float(best_bid) * self._mom_cfg.ioc_slip_bps / 10_000.0, 8 * tick)
+            px = max(tick, float(best_bid) - slip)
             try:
                 size = math.floor(min(size, inv) * 10) / 10
                 if size * px >= self._mom_cfg.min_notional:

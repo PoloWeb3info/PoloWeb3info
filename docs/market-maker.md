@@ -14,8 +14,10 @@ Research note: ms-scale cross-exchange lead-lag is **not** tradeable on public A
 
 | Signal | Action |
 |--------|--------|
-| Consensus pump (score + ≥2 venue votes) | IOC **buy** ~35% free quote |
-| Consensus dump while long | IOC **sell** early |
+| ≥3-venue pump (or score≥buy + ≥2 votes) | Fast IOC **buy** ~65% free quote |
+| Thin-book IOC | ask/bid ± `MOM_IOC_SLIP_BPS` + one top-up if partial |
+| After buy | **min-hold** (~45s) — no soft whipsaw sell |
+| Real dump / red bag | IOC **sell**; green bag holds soft votes |
 | +28 bps TP / −40 bps SL | IOC exit |
 | After dump cooloff | bounce **buy** if venues recover |
 
@@ -24,7 +26,7 @@ Research note: ms-scale cross-exchange lead-lag is **not** tradeable on public A
 Spot cannot short — “profit on down” = sell on down signal, then rebuy lower/bounce.  
 **Honest:** risk cannot be 0% and profit cannot be 100% — fees + adverse moves remain.
 
-Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_TAKE_PROFIT_BPS`, `MOM_BUY_SCORE`.
+Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_BUY_SCORE`, `MOM_MIN_HOLD_SEC`, `MOM_IOC_SLIP_BPS`.
 
 ## Safe alpha + Bybit lead
 
