@@ -49,10 +49,13 @@ class MarketMakerBotConfig:
     tau: float = 1.0
     maker_fee: float = 0.001
     min_edge: float = 0.0003
-    quote_levels: int = 2
+    quote_levels: int = 3
     order_size: float | None = None  # default → grid.order_size
     max_inventory: float | None = None  # default → risk.max_position
     tick_size: float = 0.00001
+    target_inventory_frac: float = 0.45
+    requote_threshold_bps: float = 6.0
+    level_spacing_bps: float = 5.0
 
 
 @dataclass
@@ -229,7 +232,7 @@ def load_config(
             tau=_as_float(os.getenv("MM_TAU"), 1.0),
             maker_fee=_as_float(os.getenv("MM_MAKER_FEE"), 0.001),
             min_edge=_as_float(os.getenv("MM_MIN_EDGE"), 0.0003),
-            quote_levels=_as_int(os.getenv("MM_QUOTE_LEVELS"), 2),
+            quote_levels=_as_int(os.getenv("MM_QUOTE_LEVELS"), 3),
             order_size=(
                 float(os.getenv("MM_ORDER_SIZE"))
                 if os.getenv("MM_ORDER_SIZE") not in (None, "")
@@ -241,6 +244,9 @@ def load_config(
                 else None
             ),
             tick_size=_as_float(os.getenv("MM_TICK_SIZE"), 0.00001),
+            target_inventory_frac=_as_float(os.getenv("MM_TARGET_INV_FRAC"), 0.45),
+            requote_threshold_bps=_as_float(os.getenv("MM_REQUOTE_BPS"), 6.0),
+            level_spacing_bps=_as_float(os.getenv("MM_LEVEL_SPACING_BPS"), 5.0),
         ),
     )
     _validate(cfg)

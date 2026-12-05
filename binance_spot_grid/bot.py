@@ -19,8 +19,10 @@ from .market_data import fetch_orderbook_for_symbol
 from .market_maker import (
     MMConfig,
     MMState,
+    book_imbalance,
     compute_quotes,
     mm_status_dict,
+    note_fill,
     should_requote,
     update_vol,
 )
@@ -67,6 +69,9 @@ class GridBot:
             order_size=float(mm.order_size or config.grid.order_size),
             max_inventory=float(mm.max_inventory or config.risk.max_position),
             tick_size=mm.tick_size,
+            target_inventory_frac=float(getattr(mm, "target_inventory_frac", 0.45) or 0.45),
+            requote_threshold_bps=float(getattr(mm, "requote_threshold_bps", 6.0) or 6.0),
+            level_spacing_bps=float(getattr(mm, "level_spacing_bps", 5.0) or 5.0),
         )
         self._mm_enabled = config.strategy == "market_maker"
 
@@ -449,6 +454,40 @@ class GridBot:
                 self._vg_state.last_skip_reason or "ok",
             )
 
+    def _mm_book_ctx(self, mid: float) -> tuple[float, float | None, float | None]:
+        """Return (imbalance, best_bid, best_ask) from public book when possible."""
+        try:
+            book = fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=10,
+            )
+            bids = book.get("bids") or []
+            asks = book.get("asks") or []
+            imb = book_imbalance(bids, asks, depth=5)
+            bb = book.get("best_bid")
+            ba = book.get("best_ask")
+            if bb is None and bids:
+                bb = float(bids[0]["price"] if isinstance(bids[0], dict) else bids[0][0])
+            if ba is None and asks:
+                ba = float(asks[0]["price"] if isinstance(asks[0], dict) else asks[0][0])
+            return imb, (float(bb) if bb is not None else None), (float(ba) if ba is not None else None)
+        except Exception:
+            logger.debug("mm book unavailable", exc_info=True)
+            return 0.0, None, None
+
+    def _mm_compute(self, mid: float, inv: float) -> list[dict[str, Any]]:
+        imb, bb, ba = self._mm_book_ctx(mid)
+        return compute_quotes(
+            mid=mid,
+            inventory=inv,
+            cfg=self._mm_cfg,
+            state=self._mm_state,
+            imbalance=imb,
+            best_bid=bb,
+            best_ask=ba,
+        )
+
     def _mm_status(self) -> dict[str, Any]:
         mid = self._current_price()
         bal = self.exchange.fetch_balance()
@@ -460,9 +499,10 @@ class GridBot:
         bal = self.exchange.fetch_balance()
         inv = float(bal.get("base") or 0.0)
         quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
-        quotes = compute_quotes(
-            mid=mid, inventory=inv, cfg=self._mm_cfg, state=self._mm_state
-        )
+        # Cap buy budget so we leave room to hold ~target inventory in base
+        target = self._mm_cfg.max_inventory * self._mm_cfg.target_inventory_frac
+        # Prefer building toward target: spend most free quote until near target
+        quotes = self._mm_compute(mid, inv)
         open_orders = self.exchange.fetch_open_orders(self.config.symbol)
         if not force and not should_requote(
             mid=mid, new_quotes=quotes, open_orders=open_orders, cfg=self._mm_cfg
@@ -481,9 +521,7 @@ class GridBot:
             bal = self.exchange.fetch_balance()
             inv = float(bal.get("base") or 0.0)
             quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
-            quotes = compute_quotes(
-                mid=mid, inventory=inv, cfg=self._mm_cfg, state=self._mm_state
-            )
+            quotes = self._mm_compute(mid, inv)
 
         equity = self.equity_usdt(mid)
         # XPL LOT_SIZE step 0.1 — truncate locally before exchange precision
@@ -503,12 +541,19 @@ class GridBot:
                 return qty
             return math.floor(qty / lot_step + 1e-12) * lot_step
 
-        # Deploy ~95% of free quote across buy levels (full ~$100 book)
+        # Deploy free quote toward target inventory (leave dust buffer)
         buy_specs = [q for q in quotes if q.get("side") == "buy"]
         raw_buy_notional = sum(
             float(q["amount"]) * float(q["price"]) for q in buy_specs if float(q["price"]) > 0
         )
-        quote_budget = max(0.0, quote_free * 0.95)
+        # If below target, use ~95% quote; near/above target, keep lighter bids
+        below_target = inv < target * 0.9
+        quote_frac = 0.95 if below_target else 0.55
+        quote_budget = max(0.0, quote_free * quote_frac)
+        # Also don't buy more than remaining room to max_inventory
+        room_to_target = max(0.0, self._mm_cfg.max_inventory - inv)
+        if mid > 0 and room_to_target * mid < quote_budget:
+            quote_budget = max(0.0, room_to_target * mid * 0.98)
         if buy_specs and raw_buy_notional > 0 and quote_budget > 0:
             scale = quote_budget / raw_buy_notional
             # Cap scale-up so a single level stays within inventory room
@@ -585,6 +630,7 @@ class GridBot:
 
     def _run_market_maker_once(self) -> None:
         self._cycle += 1
+        self._mm_state.cycles_since_fill += 1
         mid = self._current_price()
         update_vol(self._mm_state, mid, self._mm_cfg)
         bal = self.exchange.fetch_balance()
@@ -611,18 +657,23 @@ class GridBot:
             return
 
         fills = self.exchange.poll_fills(self.config.symbol)
+        got_fill = False
         for fill in fills:
             self._fills += 1
-            self._mm_state.maker_fills += 1
+            got_fill = True
+            amt = float(fill.filled or fill.amount)
+            note_fill(self._mm_state, side=str(fill.side), price=float(fill.price), amount=amt)
             self._record_fill(fill, strategy="market_maker")
             logger.info(
-                "mm fill %s %.4f @ %.8f",
+                "mm fill %s %.4f @ %.8f avg_cost=%.8f rts=%d",
                 fill.side,
-                float(fill.filled or fill.amount),
+                amt,
                 float(fill.price),
+                self._mm_state.avg_cost,
+                self._mm_state.round_trips,
             )
 
-        self._mm_requote(force=False)
+        self._mm_requote(force=got_fill)
         if self._cycle % 12 == 0:
             st = self._mm_status()
             logger.info(

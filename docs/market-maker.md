@@ -6,17 +6,18 @@ Default strategy (`STRATEGY=market_maker`) for live Spot trading.
 
 Place **dense post-only (LIMIT_MAKER) quotes** so completed round-trips can clear Binance maker fees, instead of rare wide grid fills.
 
-## Quote logic (practical Avellaneda–Stoikov)
+## Quote logic (advanced practical Avellaneda–Stoikov)
 
-1. **Mid** from the Spot book.
-2. **Reservation price** = mid − inventory skew  
-   Skew grows with inventory fraction × γ × σ² (capped in bps). Long inventory → lower reservation → favor selling.
-3. **Half-spread floor** = `maker_fee + min_edge` (default **10 + 3 = 13 bps** per side).  
-   Without this floor, retail MM loses to fees on thin alts.
-4. Widen further when **realized vol (EWMA)** rises or inventory is extreme.
-5. **Levels**: `MM_QUOTE_LEVELS` (default 2) with spacing; outer sizes decay.
-6. **Spot inventory**: sells sized to free base only (partial OK); buys blocked near `MM_MAX_INVENTORY` / `MAX_POSITION`.
-7. **Requote** when best bid/ask drift past `requote_threshold_bps` or side count changes. Cancel-all then replace (post-only).
+1. **Fair value** = microprice(mid, book imbalance) — lean against adverse flow.
+2. **Target inventory** ≈ `MM_TARGET_INV_FRAC` × max inventory (default **45%**) so both sides can work.
+3. **Reservation** = fair − skew(inventory − target). Below target → aggressive bids; above → aggressive asks.
+4. **Half-spread floor** = `maker_fee + adaptive_edge` (tightens when starved of fills, widens under inventory stress).
+5. **Cost-basis ask floor**: when holding inventory, asks ≥ `avg_cost × (1 + 2×fee + edge)` so completed round-trips clear fees.
+6. Widen on **EWMA vol**; denser levels (`MM_QUOTE_LEVELS=3`, tighter spacing).
+7. **Queue-preserving requotes** (higher threshold) — cancel/replace only when needed.
+8. Post-only; sells sized to free base; buys capped by inventory room + ~95% free quote when below target.
+
+**Reality check:** on 1-tick books, touch spread ≪ 2× maker fee. Profit is from oscillation through fee-floored levels + cost-basis exits — not from capturing the 1-tick touch alone.
 
 ## Safety (always on)
 

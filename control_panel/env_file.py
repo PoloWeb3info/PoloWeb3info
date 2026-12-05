@@ -36,6 +36,9 @@ SAFE_KEYS = frozenset(
         "MM_ORDER_SIZE",
         "MM_MAX_INVENTORY",
         "MM_TICK_SIZE",
+        "MM_TARGET_INV_FRAC",
+        "MM_REQUOTE_BPS",
+        "MM_LEVEL_SPACING_BPS",
         "MAX_DAILY_LOSS_USDT",
         "MAX_OPEN_ORDERS",
     }
