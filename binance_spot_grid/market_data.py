@@ -197,3 +197,53 @@ def fetch_orderbook_for_symbol(symbol: str, *, market_source: str = "spot", limi
             raise RuntimeError(f"cannot resolve Alpha trade symbol for {symbol}")
         return fetch_alpha_orderbook(trade, limit=limit)
     return fetch_spot_orderbook(symbol, limit=limit)
+
+
+_BYBIT_TICKER = (
+    "https://api.bybit.com/v5/market/tickers?category=spot&symbol={symbol}",
+    "https://api.bybit.com/v5/market/tickers?category=linear&symbol={symbol}",
+)
+
+
+def fetch_bybit_mid(symbol: str, *, timeout: float = 4.0) -> dict[str, Any]:
+    """Public Bybit mid for cross-exchange lead (no Bybit keys needed).
+
+    Prefers spot ticker; falls back to linear perp if spot missing.
+    """
+    bybit_sym = ccxt_to_binance(symbol)
+    last_err: Exception | None = None
+    for tmpl in _BYBIT_TICKER:
+        try:
+            data = _http_get_json(tmpl.format(symbol=bybit_sym), timeout=timeout)
+            if int(data.get("retCode") or 1) != 0:
+                last_err = RuntimeError(str(data.get("retMsg") or data))
+                continue
+            rows = (data.get("result") or {}).get("list") or []
+            if not rows:
+                last_err = RuntimeError("empty bybit ticker list")
+                continue
+            row = rows[0]
+            bid = float(row.get("bid1Price") or 0)
+            ask = float(row.get("ask1Price") or 0)
+            last = float(row.get("lastPrice") or 0)
+            mid = 0.0
+            if bid > 0 and ask > 0:
+                mid = 0.5 * (bid + ask)
+            elif last > 0:
+                mid = last
+            if mid <= 0:
+                last_err = RuntimeError("bybit mid missing")
+                continue
+            cat = "spot" if "category=spot" in tmpl else "linear"
+            return {
+                "source": f"bybit_{cat}",
+                "symbol": symbol,
+                "bybit_symbol": bybit_sym,
+                "bid": bid or None,
+                "ask": ask or None,
+                "last": last or None,
+                "mid": mid,
+            }
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            last_err = exc
+    raise RuntimeError(f"bybit ticker failed: {last_err}")

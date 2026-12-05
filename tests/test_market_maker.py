@@ -156,6 +156,7 @@ def test_dust_inventory_clears_hard_stop_and_allows_bids():
         inv_hard_stop_bps=55,
         min_stop_notional_usdt=5.0,
         tick_size=0.00001,
+        safe_alpha=False,
     )
     st = MMState()
     st.avg_cost = 0.02742
@@ -179,3 +180,43 @@ def test_dust_inventory_clears_hard_stop_and_allows_bids():
     assert st.avg_cost == 0.0
     assert st.stop_level == ""
     assert any(x["side"] == "buy" for x in q)
+
+
+def test_bybit_buy_lead_chases_binance_bid():
+    from binance_spot_grid.market_maker import update_bybit_lead
+
+    cfg = MMConfig(
+        order_size=1800,
+        max_inventory=3800,
+        bybit_lead=True,
+        bybit_lead_bps=8.0,
+        tick_size=0.00001,
+        safe_alpha=False,
+    )
+    st = MMState()
+    mid = 0.02600
+    bybit = mid * 1.0015  # +15bps ahead on Bybit
+    update_bybit_lead(st, binance_mid=mid, bybit_mid=bybit, cfg=cfg)
+    assert st.lead_side == "buy"
+    bb, ba = mid - 0.00001, mid + 0.00001
+    q = compute_quotes(
+        mid=mid,
+        inventory=0,
+        cfg=cfg,
+        state=st,
+        best_bid=bb,
+        best_ask=ba,
+        bybit_mid=bybit,
+    )
+    bids = [x for x in q if x["side"] == "buy"]
+    assert bids
+    assert max(b["price"] for b in bids) >= bb - cfg.tick_size
+
+
+def test_vol_brake_skips_quotes():
+    cfg = MMConfig(order_size=1800, max_inventory=3800, safe_alpha=True, vol_brake_sigma=0.001)
+    st = MMState()
+    st.sigma = 0.005
+    q = compute_quotes(mid=0.026, inventory=0, cfg=cfg, state=st)
+    assert q == []
+    assert st.vol_brake is True

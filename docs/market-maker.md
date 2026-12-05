@@ -6,6 +6,20 @@ Default strategy (`STRATEGY=market_maker`) for live Spot trading.
 
 Place **dense post-only (LIMIT_MAKER) quotes** so completed round-trips can clear Binance maker fees, instead of rare wide grid fills.
 
+## Safe alpha + Bybit lead
+
+| Mode | Behavior |
+|------|----------|
+| **Bybit lead** | Public Bybit XPL mid each cycle. Bybit pump / higher basis → chase **buy** on Binance; Bybit dump → chase **sell** on Binance (still post-only, no taker by default) |
+| **Mark-out gate** | If recent fills show adverse mark-out, pause that side |
+| **Vol brake** | High EWMA σ → cancel quotes / stand down |
+| **Time hold** | Inventory held too long without edge → fee-aware soft exit |
+| **Quote-skip** | Extremely toxic one-sided tape → skip fresh entries |
+
+Env: `BYBIT_LEAD=1`, `MM_SAFE_ALPHA=1`, `BYBIT_LEAD_BPS`, `BYBIT_RET_BPS`, `MM_VOL_BRAKE_SIGMA`, `MM_MAX_HOLD_SEC`.
+
+Honest limit: retail poll (~3–5s) is not HFT latency arb — Bybit is a **signal**, not guaranteed instant arb.
+
 ## Quote logic (trend-aware Avellaneda–Stoikov)
 
 Dual-EMA + book imbalance → regime **bull / bear / range**:

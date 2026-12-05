@@ -9,12 +9,18 @@ Regime design (user request):
   BEAR  — lose-safe: cut bids, exit inventory near touch, widen, low target.
   RANGE — classic fee-floor AS + cost-basis asks.
 
+Safe-alpha upgrades:
+  mark-out gate, quote-skip on toxicity, vol brake, time-in-inventory stop.
+Bybit lead-lag: when Bybit moves first, skew/chase Binance quotes the same way
+  (Bybit pump → Binance buy; Bybit dump → Binance sell) — still post-only.
+
 Fair = microprice; reservation skewed to regime target inventory.
 """
 
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -64,6 +70,18 @@ class MMConfig:
     max_quote_frac: float = 0.55
     # Below this notional, inventory is dust — clear avg_cost / ignore stops
     min_stop_notional_usdt: float = 5.0
+    # --- Safe alpha ---
+    safe_alpha: bool = True
+    vol_brake_sigma: float = 0.0025  # pause both sides when EWMA σ spikes
+    markout_pause_bps: float = 18.0  # pause side if rolling mark-out this adverse
+    markout_min_fills: int = 3
+    max_hold_sec: float = 900.0  # time-in-inventory soft exit
+    quote_skip_toxicity: float = 0.65  # skip quoting when flow this toxic
+    # --- Bybit lead-lag (Binance execution only) ---
+    bybit_lead: bool = True
+    bybit_lead_bps: float = 8.0  # basis |Bybit−Binance| trigger
+    bybit_ret_bps: float = 12.0  # Bybit short-term move trigger
+    bybit_lead_alpha: float = 0.35  # EWMA for Bybit mid returns
 
 
 @dataclass
@@ -93,6 +111,18 @@ class MMState:
     large_flow: float = 0.0
     flow_signal: float = 0.0
     toxicity: float = 0.0  # |flow| when fighting our inventory — widen
+    # Safe alpha / lead
+    inv_open_ts: float = 0.0
+    recent_fills: list[dict[str, Any]] = field(default_factory=list)
+    markout_bps: float = 0.0
+    pause_buys: bool = False
+    pause_sells: bool = False
+    vol_brake: bool = False
+    bybit_mid: float | None = None
+    bybit_basis_bps: float = 0.0
+    bybit_ret_bps: float = 0.0
+    bybit_last_mid: float | None = None
+    lead_side: str = ""  # "" | buy | sell
 
 
 def _round_tick(price: float, tick: float, *, side: str) -> float:
@@ -218,7 +248,14 @@ def update_trend(state: MMState, mid: float, cfg: MMConfig, imbalance: float = 0
     return state.regime
 
 
-def note_fill(state: MMState, *, side: str, price: float, amount: float) -> None:
+def note_fill(
+    state: MMState,
+    *,
+    side: str,
+    price: float,
+    amount: float,
+    mid: float | None = None,
+) -> None:
     state.maker_fills += 1
     state.cycles_since_fill = 0
     px = float(price)
@@ -226,11 +263,25 @@ def note_fill(state: MMState, *, side: str, price: float, amount: float) -> None
     if amt <= 0 or px <= 0:
         return
     side_l = side.lower()
+    mark_mid = float(mid) if mid and mid > 0 else px
+    state.recent_fills.append(
+        {
+            "side": side_l,
+            "price": px,
+            "amount": amt,
+            "mid": mark_mid,
+            "ts": time.time(),
+        }
+    )
+    if len(state.recent_fills) > 40:
+        state.recent_fills = state.recent_fills[-40:]
     if side_l == "buy":
         new_inv = state.inv_base + amt
         if new_inv > 0:
             state.avg_cost = (state.avg_cost * state.inv_base + px * amt) / new_inv
         state.inv_base = new_inv
+        if state.inv_open_ts <= 0:
+            state.inv_open_ts = time.time()
     elif side_l == "sell":
         if state.inv_base > 0 and px > state.avg_cost * (1 + 1e-12):
             state.round_trips += 1
@@ -238,6 +289,76 @@ def note_fill(state: MMState, *, side: str, price: float, amount: float) -> None
         if state.inv_base <= 1e-12:
             state.inv_base = 0.0
             state.avg_cost = 0.0
+            state.inv_open_ts = 0.0
+
+
+def update_bybit_lead(
+    state: MMState,
+    *,
+    binance_mid: float,
+    bybit_mid: float | None,
+    cfg: MMConfig,
+) -> str:
+    """Update Bybit lead signals. Returns lead_side: ''|buy|sell."""
+    state.lead_side = ""
+    state.bybit_basis_bps = 0.0
+    if not cfg.bybit_lead or not bybit_mid or bybit_mid <= 0 or binance_mid <= 0:
+        state.bybit_mid = bybit_mid
+        return ""
+    state.bybit_mid = bybit_mid
+    state.bybit_basis_bps = (bybit_mid - binance_mid) / binance_mid * 10_000
+    if state.bybit_last_mid and state.bybit_last_mid > 0:
+        ret = (bybit_mid - state.bybit_last_mid) / state.bybit_last_mid * 10_000
+        a = cfg.bybit_lead_alpha
+        state.bybit_ret_bps = (1 - a) * state.bybit_ret_bps + a * ret
+    state.bybit_last_mid = bybit_mid
+
+    buy_hit = (
+        state.bybit_basis_bps >= cfg.bybit_lead_bps
+        or state.bybit_ret_bps >= cfg.bybit_ret_bps
+    )
+    sell_hit = (
+        state.bybit_basis_bps <= -cfg.bybit_lead_bps
+        or state.bybit_ret_bps <= -cfg.bybit_ret_bps
+    )
+    if buy_hit and not sell_hit:
+        state.lead_side = "buy"
+    elif sell_hit and not buy_hit:
+        state.lead_side = "sell"
+    return state.lead_side
+
+
+def _update_markout_gates(state: MMState, mid: float, cfg: MMConfig) -> None:
+    state.pause_buys = False
+    state.pause_sells = False
+    state.markout_bps = 0.0
+    if not cfg.safe_alpha or mid <= 0:
+        return
+    now = time.time()
+    scored: list[float] = []
+    for f in state.recent_fills[-12:]:
+        age = now - float(f.get("ts") or 0)
+        if age < 8.0 or age > 180.0:
+            continue
+        fmid = float(f.get("mid") or 0)
+        if fmid <= 0:
+            continue
+        move = (mid - fmid) / fmid * 10_000
+        # buy filled then mid down → adverse (−); sell filled then mid up → adverse (−)
+        signed = -move if f.get("side") == "buy" else move
+        scored.append(signed)
+    if len(scored) < cfg.markout_min_fills:
+        return
+    state.markout_bps = sum(scored) / len(scored)
+    # markout_bps negative = adverse
+    if state.markout_bps <= -cfg.markout_pause_bps:
+        # Recent buys got picked off → pause buys; sells got lifted → pause sells
+        buys = sum(1 for f in state.recent_fills[-8:] if f.get("side") == "buy")
+        sells = sum(1 for f in state.recent_fills[-8:] if f.get("side") == "sell")
+        if buys >= sells:
+            state.pause_buys = True
+        if sells >= buys:
+            state.pause_sells = True
 
 
 def _regime_target_frac(cfg: MMConfig, regime: Regime) -> float:
@@ -273,6 +394,7 @@ def compute_quotes(
     ask_qty: float = 0.0,
     trade_flow: float = 0.0,
     large_flow: float = 0.0,
+    bybit_mid: float | None = None,
 ) -> list[dict[str, Any]]:
     if mid <= 0 or cfg.order_size <= 0:
         state.last_skip = "invalid mid/size"
@@ -291,6 +413,7 @@ def compute_quotes(
         state.inv_base = inventory
         if inventory <= 0:
             state.avg_cost = 0.0
+            state.inv_open_ts = 0.0
 
     # Dust leftover after flatten must not keep hard-stop locked forever
     inv_notional = inventory * mid if mid > 0 else 0.0
@@ -298,8 +421,32 @@ def compute_quotes(
         inventory = 0.0
         state.inv_base = 0.0
         state.avg_cost = 0.0
+        state.inv_open_ts = 0.0
+    elif inventory > 0 and state.inv_open_ts <= 0:
+        state.inv_open_ts = time.time()
 
     update_vol(state, mid, cfg)
+    update_bybit_lead(state, binance_mid=mid, bybit_mid=bybit_mid, cfg=cfg)
+    _update_markout_gates(state, mid, cfg)
+
+    # Vol brake: stand down when realized move is violent
+    state.vol_brake = bool(cfg.safe_alpha and state.sigma >= cfg.vol_brake_sigma)
+    if state.vol_brake:
+        state.last_skip = "vol_brake"
+        state.last_quotes = []
+        state.last_bid = None
+        state.last_ask = None
+        return []
+
+    # Quote-skip when tape is extremely one-sided against us
+    if cfg.safe_alpha and abs(flow) >= cfg.quote_skip_toxicity:
+        if inventory <= 0 and flow < -cfg.quote_skip_toxicity:
+            state.last_skip = "skip_toxic_sell_tape"
+            state.last_quotes = []
+            return []
+        if inventory > 0 and flow > cfg.quote_skip_toxicity and state.lead_side != "sell":
+            # Don't keep selling into a violent buy tape unless Bybit already dumping
+            pass
     # Regime uses combined flow (depth + tape), not depth alone
     regime = update_trend(state, mid, cfg, flow)
     sigma = max(state.sigma, cfg.vol_floor)
@@ -328,6 +475,11 @@ def compute_quotes(
         skew_price -= fair * 0.0008  # lean long (higher reservation → higher bids)
     elif regime == "bear":
         skew_price += fair * 0.0012  # lean short / exit
+    # Bybit lead: pump first → lean long on Binance; dump first → lean exit
+    if state.lead_side == "buy":
+        skew_price -= fair * 0.0015
+    elif state.lead_side == "sell":
+        skew_price += fair * 0.0015
     max_skew = fair * (cfg.skew_cap_bps / 10_000.0)
     skew_price = max(-max_skew, min(max_skew, skew_price))
     reservation = fair - skew_price
@@ -369,6 +521,21 @@ def compute_quotes(
         buy_tilt = max(0.2, 1.0 - max(0.0, inv_error) * 1.4)
         sell_tilt = max(0.2, 1.0 + min(0.0, inv_error) * 1.4)
 
+    # Bybit lead overrides: chase Binance when Bybit already moved
+    if state.lead_side == "buy":
+        half_bid = max(cfg.tick_size, fair * 0.0001)
+        buy_tilt = max(buy_tilt, 1.35)
+        sell_tilt = min(sell_tilt, 0.35)
+        if regime == "bear":
+            # Lead beats local bear for re-entry when flat
+            if inventory <= 0:
+                buy_tilt = max(buy_tilt, 1.1)
+                half_bid = max(cfg.tick_size, fair * 0.0002)
+    elif state.lead_side == "sell":
+        half_ask = max(cfg.tick_size * 2, fair * 0.00015)
+        sell_tilt = max(sell_tilt, 1.4)
+        buy_tilt = min(buy_tilt, 0.15)
+
     if inv_error < -0.15 and regime != "bear":
         buy_tilt = min(1.5, buy_tilt + 0.3)
     if inv_error > 0.15:
@@ -392,12 +559,34 @@ def compute_quotes(
             sell_tilt = 2.0
             buy_tilt = 0.0
             half_bid = fair
-        elif state.unrealized_bps <= -soft_bps or regime == "bear":
+        elif state.unrealized_bps <= -soft_bps or (
+            regime == "bear" and state.lead_side != "buy"
+        ):
             # Do NOT sell below cost+fees — wait for recovery / breakeven exit
             soft_stop = True
             state.stop_level = "soft" if state.unrealized_bps <= -soft_bps else "bear"
             buy_tilt = 0.0  # no averaging down into a loser by default
             sell_tilt = max(sell_tilt, 1.0)
+
+        # Time-in-inventory: held too long without edge → fee-aware soft exit
+        if (
+            cfg.safe_alpha
+            and cfg.max_hold_sec > 0
+            and state.inv_open_ts > 0
+            and not stop_dump
+            and (time.time() - state.inv_open_ts) >= cfg.max_hold_sec
+            and state.unrealized_bps < cfg.min_edge * 10_000
+        ):
+            soft_stop = True
+            state.stop_level = state.stop_level or "time"
+            buy_tilt = 0.0
+            sell_tilt = max(sell_tilt, 1.2)
+
+    # Mark-out gates (safe alpha)
+    if state.pause_buys:
+        buy_tilt = 0.0
+    if state.pause_sells and not stop_dump:
+        sell_tilt = min(sell_tilt, 0.25)
 
     # Fee-aware ask floor: never take a RT that loses to fees (except hard dump)
     cost_ask_floor = 0.0
@@ -426,14 +615,21 @@ def compute_quotes(
         bid_px = _round_tick(reservation - offset_bid, tick, side="buy")
         ask_px = _round_tick(reservation + offset_ask, tick, side="sell")
 
-        # BULL (or bid-heavy / buy-tape / fill-starved): join touch so fills happen
+        # BULL / Bybit-buy-lead / bid-heavy: join touch so fills happen fast
         chase = (
             regime == "bull"
+            or state.lead_side == "buy"
             or flow > 0.25
             or imbalance > 0.35
             or state.cycles_since_fill >= cfg.starve_cycles
         )
-        if chase and best_bid and best_ask and regime != "bear" and not stop_dump:
+        if (
+            chase
+            and best_bid
+            and best_ask
+            and not stop_dump
+            and (regime != "bear" or state.lead_side == "buy")
+        ):
             join = best_bid + tick * max(0, cfg.bull_bid_join_ticks)
             # post-only: must stay strictly below best ask
             join = min(join, best_ask - tick)
@@ -442,8 +638,8 @@ def compute_quotes(
             else:
                 bid_px = max(bid_px, _round_tick(join - i * max(spacing, tick * 2), tick, side="buy"))
 
-        # Hard dump only: join touch. Soft/bear: still respect cost_ask_floor below.
-        if stop_dump and best_ask and best_bid:
+        # Hard dump or Bybit-sell-lead: join ask touch (still post-only)
+        if (stop_dump or state.lead_side == "sell") and best_ask and best_bid:
             join_ask = max(best_ask, best_bid + tick)
             ask_px = min(ask_px, _round_tick(join_ask, tick, side="sell"))
             ask_px = max(ask_px, best_bid + tick)
@@ -527,12 +723,14 @@ def should_requote(
     new_asks = [q["price"] for q in new_quotes if q["side"] == "sell"]
     thr = mid * (cfg.requote_threshold_bps / 10_000.0)
 
-    # Bull chase: if resting bid lagged mid badly, force requote even inside thr
-    if state and state.regime == "bull" and open_bids:
+    # Bull / Bybit-buy lead: if resting bid lagged mid badly, force requote
+    if state and open_bids and (state.regime == "bull" or state.lead_side == "buy"):
         lag_bps = (mid - max(open_bids)) / mid * 10_000
         if lag_bps > cfg.bull_chase_lag_bps:
             return True
-        thr = mid * (3.0 / 10_000.0)  # chase tighter in bull
+        thr = mid * (3.0 / 10_000.0)  # chase tighter
+    if state and state.lead_side:
+        return True  # lead flips need immediate quote shift
 
     if bool(open_bids) != bool(new_bids) or bool(open_asks) != bool(new_asks):
         return True
@@ -549,7 +747,7 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
     target = cfg.max_inventory * _regime_target_frac(cfg, state.regime)
     return {
         "enabled": True,
-        "style": "trend_aware_as_mm",
+        "style": "safe_alpha_bybit_lead_mm",
         "regime": state.regime,
         "trend_bps": state.trend_bps,
         "mid": mid,
@@ -581,11 +779,20 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
         "unrealized_bps": state.unrealized_bps,
         "inv_soft_stop_bps": cfg.inv_soft_stop_bps,
         "inv_hard_stop_bps": cfg.inv_hard_stop_bps,
+        "safe_alpha": cfg.safe_alpha,
+        "vol_brake": state.vol_brake,
+        "markout_bps": state.markout_bps,
+        "pause_buys": state.pause_buys,
+        "pause_sells": state.pause_sells,
+        "bybit_mid": state.bybit_mid,
+        "bybit_basis_bps": state.bybit_basis_bps,
+        "bybit_ret_bps": state.bybit_ret_bps,
+        "lead_side": state.lead_side,
         "last_skip": state.last_skip,
         "quotes": state.last_quotes,
         "note": (
-            "Follows multi-level depth + public tape (aggressor CVD) + large prints. "
-            "Fair=Stoikov microprice; AS inventory skew; AdvSel widen when flow toxic. "
-            "BULL touch-chase; BEAR/stop soft−8/hard−15bps; daily+peak loss halts."
+            "Safe-alpha AS MM + Bybit lead-lag: Bybit pump→Binance buy chase; "
+            "Bybit dump→Binance sell. Mark-out gate, vol brake, time-hold, "
+            "fee-aware soft stop / hard crash flatten. Post-only only."
         ),
     }

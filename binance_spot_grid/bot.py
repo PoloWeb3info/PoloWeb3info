@@ -17,6 +17,7 @@ from .grid import (
     paired_order_after_fill,
 )
 from .market_data import (
+    fetch_bybit_mid,
     fetch_orderbook_for_symbol,
     fetch_recent_trades,
     summarize_trade_flow,
@@ -83,8 +84,18 @@ class GridBot:
             bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 55.0),
             bull_target_frac=float(os.getenv("MM_BULL_TARGET_FRAC") or 0.55),
             max_quote_frac=float(os.getenv("MM_MAX_QUOTE_FRAC") or 0.55),
+            safe_alpha=str(os.getenv("MM_SAFE_ALPHA") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
+            vol_brake_sigma=float(os.getenv("MM_VOL_BRAKE_SIGMA") or 0.0025),
+            markout_pause_bps=float(os.getenv("MM_MARKOUT_PAUSE_BPS") or 18.0),
+            max_hold_sec=float(os.getenv("MM_MAX_HOLD_SEC") or 900.0),
+            bybit_lead=str(os.getenv("BYBIT_LEAD") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
+            bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 8.0),
+            bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 12.0),
         )
         self._mm_enabled = config.strategy == "market_maker"
+        self._last_lead_side = ""
 
     def _make_exchange(self) -> Exchange:
         if self.config.market_source == "alpha" and not self.config.paper:
@@ -476,7 +487,7 @@ class GridBot:
             )
 
     def _mm_book_ctx(self, mid: float) -> dict[str, Any]:
-        """Depth + public tape context for flow-aware quotes."""
+        """Depth + public tape + Bybit lead context for flow-aware quotes."""
         out: dict[str, Any] = {
             "imbalance": 0.0,
             "best_bid": None,
@@ -485,6 +496,7 @@ class GridBot:
             "ask_qty": 0.0,
             "trade_flow": 0.0,
             "large_flow": 0.0,
+            "bybit_mid": None,
         }
         try:
             book = fetch_orderbook_for_symbol(
@@ -521,6 +533,12 @@ class GridBot:
                 out["large_flow"] = float(flow.get("large_flow") or 0.0)
             except Exception:
                 logger.debug("mm tape unavailable", exc_info=True)
+        if self._mm_cfg.bybit_lead:
+            try:
+                bb = fetch_bybit_mid(self.config.symbol)
+                out["bybit_mid"] = float(bb["mid"])
+            except Exception:
+                logger.debug("bybit lead unavailable", exc_info=True)
         return out
 
     def _mm_compute(self, mid: float, inv: float) -> list[dict[str, Any]]:
@@ -537,6 +555,7 @@ class GridBot:
             ask_qty=float(ctx["ask_qty"]),
             trade_flow=float(ctx["trade_flow"]),
             large_flow=float(ctx["large_flow"]),
+            bybit_mid=ctx.get("bybit_mid"),
         )
 
     def _mm_status(self) -> dict[str, Any]:
@@ -605,8 +624,12 @@ class GridBot:
         # Cap quote deploy — full-book all-in then stop-out was the fee death spiral
         below_target = inv < target * 0.9
         cap = float(getattr(self._mm_cfg, "max_quote_frac", 0.55) or 0.55)
-        if self._mm_state.stop_level in {"soft", "hard"}:
-            quote_frac = 0.0  # no buys while stopping
+        if self._mm_state.stop_level in {"soft", "hard", "time"} and self._mm_state.lead_side != "buy":
+            quote_frac = 0.0  # no buys while stopping (unless Bybit buy-lead)
+        elif self._mm_state.pause_buys:
+            quote_frac = 0.0
+        elif self._mm_state.lead_side == "buy":
+            quote_frac = min(cap, 0.60 if below_target else 0.40)
         elif self._mm_state.regime == "bull":
             quote_frac = min(cap, 0.55 if below_target else 0.35)
         elif self._mm_state.regime == "bear":
@@ -726,7 +749,13 @@ class GridBot:
             self._fills += 1
             got_fill = True
             amt = float(fill.filled or fill.amount)
-            note_fill(self._mm_state, side=str(fill.side), price=float(fill.price), amount=amt)
+            note_fill(
+                self._mm_state,
+                side=str(fill.side),
+                price=float(fill.price),
+                amount=amt,
+                mid=mid,
+            )
             self._record_fill(fill, strategy="market_maker")
             logger.info(
                 "mm fill %s %.4f @ %.8f avg_cost=%.8f rts=%d",
@@ -737,10 +766,25 @@ class GridBot:
                 self._mm_state.round_trips,
             )
 
-        # Pre-compute once so stop_level is fresh before requote decision
+        # Pre-compute once so stop_level / Bybit lead are fresh before requote
         self._mm_compute(mid, float(bal.get("base") or 0.0))
         # Only HARD stop forces cancel/replace; soft waits for fee-aware breakeven
         force_stop = self._mm_state.stop_level == "hard"
+        lead_flip = self._mm_state.lead_side != self._last_lead_side
+        if lead_flip and self._mm_state.lead_side:
+            logger.info(
+                "bybit lead=%s basis=%.1fbps ret=%.1fbps bybit=%.8f binance=%.8f",
+                self._mm_state.lead_side,
+                self._mm_state.bybit_basis_bps,
+                self._mm_state.bybit_ret_bps,
+                float(self._mm_state.bybit_mid or 0),
+                mid,
+            )
+        self._last_lead_side = self._mm_state.lead_side
+        if self._mm_state.vol_brake:
+            logger.warning("vol brake sigma=%.5f — cancel quotes", self._mm_state.sigma)
+            if hasattr(self.exchange, "cancel_all"):
+                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
         if self._mm_state.stop_level == "soft":
             logger.info(
                 "soft-stop unrealized=%.1fbps — hold for breakeven+fee asks (no panic sell)",
@@ -758,7 +802,9 @@ class GridBot:
                 self._mm_state.avg_cost = 0.0
                 self._mm_state.inv_base = 0.0
                 self._mm_state.stop_level = ""
-        self._mm_requote(force=got_fill or force_stop)
+        self._mm_requote(
+            force=got_fill or force_stop or lead_flip or self._mm_state.vol_brake
+        )
         if self._cycle % 12 == 0:
             st = self._mm_status()
             logger.info(
