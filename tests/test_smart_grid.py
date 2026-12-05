@@ -86,13 +86,12 @@ def test_first_bid_near_touch():
     assert 10 <= first_bps <= 25  # near-touch, not full 60
 
 
-def test_max_hold_forces_taker_exit():
+def test_max_hold_disabled_by_default():
     cfg = SmartGridConfig(
-        max_hold_sec=60,
-        stop_loss_bps=70,
+        max_hold_sec=0,  # off
+        stop_loss_bps=10,
         take_profit_bps=28,
         giveback_bps=12,
-        pause_buys_when_long=True,
         min_notional=5,
         max_tick_bps=50,
     )
@@ -103,11 +102,33 @@ def test_max_hold_forces_taker_exit():
         tick_size=0.0001,
         cfg=cfg,
         state=st,
-        now=1100.0,  # held 100s
+        now=2000.0,  # long hold — must NOT force exit
     )
     assert d is not None
-    assert d["taker"] is True
-    assert "max_hold" in d["reason"]
+    assert d.get("taker") is False  # maker TP only
+    assert "max_hold" not in str(d.get("reason") or "")
+
+
+def test_stop_loss_at_0_1_percent():
+    cfg = SmartGridConfig(
+        max_hold_sec=0,
+        stop_loss_bps=10,  # 0.1%
+        take_profit_bps=28,
+        giveback_bps=50,
+        min_notional=5,
+        max_tick_bps=50,
+    )
+    st = SmartGridState(entry_px=1.0, entry_ts=100.0, peak_bps=0)
+    d = inventory_exit_decision(
+        mid=0.9989,  # −11 bps
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=110.0,
+    )
+    assert d is not None and d["taker"] is True
+    assert "stop_loss" in d["reason"]
 
 
 def test_trail_giveback_exits():

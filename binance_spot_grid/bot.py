@@ -246,8 +246,8 @@ class GridBot:
             in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 28.0),
             giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 12.0),
-            stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 70.0),
-            max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 120.0),
+            stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 10.0),  # 0.1%
+            max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),  # off
             max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
         )
 
@@ -1487,14 +1487,10 @@ class GridBot:
         bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
         state.symbol = symbol
-        # Stuck bags from prior cycles: seed entry in the past so max-hold can free cash
-        if (
-            inv * mid >= self._sg_cfg.min_notional
-            and state.entry_px <= 0
-            and self._sg_cfg.max_hold_sec > 0
-        ):
+        # Seed entry at mid when we first see inventory (SL/TP measured from here)
+        if inv * mid >= self._sg_cfg.min_notional and state.entry_px <= 0:
             state.entry_px = mid
-            state.entry_ts = time.time() - float(self._sg_cfg.max_hold_sec)
+            state.entry_ts = time.time()
         min_n = float(self._sg_cfg.min_notional)
         if hasattr(self.exchange, "fetch_min_notional"):
             try:

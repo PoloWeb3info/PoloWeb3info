@@ -41,8 +41,8 @@ class SmartGridConfig:
     pause_buys_when_long: bool = True
     take_profit_bps: float = 28.0  # maker TP above avg entry
     giveback_bps: float = 12.0  # trail: peak then giveback → flatten
-    stop_loss_bps: float = 70.0  # hard flatten below entry
-    max_hold_sec: float = 120.0  # force exit — no bag sitting
+    stop_loss_bps: float = 10.0  # 0.1% below buy → IOC flatten (all pairs)
+    max_hold_sec: float = 0.0  # 0 = disabled (user: no timed force-exit)
     max_inv_frac: float = 0.45  # pause new risk when inventory ≥ this of equity
 
 
@@ -208,8 +208,8 @@ def inventory_exit_decision(
             "reason": state.inv_guard_reason,
         }
 
-    # 2) Max hold — force recycle capital (user: no holding risk)
-    if held >= float(cfg.max_hold_sec):
+    # 2) Max hold (optional; 0 = off — user prefers SL-only, not timed dump)
+    if float(cfg.max_hold_sec) > 0 and held >= float(cfg.max_hold_sec):
         state.inv_guard_reason = f"max_hold_{held:.0f}s_u{u_bps:.0f}"
         return {
             "side": "sell",
