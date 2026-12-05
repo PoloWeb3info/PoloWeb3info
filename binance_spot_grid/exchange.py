@@ -280,6 +280,19 @@ class BinanceExchange(Exchange):
             logger.debug("tick size lookup failed", exc_info=True)
         return 0.0
 
+    def is_market_trading(self, symbol: str) -> bool:
+        """True only when Binance spot status is TRADING (not BREAK)."""
+        try:
+            self._exchange.load_markets(False)
+            market = self._exchange.market(symbol)
+            if market.get("active") is False:
+                return False
+            status = str((market.get("info") or {}).get("status") or "").upper()
+            return status in {"", "TRADING"} and bool(market.get("spot", True))
+        except Exception:
+            logger.debug("market status lookup failed", exc_info=True)
+            return False
+
     def fetch_balance(self) -> dict[str, float]:
         bal = self._exchange.fetch_balance()
         free = bal.get("free") or {}

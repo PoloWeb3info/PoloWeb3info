@@ -25,6 +25,10 @@ _TICKER_24H = (
     "https://data-api.binance.vision/api/v3/ticker/24hr",
     "https://api.binance.com/api/v3/ticker/24hr",
 )
+_EXCHANGE_INFO = (
+    "https://data-api.binance.vision/api/v3/exchangeInfo",
+    "https://api.binance.com/api/v3/exchangeInfo",
+)
 _KLINES = (
     "https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}",
     "https://api.binance.com/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}",
@@ -121,6 +125,24 @@ def fetch_all_usdt_tickers(*, timeout: float = 25.0) -> list[dict[str, Any]]:
     if not isinstance(data, list):
         raise RuntimeError("ticker/24hr did not return a list")
     return data
+
+
+def fetch_trading_usdt_symbols(*, timeout: float = 25.0) -> set[str]:
+    """Binance symbols currently TRADING on spot (excludes BREAK/halted)."""
+    data = _fetch_json_hosts(_EXCHANGE_INFO, timeout=timeout)
+    out: set[str] = set()
+    for sym in (data or {}).get("symbols") or []:
+        try:
+            if str(sym.get("status") or "") != "TRADING":
+                continue
+            if str(sym.get("quoteAsset") or "") != "USDT":
+                continue
+            if not bool(sym.get("isSpotTradingAllowed", True)):
+                continue
+            out.add(str(sym.get("symbol") or "").upper())
+        except Exception:  # noqa: BLE001
+            continue
+    return out
 
 
 def _is_tradable_usdt(symbol: str, cfg: HotScannerConfig) -> bool:
@@ -337,7 +359,10 @@ def _prefilter_tickers(
 def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
     """Scan Binance USDT spot for 30m/1h volume + 5–15m gain hot pairs."""
     tickers = fetch_all_usdt_tickers()
-    candidates = _prefilter_tickers(tickers, cfg)
+    trading = fetch_trading_usdt_symbols()
+    candidates = [
+        r for r in _prefilter_tickers(tickers, cfg) if str(r["symbol"]).upper() in trading
+    ]
     if not candidates:
         return []
 

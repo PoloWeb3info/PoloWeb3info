@@ -1590,6 +1590,10 @@ class GridBot:
             meta: list[dict[str, Any]] = []
             for p in hot:
                 try:
+                    if hasattr(self.exchange, "is_market_trading"):
+                        if not self.exchange.is_market_trading(p.symbol):  # type: ignore[attr-defined]
+                            logger.info("skip hot %s (market_not_trading)", p.symbol)
+                            continue
                     px = float(p.last_price or self._price_for_symbol(p.symbol))
                     tick = self._resolve_tick_size(px, p.symbol)
                     ok_t, why_t = symbol_tradeable(px, tick, self._sg_cfg)
