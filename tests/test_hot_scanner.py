@@ -22,16 +22,23 @@ def test_denylist_leverage_and_stables():
 
 
 def test_score_detects_volume_surge():
-    cfg = HotScannerConfig(min_vol_ratio_5m=1.3, min_hot_score=1.2, prefer_price_up=True)
+    cfg = HotScannerConfig(
+        min_vol_ratio_5m=1.3,
+        min_hot_score=1.2,
+        prefer_price_up=True,
+        min_prev_quote_vol_5m=3000,
+        min_now_quote_vol_5m=8000,
+        max_vol_ratio=8,
+    )
     k5 = [
-        _kline(100, 1.0),
-        _kline(100, 1.0),
-        _kline(110, 1.0),
-        _kline(120, 1.01),
-        _kline(130, 1.02),
-        _kline(400, 1.03),  # surge + green
+        _kline(4000, 1.0),
+        _kline(4000, 1.0),
+        _kline(4500, 1.0),
+        _kline(5000, 1.01),
+        _kline(5500, 1.02),
+        _kline(16000, 1.03),  # surge + green
     ]
-    k15 = [_kline(300, 1.0), _kline(280, 1.0), _kline(900, 1.03)]
+    k15 = [_kline(12000, 1.0), _kline(11000, 1.0), _kline(28000, 1.03)]
     pair = score_pair_from_klines(
         symbol_ccxt="AAA/USDT",
         binance="AAAUSDT",
@@ -48,16 +55,22 @@ def test_score_detects_volume_surge():
 
 
 def test_skips_volume_surge_on_dump():
-    cfg = HotScannerConfig(min_vol_ratio_5m=1.3, min_hot_score=1.0, prefer_price_up=True)
+    cfg = HotScannerConfig(
+        min_vol_ratio_5m=1.3,
+        min_hot_score=1.0,
+        prefer_price_up=True,
+        min_prev_quote_vol_5m=3000,
+        min_now_quote_vol_5m=8000,
+    )
     k5 = [
-        _kline(100, 1.05),
-        _kline(100, 1.04),
-        _kline(100, 1.03),
-        _kline(100, 1.02),
-        _kline(100, 1.01),
-        _kline(500, 0.95),  # volume up but price dump
+        _kline(4000, 1.05),
+        _kline(4000, 1.04),
+        _kline(4000, 1.03),
+        _kline(4000, 1.02),
+        _kline(4000, 1.01),
+        _kline(20000, 0.95),  # volume up but price dump
     ]
-    k15 = [_kline(200, 1.05), _kline(800, 0.95)]
+    k15 = [_kline(8000, 1.05), _kline(25000, 0.95)]
     pair = score_pair_from_klines(
         symbol_ccxt="BBB/USDT",
         binance="BBBUSDT",
@@ -66,6 +79,23 @@ def test_skips_volume_surge_on_dump():
         quote_volume_24h=1_000_000,
         price_change_pct_24h=-8.0,
         last_price=0.95,
+        cfg=cfg,
+    )
+    assert pair is None
+
+
+def test_skips_tiny_prev_volume_fake_ratio():
+    cfg = HotScannerConfig(min_prev_quote_vol_5m=3000, min_now_quote_vol_5m=8000)
+    k5 = [_kline(10, 1.0)] * 5 + [_kline(50000, 1.02)]
+    k15 = [_kline(20, 1.0), _kline(60000, 1.02)]
+    pair = score_pair_from_klines(
+        symbol_ccxt="KAT/USDT",
+        binance="KATUSDT",
+        k5=k5,
+        k15=k15,
+        quote_volume_24h=1_500_000,
+        price_change_pct_24h=-21.0,
+        last_price=0.002,
         cfg=cfg,
     )
     assert pair is None

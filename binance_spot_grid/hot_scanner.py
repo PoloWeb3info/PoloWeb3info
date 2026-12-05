@@ -55,6 +55,9 @@ class HotScannerConfig:
     kline_workers: int = 8
     min_vol_ratio_5m: float = 1.35
     min_hot_score: float = 1.25
+    min_prev_quote_vol_5m: float = 3_000.0  # avoid 0→spike fake ratios on new listings
+    min_now_quote_vol_5m: float = 8_000.0
+    max_vol_ratio: float = 8.0  # cap extreme ratios for ranking stability
     prefer_price_up: bool = True
     max_spread_bps: float = 35.0
     scan_interval_sec: float = 120.0
@@ -169,10 +172,10 @@ def fetch_klines(
     raise RuntimeError(f"klines {binance_symbol} {interval}: {last_err}")
 
 
-def _ratio(cur: float, prev: float) -> float:
+def _ratio(cur: float, prev: float, *, cap: float = 8.0) -> float:
     if prev <= 1e-9:
-        return 2.0 if cur > 0 else 0.0
-    return cur / prev
+        return 0.0
+    return min(cap, cur / prev)
 
 
 def score_pair_from_klines(
@@ -199,9 +202,16 @@ def score_pair_from_klines(
     v10_prev = vols5[-3] + vols5[-4]
     v15_now, v15_prev = vols15[-1], vols15[-2]
 
-    r5 = _ratio(v5_now, v5_prev)
-    r10 = _ratio(v10_now, v10_prev)
-    r15 = _ratio(v15_now, v15_prev)
+    # Absolute floors — ratio-only picks ghost/new listings (e.g. KAT r5=300×)
+    if v5_prev < cfg.min_prev_quote_vol_5m or v5_now < cfg.min_now_quote_vol_5m:
+        return None
+    if v15_prev < cfg.min_prev_quote_vol_5m * 0.8:
+        return None
+
+    cap = float(cfg.max_vol_ratio)
+    r5 = _ratio(v5_now, v5_prev, cap=cap)
+    r10 = _ratio(v10_now, v10_prev, cap=cap)
+    r15 = _ratio(v15_now, v15_prev, cap=cap)
 
     chg_bps = 0.0
     if closes5[-2] > 0:
@@ -209,6 +219,9 @@ def score_pair_from_klines(
 
     if cfg.prefer_price_up and chg_bps < -15:
         # Volume dump / panic — skip for long-only
+        return None
+    if cfg.prefer_price_up and price_change_pct_24h <= -15 and chg_bps < 5:
+        # Already bleeding on the day — don't chase dump volume
         return None
     if r5 < cfg.min_vol_ratio_5m and r15 < cfg.min_vol_ratio_5m:
         return None

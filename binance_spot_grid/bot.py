@@ -167,6 +167,9 @@ class GridBot:
             candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 40)),
             min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.35),
             min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.25),
+            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 3000),
+            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 8000),
+            max_vol_ratio=float(os.getenv("HOT_MAX_VOL_RATIO") or 8),
             scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 120),
             switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 180),
             min_hold_before_switch_sec=float(
