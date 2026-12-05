@@ -289,8 +289,9 @@ class GridBot:
         """Mark-to-market equity in USDT.
 
         Multi-pair smart_grid holds several bases at once — counting only the
-        active symbol understates equity and lies about session PnL. Sum USDT
-        plus every dust-filtered alt marked at last price when we can.
+        active symbol understates equity and lies about session PnL. Mark USDT
+        cash plus known bag symbols (trail book / active), not every dust lot
+        (avoids Binance weight spikes).
         """
         bal = self.exchange.fetch_balance()
         quote = float(bal.get("quote") or 0.0)
@@ -305,24 +306,46 @@ class GridBot:
         try:
             raw = raw_ex.fetch_balance()
             totals = raw.get("total") or {}
-            eq = float(totals.get("USDT") or 0.0)
-            # include USDC as ~1:1 cash
-            eq += float(totals.get("USDC") or 0.0)
-            for asset, qty in totals.items():
-                q = float(qty or 0.0)
-                if q <= 0 or asset in {"USDT", "USDC", "USD", "BNFCR", "BUSD"}:
+            eq = float(totals.get("USDT") or 0.0) + float(totals.get("USDC") or 0.0)
+            watch: set[str] = set()
+            cur = str(self.config.symbol or "")
+            if "/" in cur:
+                watch.add(cur.split("/", 1)[0].upper())
+            book = getattr(self, "_sg_book", None)
+            if book is not None:
+                for sym in getattr(book, "pairs", {}) or {}:
+                    if isinstance(sym, str) and "/" in sym:
+                        watch.add(sym.split("/", 1)[0].upper())
+            # Persist file may list bags not currently in book
+            try:
+                path = self._trail_state_path()
+                if path.exists():
+                    import json
+
+                    blob = json.loads(path.read_text(encoding="utf-8") or "{}")
+                    if isinstance(blob, dict):
+                        for sym in blob:
+                            if isinstance(sym, str) and "/" in sym:
+                                watch.add(sym.split("/", 1)[0].upper())
+            except Exception:
+                pass
+            for asset in sorted(watch):
+                q = float(totals.get(asset) or 0.0)
+                if q <= 0:
                     continue
                 sym = f"{asset}/USDT"
                 try:
-                    t = raw_ex.fetch_ticker(sym)
-                    px = float(t.get("last") or t.get("close") or 0.0)
+                    if asset == cur.split("/", 1)[0].upper() and price > 0:
+                        px = float(price)
+                    else:
+                        t = raw_ex.fetch_ticker(sym)
+                        px = float(t.get("last") or t.get("close") or 0.0)
                 except Exception:
                     continue
                 notional = q * px
                 if notional < 0.30:
                     continue
                 eq += notional
-            # Prefer portfolio mark when it looks sane (≥ half of single-symbol)
             if eq >= max(1.0, single * 0.5):
                 return eq
         except Exception:
@@ -674,7 +697,7 @@ class GridBot:
         except Exception:
             logger.debug("open orders unavailable", exc_info=True)
             open_orders = []
-        equity = float(bal["quote"] + bal["base"] * price)
+        equity = float(self.equity_usdt(price))
         start_eq = float(self.risk.state.starting_equity_usdt or 0.0)
         session_pnl = equity - start_eq if start_eq > 0 else 0.0
         realized = float(self.risk.state.realized_pnl_usdt or 0.0)
