@@ -1640,9 +1640,13 @@ class GridBot:
             "volume_gen"
             if self._vg_cfg.enabled
             else (
-                "momentum"
-                if self._momentum_enabled
-                else ("market_maker" if self._mm_enabled else "grid")
+                "smart_grid"
+                if self._smart_grid_enabled
+                else (
+                    "momentum"
+                    if self._momentum_enabled
+                    else ("market_maker" if self._mm_enabled else "grid")
+                )
             )
         )
         logger.info(
