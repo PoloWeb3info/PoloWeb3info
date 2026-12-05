@@ -748,6 +748,13 @@ class GridBot:
                 "HARD stop-loss unrealized=%.1fbps — forcing flatten",
                 self._mm_state.unrealized_bps,
             )
+        else:
+            # Dust/flat: ensure stale avg_cost cannot block new bids
+            base_now = float(bal.get("base") or 0.0)
+            if base_now * mid < 5.0 and self._mm_state.avg_cost > 0:
+                self._mm_state.avg_cost = 0.0
+                self._mm_state.inv_base = 0.0
+                self._mm_state.stop_level = ""
         self._mm_requote(force=got_fill or force_stop)
         if self._cycle % 12 == 0:
             st = self._mm_status()

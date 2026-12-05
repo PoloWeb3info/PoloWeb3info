@@ -145,3 +145,37 @@ def test_soft_stop_does_not_sell_below_cost_plus_fees():
     assert asks
     assert min(a["price"] for a in asks) >= floor * 0.999
     assert not any(x["side"] == "buy" for x in q)
+
+
+def test_dust_inventory_clears_hard_stop_and_allows_bids():
+    """Leftover dust + stale avg_cost must not lock hard-stop / block entries."""
+    cfg = MMConfig(
+        order_size=1800,
+        max_inventory=3800,
+        inv_soft_stop_bps=20,
+        inv_hard_stop_bps=55,
+        min_stop_notional_usdt=5.0,
+        tick_size=0.00001,
+    )
+    st = MMState()
+    st.avg_cost = 0.02742
+    st.inv_base = 0.0104
+    mid = 0.02592  # would be −547bps if stops applied to dust
+    # Drive bear tape
+    px = 0.0275
+    for _ in range(25):
+        px *= 0.999
+        update_vol(st, px, cfg)
+        update_trend(st, px, cfg, imbalance=-0.3)
+    q = compute_quotes(
+        mid=mid,
+        inventory=0.0104,
+        cfg=cfg,
+        state=st,
+        imbalance=-0.3,
+        best_bid=mid - 0.00001,
+        best_ask=mid + 0.00001,
+    )
+    assert st.avg_cost == 0.0
+    assert st.stop_level == ""
+    assert any(x["side"] == "buy" for x in q)

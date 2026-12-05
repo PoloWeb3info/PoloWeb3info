@@ -62,6 +62,8 @@ class MMConfig:
     bull_chase_lag_bps: float = 12.0
     # Don't deploy full book in one shot (churn/fee death)
     max_quote_frac: float = 0.55
+    # Below this notional, inventory is dust — clear avg_cost / ignore stops
+    min_stop_notional_usdt: float = 5.0
 
 
 @dataclass
@@ -290,6 +292,13 @@ def compute_quotes(
         if inventory <= 0:
             state.avg_cost = 0.0
 
+    # Dust leftover after flatten must not keep hard-stop locked forever
+    inv_notional = inventory * mid if mid > 0 else 0.0
+    if inv_notional < cfg.min_stop_notional_usdt:
+        inventory = 0.0
+        state.inv_base = 0.0
+        state.avg_cost = 0.0
+
     update_vol(state, mid, cfg)
     # Regime uses combined flow (depth + tape), not depth alone
     regime = update_trend(state, mid, cfg, flow)
@@ -352,7 +361,8 @@ def compute_quotes(
     elif regime == "bear":
         half_bid = half_range * 1.6  # stay away — don't catch knives
         half_ask = max(cfg.tick_size * 2, fair * 0.0002)  # exit near touch
-        buy_tilt, sell_tilt = 0.2, 1.45
+        # Holding → cut buys; flat → still place discounted bids (re-entry)
+        buy_tilt, sell_tilt = (0.2, 1.45) if inventory > 0 else (0.75, 0.0)
     else:
         half_bid = half_range
         half_ask = half_range
