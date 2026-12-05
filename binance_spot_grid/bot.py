@@ -205,6 +205,15 @@ class GridBot:
 
     def bootstrap(self) -> None:
         if self._momentum_enabled and not self._vg_cfg.enabled:
+            if self._hot_cfg.enabled:
+                persisted = self._load_persisted_symbol()
+                if persisted and persisted != self.config.symbol:
+                    logger.info(
+                        "restoring hot active symbol %s (was %s)",
+                        persisted,
+                        self.config.symbol,
+                    )
+                    self._switch_trading_symbol(persisted, "restore_active_symbol")
             price = self._current_price()
             self.risk.bootstrap_equity(self.equity_usdt(price))
             if hasattr(self.exchange, "cancel_all"):
@@ -997,6 +1006,30 @@ class GridBot:
                 self._fills,
             )
 
+    def _persist_active_symbol(self, symbol: str) -> None:
+        """Remember auto-switched pair across restarts (without rewriting secrets .env)."""
+        try:
+            from pathlib import Path
+
+            path = Path(self.config.status_path).resolve().parent / "active_symbol.txt"
+            path.write_text(symbol.strip() + "\n", encoding="utf-8")
+        except OSError:
+            logger.debug("active_symbol persist failed", exc_info=True)
+
+    def _load_persisted_symbol(self) -> str | None:
+        try:
+            from pathlib import Path
+
+            path = Path(self.config.status_path).resolve().parent / "active_symbol.txt"
+            if not path.exists():
+                return None
+            sym = path.read_text(encoding="utf-8").strip().upper()
+            if "/" not in sym or not sym.endswith("/USDT"):
+                return None
+            return sym
+        except OSError:
+            return None
+
     def _switch_trading_symbol(self, new_symbol: str, reason: str) -> None:
         """Safely move momentum bot to another Binance spot USDT pair (flat only)."""
         old = self.config.symbol
@@ -1022,6 +1055,7 @@ class GridBot:
         self._hot_state.current_symbol = new_symbol
         self._hot_state.last_switch_ts = time.time()
         self._hot_state.last_reason = reason
+        self._persist_active_symbol(new_symbol)
         logger.info("HOT PAIR SWITCH %s → %s (%s)", old, new_symbol, reason)
 
     def _maybe_hot_pair_switch(self, *, mid: float, inv: float) -> bool:
