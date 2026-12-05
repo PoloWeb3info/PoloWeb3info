@@ -53,16 +53,19 @@ class HotScannerConfig:
     min_trades_24h: int = 2_000
     candidate_pool: int = 40
     kline_workers: int = 8
-    min_vol_ratio_5m: float = 1.35
-    min_hot_score: float = 1.25
-    min_prev_quote_vol_5m: float = 3_000.0  # avoid 0→spike fake ratios on new listings
-    min_now_quote_vol_5m: float = 8_000.0
+    min_vol_ratio_5m: float = 1.25
+    min_hot_score: float = 1.15
+    min_prev_quote_vol_5m: float = 2_000.0  # avoid 0→spike fake ratios on new listings
+    min_now_quote_vol_5m: float = 5_000.0
     max_vol_ratio: float = 8.0  # cap extreme ratios for ranking stability
     prefer_price_up: bool = True
     max_spread_bps: float = 35.0
-    scan_interval_sec: float = 120.0
-    switch_cooloff_sec: float = 180.0
-    min_hold_before_switch_sec: float = 90.0
+    scan_interval_sec: float = 60.0
+    flat_scan_interval_sec: float = 25.0  # rescan faster when ready to switch
+    switch_cooloff_sec: float = 90.0
+    min_hold_before_switch_sec: float = 45.0
+    block_cold_rebuy: bool = True  # don't rebuy current if it's not in hot top
+    rotate_cold_position: bool = True  # sell cold bag to free switch (safe-ish)
     denylist: tuple[str, ...] = ()
     allowlist: tuple[str, ...] = ()  # if set, only these bases
 
@@ -332,6 +335,7 @@ def maybe_pick_switch(
     current_symbol: str,
     flat: bool,
     now: float | None = None,
+    force_scan: bool = False,
 ) -> tuple[str | None, str]:
     """Return (new_symbol_or_None, reason). Only switches when flat + cooloffs OK."""
     if not cfg.enabled:
@@ -339,7 +343,9 @@ def maybe_pick_switch(
     ts = time.time() if now is None else now
     state.current_symbol = current_symbol
 
-    if ts - state.last_scan_ts < cfg.scan_interval_sec and state.top:
+    interval = cfg.flat_scan_interval_sec if flat else cfg.scan_interval_sec
+    need_scan = force_scan or (ts - state.last_scan_ts >= interval) or not state.top
+    if not need_scan:
         top = state.top
     else:
         try:
@@ -383,6 +389,11 @@ def maybe_pick_switch(
         f"_r5_{best.vol_ratio_5m:.2f}"
     )
     return best.symbol, state.last_reason
+
+
+def current_is_hot(state: HotScannerState, symbol: str, *, top_n: int = 5) -> bool:
+    tops = {p.symbol for p in (state.top or [])[: max(1, top_n)]}
+    return symbol in tops
 
 
 def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:

@@ -47,6 +47,7 @@ from .venues import fetch_multi_venue_mids
 from .hot_scanner import (
     HotScannerConfig,
     HotScannerState,
+    current_is_hot,
     hot_status,
     maybe_pick_switch,
 )
@@ -165,16 +166,25 @@ class GridBot:
             min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 400_000),
             min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 2000)),
             candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 40)),
-            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.35),
-            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.25),
-            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 3000),
-            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 8000),
+            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.25),
+            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.15),
+            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 2000),
+            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 5000),
             max_vol_ratio=float(os.getenv("HOT_MAX_VOL_RATIO") or 8),
-            scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 120),
-            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 180),
+            scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 60),
+            flat_scan_interval_sec=float(os.getenv("HOT_FLAT_SCAN_SEC") or 25),
+            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 90),
             min_hold_before_switch_sec=float(
-                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 90
+                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 45
             ),
+            block_cold_rebuy=str(os.getenv("HOT_BLOCK_COLD_REBUY") or "1")
+            .strip()
+            .lower()
+            in {"1", "true", "yes", "on"},
+            rotate_cold_position=str(os.getenv("HOT_ROTATE_COLD") or "1")
+            .strip()
+            .lower()
+            in {"1", "true", "yes", "on"},
             denylist=deny,
             allowlist=allow,
         )
@@ -1068,12 +1078,42 @@ class GridBot:
             self._hot_cfg,
             current_symbol=self.config.symbol,
             flat=flat,
+            force_scan=flat,
         )
         self._hot_state.last_reason = reason
         if new_sym and flat:
             self._switch_trading_symbol(new_sym, reason)
             return True
         return False
+
+    def _hot_should_block_buy(self) -> bool:
+        """Avoid rebuying a cold pair (e.g. XPL) when hotter names exist."""
+        if not self._hot_cfg.enabled or not self._hot_cfg.block_cold_rebuy:
+            return False
+        if not self._hot_state.top:
+            return False
+        return not current_is_hot(self._hot_state, self.config.symbol, top_n=5)
+
+    def _hot_should_rotate_sell(self, *, mid: float, inv: float) -> bool:
+        """Sell a cold bag so we can switch (user: XPL thaka switch hoy nai)."""
+        if not self._hot_cfg.enabled or not self._hot_cfg.rotate_cold_position:
+            return False
+        if inv * mid < self._mom_cfg.min_notional:
+            return False
+        if not self._hot_state.top:
+            return False
+        best = self._hot_state.top[0]
+        if best.symbol == self.config.symbol:
+            return False
+        if current_is_hot(self._hot_state, self.config.symbol, top_n=3):
+            return False
+        # Don't cut a strong winner just to rotate
+        entry = float(self._mom_state.entry_px or 0.0)
+        if entry > 0 and mid > 0:
+            u_bps = (mid - entry) / entry * 10_000
+            if u_bps >= self._mom_cfg.take_profit_bps * 0.6:
+                return False
+        return best.score >= self._hot_cfg.min_hot_score
 
     def _run_momentum_once(self) -> None:
         """Directional IOC: follow Bybit+tape+book → market buy/sell."""
@@ -1161,6 +1201,14 @@ class GridBot:
             cfg=self._mom_cfg,
             score=score,
         )
+        # Hot-pair policy: don't keep rebuying cold XPL; rotate out to switch
+        if action == "buy" and self._hot_should_block_buy():
+            best = (self._hot_state.top or [None])[0]
+            tip = best.symbol if best else "?"
+            action, reason, size = "hold", f"await_hot_pair_{tip}", 0.0
+        elif action in {"hold", "buy"} and self._hot_should_rotate_sell(mid=mid, inv=inv):
+            best = self._hot_state.top[0]
+            action, reason, size = "sell", f"rotate_to_{best.symbol}", inv
         self._mom_state.last_reason = reason
 
         best_bid = ctx.get("best_bid") or mid * 0.999

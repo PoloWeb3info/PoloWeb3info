@@ -105,6 +105,7 @@ def test_switch_only_when_flat_and_cooloff_ok():
     cfg = HotScannerConfig(
         enabled=True,
         scan_interval_sec=9999,
+        flat_scan_interval_sec=9999,
         switch_cooloff_sec=60,
         min_hold_before_switch_sec=30,
     )
@@ -136,3 +137,25 @@ def test_switch_only_when_flat_and_cooloff_ok():
     )
     assert sym2 == "HOT/USDT"
     assert "switch_" in reason2
+
+
+def test_current_is_hot_helper():
+    from binance_spot_grid.hot_scanner import current_is_hot
+
+    st = HotScannerState()
+    st.top = [
+        HotPair(
+            symbol="AAA/USDT",
+            binance="AAAUSDT",
+            score=2,
+            vol_ratio_5m=2,
+            vol_ratio_10m=2,
+            vol_ratio_15m=2,
+            change_5m_bps=10,
+            quote_volume_24h=1e6,
+            price_change_pct_24h=3,
+            last_price=1,
+        )
+    ]
+    assert current_is_hot(st, "AAA/USDT")
+    assert not current_is_hot(st, "XPL/USDT")
