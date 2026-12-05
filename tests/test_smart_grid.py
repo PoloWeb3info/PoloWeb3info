@@ -87,11 +87,35 @@ def test_first_bid_near_touch():
     assert 10 <= first_bps <= 25
 
 
-def test_trail_sl_starts_at_entry_minus_025():
-    cfg = SmartGridConfig(trail_sl_bps=25, stop_loss_bps=25, take_profit_bps=35, max_hold_sec=0)
+def test_prearm_ignores_tight_025_trail():
+    """Before +0.50% pump, −0.25% noise must NOT stop out (fee bleed)."""
+    cfg = SmartGridConfig(
+        trail_sl_bps=25,
+        trail_arm_bps=50,
+        hard_sl_bps=80,
+        use_maker_tp=False,
+        max_hold_sec=0,
+    )
     st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975)
     d = inventory_exit_decision(
-        mid=0.9974,  # below 0.9975
+        mid=0.9974,  # −26 bps — old logic sold; new pre-arm holds
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=10.0,
+    )
+    assert d is None
+    assert st.trail_armed is False
+
+
+def test_hard_sl_fires_before_arm():
+    cfg = SmartGridConfig(
+        trail_sl_bps=25, trail_arm_bps=50, hard_sl_bps=80, use_maker_tp=False
+    )
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.992)
+    d = inventory_exit_decision(
+        mid=0.9915,  # −85 bps dump
         inventory=20.0,
         tick_size=0.0001,
         cfg=cfg,
@@ -99,15 +123,19 @@ def test_trail_sl_starts_at_entry_minus_025():
         now=10.0,
     )
     assert d is not None and d["taker"] is True
-    assert "trail_sl" in d["reason"]
+    assert "hard" in d["reason"]
 
 
-def test_trail_sl_ratchets_up_with_pump():
+def test_trail_sl_ratchets_up_after_arm():
     cfg = SmartGridConfig(
-        trail_sl_bps=25, stop_loss_bps=25, use_maker_tp=False, max_hold_sec=0
+        trail_sl_bps=25,
+        trail_arm_bps=50,
+        hard_sl_bps=80,
+        use_maker_tp=False,
+        max_hold_sec=0,
     )
-    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975)
-    # Pump to 1.02 → SL rises; no maker TP → hold (None)
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.992)
+    # Pump +2% → arm trail; hold
     d = inventory_exit_decision(
         mid=1.02,
         inventory=20.0,
@@ -117,9 +145,10 @@ def test_trail_sl_ratchets_up_with_pump():
         now=10.0,
     )
     assert d is None
+    assert st.trail_armed is True
     assert st.trail_sl_px >= 1.017
     assert st.peak_px >= 1.02
-    # Pullback still above new SL — stop must NOT move down
+    # Pullback still above trail — hold; SL does not move down
     d_hold = inventory_exit_decision(
         mid=1.018,
         inventory=20.0,
@@ -139,20 +168,29 @@ def test_trail_sl_ratchets_up_with_pump():
         now=11.0,
     )
     assert d2 is not None and d2["taker"] is True
+    assert "trail" in d2["reason"]
 
 
 def test_trail_sl_never_moves_down():
-    cfg = SmartGridConfig(trail_sl_bps=25, max_hold_sec=0, use_maker_tp=False)
-    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.05, trail_sl_px=1.047375)
+    cfg = SmartGridConfig(
+        trail_sl_bps=25, trail_arm_bps=50, hard_sl_bps=80, use_maker_tp=False
+    )
+    st = SmartGridState(
+        entry_px=1.0,
+        entry_ts=1.0,
+        peak_px=1.05,
+        trail_sl_px=1.047375,
+        trail_armed=True,
+    )
     d = inventory_exit_decision(
-        mid=1.049,  # pullback but still above SL 1.047375
+        mid=1.049,  # pullback but still above SL
         inventory=20.0,
         tick_size=0.0001,
         cfg=cfg,
         state=st,
         now=20.0,
     )
-    assert d is None  # still above trail SL, no TP
+    assert d is None
     assert st.trail_sl_px >= 1.047
 
 
@@ -162,14 +200,15 @@ def test_pause_buys_when_long_no_tp():
         use_maker_tp=False,
         max_hold_sec=0,
         trail_sl_bps=25,
-        stop_loss_bps=25,
+        trail_arm_bps=50,
+        hard_sl_bps=80,
         min_notional=5,
         max_tick_bps=50,
         first_bid_bps=18,
         min_step_bps=60,
     )
     st = SmartGridState(
-        entry_px=1.0, entry_ts=100.0, peak_px=1.0, trail_sl_px=0.9975, center=1.0
+        entry_px=1.0, entry_ts=100.0, peak_px=1.0, trail_sl_px=0.992, center=1.0
     )
     orders = plan_grid(
         mid=1.01,
@@ -183,38 +222,40 @@ def test_pause_buys_when_long_no_tp():
         levels_override=3,
         now=110.0,
     )
-    # Hold only — no buys, no maker sells until trail hits
     assert orders == []
-    assert "trail" in (st.last_reason or st.inv_guard_reason)
 
 
-def test_no_sell_until_trail_sl():
-    """User rule: no sell-limit TP — hold until peak−0.25%."""
+def test_no_sell_until_trail_armed_or_hard():
     cfg = SmartGridConfig(
         use_maker_tp=False,
-        take_profit_bps=35,
         trail_sl_bps=25,
+        trail_arm_bps=50,
+        hard_sl_bps=80,
         max_hold_sec=0,
         min_notional=5,
     )
     st = SmartGridState(
-        entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975, entry_is_seed=False
+        entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.992, entry_is_seed=False
     )
     d = inventory_exit_decision(
-        mid=1.01,  # in profit, above SL
+        mid=1.01,  # +100bps — not armed yet (need 50... wait 100>=50 arms!)
         inventory=20.0,
         tick_size=0.0001,
         cfg=cfg,
         state=st,
         now=10.0,
     )
+    # +1% arms trail; still above trail SL → hold
     assert d is None
+    assert st.trail_armed is True
 
 
 def test_seed_bag_still_waits_for_trail():
-    cfg = SmartGridConfig(use_maker_tp=False, trail_sl_bps=25, min_notional=5)
+    cfg = SmartGridConfig(
+        use_maker_tp=False, trail_sl_bps=25, trail_arm_bps=50, hard_sl_bps=80, min_notional=5
+    )
     st = SmartGridState(
-        entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975, entry_is_seed=True
+        entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.992, entry_is_seed=True
     )
     d = inventory_exit_decision(
         mid=1.02,
@@ -224,7 +265,7 @@ def test_seed_bag_still_waits_for_trail():
         state=st,
         now=10.0,
     )
-    assert d is None  # no orphan dump — only trail SL sells
+    assert d is None
 
 
 def test_bids_anchor_to_mid_not_stale_center():
@@ -246,3 +287,22 @@ def test_bids_anchor_to_mid_not_stale_center():
     buys = [o["price"] for o in orders if o["side"] == "buy"]
     assert buys
     assert max(buys) < 1.0  # never cross mid / ask
+
+
+def test_exit_cooloff_blocks_rebuy():
+    cfg = SmartGridConfig(exit_cooloff_sec=120, min_notional=5, min_step_bps=60, first_bid_bps=18)
+    st = SmartGridState(last_exit_ts=1000.0, center=1.0)
+    orders = plan_grid(
+        mid=1.0,
+        inventory=0,
+        quote_free=90,
+        equity=90,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        budget_usdt=20,
+        levels_override=3,
+        now=1050.0,  # 50s later < 120
+    )
+    assert orders == []
+    assert "cooloff" in (st.last_reason or "")

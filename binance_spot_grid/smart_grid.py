@@ -38,15 +38,19 @@ class SmartGridConfig:
     pair_budgets_usdt: tuple[float, ...] = (6.0, 6.0, 6.0, 6.0)
     pair_levels: tuple[int, ...] = (3, 3, 3, 3)
     reserve_frac: float = 0.15  # keep cash buffer
-    # --- Exit: ONLY trailing stop (peak−0.25%). No maker/sell-limit TP. ---
+    # --- Exit: stop only (no maker TP). Fee-aware arm so 0.25% trail can profit. ---
     pause_buys_when_long: bool = True
     use_maker_tp: bool = False  # user: only stop; no sell-limit TP
     take_profit_bps: float = 35.0  # unused while use_maker_tp=False
-    trail_sl_bps: float = 25.0  # 0.25%: sell ONLY when mid ≤ peak − 0.25%
-    stop_loss_bps: float = 25.0  # floor SL at entry − 0.25% before trail engages
-    giveback_bps: float = 25.0  # unused; trailing SL is the hard exit
+    trail_sl_bps: float = 25.0  # 0.25% from peak once armed
+    # Don't arm tight trail until pump covers fees+trail (~0.50%); else chop = guaranteed loss
+    trail_arm_bps: float = 50.0
+    hard_sl_bps: float = 80.0  # before arm: only exit on −0.80% dump
+    stop_loss_bps: float = 80.0  # alias / floor
+    giveback_bps: float = 25.0
     max_hold_sec: float = 0.0  # 0 = disabled
     max_inv_frac: float = 0.45  # pause new risk when inventory ≥ this of equity
+    exit_cooloff_sec: float = 120.0  # no rebuy on symbol after stop exit
 
 
 @dataclass
@@ -67,7 +71,9 @@ class SmartGridState:
     peak_bps: float = 0.0
     peak_px: float = 0.0  # highest mid since entry (trail anchor)
     trail_sl_px: float = 0.0  # ratchet-up stop price
+    trail_armed: bool = False  # True after peak ≥ entry + trail_arm_bps
     inv_guard_reason: str = ""
+    last_exit_ts: float = 0.0  # cooloff clock after stop sell
 
 
 @dataclass
@@ -167,7 +173,7 @@ def mark_inventory(
     trail_bps: float,
     now: float | None = None,
 ) -> float:
-    """Track entry, peak mid, and ratchet-up trailing SL. Returns uPnL bps."""
+    """Track entry + peak mid. Returns uPnL bps. SL price set in exit decision."""
     ts = time.time() if now is None else now
     inv_n = inventory * mid
     # Only clear trail state when truly flat (avoid wipe on dust blips / partials)
@@ -178,6 +184,7 @@ def mark_inventory(
         state.peak_bps = 0.0
         state.peak_px = 0.0
         state.trail_sl_px = 0.0
+        state.trail_armed = False
         state.inv_guard_reason = ""
         return 0.0
     if inv_n < min_notional:
@@ -189,18 +196,13 @@ def mark_inventory(
         state.entry_is_seed = True  # no fill known yet
         state.peak_bps = 0.0
         state.peak_px = mid
-        # Initial SL = buy − trail%
+        state.trail_armed = False
         state.trail_sl_px = mid * (1.0 - abs(trail_bps) / 10_000)
     prev_peak = float(state.peak_px or 0.0)
-    prev_sl = float(state.trail_sl_px or 0.0)
     # Peak mid only moves up with pump
     state.peak_px = max(prev_peak, mid, float(state.entry_px))
     u_bps = (mid - state.entry_px) / state.entry_px * 10_000
     state.peak_bps = max(float(state.peak_bps), u_bps)
-    # Trailing SL = peak − trail%; never moves down
-    candidate = float(state.peak_px) * (1.0 - abs(trail_bps) / 10_000)
-    floor_sl = float(state.entry_px) * (1.0 - abs(trail_bps) / 10_000)
-    state.trail_sl_px = max(prev_sl, candidate, floor_sl)
     return u_bps
 
 
@@ -214,18 +216,19 @@ def inventory_exit_decision(
     min_notional: float | None = None,
     now: float | None = None,
 ) -> dict[str, Any] | None:
-    """Trailing stop ONLY (user: no sell-limit TP).
+    """Stop-only exits (no sell-limit TP), fee-aware.
 
-    - Buy → SL = entry − 0.25%
-    - Pump → peak rises; SL = peak − 0.25% (ratchet up only)
-    - Mid ≤ SL → IOC sell
-    - Otherwise → no sell orders at all
+    - Until peak ≥ entry + arm_bps (~0.50%): only hard dump stop (entry−0.80%)
+    - After arm: trail = peak − 0.25% (ratchet up); mid ≤ trail → IOC sell
+    - Why: trail@0.25% before fees are covered ≈ guaranteed net loss
     """
     floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
     if inventory * mid < floor_n:
         return None
     ts = time.time() if now is None else now
-    trail = float(cfg.trail_sl_bps or cfg.stop_loss_bps or 25.0)
+    trail = float(cfg.trail_sl_bps or 25.0)
+    arm = float(getattr(cfg, "trail_arm_bps", 50.0) or 50.0)
+    hard = float(getattr(cfg, "hard_sl_bps", None) or cfg.stop_loss_bps or 80.0)
     u_bps = mark_inventory(
         state,
         mid=mid,
@@ -236,15 +239,30 @@ def inventory_exit_decision(
     )
     held = ts - float(state.entry_ts or ts)
     entry = float(state.entry_px or mid)
-    sl = float(state.trail_sl_px or entry * (1.0 - trail / 10_000))
+    peak = float(state.peak_px or entry)
+    peak_bps = (peak - entry) / entry * 10_000 if entry > 0 else 0.0
 
-    # ONLY exit: trailing stop (peak−0.25%). No sell-limit TP, no orphan dump.
+    # Arm tight trail only after pump covers fees + trail cushion
+    if peak_bps >= arm:
+        state.trail_armed = True
+    hard_sl = entry * (1.0 - abs(hard) / 10_000)
+    trail_sl = peak * (1.0 - abs(trail) / 10_000)
+    if state.trail_armed:
+        # Once armed, SL ratchets up with peak and never below prior SL
+        sl = max(float(state.trail_sl_px or 0.0), trail_sl, hard_sl)
+    else:
+        # Pre-arm: ignore tight trail — only hard dump exit
+        sl = hard_sl
+    state.trail_sl_px = sl
+
     if mid <= sl:
+        kind = "trail" if state.trail_armed else "hard"
         state.inv_guard_reason = (
-            f"trail_sl_{trail:.0f}bps_hit_mid{mid:.6g}_sl{sl:.6g}"
-            f"_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
+            f"{kind}_sl_{trail if state.trail_armed else hard:.0f}bps_hit"
+            f"_mid{mid:.6g}_sl{sl:.6g}_peak{peak:.6g}_u{u_bps:.0f}"
+            f"_armed{int(state.trail_armed)}"
         )
-        # Tight IOC: ~5bps under mid (old 0.998 ≈ −20bps stacked on the −25bps SL)
+        state.last_exit_ts = ts
         return {
             "side": "sell",
             "price": mid * 0.9995,
@@ -254,9 +272,10 @@ def inventory_exit_decision(
             "reason": state.inv_guard_reason,
         }
 
-    # 2) Optional max-hold (off by default)
+    # Optional max-hold (off by default)
     if float(cfg.max_hold_sec) > 0 and held >= float(cfg.max_hold_sec):
         state.inv_guard_reason = f"max_hold_{held:.0f}s_u{u_bps:.0f}"
+        state.last_exit_ts = ts
         return {
             "side": "sell",
             "price": mid * 0.9995,
@@ -266,10 +285,11 @@ def inventory_exit_decision(
             "reason": state.inv_guard_reason,
         }
 
-    # 3) Trail-only mode (no resting TP)
+    # Hold — no resting TP
     if not cfg.use_maker_tp:
         state.inv_guard_reason = (
-            f"hold_trail_sl{sl:.6g}_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
+            f"hold_{'trail' if state.trail_armed else 'prearm'}"
+            f"_sl{sl:.6g}_peak{peak:.6g}_u{u_bps:.0f}"
         )
         return None
 
@@ -359,6 +379,15 @@ def plan_grid(
             return [exit_o]
         state.last_reason = state.inv_guard_reason or "hold_trail_or_tp"
         return []
+
+    # After a stop exit, cool off — stop fee-churn rebuys on the same name
+    cool = float(getattr(cfg, "exit_cooloff_sec", 0.0) or 0.0)
+    ts_now = time.time() if now is None else now
+    if cool > 0 and float(state.last_exit_ts or 0) > 0:
+        left = cool - (ts_now - float(state.last_exit_ts))
+        if left > 0:
+            state.last_reason = f"exit_cooloff_{left:.0f}s"
+            return []
 
     if budget_usdt is None:
         budget = min(quote_free * cfg.quote_frac, equity * 0.9)

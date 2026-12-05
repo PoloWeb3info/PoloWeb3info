@@ -249,11 +249,14 @@ class GridBot:
             use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
-            trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25%
+            trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25% once armed
+            trail_arm_bps=float(os.getenv("SG_TRAIL_ARM_BPS") or 50.0),  # need +0.50% first
+            hard_sl_bps=float(os.getenv("SG_HARD_SL_BPS") or 80.0),  # pre-arm dump stop
             giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 25.0),
-            stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 25.0),  # = trail floor
+            stop_loss_bps=float(os.getenv("SG_HARD_SL_BPS") or os.getenv("SG_STOP_LOSS_BPS") or 80.0),
             max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),  # off
             max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
+            exit_cooloff_sec=float(os.getenv("SG_EXIT_COOLOFF_SEC") or 120.0),
         )
 
     def _make_exchange(self) -> Exchange:
@@ -1165,6 +1168,8 @@ class GridBot:
                     "peak_px": float(st.peak_px or 0),
                     "peak_bps": float(st.peak_bps or 0),
                     "trail_sl_px": float(st.trail_sl_px or 0),
+                    "trail_armed": bool(st.trail_armed),
+                    "last_exit_ts": float(st.last_exit_ts or 0),
                 }
             path = self._trail_state_path()
             path.write_text(json.dumps(out, indent=0), encoding="utf-8")
@@ -1196,12 +1201,15 @@ class GridBot:
             state.trail_sl_px = sl if sl > 0 else peak * (
                 1.0 - float(self._sg_cfg.trail_sl_bps or 25.0) / 10_000
             )
+            state.trail_armed = bool(row.get("trail_armed") or False)
+            state.last_exit_ts = float(row.get("last_exit_ts") or 0)
             logger.info(
-                "restored trail %s entry=%.6g peak=%.6g sl=%.6g",
+                "restored trail %s entry=%.6g peak=%.6g sl=%.6g armed=%s",
                 symbol,
                 state.entry_px,
                 state.peak_px,
                 state.trail_sl_px,
+                state.trail_armed,
             )
         except Exception:
             logger.debug("trail state load failed", exc_info=True)
