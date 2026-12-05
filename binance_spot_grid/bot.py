@@ -180,7 +180,8 @@ class GridBot:
             if inv * price >= self._mom_cfg.min_notional:
                 self._mom_state.inv_base = inv
                 entry = price
-                # Prefer last real buy fill so panel/uPnL aren't mid-seeded noise
+                # Prefer last buy only if near current mid (old ledger buys caused
+                # fake −700bps stop-loss and panic sells on restart).
                 try:
                     ledger = list_trades(
                         trades_path_from_status(self.config.status_path), limit=50
@@ -189,13 +190,15 @@ class GridBot:
                         if str(t.get("side") or "").lower() != "buy":
                             continue
                         px = float(t.get("price") or 0.0)
-                        if px > 0:
+                        if px > 0 and abs(px - price) / price <= 0.015:
                             entry = px
                             break
                 except OSError:
                     pass
                 self._mom_state.entry_px = entry
                 self._mom_state.entry_ts = time.time()
+                # Don't inherit stale realized from a previous process crash path
+                self._mom_state.realized_pnl = float(self.risk.state.realized_pnl_usdt or 0.0)
             logger.info(
                 "momentum advanced IOC — buy>=%.2f strong>=%.2f sell<=%.2f "
                 "tp=%.0fbps sl=%.0fbps hold=%.0fs slip=%.0fbps frac=%.2f min_venues=%d",
