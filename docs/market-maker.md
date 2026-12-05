@@ -19,7 +19,12 @@ Research note: ms-scale cross-exchange lead-lag is **not** tradeable on public A
 | +28 bps TP / −40 bps SL | IOC exit |
 | After dump cooloff | bounce **buy** if venues recover |
 
-Spot cannot short — “profit on down” = sell before deeper dump, then rebuy lower. Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_TAKE_PROFIT_BPS`, `MOM_BUY_SCORE`.
+**No grid bounds** — follows live mid only. Hold on up; sell on multi-venue down.
+
+Spot cannot short — “profit on down” = sell on down signal, then rebuy lower/bounce.  
+**Honest:** risk cannot be 0% and profit cannot be 100% — fees + adverse moves remain.
+
+Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_TAKE_PROFIT_BPS`, `MOM_BUY_SCORE`.
 
 ## Safe alpha + Bybit lead
 
