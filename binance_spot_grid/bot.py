@@ -1113,7 +1113,11 @@ class GridBot:
         strat = (
             "volume_gen"
             if self._vg_cfg.enabled
-            else ("market_maker" if self._mm_enabled else "grid")
+            else (
+                "momentum"
+                if self._momentum_enabled
+                else ("market_maker" if self._mm_enabled else "grid")
+            )
         )
         logger.info(
             "starting bot strategy=%s symbol=%s paper=%s market_source=%s",
