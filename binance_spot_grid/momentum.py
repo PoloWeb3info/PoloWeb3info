@@ -304,10 +304,11 @@ def decide(
         # Anti-whipsaw: right after buy, ignore soft dump votes unless deep red
         if in_min_hold and pnl_bps > -cfg.stop_loss_bps * 0.6:
             return "hold", f"min_hold_{held_sec:.0f}s_pnl_{pnl_bps:.0f}bps", 0.0
-        if state.entry_is_seed and pnl_bps > -cfg.stop_loss_bps * 1.5:
-            # Hold through seed noise; still allow hard multi-venue dump below
-            if state.venue_votes_sell < max(agree + 1, 3):
-                return "hold", f"seed_hold_pnl_{pnl_bps:.0f}bps", 0.0
+        if state.entry_is_seed:
+            # Restart seed: never soft-exit; only hard multi-venue dump / vol path
+            if state.venue_votes_sell >= max(agree + 1, 3) and score <= cfg.sell_score:
+                return "sell", f"seed_hard_dump_v{state.venue_votes_sell}", inventory
+            return "hold", f"seed_hold_pnl_{pnl_bps:.0f}bps", 0.0
 
         # Down sell: avoid fee-churn exits at ~0 bps (RT fee ~20bps).
         fee_cut_bps = -max(12.0, fee_rt_bps * 0.55)

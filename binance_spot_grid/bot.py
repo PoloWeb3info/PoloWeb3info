@@ -190,7 +190,7 @@ class GridBot:
                         if str(t.get("side") or "").lower() != "buy":
                             continue
                         px = float(t.get("price") or 0.0)
-                        if px > 0 and abs(px - price) / price <= 0.015:
+                        if px > 0 and abs(px - price) / price <= 0.003:
                             entry = px
                             break
                 except OSError:
