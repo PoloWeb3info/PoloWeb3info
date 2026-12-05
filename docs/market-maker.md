@@ -6,6 +6,18 @@ Default strategy (`STRATEGY=market_maker`) for live Spot trading.
 
 Place **dense post-only (LIMIT_MAKER) quotes** so completed round-trips can clear Binance maker fees, instead of rare wide grid fills.
 
+## Smart grid mode (`STRATEGY=smart_grid`) — recommended
+
+Research-aligned **fee-aware spot grid** (Gate/Bitget/Freya guides):
+
+- Grid **step ≥ 3× round-trip fees** (default ≥60 bps) so fills can clear costs
+- **Fine-tick liquid pairs only** (rejects BANK-like 100 bps/tick death spirals)
+- Few levels (default 6), **post-only** maker ladder — not IOC noise scalp
+- Optional `AUTO_HOT_PAIR` switch when flat (still tick/liquidity filtered)
+- Range stop if price collapses through the grid
+
+Honest: grids profit in ranges; trends/fees can still lose. Not 100% win-rate.
+
 ## Momentum scalp mode (`STRATEGY=momentum`)
 
 Directional **IOC market buy/sell** (not resting MM).
@@ -14,8 +26,10 @@ Research note: ms-scale cross-exchange lead-lag is **not** tradeable on public A
 
 | Signal | Action |
 |--------|--------|
-| Consensus pump (score + ≥2 venue votes) | IOC **buy** ~35% free quote |
-| Consensus dump while long | IOC **sell** early |
+| ≥3-venue pump (or score≥buy + ≥2 votes) | Fast IOC **buy** ~65% free quote |
+| Thin-book IOC | ask/bid ± `MOM_IOC_SLIP_BPS` + one top-up if partial |
+| After buy | **min-hold** (~45s) — no soft whipsaw sell |
+| Real dump / red bag | IOC **sell**; green bag holds soft votes |
 | +28 bps TP / −40 bps SL | IOC exit |
 | After dump cooloff | bounce **buy** if venues recover |
 
@@ -24,7 +38,15 @@ Research note: ms-scale cross-exchange lead-lag is **not** tradeable on public A
 Spot cannot short — “profit on down” = sell on down signal, then rebuy lower/bounce.  
 **Honest:** risk cannot be 0% and profit cannot be 100% — fees + adverse moves remain.
 
-Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_TAKE_PROFIT_BPS`, `MOM_BUY_SCORE`.
+Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_BUY_SCORE`, `MOM_MIN_HOLD_SEC`, `MOM_IOC_SLIP_BPS`.
+
+### Auto hot-pair switch (`AUTO_HOT_PAIR=1`)
+
+Scans Binance **USDT spot** for pairs where **5m / 10m / 15m quote volume** is surging vs the prior window (public tickers + klines). Ranks hot names, prefers volume↑ with price not dumping, and **auto-switches** the momentum bot when flat.
+
+Safety: leverage/UP-DOWN/stable denylist, min 24h quote volume + trade count, switch cooloff, switch only when inventory &lt; min notional, long-only. Not a profit guarantee — thin alts still lose to fees/slippage.
+
+Env: `AUTO_HOT_PAIR`, `HOT_SCAN_SEC`, `HOT_MIN_QUOTE_VOL_24H`, `HOT_MIN_VOL_RATIO_5M`, `HOT_DENYLIST`, `HOT_ALLOWLIST`.
 
 ## Safe alpha + Bybit lead
 
