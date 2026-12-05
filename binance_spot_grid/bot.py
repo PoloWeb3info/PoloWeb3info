@@ -1487,9 +1487,25 @@ class GridBot:
         bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
         state.symbol = symbol
-        # Seed entry at mid when we first see inventory (SL/TP measured from here)
+        # Seed entry from last buy fill (exact SL base); else mid
         if inv * mid >= self._sg_cfg.min_notional and state.entry_px <= 0:
-            state.entry_px = mid
+            entry = mid
+            try:
+                ledger = list_trades(
+                    trades_path_from_status(self.config.status_path), limit=80
+                )
+                for t in reversed(ledger.get("trades") or []):
+                    if str(t.get("symbol") or "") != symbol:
+                        continue
+                    if str(t.get("side") or "").lower() != "buy":
+                        continue
+                    px = float(t.get("price") or 0.0)
+                    if px > 0:
+                        entry = px
+                        break
+            except OSError:
+                pass
+            state.entry_px = entry
             state.entry_ts = time.time()
         min_n = float(self._sg_cfg.min_notional)
         if hasattr(self.exchange, "fetch_min_notional"):
