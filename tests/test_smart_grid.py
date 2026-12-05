@@ -62,7 +62,6 @@ def test_allocate_20_10_6_slots():
     assert len(slots) == 3
     assert slots[0].budget_usdt >= slots[1].budget_usdt >= slots[2].budget_usdt
     assert slots[0].levels >= 3
-    # 90 * 0.75 = 67.5 deployable ≥ 36
     assert sum(s.budget_usdt for s in slots) <= 90 * 0.75 + 0.01
 
 
@@ -83,66 +82,14 @@ def test_first_bid_near_touch():
     buys = sorted([o["price"] for o in orders if o["side"] == "buy"], reverse=True)
     assert buys
     first_bps = (1.0 - buys[0]) / 1.0 * 10_000
-    assert 10 <= first_bps <= 25  # near-touch, not full 60
+    assert 10 <= first_bps <= 25
 
 
-def test_max_hold_disabled_by_default():
-    cfg = SmartGridConfig(
-        max_hold_sec=0,  # off
-        stop_loss_bps=10,
-        take_profit_bps=28,
-        giveback_bps=12,
-        min_notional=5,
-        max_tick_bps=50,
-    )
-    st = SmartGridState(entry_px=1.0, entry_ts=1000.0, peak_bps=5)
+def test_trail_sl_starts_at_entry_minus_025():
+    cfg = SmartGridConfig(trail_sl_bps=25, stop_loss_bps=25, take_profit_bps=35, max_hold_sec=0)
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975)
     d = inventory_exit_decision(
-        mid=1.001,
-        inventory=20.0,
-        tick_size=0.0001,
-        cfg=cfg,
-        state=st,
-        now=2000.0,  # long hold — must NOT force exit
-    )
-    assert d is not None
-    assert d.get("taker") is False  # maker TP only
-    assert "max_hold" not in str(d.get("reason") or "")
-
-
-def test_stop_loss_at_0_1_percent():
-    cfg = SmartGridConfig(
-        max_hold_sec=0,
-        stop_loss_bps=10,  # 0.1%
-        take_profit_bps=28,
-        giveback_bps=50,
-        min_notional=5,
-        max_tick_bps=50,
-    )
-    st = SmartGridState(entry_px=1.0, entry_ts=100.0, peak_bps=0)
-    d = inventory_exit_decision(
-        mid=0.9989,  # −11 bps
-        inventory=20.0,
-        tick_size=0.0001,
-        cfg=cfg,
-        state=st,
-        now=110.0,
-    )
-    assert d is not None and d["taker"] is True
-    assert "stop_loss" in d["reason"]
-
-
-def test_trail_giveback_exits():
-    cfg = SmartGridConfig(
-        max_hold_sec=9999,
-        take_profit_bps=28,
-        giveback_bps=12,
-        stop_loss_bps=70,
-        min_notional=5,
-        max_tick_bps=50,
-    )
-    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_bps=40)
-    d = inventory_exit_decision(
-        mid=1.002,  # +20 bps now, peak was 40 → giveback 20 > 12
+        mid=0.9974,  # below 0.9975
         inventory=20.0,
         tick_size=0.0001,
         cfg=cfg,
@@ -150,24 +97,67 @@ def test_trail_giveback_exits():
         now=10.0,
     )
     assert d is not None and d["taker"] is True
-    assert "giveback" in d["reason"]
+    assert "trail_sl" in d["reason"]
+
+
+def test_trail_sl_ratchets_up_with_pump():
+    cfg = SmartGridConfig(trail_sl_bps=25, stop_loss_bps=25, take_profit_bps=35, max_hold_sec=0)
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975)
+    # Pump to 1.02 → SL should rise to 1.02 * 0.9975 = 1.01745
+    d = inventory_exit_decision(
+        mid=1.02,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=10.0,
+    )
+    assert d is not None and d.get("taker") is False
+    assert st.trail_sl_px >= 1.017  # ratcheted up
+    assert st.peak_px >= 1.02
+    # Dump to just above old SL but below new trail → exit
+    d2 = inventory_exit_decision(
+        mid=1.017,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=11.0,
+    )
+    assert d2 is not None and d2["taker"] is True
+
+
+def test_trail_sl_never_moves_down():
+    cfg = SmartGridConfig(trail_sl_bps=25, max_hold_sec=0, take_profit_bps=35)
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.05, trail_sl_px=1.047375)
+    inventory_exit_decision(
+        mid=1.03,  # pullback but above SL
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=20.0,
+    )
+    assert st.trail_sl_px >= 1.047  # did not drop with mid
 
 
 def test_pause_buys_when_long():
     cfg = SmartGridConfig(
         pause_buys_when_long=True,
         max_hold_sec=9999,
-        take_profit_bps=28,
-        stop_loss_bps=200,
-        giveback_bps=50,
+        trail_sl_bps=25,
+        take_profit_bps=35,
+        stop_loss_bps=25,
         min_notional=5,
         max_tick_bps=50,
         first_bid_bps=18,
         min_step_bps=60,
     )
-    st = SmartGridState(entry_px=1.0, entry_ts=100.0, peak_bps=0, center=1.0)
+    st = SmartGridState(
+        entry_px=1.0, entry_ts=100.0, peak_px=1.0, trail_sl_px=0.9975, center=1.0
+    )
     orders = plan_grid(
-        mid=1.0,
+        mid=1.01,
         inventory=20.0,
         quote_free=50,
         equity=70,

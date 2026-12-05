@@ -244,9 +244,10 @@ class GridBot:
             .strip()
             .lower()
             in {"1", "true", "yes", "on"},
-            take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 28.0),
-            giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 12.0),
-            stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 10.0),  # 0.1%
+            take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
+            trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25%
+            giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 25.0),
+            stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 25.0),  # = trail floor
             max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),  # off
             max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
         )

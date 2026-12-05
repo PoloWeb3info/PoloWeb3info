@@ -354,7 +354,7 @@
     }
     if (blurb && strat === "smart_grid") {
       blurb.innerHTML =
-        "Multi-pair hot grids: +50% vol (30m/1h) + ~2% gain → concurrent 20/10/6 USDT ladders (3–5 rungs). Fine-tick only.";
+        "Multi-pair hot grids + 0.25% trailing SL (ratchets up with pump; TP lifts too). Pause buys while long.";
     } else if (blurb && strat === "momentum") {
       blurb.innerHTML =
         "Multi-venue IOC (local pump off by default). Session PnL = equity − start; realized nets fees.";
