@@ -37,11 +37,12 @@
           </div>
         </div>
         <div class="topbar-right">
-          <span class="pill" id="run-pill"
+          <span class="status-chip" id="run-pill"
             ><span class="dot" id="live-dot"></span><span id="run-label">—</span></span
           >
-          <span class="pill paper" id="mode-pill">paper</span>
-          <span class="pill" id="strategy-pill">grid</span>
+          <span class="status-chip paper" id="mode-pill">paper</span>
+          <span class="status-chip" id="strategy-pill">grid</span>
+          <span class="status-chip muted" id="keys-pill">keys off</span>
           <button class="btn btn-ghost" id="btn-refresh" type="button">Refresh</button>
           <button class="btn btn-ghost" id="btn-logout" type="button">Logout</button>
         </div>
@@ -104,6 +105,91 @@
               <button class="btn btn-warn" id="btn-kill-on" type="button">Kill on</button>
               <button class="btn btn-ghost" id="btn-kill-off" type="button">Kill off</button>
             </div>
+          </div>
+
+          <div class="panel" id="panel-last-trade">
+            <div class="panel-h">
+              <h2>Last trade</h2>
+              <div class="meta" id="last-trade-meta">—</div>
+            </div>
+            <div id="last-trade-card" class="last-trade-card empty">
+              <div class="lt-side" id="lt-side">—</div>
+              <div class="lt-main">
+                <div class="lt-symbol" id="lt-symbol">No trades yet</div>
+                <div class="lt-detail" id="lt-detail">Fills appear here after the bot executes.</div>
+              </div>
+              <div class="lt-right">
+                <div class="lt-price" id="lt-price">—</div>
+                <div class="lt-fee" id="lt-fee">—</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-trades">
+            <div class="panel-h">
+              <h2>All trades</h2>
+              <div class="meta trade-tabs">
+                <button type="button" class="tab active" data-trade-src="auto" id="tab-auto">Auto</button>
+                <button type="button" class="tab" data-trade-src="local" id="tab-local">Bot ledger</button>
+                <button type="button" class="tab" data-trade-src="binance" id="tab-binance">API</button>
+              </div>
+            </div>
+            <p class="hint" id="trades-hint">
+              Paper fills stay in the bot ledger. With API keys, the API tab loads Binance myTrades.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table" id="trades-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Side</th>
+                    <th>Symbol</th>
+                    <th>Price</th>
+                    <th>Amount</th>
+                    <th>Notional</th>
+                    <th>Fee</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody id="trades-body">
+                  <tr class="empty-row"><td colspan="8">No trades yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-fees">
+            <div class="panel-h">
+              <h2>Fees &amp; volume</h2>
+              <div class="meta" id="fees-meta">Inspectable totals</div>
+            </div>
+            <div class="metrics cols-3" id="fees-metrics">
+              <div class="metric">
+                <span class="label">Trades</span>
+                <div class="value" id="f-count">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Quote volume</span>
+                <div class="value" id="f-volume">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Fees paid</span>
+                <div class="value" id="f-fees">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Buys / sells</span>
+                <div class="value" id="f-sides">—</div>
+              </div>
+              <div class="metric">
+                <span class="label" id="lbl-api-quote">API quote free</span>
+                <div class="value" id="f-api-quote">—</div>
+              </div>
+              <div class="metric">
+                <span class="label" id="lbl-api-base">API base free</span>
+                <div class="value" id="f-api-base">—</div>
+              </div>
+            </div>
+            <div id="fees-breakdown" class="fees-breakdown muted">Fee assets appear after fills.</div>
           </div>
 
           <div class="panel">

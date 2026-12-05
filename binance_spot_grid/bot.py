@@ -17,6 +17,7 @@ from .grid import (
 from .market_data import fetch_orderbook_for_symbol
 from .risk import RiskManager
 from .status import write_status
+from .trades import append_trade, list_trades, trades_path_from_status
 from .volume_gen import VolumeGenConfig, VolumeGenState, evaluate_and_trade
 
 logger = logging.getLogger(__name__)
@@ -164,8 +165,32 @@ class GridBot:
             ),
         }
 
+    def _record_fill(self, order: Order, *, strategy: str | None = None) -> None:
+        fee_rate = float(getattr(self.exchange, "fee_rate", 0.001) or 0.001)
+        fee = float(order.filled or order.amount) * float(order.price) * fee_rate
+        source = "paper" if self.config.paper else "binance"
+        if (strategy or self.config.strategy) == "volume_gen":
+            source = "volume_gen_paper" if self.config.paper else "volume_gen_live"
+        try:
+            append_trade(
+                trades_path_from_status(self.config.status_path),
+                symbol=order.symbol,
+                side=order.side,
+                price=float(order.price),
+                amount=float(order.filled or order.amount),
+                fee=fee,
+                fee_asset="USDT",
+                order_id=str(order.id),
+                source=source,
+                strategy=strategy or ("volume_gen" if self._vg_cfg.enabled else "grid"),
+                extra={"level_index": order.level_index},
+            )
+        except OSError:
+            logger.exception("failed to persist trade")
+
     def _handle_fill(self, order: Order) -> None:
         self._fills += 1
+        self._record_fill(order, strategy="grid")
         level_index = order.level_index
         if level_index is None:
             logger.warning("fill without level_index: %s", order.id)
@@ -247,6 +272,15 @@ class GridBot:
         }
         if self._vg_cfg.enabled:
             payload["volume_gen"] = self._vg_status()
+        try:
+            ledger = list_trades(trades_path_from_status(self.config.status_path), limit=20)
+            payload["last_trade"] = (ledger.get("summary") or {}).get("last_trade")
+            payload["trade_summary"] = ledger.get("summary")
+            payload["recent_trades"] = ledger.get("trades") or []
+        except OSError:
+            payload["last_trade"] = None
+            payload["trade_summary"] = None
+            payload["recent_trades"] = []
         if extra:
             payload.update(extra)
         write_status(self.config.status_path, payload)
@@ -304,6 +338,7 @@ class GridBot:
         for order in orders:
             if order.filled > 0:
                 self._fills += 1
+                self._record_fill(order, strategy="volume_gen")
 
         self._write_status(price)
         if self._cycle % 12 == 0:

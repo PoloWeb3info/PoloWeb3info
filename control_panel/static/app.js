@@ -9,6 +9,8 @@
   let secrets = { keys_ready: false };
   let watchSymbol = "";
   let watchSource = "spot";
+  let tradeSource = "auto";
+  let tradesTimer = null;
 
   function toast(msg, isError = false) {
     toastEl.textContent = msg;
@@ -92,14 +94,142 @@
   function renderSecrets(s) {
     secrets = s || { keys_ready: false };
     const el = $("keys-status");
+    const kp = $("keys-pill");
     if (secrets.keys_ready) {
       el.innerHTML = `Keys saved · <code>${secrets.api_key_hint || "••••"}</code> · secret masked`;
+      if (kp) {
+        kp.textContent = "keys on";
+        kp.className = "status-chip ok";
+      }
     } else if (secrets.has_api_key || secrets.has_api_secret) {
       el.textContent = "Incomplete — save both key and secret";
+      if (kp) {
+        kp.textContent = "keys incomplete";
+        kp.className = "status-chip muted";
+      }
     } else {
       el.textContent = "Keys: not set";
+      if (kp) {
+        kp.textContent = "keys off";
+        kp.className = "status-chip muted";
+      }
     }
     updateLiveButton();
+  }
+
+  function fmtTradeTime(ts) {
+    if (!ts) return "—";
+    const d = new Date(Number(ts) * 1000);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+
+  function renderLastTrade(t) {
+    const card = $("last-trade-card");
+    if (!t) {
+      card.classList.add("empty");
+      $("lt-side").textContent = "—";
+      $("lt-side").className = "lt-side";
+      $("lt-symbol").textContent = "No trades yet";
+      $("lt-detail").textContent = "Fills appear here after the bot executes.";
+      $("lt-price").textContent = "—";
+      $("lt-fee").textContent = "—";
+      $("last-trade-meta").textContent = "—";
+      return;
+    }
+    card.classList.remove("empty");
+    const side = (t.side || "").toLowerCase();
+    $("lt-side").textContent = side || "—";
+    $("lt-side").className = "lt-side " + (side === "buy" || side === "sell" ? side : "");
+    $("lt-symbol").textContent = t.symbol || "—";
+    const sim = t.simulated ? " · simulated" : "";
+    $("lt-detail").textContent = `${fmtTradeTime(t.ts)} · ${t.source || "—"}${sim} · ${
+      t.strategy || ""
+    }`;
+    $("lt-price").textContent = fmtNum(t.price, priceDigits(t.price));
+    $("lt-fee").textContent =
+      t.fee != null ? `fee ${fmtNum(t.fee, 6)} ${t.fee_asset || ""}` : "fee —";
+    $("last-trade-meta").textContent = t.simulated ? "paper / sim" : "exchange";
+  }
+
+  function renderTradesTable(trades) {
+    const body = $("trades-body");
+    body.innerHTML = "";
+    if (!trades || !trades.length) {
+      body.innerHTML = `<tr class="empty-row"><td colspan="8">No trades yet</td></tr>`;
+      return;
+    }
+    for (const t of trades) {
+      const tr = document.createElement("tr");
+      const side = (t.side || "").toLowerCase();
+      tr.innerHTML = `
+        <td>${fmtTradeTime(t.ts)}</td>
+        <td class="side-${side}">${side.toUpperCase()}</td>
+        <td>${t.symbol || "—"}</td>
+        <td>${fmtNum(t.price, priceDigits(t.price))}</td>
+        <td>${fmtNum(t.amount, 6)}</td>
+        <td>${fmtNum(t.notional, 4)}</td>
+        <td>${fmtNum(t.fee, 6)} ${t.fee_asset || ""}</td>
+        <td>${t.simulated ? "sim" : t.source || "—"}</td>`;
+      body.appendChild(tr);
+    }
+  }
+
+  function renderFees(summary, account) {
+    const s = summary || {};
+    $("f-count").textContent = s.count != null ? String(s.count) : "—";
+    $("f-volume").textContent = fmtNum(s.volume_quote, 2) + " USDT";
+    $("f-fees").textContent = fmtNum(s.fees_total, 6);
+    $("f-sides").textContent = `${s.buys ?? 0} / ${s.sells ?? 0}`;
+    const by = s.fees_by_asset || {};
+    const parts = Object.entries(by).map(([a, v]) => `${fmtNum(v, 6)} ${a}`);
+    $("fees-breakdown").textContent = parts.length
+      ? "By asset: " + parts.join(" · ")
+      : "Fee assets appear after fills.";
+    if (account && account.ok) {
+      $("lbl-api-quote").textContent = `API ${account.quote_asset || "USDT"} free`;
+      $("lbl-api-base").textContent = `API ${account.base_asset || "BASE"} free`;
+      $("f-api-quote").textContent = fmtNum(account.quote_free, 4);
+      $("f-api-base").textContent = fmtNum(account.base_free, 6);
+      $("fees-meta").textContent = "Includes live API balance when keys saved";
+    } else {
+      $("lbl-api-quote").textContent = "API quote free";
+      $("lbl-api-base").textContent = "API base free";
+      $("f-api-quote").textContent = "—";
+      $("f-api-base").textContent = "—";
+      $("fees-meta").textContent = account?.detail || "Save API keys to load exchange balance";
+    }
+  }
+
+  async function refreshTrades() {
+    const data = await api(`/api/trades?limit=80&source=${encodeURIComponent(tradeSource)}`);
+    renderLastTrade(data.last_trade);
+    renderTradesTable(data.trades || []);
+    let account = null;
+    try {
+      account = await api("/api/account");
+    } catch {
+      account = null;
+    }
+    renderFees(data.summary, account);
+    const hint = $("trades-hint");
+    if (data.is_paper) {
+      hint.textContent =
+        "PAPER: showing bot ledger (simulated). API tab loads Binance myTrades when keys are saved — separate from paper fills.";
+    } else {
+      hint.textContent =
+        "LIVE: Auto prefers Binance myTrades when keys work; bot ledger still available.";
+    }
+    if (data.api_error && tradeSource === "binance") {
+      toast(data.api_error, true);
+    }
+    return data;
   }
 
   function renderBookRows(el, levels, side) {
@@ -185,6 +315,7 @@
     $("m-strategy").textContent = strat;
     const pill = $("strategy-pill");
     pill.textContent = strat === "volume_gen" ? "volume gen" : "grid";
+    pill.className = "status-chip strategy";
     if (strat !== "volume_gen" || !vg) {
       box.classList.add("hidden");
       box.innerHTML = "";
@@ -222,11 +353,12 @@
     $("run-label").textContent = running ? (halted ? "halted" : "running") : "stopped";
 
     const modePill = $("mode-pill");
-    modePill.textContent = isPaper ? "paper · simulated" : "live";
+    modePill.textContent = isPaper ? "paper · simulated" : "live · real funds";
     modePill.classList.toggle("live", isLive);
     modePill.classList.toggle("paper", !isLive);
 
     $("sim-banner").classList.toggle("hidden", !isPaper);
+    if (s.last_trade) renderLastTrade(s.last_trade);
 
     const modeEl = $("m-mode");
     modeEl.textContent = isPaper ? "paper (sim)" : "live";
@@ -250,18 +382,22 @@
     const availEl = $("m-avail");
     const lblAvail = $("lbl-avail");
     const lb = s.live_balances;
-    if (isLive && lb && !lb.error) {
-      lblAvail.textContent = `Available ${lb.quote_asset || "USDT"}`;
+    if (lb && !lb.error && lb.from_api) {
+      lblAvail.textContent = `API ${lb.quote_asset || "USDT"} free`;
       availEl.textContent = fmtNum(lb.quote_free, 4);
       if (lb.base_free > 0) {
         availEl.textContent += ` · ${fmtNum(lb.base_free, 6)} ${lb.base_asset}`;
       }
-    } else if (isLive && lb && lb.error) {
-      lblAvail.textContent = "Available";
-      availEl.textContent = "—";
-    } else {
+      if (isPaper) availEl.textContent += " · live wallet";
+    } else if (lb && lb.error) {
+      lblAvail.textContent = "API balance";
+      availEl.textContent = "error";
+    } else if (isPaper) {
       lblAvail.textContent = "Sim quote bal";
       availEl.textContent = fmtNum(s.quote, 2) + " USDT · sim";
+    } else {
+      lblAvail.textContent = "Available";
+      availEl.textContent = "—";
     }
 
     $("m-range").textContent = `${fmtNum(s.lower, priceDigits(s.lower))} → ${fmtNum(
@@ -422,16 +558,21 @@
   async function showApp() {
     $("login-gate").classList.add("hidden");
     $("app").classList.remove("hidden");
-    await Promise.all([refreshStatus(), loadEnv()]);
+    await Promise.all([refreshStatus(), loadEnv(), refreshTrades().catch(() => {})]);
     clearInterval(refreshTimer);
+    clearInterval(tradesTimer);
     refreshTimer = setInterval(() => {
       refreshStatus().catch(() => {});
     }, 5000);
+    tradesTimer = setInterval(() => {
+      refreshTrades().catch(() => {});
+    }, 8000);
   }
 
   function showLogin() {
     clearInterval(refreshTimer);
     clearInterval(bookTimer);
+    clearInterval(tradesTimer);
     $("app").classList.add("hidden");
     $("login-gate").classList.remove("hidden");
   }
@@ -478,11 +619,21 @@
     try {
       await refreshStatus();
       await loadEnv();
+      await refreshTrades().catch(() => {});
       await refreshOrderbook().catch(() => {});
       toast("Refreshed");
     } catch (err) {
       toast(err.message, true);
     }
+  });
+
+  document.querySelectorAll("[data-trade-src]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tradeSource = btn.getAttribute("data-trade-src") || "auto";
+      document.querySelectorAll("[data-trade-src]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      refreshTrades().catch((err) => toast(err.message, true));
+    });
   });
 
   $("btn-start").addEventListener("click", () =>

@@ -148,21 +148,23 @@ select {
   justify-content: flex-end;
 }
 
-.pill {
+.pill,
+.status-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.25rem 0.55rem;
+  padding: 0.28rem 0.65rem;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--panel);
   font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.04em;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--text-muted);
 }
 
+.status-chip .dot,
 .pill .dot {
   width: 7px;
   height: 7px;
@@ -172,24 +174,44 @@ select {
   animation: pulse 1.8s ease-out infinite;
 }
 
+.status-chip .dot.off,
 .pill .dot.off {
   background: var(--red);
   animation: none;
   box-shadow: none;
 }
 
+.status-chip .dot.warn,
 .pill .dot.warn {
   background: var(--yellow);
 }
 
+.status-chip.live,
 .pill.live {
-  border-color: rgba(246, 70, 93, 0.45);
+  border-color: rgba(246, 70, 93, 0.55);
   color: #ff8a9a;
+  background: rgba(246, 70, 93, 0.08);
 }
 
+.status-chip.paper,
 .pill.paper {
-  border-color: rgba(14, 203, 129, 0.35);
+  border-color: rgba(14, 203, 129, 0.45);
   color: var(--green);
+  background: rgba(14, 203, 129, 0.08);
+}
+
+.status-chip.ok {
+  border-color: rgba(14, 203, 129, 0.4);
+  color: var(--green);
+}
+
+.status-chip.muted {
+  opacity: 0.85;
+}
+
+.status-chip.strategy {
+  border-color: rgba(240, 185, 11, 0.35);
+  color: var(--yellow);
 }
 
 .workspace {
@@ -442,11 +464,165 @@ select {
   margin-bottom: 0.25rem;
 }
 
+.metrics.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .metric .value {
   font-weight: 600;
   font-size: 1.05rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
+}
+
+.metric .value.pos {
+  color: var(--green);
+}
+.metric .value.neg {
+  color: var(--red);
+}
+.metric .value.mode-paper {
+  color: var(--green);
+}
+.metric .value.mode-live {
+  color: #ff8a9a;
+}
+
+.last-trade-card {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.85rem;
+  align-items: center;
+  padding: 0.85rem 0.95rem;
+  background: linear-gradient(135deg, rgba(240, 185, 11, 0.06), transparent 55%), var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.last-trade-card.empty {
+  opacity: 0.72;
+}
+.lt-side {
+  min-width: 3.4rem;
+  text-align: center;
+  font-weight: 700;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0.45rem 0.5rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  color: var(--text-muted);
+}
+.lt-side.buy {
+  color: var(--green);
+  border-color: rgba(14, 203, 129, 0.45);
+  background: rgba(14, 203, 129, 0.1);
+}
+.lt-side.sell {
+  color: var(--red);
+  border-color: rgba(246, 70, 93, 0.45);
+  background: rgba(246, 70, 93, 0.1);
+}
+.lt-symbol {
+  font-weight: 600;
+  font-size: 1rem;
+}
+.lt-detail {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  margin-top: 0.15rem;
+}
+.lt-price {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.lt-fee {
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  text-align: right;
+  margin-top: 0.15rem;
+}
+
+.trade-tabs {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+.tab {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.22rem 0.5rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.tab.active {
+  border-color: rgba(240, 185, 11, 0.55);
+  color: var(--yellow);
+  background: rgba(240, 185, 11, 0.1);
+}
+
+.table-wrap {
+  overflow: auto;
+  max-height: 280px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.data-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  text-align: left;
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--line);
+}
+.data-table td {
+  padding: 0.42rem 0.55rem;
+  border-bottom: 1px solid rgba(43, 49, 57, 0.7);
+  white-space: nowrap;
+}
+.data-table tr:hover td {
+  background: rgba(240, 185, 11, 0.04);
+}
+.data-table .side-buy {
+  color: var(--green);
+  font-weight: 700;
+}
+.data-table .side-sell {
+  color: var(--red);
+  font-weight: 700;
+}
+.data-table .empty-row td {
+  color: var(--text-dim);
+  text-align: center;
+  padding: 1.1rem;
+}
+
+.fees-breakdown {
+  margin-top: 0.65rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.fees-breakdown.muted {
+  color: var(--text-muted);
+}
   word-break: break-word;
 }
 

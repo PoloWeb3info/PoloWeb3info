@@ -12,13 +12,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import account_api
 from . import alpha_markets
 from . import auth
-from . import balances
 from . import docker_ops
 from . import env_file
 from . import markets
 from . import orderbook
+from . import trade_ledger
 
 
 app = FastAPI(title="Trading Bot Control Panel", docs_url=None, redoc_url=None)
@@ -105,25 +106,31 @@ def _require_live_allowed(path: Path, *, confirm_live: bool) -> None:
         )
 
 
+def _api_keys() -> tuple[str, str]:
+    path = docker_ops.env_path()
+    full = env_file.read_env(path)
+    return full.get("BINANCE_API_KEY", "").strip(), full.get("BINANCE_API_SECRET", "").strip()
+
+
 def _attach_live_balances(data: dict[str, Any]) -> None:
-    """When live + keys present, attach free spot balances (never secrets)."""
-    if (data.get("mode") or "").lower() != "live":
+    """When API keys are saved, attach real free spot balances (even in paper for visibility)."""
+    key, secret = _api_keys()
+    if not key or not secret:
         data["live_balances"] = None
+        data["api_balance_available"] = False
         return
     path = docker_ops.env_path()
     full = env_file.read_env(path)
-    key = full.get("BINANCE_API_KEY", "").strip()
-    secret = full.get("BINANCE_API_SECRET", "").strip()
-    if not key or not secret:
-        data["live_balances"] = {"error": "API keys not configured"}
-        return
     try:
-        raw = balances.fetch_spot_balances(key, secret)
+        raw = account_api.fetch_spot_balances(key, secret)
         symbol = str(data.get("symbol") or full.get("SYMBOL") or "BTC/USDT")
-        summary = balances.available_for_symbol(raw, symbol)
+        summary = account_api.available_for_symbol(raw, symbol)
+        summary["from_api"] = True
         data["live_balances"] = summary
+        data["api_balance_available"] = True
     except (ValueError, RuntimeError) as exc:
-        data["live_balances"] = {"error": str(exc)}
+        data["live_balances"] = {"error": str(exc), "from_api": True}
+        data["api_balance_available"] = False
 
 
 def _read_status() -> dict[str, Any]:
@@ -155,11 +162,20 @@ def _read_status() -> dict[str, Any]:
     data["orders_label"] = "Paper orders (simulated)" if is_paper else "Open orders"
     data["equity_label"] = "Paper equity (simulated)" if is_paper else "Equity"
     data["simulation_note"] = (
-        "PAPER mode: open orders and equity are local simulations — not real Binance orders or balances."
+        "PAPER mode: open orders and equity are local simulations — not real Binance orders."
         if is_paper
         else None
     )
     _attach_live_balances(data)
+    # Enrich last trade from ledger if status file is stale
+    if not data.get("last_trade"):
+        try:
+            ledger = trade_ledger.list_trades(docker_ops.trades_path(), limit=5)
+            data["last_trade"] = (ledger.get("summary") or {}).get("last_trade")
+            data.setdefault("trade_summary", ledger.get("summary"))
+            data.setdefault("recent_trades", ledger.get("trades") or [])
+        except OSError:
+            pass
     return data
 
 
@@ -205,6 +221,101 @@ async def api_me(request: Request) -> dict[str, Any]:
 @app.get("/api/status")
 async def api_status(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
     return _read_status()
+
+
+@app.get("/api/account")
+async def api_account(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
+    """Real spot free balances when API keys are configured."""
+    path = docker_ops.env_path()
+    full = env_file.read_env(path)
+    key, secret = _api_keys()
+    symbol = str(full.get("SYMBOL") or "BTC/USDT")
+    if not key or not secret:
+        return {
+            "ok": False,
+            "keys_ready": False,
+            "symbol": symbol,
+            "detail": "Save Binance API keys to load available balance.",
+        }
+    try:
+        raw = account_api.fetch_spot_balances(key, secret)
+        summary = account_api.available_for_symbol(raw, symbol)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"ok": True, "keys_ready": True, "from_api": True, **summary}
+
+
+@app.get("/api/trades")
+async def api_trades(
+    limit: int = 80,
+    source: str = "auto",
+    _: None = Depends(auth.require_auth),
+) -> dict[str, Any]:
+    """Trade history: local bot ledger and/or Binance myTrades when keys present.
+
+    source=auto → live mode + keys uses Binance; otherwise local ledger.
+    source=local|binance|both force the source.
+    """
+    path = docker_ops.env_path()
+    full = env_file.read_env(path)
+    symbol = str(full.get("SYMBOL") or "BTC/USDT")
+    paper = (full.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
+    key, secret = _api_keys()
+    keys_ready = bool(key and secret)
+    src = (source or "auto").strip().lower()
+    lim = max(1, min(int(limit), 200))
+
+    local = trade_ledger.list_trades(docker_ops.trades_path(), limit=lim)
+    binance_trades: list[dict[str, Any]] = []
+    binance_error = None
+    want_binance_peek = keys_ready and src in {"auto", "both", "binance"}
+
+    if want_binance_peek:
+        try:
+            binance_trades = account_api.fetch_my_trades(key, secret, symbol, limit=lim)
+        except (ValueError, RuntimeError) as exc:
+            binance_error = str(exc)
+
+    if src == "binance":
+        trades = binance_trades
+        primary = "binance"
+    elif src == "local":
+        trades = local.get("trades") or []
+        primary = "local"
+    elif src == "both":
+        trades = sorted(
+            [*(local.get("trades") or []), *binance_trades],
+            key=lambda t: float(t.get("ts") or 0),
+            reverse=True,
+        )[:lim]
+        primary = "both"
+    else:
+        # auto: live → binance if available else local; paper → local (binance as api_trades)
+        if not paper and binance_trades:
+            trades = binance_trades
+            primary = "binance"
+        else:
+            trades = local.get("trades") or []
+            primary = "local"
+
+    return {
+        "ok": True,
+        "primary": primary,
+        "symbol": symbol,
+        "is_paper": paper,
+        "keys_ready": keys_ready,
+        "count": len(trades),
+        "trades": trades,
+        "last_trade": trades[0] if trades else None,
+        "summary": trade_ledger.summarize(trades),
+        "local": local,
+        "api_trades": binance_trades,
+        "api_error": binance_error,
+        "labels": {
+            "local": "Bot ledger (paper/sim fills)" if paper else "Bot ledger",
+            "binance": "Binance myTrades (API)",
+        },
+    }
 
 
 @app.get("/api/env")

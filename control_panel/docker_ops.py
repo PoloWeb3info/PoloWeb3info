@@ -27,6 +27,13 @@ def status_path() -> Path:
     return bot_dir() / "data" / "status.json"
 
 
+def trades_path() -> Path:
+    override = os.getenv("TRADES_PATH")
+    if override:
+        return Path(override)
+    return bot_dir() / "data" / "trades.json"
+
+
 def env_path() -> Path:
     override = os.getenv("BOT_ENV_PATH")
     if override:
