@@ -175,9 +175,10 @@ def test_pause_buys_when_long_no_tp():
     assert "trail" in (st.last_reason or st.inv_guard_reason)
 
 
-def test_maker_tp_places_resting_sell():
+def test_no_sell_until_trail_sl():
+    """User rule: no sell-limit TP — hold until peak−0.25%."""
     cfg = SmartGridConfig(
-        use_maker_tp=True,
+        use_maker_tp=False,
         take_profit_bps=35,
         trail_sl_bps=25,
         max_hold_sec=0,
@@ -187,20 +188,18 @@ def test_maker_tp_places_resting_sell():
         entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975, entry_is_seed=False
     )
     d = inventory_exit_decision(
-        mid=1.01,
+        mid=1.01,  # in profit, above SL
         inventory=20.0,
         tick_size=0.0001,
         cfg=cfg,
         state=st,
         now=10.0,
     )
-    assert d is not None and d["taker"] is False
-    assert d["side"] == "sell"
-    assert d["price"] > 1.01
+    assert d is None
 
 
-def test_orphan_bag_flattens_ioc():
-    cfg = SmartGridConfig(use_maker_tp=True, trail_sl_bps=25, min_notional=5)
+def test_seed_bag_still_waits_for_trail():
+    cfg = SmartGridConfig(use_maker_tp=False, trail_sl_bps=25, min_notional=5)
     st = SmartGridState(
         entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975, entry_is_seed=True
     )
@@ -212,8 +211,7 @@ def test_orphan_bag_flattens_ioc():
         state=st,
         now=10.0,
     )
-    assert d is not None and d["taker"] is True
-    assert "orphan" in d["reason"]
+    assert d is None  # no orphan dump — only trail SL sells
 
 
 def test_bids_anchor_to_mid_not_stale_center():

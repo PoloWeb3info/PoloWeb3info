@@ -244,7 +244,7 @@ class GridBot:
             .strip()
             .lower()
             in {"1", "true", "yes", "on"},
-            use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "1").strip().lower()
+            use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
             trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25%
@@ -1655,8 +1655,14 @@ class GridBot:
             open_orders=open_n,
         )
         if not ok and self.risk.state.halted:
-            logger.error("smart_grid halted: %s — flattening bags before stop", reason)
-            # Still allow protective exits; never bag-hold under a halt
+            logger.error("smart_grid halted: %s — cancel orders (exits only via trail SL)", reason)
+            for sym in list(self._sg_book.pairs.keys()) + [self.config.symbol]:
+                if hasattr(self.exchange, "cancel_all"):
+                    try:
+                        self.exchange.cancel_all(sym)  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+            # One more bag pass: sell ONLY if trail SL already hit (no forced dump)
             if hasattr(self.exchange, "list_spot_base_holdings"):
                 try:
                     holdings = self.exchange.list_spot_base_holdings(  # type: ignore[attr-defined]
@@ -1666,7 +1672,6 @@ class GridBot:
                     holdings = []
                 for sym, _qty, _mid in holdings[:12]:
                     st = self._sg_book.pairs.get(sym) or SmartGridState(symbol=sym)
-                    st.entry_is_seed = True  # force IOC flatten
                     self._sg_book.pairs[sym] = st
                     try:
                         self._quote_grid_on_symbol(
@@ -1678,13 +1683,7 @@ class GridBot:
                             equity=equity,
                         )
                     except Exception:
-                        logger.exception("halt flatten %s failed", sym)
-            for sym in list(self._sg_book.pairs.keys()) + [self.config.symbol]:
-                if hasattr(self.exchange, "cancel_all"):
-                    try:
-                        self.exchange.cancel_all(sym)  # type: ignore[attr-defined]
-                    except Exception:
-                        pass
+                        logger.exception("halt trail-check %s failed", sym)
             self._running = False
             return
 

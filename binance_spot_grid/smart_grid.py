@@ -37,11 +37,11 @@ class SmartGridConfig:
     pair_budgets_usdt: tuple[float, ...] = (20.0, 10.0, 6.0)
     pair_levels: tuple[int, ...] = (5, 4, 3)
     reserve_frac: float = 0.25  # keep cash buffer
-    # --- Exits: maker TP (pump) + trailing SL (peak−0.25%) ---
+    # --- Exit: ONLY trailing stop (peak−0.25%). No maker/sell-limit TP. ---
     pause_buys_when_long: bool = True
-    use_maker_tp: bool = True  # resting sell above mid during pump (maker)
-    take_profit_bps: float = 35.0  # resting sell target above entry/mid
-    trail_sl_bps: float = 25.0  # 0.25%: SL = peak_mid − 0.25% (ratchets up only)
+    use_maker_tp: bool = False  # user: only stop; no sell-limit TP
+    take_profit_bps: float = 35.0  # unused while use_maker_tp=False
+    trail_sl_bps: float = 25.0  # 0.25%: sell ONLY when mid ≤ peak − 0.25%
     stop_loss_bps: float = 25.0  # floor SL at entry − 0.25% before trail engages
     giveback_bps: float = 25.0  # unused; trailing SL is the hard exit
     max_hold_sec: float = 0.0  # 0 = disabled
@@ -199,13 +199,12 @@ def inventory_exit_decision(
     min_notional: float | None = None,
     now: float | None = None,
 ) -> dict[str, Any] | None:
-    """Trailing SL (taker) + rising maker TP (all pairs).
+    """Trailing stop ONLY (user: no sell-limit TP).
 
-    - Buy → SL starts at entry − trail_bps
-    - Pump → peak rises; SL = peak − trail_bps (ratchet up only)
-    - Mid ≤ trail SL → IOC sell (taker)
-    - Else resting sell limit above mid (maker TP) so pump can fill early
-    - Unknown cost basis (orphan bag) → IOC flatten immediately
+    - Buy → SL = entry − 0.25%
+    - Pump → peak rises; SL = peak − 0.25% (ratchet up only)
+    - Mid ≤ SL → IOC sell
+    - Otherwise → no sell orders at all
     """
     floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
     if inventory * mid < floor_n:
@@ -224,19 +223,7 @@ def inventory_exit_decision(
     entry = float(state.entry_px or mid)
     sl = float(state.trail_sl_px or entry * (1.0 - trail / 10_000))
 
-    # 0) Orphan / seeded bag — no real fill → flatten now (bag-hold root cause)
-    if state.entry_is_seed:
-        state.inv_guard_reason = f"orphan_flatten_mid{mid:.6g}_u{u_bps:.0f}"
-        return {
-            "side": "sell",
-            "price": mid * 0.997,
-            "amount": inventory,
-            "level": -1,
-            "taker": True,
-            "reason": state.inv_guard_reason,
-        }
-
-    # 1) Trailing stop hit (includes initial entry−0.25%)
+    # ONLY exit: trailing stop (peak−0.25%). No sell-limit TP, no orphan dump.
     if mid <= sl:
         state.inv_guard_reason = (
             f"trail_sl_{trail:.0f}bps_hit_mid{mid:.6g}_sl{sl:.6g}_u{u_bps:.0f}"
