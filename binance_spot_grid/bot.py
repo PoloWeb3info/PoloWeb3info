@@ -86,14 +86,41 @@ class GridBot:
         equity = self.equity_usdt(price)
         self.risk.bootstrap_equity(equity)
 
+        # Cancel stale orders far from mid (e.g. after a wide auto-grid) so we
+        # can re-seed a tight band that can actually fill.
+        stale_pct = 0.025  # 2.5%
         open_orders = self.exchange.fetch_open_orders(self.config.symbol)
-        if open_orders:
-            logger.info("found %d existing open orders; leaving them", len(open_orders))
+        kept = 0
+        for order in open_orders:
+            try:
+                dist = abs(float(order.price) - price) / price if price > 0 else 0.0
+            except (TypeError, ValueError, ZeroDivisionError):
+                dist = 1.0
+            if dist > stale_pct:
+                logger.warning(
+                    "canceling stale %s @ %.8f (%.2f%% from mid %.8f)",
+                    order.side,
+                    float(order.price),
+                    dist * 100.0,
+                    price,
+                )
+                try:
+                    self.exchange.cancel_order(order.id, self.config.symbol)
+                except Exception:
+                    logger.exception("failed to cancel stale order %s", order.id)
+            else:
+                kept += 1
+        if kept:
+            logger.info(
+                "keeping %d open order(s) within %.1f%% of mid — skip re-bootstrap",
+                kept,
+                stale_pct * 100.0,
+            )
             return
 
         specs = initial_orders(price, self.levels, self.config.grid.order_size)
         logger.info(
-            "bootstrapping %d grid orders around mid=%.2f", len(specs), price
+            "bootstrapping %d grid orders around mid=%.8f", len(specs), price
         )
         bal = self.exchange.fetch_balance()
         for spec in specs:

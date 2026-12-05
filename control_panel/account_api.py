@@ -19,6 +19,10 @@ _MY_TRADES_URLS = (
     "https://api.binance.com/api/v3/myTrades",
     "https://api1.binance.com/api/v3/myTrades",
 )
+_OPEN_ORDERS_URLS = (
+    "https://api.binance.com/api/v3/openOrders",
+    "https://api1.binance.com/api/v3/openOrders",
+)
 
 
 def _sign(secret: str, query: str) -> str:
@@ -85,6 +89,53 @@ def available_for_symbol(balances: dict[str, float], symbol: str) -> dict[str, A
         "quote_free": float(balances.get(quote, 0.0)),
         "all_nonzero": dict(sorted(balances.items())),
     }
+
+
+def fetch_open_orders(
+    api_key: str,
+    api_secret: str,
+    symbol: str,
+) -> list[dict[str, Any]]:
+    """Live open orders for a spot symbol (newest first)."""
+    from .markets import ccxt_to_binance, normalize_ccxt_symbol
+
+    sym = normalize_ccxt_symbol(symbol)
+    binance = ccxt_to_binance(sym)
+    raw = _signed_get(
+        _OPEN_ORDERS_URLS,
+        api_key,
+        api_secret,
+        {"symbol": binance},
+    )
+    if not isinstance(raw, list):
+        raise RuntimeError("unexpected openOrders response")
+    out: list[dict[str, Any]] = []
+    for row in raw:
+        try:
+            price = float(row.get("price") or 0)
+            amount = float(row.get("origQty") or 0)
+            filled = float(row.get("executedQty") or 0)
+        except (TypeError, ValueError):
+            continue
+        out.append(
+            {
+                "id": str(row.get("orderId") or ""),
+                "client_order_id": str(row.get("clientOrderId") or ""),
+                "symbol": sym,
+                "side": str(row.get("side") or "").lower(),
+                "type": str(row.get("type") or "").lower(),
+                "price": price,
+                "amount": amount,
+                "filled": filled,
+                "remaining": max(amount - filled, 0.0),
+                "notional": price * amount,
+                "status": str(row.get("status") or ""),
+                "ts": float(row.get("time") or row.get("updateTime") or 0) / 1000.0,
+                "source": "binance",
+            }
+        )
+    out.sort(key=lambda o: o.get("ts") or 0, reverse=True)
+    return out
 
 
 def fetch_my_trades(

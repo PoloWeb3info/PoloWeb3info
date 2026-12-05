@@ -165,8 +165,8 @@ def fetch_last_price(ccxt_symbol: str) -> float:
     return float(data["price"])
 
 
-def suggest_grid(price: float, pct: float = 0.10) -> tuple[float, float]:
-    """±pct band around mid, rounded sensibly."""
+def suggest_grid(price: float, pct: float = 0.02) -> tuple[float, float]:
+    """±pct band around mid (default 2% — tight enough for live fills)."""
     if price <= 0:
         raise ValueError("price must be positive")
     lower = price * (1.0 - pct)

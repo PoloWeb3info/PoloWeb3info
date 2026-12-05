@@ -350,6 +350,56 @@
     }
   }
 
+  function renderOpenOrders(s) {
+    const body = $("open-orders-body");
+    const meta = $("open-orders-meta");
+    const hint = $("open-orders-hint");
+    if (!body || !meta) return;
+    const isPaper = s.is_paper !== undefined ? !!s.is_paper : (s.mode || "paper") !== "live";
+    const err = s.exchange_open_orders_error;
+    const orders = Array.isArray(s.exchange_open_orders) ? s.exchange_open_orders : [];
+    if (err) {
+      meta.textContent = "exchange error";
+      if (hint) hint.textContent = String(err);
+      body.innerHTML = `<tr class="empty-row"><td colspan="7">Could not load open orders</td></tr>`;
+      return;
+    }
+    if (isPaper && !orders.length) {
+      meta.textContent = `${s.open_orders ?? 0} paper · sim`;
+      if (hint) {
+        hint.textContent =
+          "Paper mode — open orders are simulated locally. Switch to live to see Binance orders here.";
+      }
+      body.innerHTML = `<tr class="empty-row"><td colspan="7">No exchange open orders in paper mode</td></tr>`;
+      return;
+    }
+    meta.textContent = `${orders.length} open · ${s.symbol || ""}`;
+    if (hint) {
+      hint.textContent = orders.length
+        ? "Live Binance open orders for the active symbol (refreshes with status)."
+        : "No resting orders on the exchange for this symbol.";
+    }
+    if (!orders.length) {
+      body.innerHTML = `<tr class="empty-row"><td colspan="7">No open orders</td></tr>`;
+      return;
+    }
+    body.innerHTML = orders
+      .map((o) => {
+        const side = (o.side || "").toLowerCase();
+        const sideCls = side === "buy" ? "side-buy" : side === "sell" ? "side-sell" : "";
+        return `<tr>
+          <td class="${sideCls}">${side || "—"}</td>
+          <td>${fmtNum(o.price, priceDigits(o.price))}</td>
+          <td>${fmtNum(o.amount, 4)}</td>
+          <td>${fmtNum(o.filled, 4)}</td>
+          <td>${fmtNum(o.notional, 4)}</td>
+          <td>${o.status || "—"}</td>
+          <td><code>${o.id || "—"}</code></td>
+        </tr>`;
+      })
+      .join("");
+  }
+
   function renderStatus(s) {
     const running = !!(s.container_running ?? s.running);
     const halted = !!s.risk_halted || !!s.kill_switch;
@@ -382,8 +432,13 @@
     $("m-price").textContent = fmtNum(s.price, priceDigits(s.price));
     $("m-equity").textContent =
       fmtNum(s.equity_usdt, 2) + " USDT" + (isPaper ? " · sim" : "");
+    const liveOrderCount =
+      s.exchange_open_orders_count != null
+        ? s.exchange_open_orders_count
+        : s.open_orders;
     $("m-orders").textContent =
-      (s.open_orders ?? "—") + (isPaper ? " · simulated" : "");
+      (liveOrderCount ?? "—") + (isPaper ? " · simulated" : " · exchange");
+    renderOpenOrders(s);
 
     const pnl = Number(s.realized_pnl_usdt ?? 0);
     const pnlEl = $("m-pnl");

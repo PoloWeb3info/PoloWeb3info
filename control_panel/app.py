@@ -120,12 +120,14 @@ def _attach_live_balances(data: dict[str, Any]) -> None:
     if not key or not secret:
         data["live_balances"] = None
         data["api_balance_available"] = False
+        data["exchange_open_orders"] = []
+        data["exchange_open_orders_error"] = None
         return
     path = docker_ops.env_path()
     full = env_file.read_env(path)
+    symbol = str(data.get("symbol") or full.get("SYMBOL") or "BTC/USDT")
     try:
         raw = account_api.fetch_spot_balances(key, secret)
-        symbol = str(data.get("symbol") or full.get("SYMBOL") or "BTC/USDT")
         summary = account_api.available_for_symbol(raw, symbol)
         summary["from_api"] = True
         data["live_balances"] = summary
@@ -133,6 +135,18 @@ def _attach_live_balances(data: dict[str, Any]) -> None:
     except (ValueError, RuntimeError) as exc:
         data["live_balances"] = {"error": str(exc), "from_api": True}
         data["api_balance_available"] = False
+    try:
+        orders = account_api.fetch_open_orders(key, secret, symbol)
+        data["exchange_open_orders"] = orders
+        data["exchange_open_orders_count"] = len(orders)
+        data["exchange_open_orders_error"] = None
+        # Prefer live exchange count over stale status.json count
+        if not data.get("is_paper"):
+            data["open_orders"] = len(orders)
+    except (ValueError, RuntimeError) as exc:
+        data["exchange_open_orders"] = []
+        data["exchange_open_orders_count"] = 0
+        data["exchange_open_orders_error"] = str(exc)
 
 
 def _read_status() -> dict[str, Any]:
@@ -223,6 +237,35 @@ async def api_me(request: Request) -> dict[str, Any]:
 @app.get("/api/status")
 async def api_status(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
     return _read_status()
+
+
+@app.get("/api/orders")
+async def api_orders(_: None = Depends(auth.require_auth)) -> dict[str, Any]:
+    """Live open orders from Binance for the configured SYMBOL."""
+    path = docker_ops.env_path()
+    full = env_file.read_env(path)
+    key, secret = _api_keys()
+    symbol = str(full.get("SYMBOL") or "BTC/USDT")
+    if not key or not secret:
+        return {
+            "ok": False,
+            "keys_ready": False,
+            "symbol": symbol,
+            "orders": [],
+            "count": 0,
+            "detail": "Save Binance API keys to load open orders.",
+        }
+    try:
+        orders = account_api.fetch_open_orders(key, secret, symbol)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "keys_ready": True,
+        "symbol": symbol,
+        "orders": orders,
+        "count": len(orders),
+    }
 
 
 @app.get("/api/account")

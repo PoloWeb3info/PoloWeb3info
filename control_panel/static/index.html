@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css?v=20261205b" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261205c" />
   </head>
   <body>
     <!-- Visible by default so a JS failure / session wipe never leaves a blank page -->
@@ -132,6 +132,34 @@
                 <div class="lt-price" id="lt-price">—</div>
                 <div class="lt-fee" id="lt-fee">—</div>
               </div>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-open-orders">
+            <div class="panel-h">
+              <h2>Open orders</h2>
+              <div class="meta" id="open-orders-meta">—</div>
+            </div>
+            <p class="hint" id="open-orders-hint">
+              Live orders from Binance for the active symbol. Paper mode shows bot-local count only.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table" id="open-orders-table">
+                <thead>
+                  <tr>
+                    <th>Side</th>
+                    <th>Price</th>
+                    <th>Amount</th>
+                    <th>Filled</th>
+                    <th>Notional</th>
+                    <th>Status</th>
+                    <th>Id</th>
+                  </tr>
+                </thead>
+                <tbody id="open-orders-body">
+                  <tr class="empty-row"><td colspan="7">No open orders</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -417,6 +445,6 @@
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="/static/app.js?v=20261205b"></script>
+    <script src="/static/app.js?v=20261205c"></script>
   </body>
 </html>
