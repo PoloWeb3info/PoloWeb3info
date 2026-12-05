@@ -191,12 +191,12 @@ class GridBot:
             min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
             min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
             min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),  # ≥1% / 15m
-            # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.05 → 0.05% = 5bps); else BPS.
-            # Note: 0.005% = 0.5bps rejects almost all crypto alts (TradFi wrappers only).
+            # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.15 → 0.15% = 15bps); else BPS.
+            # 0.005% (0.5bps) / 0.05% (5bps) reject almost all crypto alts in practice.
             max_spread_bps=(
                 float(os.getenv("HOT_MAX_SPREAD_PCT")) * 100.0
                 if (os.getenv("HOT_MAX_SPREAD_PCT") or "").strip()
-                else float(os.getenv("HOT_MAX_SPREAD_BPS") or 5)
+                else float(os.getenv("HOT_MAX_SPREAD_BPS") or 15)
             ),
             strict_vol_gain=str(os.getenv("HOT_STRICT") or "1").strip().lower()
             in {"1", "true", "yes", "on"},

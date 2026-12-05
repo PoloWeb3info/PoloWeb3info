@@ -77,8 +77,8 @@ class HotScannerConfig:
     min_last_price: float = 0.02
     prefer_price_up: bool = True
     require_green: bool = True
-    # Skip wide L1 spread. 5 bps = 0.05%. (0.005%=0.5bps is TradFi-only.)
-    max_spread_bps: float = 5.0
+    # Skip wide L1 spread. 15 bps = 0.15%. (0.005%/0.05% rejects nearly all alts.)
+    max_spread_bps: float = 15.0
     strict_vol_gain: bool = True  # require 30m/1h vol≥1.5× AND 15m gain≥floor
     scan_interval_sec: float = 45.0
     flat_scan_interval_sec: float = 30.0
@@ -408,6 +408,7 @@ def _scan_candidates(
     candidates: list[dict[str, Any]], cfg: HotScannerConfig
 ) -> list[HotPair]:
     hot: list[HotPair] = []
+    spread_skips = {"n": 0}
 
     def _one(row: dict[str, Any]) -> HotPair | None:
         binance = str(row["symbol"])
@@ -422,7 +423,8 @@ def _scan_candidates(
                 logger.debug("skip %s missing_book", binance)
                 return None
             if spread > float(cfg.max_spread_bps):
-                logger.info(
+                spread_skips["n"] += 1
+                logger.debug(
                     "skip %s wide_spread=%.2fbps > max=%.2f",
                     binance,
                     spread,
@@ -455,6 +457,13 @@ def _scan_candidates(
                 continue
             if pair:
                 hot.append(pair)
+    if spread_skips["n"]:
+        logger.info(
+            "hot spread filter skipped=%d (max=%.2fbps / %.4f%%)",
+            spread_skips["n"],
+            float(cfg.max_spread_bps),
+            float(cfg.max_spread_bps) / 100.0,
+        )
     hot.sort(key=lambda p: p.score, reverse=True)
     return hot
 
