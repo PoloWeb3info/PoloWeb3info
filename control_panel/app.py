@@ -37,6 +37,8 @@ class EnvUpdate(BaseModel):
     MAX_POSITION: str | None = None
     KILL_SWITCH: str | None = None
     PAPER_START_PRICE: str | None = None
+    PAPER_BASE_BALANCE: str | None = None
+    PAPER_QUOTE_BALANCE: str | None = None
     STRATEGY: str | None = None
     MARKET_SOURCE: str | None = None
     VOLUME_GEN: str | None = None
@@ -798,6 +800,10 @@ async def api_bot_start_pair(
 
     if paper_now or updates.get("PAPER") == "true":
         updates["PAPER_START_PRICE"] = str(price)
+        if src == "alpha":
+            cur_q = (current.get("PAPER_QUOTE_BALANCE") or "").strip()
+            if cur_q in {"", "1000"}:
+                updates["PAPER_QUOTE_BALANCE"] = "100"
 
     try:
         values = env_file.update_env(path, updates)
