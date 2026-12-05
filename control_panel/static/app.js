@@ -351,6 +351,7 @@
     dot.classList.toggle("off", !running);
     dot.classList.toggle("warn", running && halted);
     $("run-label").textContent = running ? (halted ? "halted" : "running") : "stopped";
+    syncRunToggle(running);
 
     const modePill = $("mode-pill");
     modePill.textContent = isPaper ? "paper · simulated" : "live · real funds";
@@ -636,12 +637,30 @@
     });
   });
 
-  $("btn-start").addEventListener("click", () =>
-    runAction(() => api("/api/bot/start", { method: "POST" }), "Bot starting")
-  );
-  $("btn-stop").addEventListener("click", () =>
-    runAction(() => api("/api/bot/stop", { method: "POST" }), "Bot stopped")
-  );
+  function syncRunToggle(running) {
+    const btn = $("btn-run-toggle");
+    if (!btn) return;
+    if (running) {
+      btn.textContent = "Stop";
+      btn.className = "btn btn-danger";
+      btn.dataset.running = "1";
+      btn.title = "Stop the bot container";
+    } else {
+      btn.textContent = "Start";
+      btn.className = "btn btn-primary";
+      btn.dataset.running = "0";
+      btn.title = "Start the bot container";
+    }
+  }
+
+  $("btn-run-toggle").addEventListener("click", async () => {
+    const running = $("btn-run-toggle").dataset.running === "1";
+    if (running) {
+      await runAction(() => api("/api/bot/stop", { method: "POST" }), "Bot stopped");
+    } else {
+      await runAction(() => api("/api/bot/start", { method: "POST" }), "Bot starting");
+    }
+  });
   $("btn-kill-on").addEventListener("click", () =>
     runAction(
       () =>

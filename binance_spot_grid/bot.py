@@ -48,6 +48,12 @@ class GridBot:
         )
 
     def _make_exchange(self) -> Exchange:
+        if self.config.market_source == "alpha" and not self.config.paper:
+            raise ValueError(
+                "Live Binance Alpha venue orders are not available via API keys "
+                "(official Alpha API is market-data only). Use PAPER=true for "
+                f"{self.config.symbol}, or wait until the token lists on Spot."
+            )
         if self.config.paper:
             logger.info("using PaperExchange (no API keys required)")
             return PaperExchange(
@@ -247,7 +253,11 @@ class GridBot:
 
     def _write_status(self, price: float, extra: dict[str, Any] | None = None) -> None:
         bal = self.exchange.fetch_balance()
-        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        try:
+            open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        except Exception:
+            logger.debug("open orders unavailable", exc_info=True)
+            open_orders = []
         payload: dict[str, Any] = {
             "mode": "paper" if self.config.paper else "live",
             "symbol": self.config.symbol,

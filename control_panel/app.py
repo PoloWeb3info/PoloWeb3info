@@ -397,8 +397,18 @@ async def api_mode(
     _: None = Depends(auth.require_auth),
 ) -> dict[str, Any]:
     path = docker_ops.env_path()
+    current = env_file.read_env(path)
     if not body.paper:
         _require_live_allowed(path, confirm_live=body.confirm_live)
+        if (current.get("MARKET_SOURCE") or "").strip().lower() == "alpha":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Cannot enable LIVE while MARKET_SOURCE=alpha. "
+                    "Official Binance Alpha API is market-data only — API keys cannot place Alpha venue orders. "
+                    "Stay in paper on Alpha, or switch to a Spot pair for live."
+                ),
+            )
     values = env_file.update_env(path, {"PAPER": "true" if body.paper else "false"})
     restart_result = None
     if body.restart:
@@ -534,6 +544,20 @@ async def api_volume_gen(
             ),
         )
 
+    market_source = (body.market_source or current.get("MARKET_SOURCE") or "spot").strip().lower()
+    symbol = (body.symbol or current.get("SYMBOL") or "").strip()
+    forced_paper = False
+    warning_extra = None
+
+    if body.enabled and market_source == "alpha" and not paper_now:
+        # Official Alpha API cannot place orders with API keys — force paper.
+        forced_paper = True
+        paper_now = True
+        warning_extra = (
+            "Forced PAPER for Alpha volume-gen: live Alpha venue orders are not "
+            "available via API keys (market-data only)."
+        )
+
     if body.enabled and not paper_now:
         status = env_file.secrets_status(path)
         if not status["keys_ready"]:
@@ -554,12 +578,12 @@ async def api_volume_gen(
         updates["VOLUME_GEN_ORDER_SIZE"] = body.order_size
         updates["ORDER_SIZE"] = body.order_size
     if body.market_source:
-        updates["MARKET_SOURCE"] = body.market_source.strip().lower()
+        updates["MARKET_SOURCE"] = market_source
     if body.symbol:
-        updates["SYMBOL"] = body.symbol
-
-    # Keep paper unless user already on live with keys
-    if "PAPER" not in current:
+        updates["SYMBOL"] = symbol
+    if forced_paper:
+        updates["PAPER"] = "true"
+    elif "PAPER" not in current:
         updates["PAPER"] = "true"
 
     try:
@@ -584,7 +608,12 @@ async def api_volume_gen(
         ),
         "container_running": docker_ops.container_running(),
         "warning": (
-            "Volume generator is opt-in fee-only round-trip: requires spread ≤ "
+            (
+                warning_extra + " "
+                if warning_extra
+                else ""
+            )
+            + "Volume generator is opt-in fee-only round-trip: requires spread ≤ "
             f"{body.max_spread_pct}% and the same size on best bid+ask, then buy+sell "
             "near-instantly (external liquidity). Rate-limited. Residual: partial fills / latency. "
             "Paper simulates both legs; live uses real funds. Do not abuse for wash-looking volume."
@@ -647,6 +676,8 @@ async def api_bot_start_pair(
     paper_now = (current.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
     src = (body.source or "spot").strip().lower()
     note = None
+    forced_paper = False
+    effective_source = src
     pair_meta: dict[str, Any] | None = None
     alpha_meta: dict[str, Any] | None = None
 
@@ -656,24 +687,36 @@ async def api_bot_start_pair(
             raise HTTPException(status_code=400, detail=f"Unknown Binance Alpha token: {body.symbol}")
         if alpha_meta.get("offline"):
             raise HTTPException(status_code=400, detail=f"{alpha_meta['symbol']} is offline on Alpha")
-        # Live Alpha venue not supported by spot CCXT bot
+        # Live Alpha venue not available via API keys (official Alpha API = market data only).
+        # Graduated tokens can trade live on Spot; otherwise force paper.
         if not paper_now:
-            # Allow live only if graduated to spot under cexCoinName
             cex = alpha_meta.get("cex_coin_name") or ""
-            if not (alpha_meta.get("listing_cex") and cex and markets.pair_exists(f"{cex}/USDT", require_trading=True)):
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "Live Alpha-venue trading is not supported by this spot grid bot. "
-                        "Stay in paper, or use a token that has graduated to regular spot (listingCex)."
-                    ),
+            if alpha_meta.get("listing_cex") and cex and markets.pair_exists(
+                f"{cex}/USDT", require_trading=True
+            ):
+                sym = f"{cex}/USDT"
+                try:
+                    price = markets.fetch_last_price(sym)
+                except RuntimeError as exc:
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                note = f"Graduated Alpha token — using spot {sym}"
+                effective_source = "spot"
+            else:
+                forced_paper = True
+                paper_now = True
+                sym = alpha_meta["symbol"]
+                try:
+                    price = alpha_markets.fetch_alpha_ticker_price(alpha_meta["alpha_trade_symbol"])
+                except RuntimeError:
+                    price = float(alpha_meta.get("price") or 0)
+                if price <= 0:
+                    raise HTTPException(status_code=502, detail="Alpha price unavailable")
+                note = (
+                    f"Forced PAPER on Alpha {alpha_meta['name']} "
+                    f"({alpha_meta['alpha_id']} / {alpha_meta['alpha_trade_symbol']}). "
+                    "Live Alpha venue orders are not available via API keys — "
+                    "official Alpha API is market-data only."
                 )
-            sym = f"{cex}/USDT"
-            try:
-                price = markets.fetch_last_price(sym)
-            except RuntimeError as exc:
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
-            note = f"Graduated Alpha token — using spot {sym}"
         else:
             sym = alpha_meta["symbol"]
             try:
@@ -721,9 +764,11 @@ async def api_bot_start_pair(
 
     updates: dict[str, str] = {
         "SYMBOL": sym,
-        "MARKET_SOURCE": "alpha" if src == "alpha" else "spot",
+        "MARKET_SOURCE": "alpha" if effective_source == "alpha" else "spot",
     }
-    if "PAPER" not in current:
+    if forced_paper:
+        updates["PAPER"] = "true"
+    elif "PAPER" not in current:
         updates["PAPER"] = "true"
 
     if body.ORDER_SIZE:
@@ -762,7 +807,7 @@ async def api_bot_start_pair(
     restart_result = docker_ops.restart_bot()
     return {
         "ok": restart_result.ok,
-        "source": src,
+        "source": effective_source,
         "symbol": sym,
         "price": price,
         "values": values,
