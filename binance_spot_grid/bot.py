@@ -180,7 +180,7 @@ class GridBot:
             in {"1", "true", "yes", "on"},
             min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 200_000),
             min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 400)),
-            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 60)),
+            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 120)),
             min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.30),
             min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.10),
             min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 1000),
@@ -191,7 +191,13 @@ class GridBot:
             min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
             min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
             min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),  # ≥1% / 15m
-            max_spread_bps=float(os.getenv("HOT_MAX_SPREAD_BPS") or 25),
+            # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.05 → 0.05% = 5bps); else BPS.
+            # Note: 0.005% = 0.5bps rejects almost all crypto alts (TradFi wrappers only).
+            max_spread_bps=(
+                float(os.getenv("HOT_MAX_SPREAD_PCT")) * 100.0
+                if (os.getenv("HOT_MAX_SPREAD_PCT") or "").strip()
+                else float(os.getenv("HOT_MAX_SPREAD_BPS") or 5)
+            ),
             strict_vol_gain=str(os.getenv("HOT_STRICT") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
             require_green=str(os.getenv("HOT_REQUIRE_GREEN") or "1").strip().lower()

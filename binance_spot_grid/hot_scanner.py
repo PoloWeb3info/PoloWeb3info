@@ -61,7 +61,7 @@ class HotScannerConfig:
     quote_asset: str = "USDT"
     min_quote_volume_24h: float = 200_000.0
     min_trades_24h: int = 400
-    candidate_pool: int = 60
+    candidate_pool: int = 120  # deep-scan top liquid USDT names
     kline_workers: int = 8
     min_vol_ratio_5m: float = 1.30
     # User upgrade: vol ≥1.5× on 30m or 1h (required)
@@ -77,7 +77,8 @@ class HotScannerConfig:
     min_last_price: float = 0.02
     prefer_price_up: bool = True
     require_green: bool = True
-    max_spread_bps: float = 25.0  # skip wide-spread names
+    # Skip wide L1 spread. 5 bps = 0.05%. (0.005%=0.5bps is TradFi-only.)
+    max_spread_bps: float = 5.0
     strict_vol_gain: bool = True  # require 30m/1h vol≥1.5× AND 15m gain≥floor
     scan_interval_sec: float = 45.0
     flat_scan_interval_sec: float = 30.0
@@ -105,6 +106,7 @@ class HotPair:
     quote_volume_24h: float
     price_change_pct_24h: float
     last_price: float
+    spread_bps: float = 0.0
 
 
 @dataclass
@@ -231,6 +233,7 @@ def score_pair_from_klines(
     price_change_pct_24h: float,
     last_price: float,
     cfg: HotScannerConfig,
+    spread_bps: float = 0.0,
 ) -> HotPair | None:
     vols5 = _kline_quote_vols(k5)
     closes5 = _kline_closes(k5)
@@ -338,6 +341,7 @@ def score_pair_from_klines(
         quote_volume_24h=float(quote_volume_24h),
         price_change_pct_24h=float(price_change_pct_24h),
         last_price=float(last_price),
+        spread_bps=float(spread_bps or 0.0),
     )
 
 
@@ -414,8 +418,16 @@ def _scan_candidates(
             if last < cfg.min_last_price:
                 return None
             spread = fetch_spread_bps(binance)
-            if spread is not None and spread > float(cfg.max_spread_bps):
-                logger.debug("skip %s wide_spread=%.1f", binance, spread)
+            if spread is None:
+                logger.debug("skip %s missing_book", binance)
+                return None
+            if spread > float(cfg.max_spread_bps):
+                logger.info(
+                    "skip %s wide_spread=%.2fbps > max=%.2f",
+                    binance,
+                    spread,
+                    float(cfg.max_spread_bps),
+                )
                 return None
             k5 = fetch_klines(binance, interval="5m", limit=26)
             k15 = fetch_klines(binance, interval="15m", limit=6)
@@ -428,6 +440,7 @@ def _scan_candidates(
                 price_change_pct_24h=float(row["priceChangePercent"]),
                 last_price=last,
                 cfg=cfg,
+                spread_bps=float(spread),
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("hot score skip %s: %s", binance, exc)
@@ -461,10 +474,16 @@ def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
 
     found = _scan_candidates(candidates, cfg)
     logger.info(
-        "hot scan strict found=%d need=%d top=%s",
+        "hot scan strict pool=%d found=%d need=%d max_spread=%.2fbps top=%s",
+        len(candidates),
         len(found),
         int(cfg.max_active_pairs),
-        ",".join(p.symbol for p in found[:4]) or "-",
+        float(cfg.max_spread_bps),
+        ",".join(
+            f"{p.symbol}(s{p.spread_bps:.1f}/g{p.change_15m_bps:.0f})"
+            for p in found[:4]
+        )
+        or "-",
     )
     return found
 
@@ -576,6 +595,8 @@ def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
         "max_active_pairs": int(cfg.max_active_pairs),
         "min_gain_bps": float(cfg.min_gain_bps),
         "min_vol_ratio_30m": float(cfg.min_vol_ratio_30m),
+        "max_spread_bps": float(cfg.max_spread_bps),
+        "candidate_pool": int(cfg.candidate_pool),
         "top": [
             {
                 "symbol": p.symbol,
@@ -590,12 +611,13 @@ def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
                 "quote_volume_24h": round(p.quote_volume_24h, 0),
                 "price_change_pct_24h": round(p.price_change_pct_24h, 2),
                 "last_price": p.last_price,
+                "spread_bps": round(float(getattr(p, "spread_bps", 0.0) or 0.0), 2),
             }
             for p in (state.top or [])[:8]
         ],
         "note": (
-            "Auto hot multi-pair: +50% vol vs prior 30m/1h AND ~2%+ gain in 5–15m. "
-            "Strict: vol≥1.5× (30m/1h) AND 15m gain≥1%; skip wide spread/tick. "
+            "All USDT spot screened via 24h ticker; top liquid pool deep-scanned. "
+            "Strict: vol≥1.5× (30m/1h) AND 15m gain≥1%; skip spread>max / coarse tick. "
             "Max 2 concurrent ~$25 grids."
         ),
     }
