@@ -59,10 +59,11 @@ _STABLE_BASES = {
 class HotScannerConfig:
     enabled: bool = False
     quote_asset: str = "USDT"
-    min_quote_volume_24h: float = 200_000.0
-    min_trades_24h: int = 400
-    candidate_pool: int = 120  # deep-scan top liquid USDT names
-    kline_workers: int = 8
+    # Broad liquid USDT floors so early pumps aren't missed
+    min_quote_volume_24h: float = 100_000.0
+    min_trades_24h: int = 200
+    candidate_pool: int = 250  # deep-scan large liquid USDT set
+    kline_workers: int = 12
     min_vol_ratio_5m: float = 1.30
     # User upgrade: vol ≥1.5× on 30m or 1h (required)
     min_vol_ratio_30m: float = 1.50
@@ -77,8 +78,8 @@ class HotScannerConfig:
     min_last_price: float = 0.02
     prefer_price_up: bool = True
     require_green: bool = True
-    # Skip wide L1 spread. 20 bps = 0.20% — allows liquid alts, blocks junk books.
-    max_spread_bps: float = 20.0
+    # Skip wide L1 spread. 25 bps = 0.25%.
+    max_spread_bps: float = 25.0
     strict_vol_gain: bool = True  # require 30m/1h vol≥1.5× AND 15m gain≥floor
     scan_interval_sec: float = 45.0
     flat_scan_interval_sec: float = 30.0
@@ -373,12 +374,12 @@ def _prefilter_tickers(
                 "priceChangePercent": chg,
             }
         )
-    # Prefer green 24h movers with real volume (other-bot style), not dump |chg|
+    # Broad liquid universe first (volume), mild boost for green 24h — early
+    # 15m pumps can appear on red-24h names; strict score still requires gain.
     rows.sort(
         key=lambda r: (
-            float(r["priceChangePercent"]) > 0,
-            float(r["priceChangePercent"]),
             float(r["quoteVolume"]),
+            float(r["priceChangePercent"]),
         ),
         reverse=True,
     )
@@ -469,28 +470,49 @@ def _scan_candidates(
 
 
 def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
-    """Strict auto-find: vol≥1.5× (30m/1h) + 15m gain≥1%, tight spread."""
+    """Strict auto-find: vol≥1.5× (30m/1h) + 15m gain≥1%, spread cap."""
     tickers = fetch_all_usdt_tickers()
     trading = fetch_trading_usdt_symbols()
+    # Count full USDT TRADING universe before liquidity cut
+    usdt_trading = sum(
+        1
+        for t in tickers
+        if _is_tradable_usdt(str(t.get("symbol") or ""), cfg)
+        and str(t.get("symbol") or "").upper() in trading
+    )
     candidates = [
         r for r in _prefilter_tickers(tickers, cfg) if str(r["symbol"]).upper() in trading
     ]
-    green = [r for r in candidates if float(r["priceChangePercent"]) > 0]
-    if green:
-        candidates = green
+    # Do NOT drop red-24h names here — 15m pump detection needs them.
+    # Optional soft prefer: put green first inside the already volume-sorted pool.
+    candidates.sort(
+        key=lambda r: (
+            float(r["priceChangePercent"]) > 0,
+            float(r["quoteVolume"]),
+        ),
+        reverse=True,
+    )
     if not candidates:
+        logger.info(
+            "hot scan empty universe usdt_trading=%d tickers=%d",
+            usdt_trading,
+            len(tickers),
+        )
         return []
 
     found = _scan_candidates(candidates, cfg)
     logger.info(
-        "hot scan strict pool=%d found=%d need=%d max_spread=%.2fbps top=%s",
+        "hot scan strict screened_usdt=%d deep_pool=%d found=%d need=%d "
+        "max_spread=%.2fbps(%.2f%%) top=%s",
+        usdt_trading,
         len(candidates),
         len(found),
         int(cfg.max_active_pairs),
         float(cfg.max_spread_bps),
+        float(cfg.max_spread_bps) / 100.0,
         ",".join(
             f"{p.symbol}(s{p.spread_bps:.1f}/g{p.change_15m_bps:.0f})"
-            for p in found[:4]
+            for p in found[:6]
         )
         or "-",
     )
@@ -605,7 +627,9 @@ def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
         "min_gain_bps": float(cfg.min_gain_bps),
         "min_vol_ratio_30m": float(cfg.min_vol_ratio_30m),
         "max_spread_bps": float(cfg.max_spread_bps),
+        "max_spread_pct": round(float(cfg.max_spread_bps) / 100.0, 4),
         "candidate_pool": int(cfg.candidate_pool),
+        "min_quote_volume_24h": float(cfg.min_quote_volume_24h),
         "top": [
             {
                 "symbol": p.symbol,

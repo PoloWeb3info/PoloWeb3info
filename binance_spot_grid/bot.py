@@ -178,9 +178,10 @@ class GridBot:
         self._hot_cfg = HotScannerConfig(
             enabled=str(os.getenv("AUTO_HOT_PAIR") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
-            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 200_000),
-            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 400)),
-            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 120)),
+            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 100_000),
+            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 200)),
+            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 250)),
+            kline_workers=int(float(os.getenv("HOT_KLINE_WORKERS") or 12)),
             min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.30),
             min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.10),
             min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 1000),
@@ -191,11 +192,11 @@ class GridBot:
             min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
             min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
             min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),  # ≥1% / 15m
-            # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.20 → 0.20% = 20bps); else BPS.
+            # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.25 → 0.25% = 25bps); else BPS.
             max_spread_bps=(
                 float(os.getenv("HOT_MAX_SPREAD_PCT")) * 100.0
                 if (os.getenv("HOT_MAX_SPREAD_PCT") or "").strip()
-                else float(os.getenv("HOT_MAX_SPREAD_BPS") or 20)
+                else float(os.getenv("HOT_MAX_SPREAD_BPS") or 25)
             ),
             strict_vol_gain=str(os.getenv("HOT_STRICT") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
