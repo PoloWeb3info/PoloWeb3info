@@ -119,7 +119,7 @@ class GridBot:
         self._mom_cfg = MomentumConfig(
             taker_fee=float(os.getenv("MOM_TAKER_FEE") or mm.maker_fee or 0.001),
             min_edge_bps=float(os.getenv("MOM_MIN_EDGE_BPS") or 18.0),
-            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.48),
+            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.40),
             sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.40),
             bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.35),
             position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.35),
