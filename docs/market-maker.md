@@ -28,6 +28,14 @@ Spot cannot short — “profit on down” = sell on down signal, then rebuy low
 
 Env: `STRATEGY=momentum`, `MIN_VENUE_AGREE=2`, `MOM_BUY_SCORE`, `MOM_MIN_HOLD_SEC`, `MOM_IOC_SLIP_BPS`.
 
+### Auto hot-pair switch (`AUTO_HOT_PAIR=1`)
+
+Scans Binance **USDT spot** for pairs where **5m / 10m / 15m quote volume** is surging vs the prior window (public tickers + klines). Ranks hot names, prefers volume↑ with price not dumping, and **auto-switches** the momentum bot when flat.
+
+Safety: leverage/UP-DOWN/stable denylist, min 24h quote volume + trade count, switch cooloff, switch only when inventory &lt; min notional, long-only. Not a profit guarantee — thin alts still lose to fees/slippage.
+
+Env: `AUTO_HOT_PAIR`, `HOT_SCAN_SEC`, `HOT_MIN_QUOTE_VOL_24H`, `HOT_MIN_VOL_RATIO_5M`, `HOT_DENYLIST`, `HOT_ALLOWLIST`.
+
 ## Safe alpha + Bybit lead
 
 | Mode | Behavior |

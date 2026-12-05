@@ -358,6 +358,20 @@
         momBox.classList.remove("hidden");
         const u = Number(mom.unrealized_bps ?? s.unrealized_bps ?? 0);
         const uCls = u > 0 ? "pos" : u < 0 ? "neg" : "";
+        const hot = s.hot_scanner;
+        let hotHtml = "";
+        if (hot && hot.enabled) {
+          const top = Array.isArray(hot.top) ? hot.top.slice(0, 5) : [];
+          const tops = top
+            .map(
+              (p) =>
+                `${p.symbol} (${fmtNum(p.score, 2)}·5m×${fmtNum(p.vol_ratio_5m, 2)})`
+            )
+            .join(" · ");
+          hotHtml = `<div style="margin-top:0.35rem"><strong>Hot auto-pair</strong> · ${
+            hot.last_reason || "—"
+          }${tops ? ` · top: ${tops}` : ""}</div>`;
+        }
         momBox.innerHTML = `
           <strong>Momentum</strong> · ${mom.last_reason || "—"} ·
           score ${fmtNum(mom.score, 2)} ·
@@ -367,6 +381,7 @@
           uPnL <span class="${uCls}">${fmtNum(u, 1)} bps</span> ·
           trades ${mom.trades ?? 0} · wins ${mom.wins ?? 0} ·
           realized ${fmtNum(mom.realized_pnl, 4)} USDT
+          ${hotHtml}
         `;
       } else {
         momBox.classList.add("hidden");

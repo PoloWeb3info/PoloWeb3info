@@ -44,6 +44,12 @@ from .momentum import (
     update_vol as momentum_update_vol,
 )
 from .venues import fetch_multi_venue_mids
+from .hot_scanner import (
+    HotScannerConfig,
+    HotScannerState,
+    hot_status,
+    maybe_pick_switch,
+)
 from .risk import RiskManager
 from .status import write_status
 from .trades import append_trade, list_trades, trades_path_from_status
@@ -143,6 +149,33 @@ class GridBot:
             min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
             ioc_slip_bps=float(os.getenv("MOM_IOC_SLIP_BPS") or 25.0),
         )
+        deny = tuple(
+            x.strip().upper()
+            for x in str(os.getenv("HOT_DENYLIST") or "").split(",")
+            if x.strip()
+        )
+        allow = tuple(
+            x.strip().upper()
+            for x in str(os.getenv("HOT_ALLOWLIST") or "").split(",")
+            if x.strip()
+        )
+        self._hot_cfg = HotScannerConfig(
+            enabled=str(os.getenv("AUTO_HOT_PAIR") or "0").strip().lower()
+            in {"1", "true", "yes", "on"},
+            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 400_000),
+            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 2000)),
+            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 40)),
+            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.35),
+            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.25),
+            scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 120),
+            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 180),
+            min_hold_before_switch_sec=float(
+                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 90
+            ),
+            denylist=deny,
+            allowlist=allow,
+        )
+        self._hot_state = HotScannerState(current_symbol=config.symbol)
 
     def _make_exchange(self) -> Exchange:
         if self.config.market_source == "alpha" and not self.config.paper:
@@ -203,7 +236,8 @@ class GridBot:
                 self.risk.state.realized_pnl_usdt = 0.0
             logger.info(
                 "momentum advanced IOC — buy>=%.2f strong>=%.2f sell<=%.2f "
-                "tp=%.0fbps sl=%.0fbps hold=%.0fs slip=%.0fbps frac=%.2f min_venues=%d",
+                "tp=%.0fbps sl=%.0fbps hold=%.0fs slip=%.0fbps frac=%.2f min_venues=%d "
+                "auto_hot=%s",
                 self._mom_cfg.buy_score,
                 self._mom_cfg.strong_buy_score,
                 self._mom_cfg.sell_score,
@@ -213,6 +247,7 @@ class GridBot:
                 self._mom_cfg.ioc_slip_bps,
                 self._mom_cfg.position_frac,
                 self._mom_cfg.min_venue_agree,
+                self._hot_cfg.enabled,
             )
             return
 
@@ -520,6 +555,11 @@ class GridBot:
                 )
             except Exception:
                 logger.debug("momentum status unavailable", exc_info=True)
+        if getattr(self, "_hot_cfg", None) is not None:
+            try:
+                payload["hot_scanner"] = hot_status(self._hot_state, self._hot_cfg)
+            except Exception:
+                logger.debug("hot scanner status unavailable", exc_info=True)
         try:
             ledger = list_trades(trades_path_from_status(self.config.status_path), limit=20)
             summary = ledger.get("summary") or {}
@@ -954,11 +994,60 @@ class GridBot:
                 self._fills,
             )
 
+    def _switch_trading_symbol(self, new_symbol: str, reason: str) -> None:
+        """Safely move momentum bot to another Binance spot USDT pair (flat only)."""
+        old = self.config.symbol
+        if new_symbol == old:
+            return
+        if hasattr(self.exchange, "cancel_all"):
+            try:
+                self.exchange.cancel_all(old)  # type: ignore[attr-defined]
+            except Exception:
+                logger.debug("cancel_all on switch failed", exc_info=True)
+        self.config.symbol = new_symbol
+        if isinstance(self.exchange, BinanceExchange):
+            base, quote = new_symbol.split("/")
+            self.exchange.base_asset = base
+            self.exchange.quote_asset = quote
+        elif isinstance(self.exchange, PaperExchange):
+            # Paper: jump to a fresh mid for the new name
+            self.exchange.price = max(1e-8, float(self.exchange.price))
+        # Reset signal state; keep realized session PnL
+        realized = float(self._mom_state.realized_pnl)
+        self._mom_state = MomentumState(realized_pnl=realized)
+        self._mm_state = MMState()
+        self._hot_state.current_symbol = new_symbol
+        self._hot_state.last_switch_ts = time.time()
+        self._hot_state.last_reason = reason
+        logger.info("HOT PAIR SWITCH %s → %s (%s)", old, new_symbol, reason)
+
+    def _maybe_hot_pair_switch(self, *, mid: float, inv: float) -> bool:
+        """Scan/switch hot volume pairs. Returns True if symbol changed this cycle."""
+        if not self._hot_cfg.enabled:
+            return False
+        flat = inv * mid < self._mom_cfg.min_notional
+        new_sym, reason = maybe_pick_switch(
+            self._hot_state,
+            self._hot_cfg,
+            current_symbol=self.config.symbol,
+            flat=flat,
+        )
+        self._hot_state.last_reason = reason
+        if new_sym and flat:
+            self._switch_trading_symbol(new_sym, reason)
+            return True
+        return False
+
     def _run_momentum_once(self) -> None:
         """Directional IOC: follow Bybit+tape+book → market buy/sell."""
         self._cycle += 1
         mid = self._current_price()
         bal = self.exchange.fetch_balance()
+        inv0 = float(bal.get("base") or 0.0)
+        if self._maybe_hot_pair_switch(mid=mid, inv=inv0):
+            # Symbol changed — refresh price/balance for new market this cycle
+            mid = self._current_price()
+            bal = self.exchange.fetch_balance()
         equity = self.equity_usdt(mid)
         open_orders = self.exchange.fetch_open_orders(self.config.symbol)
         ok, reason = self.risk.check(
