@@ -221,9 +221,9 @@ def inventory_exit_decision(
 ) -> dict[str, Any] | None:
     """Stop-only exits (no sell-limit TP), fee-aware.
 
-    - Until peak ≥ entry + arm_bps (~0.50%): only hard dump stop (entry−0.80%)
+    - Until peak ≥ entry + arm_bps: hard stop = max(entry−hard%, peak−hard%)
+      so a ≥1% drop from peak OR from entry both fire (user stop expectation)
     - After arm: trail = peak − 0.25% (ratchet up); mid ≤ trail → IOC sell
-    - Why: trail@0.25% before fees are covered ≈ guaranteed net loss
     """
     floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
     if inventory * mid < floor_n:
@@ -248,29 +248,40 @@ def inventory_exit_decision(
     # Arm tight trail only after pump covers fees + trail cushion
     if peak_bps >= arm:
         state.trail_armed = True
-    hard_sl = entry * (1.0 - abs(hard) / 10_000)
+    hard_from_entry = entry * (1.0 - abs(hard) / 10_000)
+    # Also stop if price gave back ≥ hard% from peak (even before arm)
+    hard_from_peak = peak * (1.0 - abs(hard) / 10_000)
+    hard_sl = max(hard_from_entry, hard_from_peak)
     trail_sl = peak * (1.0 - abs(trail) / 10_000)
     be = float(getattr(cfg, "breakeven_bps", 25.0) or 0.0)
     be_floor = entry * (1.0 + abs(be) / 10_000) if be > 0 else 0.0
     if state.trail_armed:
         # Ratchet with peak; never below prior SL; never below breakeven+fee once armed
-        sl = max(float(state.trail_sl_px or 0.0), trail_sl, hard_sl, be_floor)
+        sl = max(float(state.trail_sl_px or 0.0), trail_sl, hard_from_entry, be_floor)
     else:
-        # Pre-arm: only hard dump exit
+        # Pre-arm: entry hard OR peak giveback hard (whichever is higher = sooner)
         sl = hard_sl
     state.trail_sl_px = sl
 
     if mid <= sl:
-        kind = "trail" if state.trail_armed else "hard"
+        if state.trail_armed:
+            kind = "trail"
+            kind_bps = trail
+        elif hard_from_peak >= hard_from_entry - 1e-15 and peak > entry * 1.0001:
+            kind = "peak_hard"
+            kind_bps = hard
+        else:
+            kind = "hard"
+            kind_bps = hard
         state.inv_guard_reason = (
-            f"{kind}_sl_{trail if state.trail_armed else hard:.0f}bps_hit"
+            f"{kind}_sl_{kind_bps:.0f}bps_hit"
             f"_mid{mid:.6g}_sl{sl:.6g}_peak{peak:.6g}_u{u_bps:.0f}"
             f"_armed{int(state.trail_armed)}"
         )
         state.last_exit_ts = ts
         return {
             "side": "sell",
-            "price": mid * 0.9995,
+            "price": mid * 0.9985,  # bot widens further on IOC retry
             "amount": inventory,
             "level": -1,
             "taker": True,
@@ -283,7 +294,7 @@ def inventory_exit_decision(
         state.last_exit_ts = ts
         return {
             "side": "sell",
-            "price": mid * 0.9995,
+            "price": mid * 0.9985,
             "amount": inventory,
             "level": -1,
             "taker": True,
@@ -438,6 +449,10 @@ def plan_grid(
 def smart_grid_status(
     state: SmartGridState, cfg: SmartGridConfig, mid: float, inventory: float
 ) -> dict[str, Any]:
+    entry = float(state.entry_px or 0.0)
+    sl = float(state.trail_sl_px or 0.0)
+    u_bps = ((mid - entry) / entry * 10_000) if entry > 0 and mid > 0 else 0.0
+    dist_sl = ((mid - sl) / mid * 10_000) if mid > 0 and sl > 0 else None
     return {
         "enabled": True,
         "style": "fee_aware_multi_smart_grid",
@@ -455,6 +470,10 @@ def smart_grid_status(
         "peak_px": state.peak_px or None,
         "trail_sl_px": state.trail_sl_px or None,
         "trail_sl_bps": cfg.trail_sl_bps,
+        "hard_sl_bps": getattr(cfg, "hard_sl_bps", cfg.stop_loss_bps),
+        "trail_armed": bool(state.trail_armed),
+        "unrealized_bps": round(u_bps, 1),
+        "dist_to_sl_bps": round(dist_sl, 1) if dist_sl is not None else None,
         "peak_bps": state.peak_bps,
         "inventory": inventory,
         "mid": mid,
@@ -463,8 +482,8 @@ def smart_grid_status(
         "max_hold_sec": cfg.max_hold_sec,
         "take_profit_bps": cfg.take_profit_bps,
         "note": (
-            "Trailing SL 0.25% only (no maker TP): SL = peak−0.25% ratchets up; "
-            "IOC sell on hit; pause buys while long."
+            "Stop-only: pre-arm hard = max(entry−1%, peak−1%); after +0.60% arm, "
+            "trail peak−0.25% + breakeven floor. IOC sell; no maker TP."
         ),
     }
 
@@ -483,7 +502,7 @@ def multi_grid_status(
         "last_reason": book.last_reason,
         "pairs": pair_rows,
         "note": (
-            "2-pair focus (~$25×2): stop-only exits (arm +0.60% then trail −0.25% "
-            "with breakeven floor). No maker TP. Buys pause while long."
+            "2-pair focus (~$25×2): stop-only. Pre-arm max(entry−1%, peak−1%); "
+            "armed trail peak−0.25% + breakeven. Fast bag checks between hot scans."
         ),
     }

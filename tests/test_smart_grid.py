@@ -76,6 +76,31 @@ def test_hard_sl_fires_before_arm():
     assert "hard" in d["reason"]
 
 
+def test_peak_giveback_hard_sl_before_arm():
+    """≥1% drop from peak must sell even if still > entry−1%."""
+    cfg = SmartGridConfig(
+        trail_sl_bps=25, trail_arm_bps=60, hard_sl_bps=100, use_maker_tp=False
+    )
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.99)
+    # Pump +0.40% (not enough to arm at +60bps)
+    inventory_exit_decision(
+        mid=1.004, inventory=20.0, tick_size=0.0001, cfg=cfg, state=st, now=10.0
+    )
+    assert st.trail_armed is False
+    assert st.peak_px >= 1.004
+    # 1% off peak → ~0.99396; still above entry−1% (0.99)
+    d = inventory_exit_decision(
+        mid=0.9939,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=11.0,
+    )
+    assert d is not None and d["taker"] is True
+    assert "peak_hard" in d["reason"] or "hard" in d["reason"]
+
+
 def test_breakeven_floor_keeps_sl_above_entry_fees():
     cfg = SmartGridConfig(
         trail_sl_bps=25,

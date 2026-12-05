@@ -1749,27 +1749,77 @@ class GridBot:
             d0 = desired[0]
             try:
                 size = math.floor(float(d0["amount"]) * 1000) / 1000
-                px = float(d0["price"])
-                if size * px >= min_n and hasattr(
-                    self.exchange, "create_taker_order"
-                ):
-                    # Temporarily point exchange base for ledger clarity
+                reason = str(d0.get("reason") or "stop")
+                if size * mid < min_n:
+                    logger.warning(
+                        "smart_grid STOP skip %s size*mid below min_notional "
+                        "(size=%.6g mid=%.6g)",
+                        symbol,
+                        size,
+                        mid,
+                    )
+                elif hasattr(self.exchange, "create_taker_order"):
                     prev = self.config.symbol
                     self.config.symbol = symbol
                     if isinstance(self.exchange, BinanceExchange):
                         self.exchange.base_asset, self.exchange.quote_asset = symbol.split(
                             "/"
                         )
-                    order = self.exchange.create_taker_order(symbol, "sell", size, px)
-                    if float(order.filled or 0) > 0:
-                        self._record_fill(order, strategy="smart_grid")
-                        self._note_smart_grid_round_trip()
-                        logger.info(
-                            "smart_grid RANGE STOP %s sell %.4f rt_today=%d",
-                            symbol,
-                            float(order.filled or 0),
-                            self._sg_book.round_trips_today,
+                    filled_total = 0.0
+                    # Aggressive IOC retries — dumps move fast; mid*0.9995 often misses
+                    for attempt in range(1, 4):
+                        live_mid = self._price_for_symbol(symbol)
+                        # Sweep through book: 15 / 35 / 60 bps below mid
+                        slip = (15.0, 35.0, 60.0)[attempt - 1]
+                        px = live_mid * (1.0 - slip / 10_000)
+                        left = size - filled_total
+                        if left * live_mid < min_n * 0.5:
+                            break
+                        order = self.exchange.create_taker_order(
+                            symbol, "sell", left, px
                         )
+                        got = float(order.filled or 0)
+                        if got > 0:
+                            filled_total += got
+                            self._record_fill(order, strategy="smart_grid")
+                            logger.info(
+                                "smart_grid RANGE STOP %s sell %.4f "
+                                "attempt=%d slip=%.0fbps reason=%s rt_today=%d",
+                                symbol,
+                                got,
+                                attempt,
+                                slip,
+                                reason,
+                                self._sg_book.round_trips_today,
+                            )
+                        else:
+                            logger.warning(
+                                "smart_grid STOP IOC unfilled %s attempt=%d "
+                                "px=%.6g mid=%.6g left=%.6g reason=%s",
+                                symbol,
+                                attempt,
+                                px,
+                                live_mid,
+                                left,
+                                reason,
+                            )
+                        bal_left = self._bal_for_symbol(symbol)
+                        rem = float(bal_left.get("base") or 0.0)
+                        if rem * live_mid < min_n:
+                            break
+                        size = math.floor(rem * 1000) / 1000
+                    if filled_total > 0:
+                        self._note_smart_grid_round_trip()
+                        # Clear trail so a later rebuy doesn't inherit old peak/SL
+                        bal_left = self._bal_for_symbol(symbol)
+                        rem = float(bal_left.get("base") or 0.0)
+                        if rem * self._price_for_symbol(symbol) < min_n:
+                            state.entry_px = 0.0
+                            state.peak_px = 0.0
+                            state.trail_sl_px = 0.0
+                            state.trail_armed = False
+                            state.peak_bps = 0.0
+                            self._persist_trail_states()
                     self.config.symbol = prev
                     if isinstance(self.exchange, BinanceExchange):
                         self.exchange.base_asset, self.exchange.quote_asset = prev.split(
@@ -1777,7 +1827,10 @@ class GridBot:
                         )
             except Exception:
                 logger.exception("smart_grid range stop %s failed", symbol)
-            return 0, smart_grid_status(state, self._sg_cfg, mid, inv)
+            bal_now = self._bal_for_symbol(symbol)
+            return 0, smart_grid_status(
+                state, self._sg_cfg, mid, float(bal_now.get("base") or 0.0)
+            )
 
         if hasattr(self.exchange, "cancel_all"):
             try:
@@ -1892,7 +1945,7 @@ class GridBot:
             except Exception:
                 holdings = []
                 logger.debug("list holdings failed", exc_info=True)
-            for sym, _qty, _mid in holdings[:8]:
+            for sym, _qty, _mid in holdings[:24]:
                 st = self._sg_book.pairs.get(sym) or SmartGridState(symbol=sym)
                 self._sg_book.pairs[sym] = st
                 placed, row = self._quote_grid_on_symbol(
@@ -1930,7 +1983,11 @@ class GridBot:
                 self._sg_book.last_reason = f"pause_buys_quote_{quote_free:.2f}"
                 hot = []
             else:
-                hot = pick_multi_hot(self._hot_state, self._hot_cfg, force_scan=True)
+                # Never force-scan every cycle — a full 250-pair scan blocks
+                # ~20–40s and delays stop checks. Respect HOT_*_SCAN_SEC.
+                hot = pick_multi_hot(
+                    self._hot_state, self._hot_cfg, force_scan=False
+                )
             # Filter coarse ticks before allocating capital
             meta: list[dict[str, Any]] = []
             for p in hot:
