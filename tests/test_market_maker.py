@@ -95,3 +95,25 @@ def test_bear_suppresses_outer_buys():
     sells = [x for x in q if x["side"] == "sell"]
     assert sells  # lose-safe exit
     assert len(buys) <= 1  # outer buys suppressed
+
+
+def test_hard_stop_dumps_at_touch():
+    cfg = MMConfig(
+        order_size=1800,
+        max_inventory=3800,
+        inv_soft_stop_bps=8,
+        inv_hard_stop_bps=15,
+        tick_size=0.00001,
+    )
+    st = MMState()
+    note_fill(st, side="buy", price=0.02726, amount=2000)
+    mid = 0.02726 * (1 - 0.0020)  # −20 bps → hard stop
+    bb, ba = mid - 0.00001, mid + 0.00001
+    q = compute_quotes(
+        mid=mid, inventory=2000, cfg=cfg, state=st, best_bid=bb, best_ask=ba
+    )
+    assert st.stop_level == "hard"
+    assert not any(x["side"] == "buy" for x in q)
+    asks = [x for x in q if x["side"] == "sell"]
+    assert asks
+    assert min(a["price"] for a in asks) <= ba + cfg.tick_size

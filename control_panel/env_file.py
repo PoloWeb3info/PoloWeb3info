@@ -39,7 +39,10 @@ SAFE_KEYS = frozenset(
         "MM_TARGET_INV_FRAC",
         "MM_REQUOTE_BPS",
         "MM_LEVEL_SPACING_BPS",
+        "MM_SOFT_STOP_BPS",
+        "MM_HARD_STOP_BPS",
         "MAX_DAILY_LOSS_USDT",
+        "PEAK_TRAIL_LOSS_USDT",
         "MAX_OPEN_ORDERS",
     }
 )

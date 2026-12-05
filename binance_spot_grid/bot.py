@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import signal
 import time
 from typing import Any
@@ -73,6 +74,9 @@ class GridBot:
             target_inventory_frac=float(getattr(mm, "target_inventory_frac", 0.45) or 0.45),
             requote_threshold_bps=float(getattr(mm, "requote_threshold_bps", 6.0) or 6.0),
             level_spacing_bps=float(getattr(mm, "level_spacing_bps", 5.0) or 5.0),
+            inv_soft_stop_bps=float(os.getenv("MM_SOFT_STOP_BPS") or 8.0),
+            inv_hard_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 15.0),
+            bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 15.0),
         )
         self._mm_enabled = config.strategy == "market_maker"
 
@@ -684,7 +688,16 @@ class GridBot:
                 self._mm_state.round_trips,
             )
 
-        self._mm_requote(force=got_fill)
+        # Pre-compute once so stop_level is fresh before requote decision
+        self._mm_compute(mid, float(bal.get("base") or 0.0))
+        force_stop = self._mm_state.stop_level in {"soft", "hard"}
+        if force_stop:
+            logger.warning(
+                "stop-loss %s unrealized=%.1fbps — forcing flatten quotes",
+                self._mm_state.stop_level,
+                self._mm_state.unrealized_bps,
+            )
+        self._mm_requote(force=got_fill or force_stop)
         if self._cycle % 12 == 0:
             st = self._mm_status()
             logger.info(

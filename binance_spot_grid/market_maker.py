@@ -55,8 +55,11 @@ class MMConfig:
     bull_bid_join_ticks: int = 0
     # Bull ask trail above fair (bps) — don't sell early in uptrend
     bull_ask_trail_bps: float = 25.0
-    # Bear stop: if mid below avg_cost by this, dump near touch
-    bear_stop_bps: float = 40.0
+    # Strong inventory stop-loss (all regimes): mid vs avg_cost
+    inv_soft_stop_bps: float = 8.0   # tighten asks + block buys
+    inv_hard_stop_bps: float = 15.0  # dump entire inventory at touch
+    # Legacy alias used by older callers
+    bear_stop_bps: float = 15.0
     # Chase requote if best bid lags mid by more than this in bull
     bull_chase_lag_bps: float = 12.0
 
@@ -81,6 +84,8 @@ class MMState:
     ema_slow: float | None = None
     regime: Regime = "range"
     trend_bps: float = 0.0
+    stop_level: str = ""  # "" | soft | hard
+    unrealized_bps: float = 0.0
 
 
 def _round_tick(price: float, tick: float, *, side: str) -> float:
@@ -277,21 +282,31 @@ def compute_quotes(
         sell_tilt = min(1.5, sell_tilt + 0.3)
         buy_tilt = max(0.15, buy_tilt * 0.55)
 
-    # Lose-safe: underwater inventory in bear → dump near touch (ignore cost floor)
+    # Strong stop-loss vs avg_cost (ALL regimes) — keep losses small
     stop_dump = False
-    if (
-        regime == "bear"
-        and inventory > 0
-        and state.avg_cost > 0
-        and mid < state.avg_cost * (1.0 - cfg.bear_stop_bps / 10_000.0)
-    ):
-        stop_dump = True
-        half_ask = cfg.tick_size
-        sell_tilt = 1.6
-        buy_tilt = 0.05
+    soft_stop = False
+    state.stop_level = ""
+    state.unrealized_bps = 0.0
+    if inventory > 0 and state.avg_cost > 0 and mid > 0:
+        state.unrealized_bps = (mid - state.avg_cost) / state.avg_cost * 10_000
+        hard_bps = min(cfg.inv_hard_stop_bps, cfg.bear_stop_bps)
+        soft_bps = min(cfg.inv_soft_stop_bps, hard_bps)
+        if state.unrealized_bps <= -hard_bps:
+            stop_dump = True
+            state.stop_level = "hard"
+            half_ask = cfg.tick_size
+            sell_tilt = 2.0
+            buy_tilt = 0.0
+            half_bid = fair  # park bids far / unused
+        elif state.unrealized_bps <= -soft_bps or regime == "bear":
+            soft_stop = True
+            state.stop_level = "soft" if state.unrealized_bps <= -soft_bps else "bear"
+            half_ask = max(cfg.tick_size * 2, fair * 0.00015)
+            sell_tilt = max(sell_tilt, 1.5)
+            buy_tilt = min(buy_tilt, 0.1)
 
     cost_ask_floor = 0.0
-    if inventory > 0 and state.avg_cost > 0 and not stop_dump and regime != "bear":
+    if inventory > 0 and state.avg_cost > 0 and not stop_dump and not soft_stop:
         # Bull: require larger edge so we don't sell the uptrend too early
         trail = cfg.min_edge + (cfg.bull_ask_trail_bps / 10_000.0 if regime == "bull" else 0.0)
         cost_ask_floor = state.avg_cost * (1.0 + 2.0 * cfg.maker_fee + trail)
@@ -322,10 +337,11 @@ def compute_quotes(
             else:
                 bid_px = max(bid_px, _round_tick(join - i * max(spacing, tick * 2), tick, side="buy"))
 
-        # BEAR: park asks at/near best ask for lose-safe exit
-        if regime == "bear" and best_ask and best_bid and i == 0:
+        # Stop / BEAR: park asks at/near best ask for fast exit
+        if (stop_dump or soft_stop or regime == "bear") and best_ask and best_bid:
             join_ask = max(best_ask, best_bid + tick)
-            ask_px = min(ask_px, _round_tick(join_ask, tick, side="sell"))
+            if i == 0 or stop_dump:
+                ask_px = min(ask_px, _round_tick(join_ask, tick, side="sell"))
             ask_px = max(ask_px, best_bid + tick)
 
         bid_px = min(bid_px, fair - tick, mid - tick)
@@ -348,9 +364,14 @@ def compute_quotes(
                 # Dump as much as possible on first levels
                 sell_size = min(inv_left, max(sell_size, size * sell_tilt))
 
-        # Bear: suppress buys hard
-        if regime == "bear" and i > 0:
+        # Stop / bear: suppress buys hard
+        if stop_dump:
             buy_size = 0.0
+        elif (soft_stop or regime == "bear") and i > 0:
+            buy_size = 0.0
+        if stop_dump:
+            # Flatten: sell as much inventory as possible on each level
+            sell_size = min(inv_left, max(sell_size, size * 1.5))
 
         can_buy = inventory + buy_size <= cfg.max_inventory + 1e-12
         buy_size = math.floor(buy_size * 10 + 1e-12) / 10
@@ -447,11 +468,15 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
         "maker_fills": state.maker_fills,
         "round_trips": state.round_trips,
         "cycles_since_fill": state.cycles_since_fill,
+        "stop_level": state.stop_level,
+        "unrealized_bps": state.unrealized_bps,
+        "inv_soft_stop_bps": cfg.inv_soft_stop_bps,
+        "inv_hard_stop_bps": cfg.inv_hard_stop_bps,
         "last_skip": state.last_skip,
         "quotes": state.last_quotes,
         "note": (
-            "BULL: touch-chase bids + high inventory target + trailed asks. "
-            "BEAR: lose-safe exits near touch, suppressed bids. "
-            "RANGE: fee-floor AS + cost-basis asks."
+            "BULL: touch-chase + trail asks. BEAR/stop: soft −8bps / hard −15bps "
+            "vs avg_cost dumps at touch. RANGE: fee-floor AS + cost-basis asks. "
+            "Daily loss + peak-equity trail halt also apply."
         ),
     }

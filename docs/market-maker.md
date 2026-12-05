@@ -18,6 +18,16 @@ Dual-EMA + book imbalance → regime **bull / bear / range**:
 
 Also: microprice fair value, adaptive edge, EWMA vol widen, post-only, ~95–97% free-quote deploy in bull while building inventory.
 
+## Strong stop-loss (lose kom)
+
+| Layer | Trigger | Action |
+|-------|---------|--------|
+| Soft inventory stop | mid ≤ avg_cost − **8 bps** | Asks → touch; buys almost off |
+| Hard inventory stop | mid ≤ avg_cost − **15 bps** | Flatten all inventory at touch; no buys |
+| Max daily loss | equity drop ≥ **$5** from day start | Halt + cancel |
+| Peak trail | equity drop ≥ **$4** from session peak | Halt + cancel |
+| Kill switch | panel / env | Immediate halt |
+
 **Why old bids never filled:** fee-floor parked ~50bps under mid; bullish tape never revisited those prices. Bull mode fixes that by chasing the touch.
 
 ## Safety (always on)

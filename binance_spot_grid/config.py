@@ -25,6 +25,7 @@ class RiskConfig:
     max_position: float = 0.001  # max base asset held
     max_open_orders: int = 20
     max_daily_loss_usdt: float = 25.0
+    peak_trail_loss_usdt: float = 0.0  # 0=off; live small books set ~4 via env
     kill_switch: bool = False
 
 
@@ -206,6 +207,10 @@ def load_config(
             max_daily_loss_usdt=_as_float(
                 os.getenv("MAX_DAILY_LOSS_USDT"),
                 _as_float(risk_raw.get("max_daily_loss_usdt"), 25.0),
+            ),
+            peak_trail_loss_usdt=_as_float(
+                os.getenv("PEAK_TRAIL_LOSS_USDT"),
+                _as_float(risk_raw.get("peak_trail_loss_usdt"), 0.0),
             ),
             kill_switch=_as_bool(
                 os.getenv("KILL_SWITCH"),
