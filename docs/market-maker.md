@@ -32,9 +32,10 @@ Paper mode and volume-gen remain in code for offline tests only — **removed fr
 
 ## Typical XPL/~100 USDT knobs
 
-- `ORDER_SIZE` / `MM_ORDER_SIZE` ≈ 15–20 USDT notional per level (~700 XPL near 0.026)
-- `MAX_POSITION` ≈ 70% of book in base (~2500–3000 XPL)
+- `ORDER_SIZE` / `MM_ORDER_SIZE` ≈ 45–50 USDT top level (~1800 XPL near 0.026); bot **scales buys to ~95% free USDT**
+- `MM_QUOTE_LEVELS=3` for denser fills across the book
+- `MAX_POSITION` ≈ 95% of book in base (~3600–3800 XPL)
 - `MAX_DAILY_LOSS_USDT=10`, `KILL_SWITCH=false` until you need it
-- `MM_MAKER_FEE=0.001`, `MM_MIN_EDGE=0.0003`
+- `MM_MAKER_FEE=0.001`, `MM_MIN_EDGE=0.0003` (fee floor kept — profitability needs it)
 
 Not a profit guarantee: adverse selection and one-sided fills still dominate if vol spikes. Caps are mandatory.

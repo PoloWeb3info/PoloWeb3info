@@ -843,11 +843,12 @@ async def api_bot_start_pair(
         updates["ORDER_SIZE"] = body.ORDER_SIZE
         updates["MM_ORDER_SIZE"] = body.ORDER_SIZE
     elif price < 1:
-        # ~$15–20 notional at typical alt prices for denser MM fills
-        notional_target = 18.0
+        # ~$45–50 top-of-book notional; bot scales buys to ~95% free quote
+        notional_target = 48.0
         sz = max(5.0 / price, notional_target / price)
         updates["ORDER_SIZE"] = str(int(sz)) if sz >= 10 else f"{sz:.4f}"
         updates["MM_ORDER_SIZE"] = updates["ORDER_SIZE"]
+        updates["MM_QUOTE_LEVELS"] = updates.get("MM_QUOTE_LEVELS") or "3"
     elif src == "alpha":
         updates["ORDER_SIZE"] = "10"
 
@@ -858,8 +859,8 @@ async def api_bot_start_pair(
         updates["MAX_POSITION"] = body.MAX_POSITION
         updates["MM_MAX_INVENTORY"] = body.MAX_POSITION
     else:
-        # Use most of ~100 USDT book: cap inventory ~70% of capital in base
-        max_inv = max(order_size * 4, (70.0 / price) if price > 0 else order_size * 4)
+        # Allow nearly full book in base (~95% of ~100 USDT equity)
+        max_inv = max(order_size * 3, (95.0 / price) if price > 0 else order_size * 3)
         updates["MAX_POSITION"] = str(int(max_inv))
         updates["MM_MAX_INVENTORY"] = updates["MAX_POSITION"]
 

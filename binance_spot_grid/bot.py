@@ -477,6 +477,13 @@ class GridBot:
         if open_orders and hasattr(self.exchange, "cancel_all"):
             self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
             open_orders = []
+            # After cancel, free balances unlock — requote against full book
+            bal = self.exchange.fetch_balance()
+            inv = float(bal.get("base") or 0.0)
+            quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+            quotes = compute_quotes(
+                mid=mid, inventory=inv, cfg=self._mm_cfg, state=self._mm_state
+            )
 
         equity = self.equity_usdt(mid)
         # XPL LOT_SIZE step 0.1 — truncate locally before exchange precision
@@ -495,6 +502,25 @@ class GridBot:
             if lot_step <= 0:
                 return qty
             return math.floor(qty / lot_step + 1e-12) * lot_step
+
+        # Deploy ~95% of free quote across buy levels (full ~$100 book)
+        buy_specs = [q for q in quotes if q.get("side") == "buy"]
+        raw_buy_notional = sum(
+            float(q["amount"]) * float(q["price"]) for q in buy_specs if float(q["price"]) > 0
+        )
+        quote_budget = max(0.0, quote_free * 0.95)
+        if buy_specs and raw_buy_notional > 0 and quote_budget > 0:
+            scale = quote_budget / raw_buy_notional
+            # Cap scale-up so a single level stays within inventory room
+            room = max(0.0, self._mm_cfg.max_inventory - inv)
+            for q in buy_specs:
+                amt = float(q["amount"]) * scale
+                q["amount"] = max(0.0, amt)
+            total_buy_amt = sum(float(q["amount"]) for q in buy_specs)
+            if room > 0 and total_buy_amt > room:
+                inv_scale = room / total_buy_amt
+                for q in buy_specs:
+                    q["amount"] = float(q["amount"]) * inv_scale
 
         for spec in quotes:
             side = spec["side"]
@@ -522,7 +548,6 @@ class GridBot:
                 logger.warning("mm skip %s: %s", side, reason)
                 continue
             try:
-                kwargs: dict[str, Any] = {"level_index": spec.get("level_index")}
                 # post-only when supported (live Binance)
                 try:
                     order = self.exchange.create_limit_order(
@@ -544,6 +569,7 @@ class GridBot:
                 open_orders.append(order)
                 if side == "buy":
                     quote_free -= amount * price
+                    inv += amount  # track pending inventory for risk on later buys
                 else:
                     inv -= amount
                     if "base_free" in bal:
