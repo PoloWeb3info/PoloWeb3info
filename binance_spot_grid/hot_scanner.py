@@ -459,6 +459,8 @@ def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
         cfg,
         _tier_cfg(cfg, vol=1.15, gain=max(30.0, cfg.min_gain_bps * 0.6), score=0.75),
         _tier_cfg(cfg, vol=1.08, gain=max(20.0, cfg.min_gain_bps * 0.4), score=0.65),
+        # Last resort: any green short-term bounce with mild volume up
+        _tier_cfg(cfg, vol=1.05, gain=15.0, score=0.55),
     ]
     merged: dict[str, HotPair] = {}
     for i, tcfg in enumerate(tiers):
