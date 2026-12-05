@@ -108,13 +108,14 @@ def test_hard_stop_dumps_at_touch():
     cfg = MMConfig(
         order_size=1800,
         max_inventory=3800,
-        inv_soft_stop_bps=20,
-        inv_hard_stop_bps=55,
+        inv_soft_stop_bps=25,
+        inv_hard_stop_bps=90,
         tick_size=0.00001,
+        safe_alpha=False,
     )
     st = MMState()
     note_fill(st, side="buy", price=0.02726, amount=2000)
-    mid = 0.02726 * (1 - 0.0060)  # −60 bps → hard stop
+    mid = 0.02726 * (1 - 0.0100)  # −100 bps → hard stop
     bb, ba = mid - 0.00001, mid + 0.00001
     q = compute_quotes(
         mid=mid, inventory=2000, cfg=cfg, state=st, best_bid=bb, best_ask=ba
@@ -130,14 +131,16 @@ def test_soft_stop_does_not_sell_below_cost_plus_fees():
     cfg = MMConfig(
         order_size=1800,
         max_inventory=3800,
-        inv_soft_stop_bps=20,
-        inv_hard_stop_bps=55,
+        inv_soft_stop_bps=25,
+        inv_hard_stop_bps=90,
         maker_fee=0.001,
         tick_size=0.00001,
+        safe_alpha=False,
+        no_average_down=True,
     )
     st = MMState()
     note_fill(st, side="buy", price=0.02726, amount=2000)
-    mid = 0.02726 * (1 - 0.0025)  # −25 bps → soft only
+    mid = 0.02726 * (1 - 0.0030)  # −30 bps → soft only (< hard 90)
     q = compute_quotes(mid=mid, inventory=2000, cfg=cfg, state=st)
     assert st.stop_level == "soft"
     floor = 0.02726 * (1 + 0.002 + 0.0001)
@@ -189,13 +192,18 @@ def test_bybit_buy_lead_chases_binance_bid():
         order_size=1800,
         max_inventory=3800,
         bybit_lead=True,
-        bybit_lead_bps=8.0,
+        bybit_lead_bps=12.0,
+        bybit_ret_bps=15.0,
         tick_size=0.00001,
         safe_alpha=False,
+        bybit_buy_needs_uptrend=False,
     )
     st = MMState()
+    st.regime = "range"
     mid = 0.02600
-    bybit = mid * 1.0015  # +15bps ahead on Bybit
+    # Two ticks so ret EWMA confirms upward move + basis
+    update_bybit_lead(st, binance_mid=mid, bybit_mid=mid, cfg=cfg)
+    bybit = mid * 1.0020  # +20bps ahead
     update_bybit_lead(st, binance_mid=mid, bybit_mid=bybit, cfg=cfg)
     assert st.lead_side == "buy"
     bb, ba = mid - 0.00001, mid + 0.00001
@@ -220,3 +228,47 @@ def test_vol_brake_skips_quotes():
     q = compute_quotes(mid=0.026, inventory=0, cfg=cfg, state=st)
     assert q == []
     assert st.vol_brake is True
+
+
+def test_no_average_down_while_underwater():
+    cfg = MMConfig(
+        order_size=1800,
+        max_inventory=3800,
+        inv_soft_stop_bps=25,
+        inv_hard_stop_bps=90,
+        no_average_down=True,
+        safe_alpha=False,
+        bybit_lead=False,
+        tick_size=0.00001,
+    )
+    st = MMState()
+    note_fill(st, side="buy", price=0.0260, amount=2000)
+    mid = 0.02595  # mild red, not soft stop yet
+    q = compute_quotes(mid=mid, inventory=2000, cfg=cfg, state=st)
+    assert not any(x["side"] == "buy" for x in q)
+
+
+def test_hard_stop_sets_cooloff_blocks_rebuy():
+    cfg = MMConfig(
+        order_size=1800,
+        max_inventory=3800,
+        inv_soft_stop_bps=25,
+        inv_hard_stop_bps=90,
+        hard_cooloff_sec=300,
+        safe_alpha=False,
+        bybit_lead=False,
+        tick_size=0.00001,
+    )
+    st = MMState()
+    note_fill(st, side="buy", price=0.027, amount=2000)
+    mid = 0.027 * (1 - 0.01)
+    bb, ba = mid - 0.00001, mid + 0.00001
+    compute_quotes(mid=mid, inventory=2000, cfg=cfg, state=st, best_bid=bb, best_ask=ba)
+    assert st.stop_level == "hard"
+    assert st.cooloff_until > 0
+    # After flatten dust, cooloff must still block bids
+    st.avg_cost = 0.0
+    st.inv_base = 0.0
+    q2 = compute_quotes(mid=mid, inventory=0, cfg=cfg, state=st, best_bid=bb, best_ask=ba)
+    assert st.stop_level == "cooloff"
+    assert not any(x["side"] == "buy" for x in q2)

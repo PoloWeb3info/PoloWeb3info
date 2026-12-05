@@ -79,20 +79,27 @@ class GridBot:
             target_inventory_frac=float(getattr(mm, "target_inventory_frac", 0.45) or 0.45),
             requote_threshold_bps=float(getattr(mm, "requote_threshold_bps", 6.0) or 6.0),
             level_spacing_bps=float(getattr(mm, "level_spacing_bps", 5.0) or 5.0),
-            inv_soft_stop_bps=float(os.getenv("MM_SOFT_STOP_BPS") or 20.0),
-            inv_hard_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 55.0),
-            bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 55.0),
-            bull_target_frac=float(os.getenv("MM_BULL_TARGET_FRAC") or 0.55),
-            max_quote_frac=float(os.getenv("MM_MAX_QUOTE_FRAC") or 0.55),
+            inv_soft_stop_bps=float(os.getenv("MM_SOFT_STOP_BPS") or 25.0),
+            inv_hard_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 90.0),
+            bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 90.0),
+            bull_target_frac=float(os.getenv("MM_BULL_TARGET_FRAC") or 0.45),
+            max_quote_frac=float(os.getenv("MM_MAX_QUOTE_FRAC") or 0.40),
             safe_alpha=str(os.getenv("MM_SAFE_ALPHA") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
             vol_brake_sigma=float(os.getenv("MM_VOL_BRAKE_SIGMA") or 0.0025),
             markout_pause_bps=float(os.getenv("MM_MARKOUT_PAUSE_BPS") or 18.0),
             max_hold_sec=float(os.getenv("MM_MAX_HOLD_SEC") or 900.0),
+            hard_cooloff_sec=float(os.getenv("MM_HARD_COOLOFF_SEC") or 300.0),
+            no_average_down=str(os.getenv("MM_NO_AVERAGE_DOWN") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
             bybit_lead=str(os.getenv("BYBIT_LEAD") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
-            bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 8.0),
-            bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 12.0),
+            bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 12.0),
+            bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 15.0),
+            bybit_buy_needs_uptrend=str(os.getenv("BYBIT_BUY_NEEDS_UPTREND") or "1")
+            .strip()
+            .lower()
+            in {"1", "true", "yes", "on"},
         )
         self._mm_enabled = config.strategy == "market_maker"
         self._last_lead_side = ""
@@ -624,18 +631,19 @@ class GridBot:
         # Cap quote deploy — full-book all-in then stop-out was the fee death spiral
         below_target = inv < target * 0.9
         cap = float(getattr(self._mm_cfg, "max_quote_frac", 0.55) or 0.55)
-        if self._mm_state.stop_level in {"soft", "hard", "time"} and self._mm_state.lead_side != "buy":
-            quote_frac = 0.0  # no buys while stopping (unless Bybit buy-lead)
+        # Stops / cooloff / underwater NEVER allow buys (Bybit lead must not override)
+        if self._mm_state.stop_level in {"soft", "hard", "time", "cooloff", "bear"}:
+            quote_frac = 0.0
         elif self._mm_state.pause_buys:
             quote_frac = 0.0
         elif self._mm_state.lead_side == "buy":
-            quote_frac = min(cap, 0.60 if below_target else 0.40)
+            quote_frac = min(cap, 0.45 if below_target else 0.30)
         elif self._mm_state.regime == "bull":
-            quote_frac = min(cap, 0.55 if below_target else 0.35)
+            quote_frac = min(cap, 0.45 if below_target else 0.30)
         elif self._mm_state.regime == "bear":
-            quote_frac = 0.15
+            quote_frac = 0.10
         else:
-            quote_frac = min(cap, 0.50 if below_target else 0.30)
+            quote_frac = min(cap, 0.40 if below_target else 0.25)
         quote_budget = max(0.0, quote_free * quote_frac)
         # Also don't buy more than remaining room to max_inventory
         room_to_target = max(0.0, self._mm_cfg.max_inventory - inv)

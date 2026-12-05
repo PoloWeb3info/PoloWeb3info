@@ -62,12 +62,12 @@ class MMConfig:
     # Bull ask trail above fair (bps) — don't sell early in uptrend
     bull_ask_trail_bps: float = 25.0
     # Inventory stops vs avg_cost (soft NEVER sells below cost+fees)
-    inv_soft_stop_bps: float = 20.0  # pause buys; wait for breakeven+fee exit
-    inv_hard_stop_bps: float = 55.0  # real crash only — dump at touch
-    bear_stop_bps: float = 55.0
+    inv_soft_stop_bps: float = 25.0  # pause buys; wait for breakeven+fee exit
+    inv_hard_stop_bps: float = 90.0  # crash dump only — was 55 (too itchy)
+    bear_stop_bps: float = 90.0
     bull_chase_lag_bps: float = 12.0
     # Don't deploy full book in one shot (churn/fee death)
-    max_quote_frac: float = 0.55
+    max_quote_frac: float = 0.40
     # Below this notional, inventory is dust — clear avg_cost / ignore stops
     min_stop_notional_usdt: float = 5.0
     # --- Safe alpha ---
@@ -77,11 +77,14 @@ class MMConfig:
     markout_min_fills: int = 3
     max_hold_sec: float = 900.0  # time-in-inventory soft exit
     quote_skip_toxicity: float = 0.65  # skip quoting when flow this toxic
+    hard_cooloff_sec: float = 300.0  # no new buys after hard flatten
+    no_average_down: bool = True  # never buy more while underwater
     # --- Bybit lead-lag (Binance execution only) ---
     bybit_lead: bool = True
-    bybit_lead_bps: float = 8.0  # basis |Bybit−Binance| trigger
-    bybit_ret_bps: float = 12.0  # Bybit short-term move trigger
+    bybit_lead_bps: float = 12.0  # basis |Bybit−Binance| trigger (stricter)
+    bybit_ret_bps: float = 15.0  # Bybit short-term move trigger
     bybit_lead_alpha: float = 0.35  # EWMA for Bybit mid returns
+    bybit_buy_needs_uptrend: bool = True  # ignore buy-lead in local bear
 
 
 @dataclass
@@ -123,6 +126,8 @@ class MMState:
     bybit_ret_bps: float = 0.0
     bybit_last_mid: float | None = None
     lead_side: str = ""  # "" | buy | sell
+    cooloff_until: float = 0.0
+    last_hard_px: float = 0.0
 
 
 def _round_tick(price: float, tick: float, *, side: str) -> float:
@@ -309,18 +314,27 @@ def update_bybit_lead(
     state.bybit_basis_bps = (bybit_mid - binance_mid) / binance_mid * 10_000
     if state.bybit_last_mid and state.bybit_last_mid > 0:
         ret = (bybit_mid - state.bybit_last_mid) / state.bybit_last_mid * 10_000
-        a = cfg.bybit_lead_alpha
-        state.bybit_ret_bps = (1 - a) * state.bybit_ret_bps + a * ret
+        # Only update EWMA on real moves — flat ticks must not erase lead memory
+        if abs(ret) >= 0.5:
+            a = cfg.bybit_lead_alpha
+            state.bybit_ret_bps = (1 - a) * state.bybit_ret_bps + a * ret
     state.bybit_last_mid = bybit_mid
 
+    # Buy lead needs confirmation (basis AND positive ret) — noise basis in dumps
+    # was causing knife-catching. Sell lead can fire on either signal (lose-safe).
     buy_hit = (
         state.bybit_basis_bps >= cfg.bybit_lead_bps
-        or state.bybit_ret_bps >= cfg.bybit_ret_bps
+        and state.bybit_ret_bps >= max(3.0, cfg.bybit_ret_bps * 0.35)
+    ) or (
+        state.bybit_ret_bps >= cfg.bybit_ret_bps
+        and state.bybit_basis_bps >= 0
     )
     sell_hit = (
         state.bybit_basis_bps <= -cfg.bybit_lead_bps
         or state.bybit_ret_bps <= -cfg.bybit_ret_bps
     )
+    if cfg.bybit_buy_needs_uptrend and state.regime == "bear":
+        buy_hit = False
     if buy_hit and not sell_hit:
         state.lead_side = "buy"
     elif sell_hit and not buy_hit:
@@ -552,20 +566,23 @@ def compute_quotes(
         hard_bps = max(cfg.inv_hard_stop_bps, cfg.bear_stop_bps)
         soft_bps = min(cfg.inv_soft_stop_bps, hard_bps - 5.0)
         if state.unrealized_bps <= -hard_bps:
-            # Crash flatten — accept loss to stop bleeding
+            # Crash flatten — accept loss to stop bleeding, then cool off
             stop_dump = True
             state.stop_level = "hard"
             half_ask = cfg.tick_size
             sell_tilt = 2.0
             buy_tilt = 0.0
             half_bid = fair
-        elif state.unrealized_bps <= -soft_bps or (
-            regime == "bear" and state.lead_side != "buy"
-        ):
+            state.cooloff_until = max(
+                state.cooloff_until, time.time() + cfg.hard_cooloff_sec
+            )
+            state.last_hard_px = mid
+        elif state.unrealized_bps <= -soft_bps or regime == "bear":
             # Do NOT sell below cost+fees — wait for recovery / breakeven exit
+            # Bybit buy-lead must NOT override this (knife-catch bug)
             soft_stop = True
             state.stop_level = "soft" if state.unrealized_bps <= -soft_bps else "bear"
-            buy_tilt = 0.0  # no averaging down into a loser by default
+            buy_tilt = 0.0
             sell_tilt = max(sell_tilt, 1.0)
 
         # Time-in-inventory: held too long without edge → fee-aware soft exit
@@ -582,11 +599,36 @@ def compute_quotes(
             buy_tilt = 0.0
             sell_tilt = max(sell_tilt, 1.2)
 
+    # Never average down while underwater — root of fee death spiral
+    if cfg.no_average_down and inventory > 0 and state.unrealized_bps < 0:
+        buy_tilt = 0.0
+        state.pause_buys = True
+
+    # Post-hard-stop cool-off: no new longs until timer / price recovers
+    now = time.time()
+    if now < state.cooloff_until:
+        buy_tilt = 0.0
+        state.pause_buys = True
+        if not state.stop_level:
+            state.stop_level = "cooloff"
+    elif state.last_hard_px > 0 and mid < state.last_hard_px * (1.0 + 2.0 * cfg.maker_fee):
+        # Still below last hard-exit + fees — don't re-enter
+        buy_tilt = 0.0
+        state.pause_buys = True
+        if not state.stop_level:
+            state.stop_level = "cooloff"
+    elif state.last_hard_px > 0 and mid >= state.last_hard_px * (1.0 + 2.0 * cfg.maker_fee):
+        state.last_hard_px = 0.0  # recovered — allow entries again
+
     # Mark-out gates (safe alpha)
     if state.pause_buys:
         buy_tilt = 0.0
     if state.pause_sells and not stop_dump:
         sell_tilt = min(sell_tilt, 0.25)
+
+    # Kill Bybit buy-chase while any stop/cooloff is active
+    if buy_tilt <= 0 and state.lead_side == "buy":
+        state.lead_side = ""
 
     # Fee-aware ask floor: never take a RT that loses to fees (except hard dump)
     cost_ask_floor = 0.0
@@ -784,6 +826,8 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
         "markout_bps": state.markout_bps,
         "pause_buys": state.pause_buys,
         "pause_sells": state.pause_sells,
+        "cooloff_until": state.cooloff_until,
+        "last_hard_px": state.last_hard_px,
         "bybit_mid": state.bybit_mid,
         "bybit_basis_bps": state.bybit_basis_bps,
         "bybit_ret_bps": state.bybit_ret_bps,
