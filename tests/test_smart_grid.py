@@ -2,6 +2,7 @@ from binance_spot_grid.smart_grid import (
     SmartGridConfig,
     SmartGridState,
     allocate_pair_slots,
+    inventory_exit_decision,
     plan_grid,
     symbol_tradeable,
     tick_bps,
@@ -85,19 +86,77 @@ def test_first_bid_near_touch():
     assert 10 <= first_bps <= 25  # near-touch, not full 60
 
 
-def test_cold_budget_zero_asks_only():
-    cfg = SmartGridConfig(min_step_bps=60, min_notional=5, max_tick_bps=10)
-    st = SmartGridState(center=1.0)
+def test_max_hold_forces_taker_exit():
+    cfg = SmartGridConfig(
+        max_hold_sec=60,
+        stop_loss_bps=70,
+        take_profit_bps=28,
+        giveback_bps=12,
+        pause_buys_when_long=True,
+        min_notional=5,
+        max_tick_bps=50,
+    )
+    st = SmartGridState(entry_px=1.0, entry_ts=1000.0, peak_bps=5)
+    d = inventory_exit_decision(
+        mid=1.001,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=1100.0,  # held 100s
+    )
+    assert d is not None
+    assert d["taker"] is True
+    assert "max_hold" in d["reason"]
+
+
+def test_trail_giveback_exits():
+    cfg = SmartGridConfig(
+        max_hold_sec=9999,
+        take_profit_bps=28,
+        giveback_bps=12,
+        stop_loss_bps=70,
+        min_notional=5,
+        max_tick_bps=50,
+    )
+    st = SmartGridState(entry_px=1.0, entry_ts=1.0, peak_bps=40)
+    d = inventory_exit_decision(
+        mid=1.002,  # +20 bps now, peak was 40 → giveback 20 > 12
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=10.0,
+    )
+    assert d is not None and d["taker"] is True
+    assert "giveback" in d["reason"]
+
+
+def test_pause_buys_when_long():
+    cfg = SmartGridConfig(
+        pause_buys_when_long=True,
+        max_hold_sec=9999,
+        take_profit_bps=28,
+        stop_loss_bps=200,
+        giveback_bps=50,
+        min_notional=5,
+        max_tick_bps=50,
+        first_bid_bps=18,
+        min_step_bps=60,
+    )
+    st = SmartGridState(entry_px=1.0, entry_ts=100.0, peak_bps=0, center=1.0)
     orders = plan_grid(
         mid=1.0,
         inventory=20.0,
         quote_free=50,
         equity=70,
-        tick_size=0.0001,  # 1 bps/tick
+        tick_size=0.0001,
         cfg=cfg,
         state=st,
-        budget_usdt=0.0,
+        budget_usdt=20,
         levels_override=3,
+        now=110.0,
     )
     assert orders
     assert all(o["side"] == "sell" for o in orders)
+    assert not any(o["side"] == "buy" for o in orders)

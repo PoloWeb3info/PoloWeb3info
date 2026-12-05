@@ -240,6 +240,15 @@ class GridBot:
             pair_budgets_usdt=_budgets,
             pair_levels=_levels,
             reserve_frac=float(os.getenv("SG_RESERVE_FRAC") or 0.25),
+            pause_buys_when_long=str(os.getenv("SG_PAUSE_BUYS_LONG") or "1")
+            .strip()
+            .lower()
+            in {"1", "true", "yes", "on"},
+            take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 28.0),
+            giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 12.0),
+            stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 70.0),
+            max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 120.0),
+            max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
         )
 
     def _make_exchange(self) -> Exchange:
@@ -1478,6 +1487,14 @@ class GridBot:
         bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
         state.symbol = symbol
+        # Stuck bags from prior cycles: seed entry in the past so max-hold can free cash
+        if (
+            inv * mid >= self._sg_cfg.min_notional
+            and state.entry_px <= 0
+            and self._sg_cfg.max_hold_sec > 0
+        ):
+            state.entry_px = mid
+            state.entry_ts = time.time() - float(self._sg_cfg.max_hold_sec)
         min_n = float(self._sg_cfg.min_notional)
         if hasattr(self.exchange, "fetch_min_notional"):
             try:
@@ -1607,8 +1624,45 @@ class GridBot:
         pair_rows: list[dict[str, Any]] = []
         total_placed = 0
 
+        # Priority: free stuck bags across ALL held bases (no-hold / max-hold / SL)
+        if hasattr(self.exchange, "list_spot_base_holdings"):
+            try:
+                holdings = self.exchange.list_spot_base_holdings(  # type: ignore[attr-defined]
+                    quote="USDT", min_notional=self._sg_cfg.min_notional
+                )
+            except Exception:
+                holdings = []
+                logger.debug("list holdings failed", exc_info=True)
+            for sym, _qty, _mid in holdings[:8]:
+                st = self._sg_book.pairs.get(sym) or SmartGridState(symbol=sym)
+                self._sg_book.pairs[sym] = st
+                placed, row = self._quote_grid_on_symbol(
+                    symbol=sym,
+                    state=st,
+                    budget_usdt=0.0,
+                    levels=2,
+                    quote_free=quote_free,
+                    equity=equity,
+                )
+                row["bag_exit"] = True
+                pair_rows.append(row)
+                total_placed += placed
+            # Refresh quote after possible taker sells
+            quote_free = float(
+                self.exchange.fetch_balance().get("quote_free")
+                or self.exchange.fetch_balance().get("quote")
+                or 0.0
+            )
+            mid = self._current_price()
+            equity = self.equity_usdt(mid)
+
         if self._sg_cfg.multi_enabled and self._hot_cfg.enabled:
-            hot = pick_multi_hot(self._hot_state, self._hot_cfg, force_scan=True)
+            # Only open new buy slots when we have free quote (avoid bag spiral)
+            if quote_free < self._sg_cfg.min_notional * 1.2:
+                self._sg_book.last_reason = f"pause_buys_quote_{quote_free:.2f}"
+                hot = []
+            else:
+                hot = pick_multi_hot(self._hot_state, self._hot_cfg, force_scan=True)
             # Filter coarse ticks before allocating capital
             meta: list[dict[str, Any]] = []
             for p in hot:

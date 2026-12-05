@@ -9,6 +9,7 @@ Research / product patterns (Gate, Bitget, Liquid Edge multi-pair):
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -36,6 +37,13 @@ class SmartGridConfig:
     pair_budgets_usdt: tuple[float, ...] = (20.0, 10.0, 6.0)
     pair_levels: tuple[int, ...] = (5, 4, 3)
     reserve_frac: float = 0.25  # keep cash buffer
+    # --- No-hold inventory guard (OKX/Gate/Gunbot: SL + pause buys + timed exit) ---
+    pause_buys_when_long: bool = True
+    take_profit_bps: float = 28.0  # maker TP above avg entry
+    giveback_bps: float = 12.0  # trail: peak then giveback → flatten
+    stop_loss_bps: float = 70.0  # hard flatten below entry
+    max_hold_sec: float = 120.0  # force exit — no bag sitting
+    max_inv_frac: float = 0.45  # pause new risk when inventory ≥ this of equity
 
 
 @dataclass
@@ -50,6 +58,10 @@ class SmartGridState:
     budget_usdt: float = 0.0
     levels: int = 0
     symbol: str = ""
+    entry_px: float = 0.0
+    entry_ts: float = 0.0
+    peak_bps: float = 0.0
+    inv_guard_reason: str = ""
 
 
 @dataclass
@@ -132,6 +144,112 @@ def allocate_pair_slots(
     return slots
 
 
+def mark_inventory(
+    state: SmartGridState,
+    *,
+    mid: float,
+    inventory: float,
+    min_notional: float,
+    now: float | None = None,
+) -> float:
+    """Track avg entry / peak unrealized bps. Returns current uPnL bps (0 if flat)."""
+    ts = time.time() if now is None else now
+    inv_n = inventory * mid
+    if inv_n < min_notional or mid <= 0:
+        state.entry_px = 0.0
+        state.entry_ts = 0.0
+        state.peak_bps = 0.0
+        state.inv_guard_reason = ""
+        return 0.0
+    if state.entry_px <= 0:
+        # Seed at mid (conservative); next fills refine via requote cycles
+        state.entry_px = mid
+        state.entry_ts = ts
+        state.peak_bps = 0.0
+    u_bps = (mid - state.entry_px) / state.entry_px * 10_000
+    state.peak_bps = max(float(state.peak_bps), u_bps)
+    return u_bps
+
+
+def inventory_exit_decision(
+    *,
+    mid: float,
+    inventory: float,
+    tick_size: float,
+    cfg: SmartGridConfig,
+    state: SmartGridState,
+    min_notional: float | None = None,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """OKX/Gate/Gunbot-style: TP / trailing giveback / stop / max-hold flatten.
+
+    Returns a single sell order dict or None if flat / no action.
+    """
+    floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
+    if inventory * mid < floor_n:
+        return None
+    ts = time.time() if now is None else now
+    u_bps = mark_inventory(
+        state, mid=mid, inventory=inventory, min_notional=floor_n, now=ts
+    )
+    held = ts - float(state.entry_ts or ts)
+    entry = float(state.entry_px or mid)
+    peak = float(state.peak_bps)
+
+    # 1) Hard stop — no bag holding into a dump
+    if u_bps <= -abs(cfg.stop_loss_bps):
+        state.inv_guard_reason = f"stop_loss_{u_bps:.0f}bps"
+        return {
+            "side": "sell",
+            "price": mid * 0.998,
+            "amount": inventory,
+            "level": -1,
+            "taker": True,
+            "reason": state.inv_guard_reason,
+        }
+
+    # 2) Max hold — force recycle capital (user: no holding risk)
+    if held >= float(cfg.max_hold_sec):
+        state.inv_guard_reason = f"max_hold_{held:.0f}s_u{u_bps:.0f}"
+        return {
+            "side": "sell",
+            "price": mid * 0.998,
+            "amount": inventory,
+            "level": -1,
+            "taker": True,
+            "reason": state.inv_guard_reason,
+        }
+
+    # 3) Trailing giveback — was green, then gave back → lock what remains
+    if peak >= cfg.take_profit_bps * 0.7 and u_bps <= peak - cfg.giveback_bps:
+        state.inv_guard_reason = f"trail_giveback_peak{peak:.0f}_now{u_bps:.0f}"
+        return {
+            "side": "sell",
+            "price": mid * 0.998,
+            "amount": inventory,
+            "level": -1,
+            "taker": True,
+            "reason": state.inv_guard_reason,
+        }
+
+    # 4) Maker take-profit just above entry (fee-aware floor)
+    tp = max(cfg.take_profit_bps, round_trip_fee_bps(cfg) * 1.15)
+    sell_px = entry * (1 + tp / 10_000)
+    # Don't park ask far above market — cap near mid+first_bid
+    sell_px = min(sell_px, mid * (1 + max(cfg.first_bid_bps, 12.0) / 10_000))
+    sell_px = max(sell_px, mid * 1.0002)  # post-only must be above mid-ish
+    sell_px = max(tick_size, round(sell_px / tick_size) * tick_size)
+    state.inv_guard_reason = f"maker_tp_{tp:.0f}bps_u{u_bps:.0f}"
+    return {
+        "side": "sell",
+        "price": sell_px,
+        "amount": inventory,
+        "level": 1,
+        "taker": False,
+        "reason": state.inv_guard_reason,
+    }
+
+
 def plan_grid(
     *,
     mid: float,
@@ -144,6 +262,7 @@ def plan_grid(
     budget_usdt: float | None = None,
     levels_override: int | None = None,
     min_notional: float | None = None,
+    now: float | None = None,
 ) -> list[dict[str, Any]]:
     """Return desired resting orders [{side, price, amount, level, taker?}]."""
     state.tick_bps = tick_bps(tick_size, mid)
@@ -158,11 +277,8 @@ def plan_grid(
     floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
     n_levels = int(levels_override or cfg.levels)
     state.levels = n_levels
-    # Prefer more bids on first move; half of levels as buy rungs
     half = max(1, n_levels // 2 if n_levels >= 2 else 1)
-    buy_rungs = max(1, n_levels - (half if inventory * mid >= cfg.min_notional else 0))
-    if n_levels <= 3:
-        buy_rungs = n_levels if inventory * mid < cfg.min_notional else max(1, n_levels - 1)
+    buy_rungs = n_levels
 
     if state.center <= 0 or abs(mid - state.center) / state.center * 10_000 >= cfg.requote_bps:
         state.center = mid
@@ -173,18 +289,37 @@ def plan_grid(
     inv_notional = inventory * mid
     long = inv_notional >= floor_n
 
-    if long and mid <= state.lower * (1 - cfg.range_stop_bps / 10_000):
-        state.last_reason = f"range_stop_{((mid - state.lower) / state.lower) * 10_000:.0f}bps"
-        return [{"side": "sell", "price": mid * 0.999, "amount": inventory, "level": -1, "taker": True}]
+    # Inventory-first: exit / TP before any new risk
+    if long:
+        exit_o = inventory_exit_decision(
+            mid=mid,
+            inventory=inventory,
+            tick_size=tick_size,
+            cfg=cfg,
+            state=state,
+            min_notional=floor_n,
+            now=now,
+        )
+        if exit_o and exit_o.get("taker"):
+            state.last_reason = str(exit_o.get("reason") or "inv_taker_exit")
+            return [exit_o]
+        # Pause buys while holding (Gunbot/OKX: don't add bag into dump)
+        if cfg.pause_buys_when_long:
+            budget_usdt = 0.0
+        if exit_o and not exit_o.get("taker"):
+            state.last_reason = str(exit_o.get("reason") or "inv_maker_tp")
+            return [exit_o]
 
     if budget_usdt is None:
         budget = min(quote_free * cfg.quote_frac, equity * 0.9)
     else:
         budget = max(0.0, float(budget_usdt))
+    # Global inventory cap across equity
+    if equity > 0 and inv_notional >= equity * cfg.max_inv_frac:
+        budget = 0.0
+        state.inv_guard_reason = f"max_inv_frac_{inv_notional/equity:.2f}"
     state.budget_usdt = budget
-    # Don't overspend locked quote across multi-pair
     bid_budget = min(budget, quote_free * 0.95) if budget > 0 else 0.0
-    # Collapse rungs if each would fall under exchange min notional
     if bid_budget > 0 and buy_rungs > 1 and bid_budget / buy_rungs < floor_n * 1.05:
         buy_rungs = max(1, int(bid_budget // (floor_n * 1.05)))
     per_bid = bid_budget / buy_rungs if buy_rungs else 0.0
@@ -192,7 +327,6 @@ def plan_grid(
     orders: list[dict[str, Any]] = []
     first_bps = max(8.0, min(float(cfg.first_bid_bps), step * 0.5))
     for i in range(1, buy_rungs + 1):
-        # Rung 1: near-touch; deeper rungs: full fee-aware step
         if i == 1:
             offset = first_bps
         else:
@@ -203,27 +337,11 @@ def plan_grid(
             amt = per_bid / buy_px
             orders.append({"side": "buy", "price": buy_px, "amount": amt, "level": -i, "taker": False})
 
-    if long:
-        sell_rungs = max(1, half)
-        sell_amt = inventory / sell_rungs
-        for i in range(1, sell_rungs + 1):
-            sell_px = center * (1 + i * step / 10_000)
-            sell_px = max(tick_size, round(sell_px / tick_size) * tick_size)
-            if sell_amt * sell_px >= floor_n:
-                orders.append(
-                    {
-                        "side": "sell",
-                        "price": sell_px,
-                        "amount": sell_amt,
-                        "level": i,
-                        "taker": False,
-                    }
-                )
-
     state.last_reason = (
         f"grid_step_{step:.0f}bps_budget_{budget:.1f}_bids_"
         f"{sum(1 for o in orders if o['side']=='buy')}_asks_"
         f"{sum(1 for o in orders if o['side']=='sell')}"
+        + (f"_{state.inv_guard_reason}" if state.inv_guard_reason else "")
     )
     return orders
 
@@ -243,13 +361,18 @@ def smart_grid_status(
         "budget_usdt": state.budget_usdt,
         "levels": state.levels or cfg.levels,
         "last_reason": state.last_reason,
+        "inv_guard": state.inv_guard_reason or None,
+        "entry_px": state.entry_px or None,
+        "peak_bps": state.peak_bps,
         "inventory": inventory,
         "mid": mid,
         "min_step_bps": cfg.min_step_bps,
         "fee_mult": cfg.fee_mult,
+        "max_hold_sec": cfg.max_hold_sec,
+        "take_profit_bps": cfg.take_profit_bps,
         "note": (
-            "Multi-pair hot grid: 20/10/6 USDT slots, step ≥3× fees, fine-tick only. "
-            "Profit not guaranteed."
+            "No-hold grid: pause buys when long, maker TP, trail giveback, "
+            "stop-loss + max-hold flatten (OKX/Gate/Gunbot pattern)."
         ),
     }
 
@@ -268,7 +391,7 @@ def multi_grid_status(
         "last_reason": book.last_reason,
         "pairs": pair_rows,
         "note": (
-            "Concurrent hot grids: rank budgets ~20/10/6 USDT with 3–5 rungs each. "
-            "Hot = +50% vol (30m/1h) + ~2% gain (5–15m)."
+            "Concurrent hot grids + no-hold exits: TP / trail giveback / stop / max-hold. "
+            "Buys pause while long. Hot = +50% vol + early gain."
         ),
     }

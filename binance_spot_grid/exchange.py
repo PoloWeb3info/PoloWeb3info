@@ -334,6 +334,44 @@ class BinanceExchange(Exchange):
             "quote_free": float(free.get(quote, 0.0) or 0.0),
         }
 
+    def list_spot_base_holdings(
+        self, *, quote: str = "USDT", min_notional: float = 5.0
+    ) -> list[tuple[str, float, float]]:
+        """Return [(BASE/QUOTE, base_qty, mid)] for non-dust spot bags."""
+        bal = self._exchange.fetch_balance()
+        total = bal.get("total") or {}
+        out: list[tuple[str, float, float]] = []
+        skip = {
+            quote.upper(),
+            "BNB",
+            "USD",
+            "EUR",
+            "BFUSD",
+            "FDUSD",
+            "USDC",
+            "TUSD",
+            "DAI",
+        }
+        for asset, qty in total.items():
+            try:
+                q = float(qty or 0)
+            except (TypeError, ValueError):
+                continue
+            a = str(asset).upper()
+            if q <= 0 or a in skip or a.startswith("LD"):  # earn/flexible
+                continue
+            sym = f"{a}/{quote.upper()}"
+            try:
+                if not self.is_market_trading(sym):
+                    continue
+                mid = float(self.fetch_ticker_price(sym))
+            except Exception:
+                continue
+            if mid * q >= min_notional:
+                out.append((sym, q, mid))
+        out.sort(key=lambda x: x[1] * x[2], reverse=True)
+        return out
+
     def create_limit_order(
         self,
         symbol: str,
