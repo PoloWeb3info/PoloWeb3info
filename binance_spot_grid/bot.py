@@ -252,7 +252,7 @@ class GridBot:
             stop_loss_bps=float(os.getenv("SG_STOP_LOSS_BPS") or 25.0),  # = trail floor
             max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),  # off
             max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
-        }
+        )
 
     def _make_exchange(self) -> Exchange:
         if self.config.market_source == "alpha" and not self.config.paper:
