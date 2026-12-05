@@ -114,13 +114,22 @@ class GridBot:
             if not ok:
                 logger.warning("skip order %s: %s", spec, reason)
                 continue
-            self.exchange.create_limit_order(
-                self.config.symbol,
-                spec["side"],
-                spec["amount"],
-                spec["price"],
-                level_index=spec["level_index"],
-            )
+            try:
+                self.exchange.create_limit_order(
+                    self.config.symbol,
+                    spec["side"],
+                    spec["amount"],
+                    spec["price"],
+                    level_index=spec["level_index"],
+                )
+            except Exception:
+                logger.exception(
+                    "skip bootstrap order %s %s @ %s — exchange rejected",
+                    spec["side"],
+                    spec["amount"],
+                    spec["price"],
+                )
+                continue
             bal = self.exchange.fetch_balance()
 
     def _current_price(self) -> float:

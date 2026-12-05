@@ -350,13 +350,16 @@ class BinanceExchange(Exchange):
         return result
 
     def poll_fills(self, symbol: str) -> list[Order]:
-        # Check closed orders that we haven't reported yet.
-        # CCXT fetch_closed_orders may be limited; we also re-check open → gone.
+        # Only report fills for orders this process placed (_level_map).
+        # Otherwise every restart re-imports historical closed orders as "new" fills.
         closed = self._exchange.fetch_closed_orders(symbol, limit=50)
         newly: list[Order] = []
         for raw in closed:
             oid = str(raw["id"])
             if oid in self._seen_fills:
+                continue
+            if oid not in self._level_map:
+                self._seen_fills.add(oid)
                 continue
             if str(raw.get("status")) not in {"closed", "filled"}:
                 continue
