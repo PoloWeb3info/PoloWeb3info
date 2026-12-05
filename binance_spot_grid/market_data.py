@@ -215,7 +215,9 @@ def fetch_bybit_mid(symbol: str, *, timeout: float = 4.0) -> dict[str, Any]:
     for tmpl in _BYBIT_TICKER:
         try:
             data = _http_get_json(tmpl.format(symbol=bybit_sym), timeout=timeout)
-            if int(data.get("retCode") or 1) != 0:
+            # retCode 0 is success — do not use `or 1` (0 is falsy in Python)
+            rc = data.get("retCode")
+            if rc is None or int(rc) != 0:
                 last_err = RuntimeError(str(data.get("retMsg") or data))
                 continue
             rows = (data.get("result") or {}).get("list") or []
