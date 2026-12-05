@@ -33,6 +33,10 @@ _KLINES = (
     "https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}",
     "https://api.binance.com/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}",
 )
+_BOOK_TICKER = (
+    "https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol={symbol}",
+    "https://api.binance.com/api/v3/ticker/bookTicker?symbol={symbol}",
+)
 
 _LEVERAGE_RE = re.compile(
     r"(UP|DOWN|BULL|BEAR|3L|3S|2L|2S)$", re.IGNORECASE
@@ -55,30 +59,33 @@ _STABLE_BASES = {
 class HotScannerConfig:
     enabled: bool = False
     quote_asset: str = "USDT"
-    min_quote_volume_24h: float = 150_000.0  # early movers often <800k (e.g. CREAM)
-    min_trades_24h: int = 500
-    candidate_pool: int = 50
+    min_quote_volume_24h: float = 200_000.0
+    min_trades_24h: int = 400
+    candidate_pool: int = 60
     kline_workers: int = 8
-    min_vol_ratio_5m: float = 1.15
-    min_vol_ratio_30m: float = 1.25  # +25% vs prior 30m (tiered scan can go softer)
-    min_vol_ratio_1h: float = 1.25  # +25% vs prior 1h
-    min_gain_bps: float = 50.0  # ≥0.5% short-term gain floor
-    min_hot_score: float = 0.85
-    min_prev_quote_vol_5m: float = 800.0
-    min_now_quote_vol_5m: float = 1_200.0
+    min_vol_ratio_5m: float = 1.30
+    # User upgrade: vol ≥1.5× on 30m or 1h (required)
+    min_vol_ratio_30m: float = 1.50
+    min_vol_ratio_1h: float = 1.50
+    # User upgrade: 15m gain ≥1% (100bps); prefer up to 2%
+    min_gain_bps: float = 100.0
+    min_hot_score: float = 1.10
+    min_prev_quote_vol_5m: float = 1_000.0
+    min_now_quote_vol_5m: float = 2_000.0
     max_vol_ratio: float = 12.0
-    max_tick_bps: float = 50.0  # grid step 60bps; ban only ultra-coarse (BANK=100)
-    min_last_price: float = 0.015
+    max_tick_bps: float = 40.0  # skip coarse-tick junk
+    min_last_price: float = 0.02
     prefer_price_up: bool = True
-    require_green: bool = True  # never pick dumping names for new grids
-    max_spread_bps: float = 35.0
+    require_green: bool = True
+    max_spread_bps: float = 25.0  # skip wide-spread names
+    strict_vol_gain: bool = True  # require 30m/1h vol≥1.5× AND 15m gain≥floor
     scan_interval_sec: float = 45.0
-    flat_scan_interval_sec: float = 25.0
-    switch_cooloff_sec: float = 90.0
-    min_hold_before_switch_sec: float = 60.0
+    flat_scan_interval_sec: float = 30.0
+    switch_cooloff_sec: float = 120.0
+    min_hold_before_switch_sec: float = 120.0
     block_cold_rebuy: bool = True
     rotate_cold_position: bool = False
-    max_active_pairs: int = 4  # concurrent multi-grid slots
+    max_active_pairs: int = 2  # focus: 2 concurrent grids
     denylist: tuple[str, ...] = ()
     allowlist: tuple[str, ...] = ()
 
@@ -278,22 +285,27 @@ def score_pair_from_klines(
     if cfg.prefer_price_up and price_change_pct_24h <= -20 and chg_15 < cfg.min_gain_bps * 0.5:
         return None
 
-    # Volume up: short surge OR 30m/1h expansion
-    vol_ok = (
-        r5 >= cfg.min_vol_ratio_5m
-        or r15 >= cfg.min_vol_ratio_5m
-        or r30 >= cfg.min_vol_ratio_30m
-        or r1h >= cfg.min_vol_ratio_1h
-    )
-    if not vol_ok:
-        return None
-    # Gain up: hard floor, or soft if volume is clearly expanding
-    gain_hard = chg_5 >= cfg.min_gain_bps or chg_15 >= cfg.min_gain_bps
-    gain_soft = (chg_5 >= cfg.min_gain_bps * 0.5 or chg_15 >= cfg.min_gain_bps * 0.5) and (
-        r30 >= cfg.min_vol_ratio_30m or r1h >= cfg.min_vol_ratio_1h or r5 >= cfg.min_vol_ratio_5m
-    )
-    if not (gain_hard or gain_soft):
-        return None
+    if getattr(cfg, "strict_vol_gain", True):
+        # Upgrade rule: vol ≥1.5× (30m or 1h) AND 15m gain ≥ floor (1%)
+        vol_ok = r30 >= cfg.min_vol_ratio_30m or r1h >= cfg.min_vol_ratio_1h
+        gain_ok = chg_15 >= cfg.min_gain_bps
+        if not (vol_ok and gain_ok):
+            return None
+    else:
+        vol_ok = (
+            r5 >= cfg.min_vol_ratio_5m
+            or r15 >= cfg.min_vol_ratio_5m
+            or r30 >= cfg.min_vol_ratio_30m
+            or r1h >= cfg.min_vol_ratio_1h
+        )
+        if not vol_ok:
+            return None
+        gain_hard = chg_5 >= cfg.min_gain_bps or chg_15 >= cfg.min_gain_bps
+        gain_soft = (
+            chg_5 >= cfg.min_gain_bps * 0.5 or chg_15 >= cfg.min_gain_bps * 0.5
+        ) and (r30 >= cfg.min_vol_ratio_30m or r1h >= cfg.min_vol_ratio_1h)
+        if not (gain_hard or gain_soft):
+            return None
 
     # Score: weight volume expansion + early gain (other-bot style)
     gain_n = max(0.0, min(3.0, max(chg_5, chg_15) / 100.0))
@@ -369,6 +381,25 @@ def _prefilter_tickers(
     return rows[: max(5, int(cfg.candidate_pool))]
 
 
+def fetch_spread_bps(binance_symbol: str, *, timeout: float = 6.0) -> float | None:
+    """L1 spread in bps; None if book missing."""
+    last_err: Exception | None = None
+    for tmpl in _BOOK_TICKER:
+        url = tmpl.format(symbol=binance_symbol)
+        try:
+            data = _http_get_json(url, timeout=timeout)
+            bid = float(data.get("bidPrice") or 0)
+            ask = float(data.get("askPrice") or 0)
+            if bid <= 0 or ask <= bid:
+                return None
+            mid = 0.5 * (bid + ask)
+            return (ask - bid) / mid * 10_000
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+    logger.debug("bookTicker %s failed: %s", binance_symbol, last_err)
+    return None
+
+
 def _scan_candidates(
     candidates: list[dict[str, Any]], cfg: HotScannerConfig
 ) -> list[HotPair]:
@@ -377,6 +408,15 @@ def _scan_candidates(
     def _one(row: dict[str, Any]) -> HotPair | None:
         binance = str(row["symbol"])
         try:
+            last = float(row["lastPrice"])
+            # Skip coarse tick vs price (BANK-like)
+            # Heuristic: prices <0.1 often 4dp → ~10–100bps; reject if last tiny with huge step
+            if last < cfg.min_last_price:
+                return None
+            spread = fetch_spread_bps(binance)
+            if spread is not None and spread > float(cfg.max_spread_bps):
+                logger.debug("skip %s wide_spread=%.1f", binance, spread)
+                return None
             k5 = fetch_klines(binance, interval="5m", limit=26)
             k15 = fetch_klines(binance, interval="15m", limit=6)
             return score_pair_from_klines(
@@ -386,7 +426,7 @@ def _scan_candidates(
                 k15=k15,
                 quote_volume_24h=float(row["quoteVolume"]),
                 price_change_pct_24h=float(row["priceChangePercent"]),
-                last_price=float(row["lastPrice"]),
+                last_price=last,
                 cfg=cfg,
             )
         except Exception as exc:  # noqa: BLE001
@@ -406,81 +446,27 @@ def _scan_candidates(
     return hot
 
 
-def _tier_cfg(base: HotScannerConfig, *, vol: float, gain: float, score: float) -> HotScannerConfig:
-    """Copy config with softer volume/gain floors for fallback tiers."""
-    return HotScannerConfig(
-        enabled=base.enabled,
-        quote_asset=base.quote_asset,
-        min_quote_volume_24h=base.min_quote_volume_24h,
-        min_trades_24h=base.min_trades_24h,
-        candidate_pool=base.candidate_pool,
-        kline_workers=base.kline_workers,
-        min_vol_ratio_5m=min(base.min_vol_ratio_5m, vol),
-        min_vol_ratio_30m=vol,
-        min_vol_ratio_1h=vol,
-        min_gain_bps=gain,
-        min_hot_score=score,
-        min_prev_quote_vol_5m=base.min_prev_quote_vol_5m,
-        min_now_quote_vol_5m=base.min_now_quote_vol_5m,
-        max_vol_ratio=base.max_vol_ratio,
-        max_tick_bps=base.max_tick_bps,
-        min_last_price=base.min_last_price,
-        prefer_price_up=base.prefer_price_up,
-        require_green=getattr(base, "require_green", True),
-        max_spread_bps=base.max_spread_bps,
-        scan_interval_sec=base.scan_interval_sec,
-        flat_scan_interval_sec=base.flat_scan_interval_sec,
-        switch_cooloff_sec=base.switch_cooloff_sec,
-        min_hold_before_switch_sec=base.min_hold_before_switch_sec,
-        block_cold_rebuy=base.block_cold_rebuy,
-        rotate_cold_position=base.rotate_cold_position,
-        max_active_pairs=base.max_active_pairs,
-        denylist=base.denylist,
-        allowlist=base.allowlist,
-    )
-
-
 def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
-    """Auto-find volume↑ + gain↑ USDT pairs (tiered, like other hot bots)."""
+    """Strict auto-find: vol≥1.5× (30m/1h) + 15m gain≥1%, tight spread."""
     tickers = fetch_all_usdt_tickers()
     trading = fetch_trading_usdt_symbols()
     candidates = [
         r for r in _prefilter_tickers(tickers, cfg) if str(r["symbol"]).upper() in trading
     ]
-    # Prefer green 24h names first; keep a few high-vol names as backups
     green = [r for r in candidates if float(r["priceChangePercent"]) > 0]
-    if len(green) >= 8:
-        candidates = green + [r for r in candidates if r not in green][:10]
+    if green:
+        candidates = green
     if not candidates:
         return []
 
-    need = max(1, int(cfg.max_active_pairs))
-    tiers = [
-        cfg,
-        _tier_cfg(cfg, vol=1.15, gain=max(30.0, cfg.min_gain_bps * 0.6), score=0.75),
-        _tier_cfg(cfg, vol=1.08, gain=max(20.0, cfg.min_gain_bps * 0.4), score=0.65),
-        # Last resort: any green short-term bounce with mild volume up
-        _tier_cfg(cfg, vol=1.05, gain=15.0, score=0.55),
-    ]
-    merged: dict[str, HotPair] = {}
-    for i, tcfg in enumerate(tiers):
-        found = _scan_candidates(candidates, tcfg)
-        for p in found:
-            prev = merged.get(p.symbol)
-            if prev is None or p.score > prev.score:
-                merged[p.symbol] = p
-        logger.info(
-            "hot scan tier=%d found=%d merged=%d need=%d",
-            i + 1,
-            len(found),
-            len(merged),
-            need,
-        )
-        if len(merged) >= need:
-            break
-
-    hot = sorted(merged.values(), key=lambda p: p.score, reverse=True)
-    return hot
+    found = _scan_candidates(candidates, cfg)
+    logger.info(
+        "hot scan strict found=%d need=%d top=%s",
+        len(found),
+        int(cfg.max_active_pairs),
+        ",".join(p.symbol for p in found[:4]) or "-",
+    )
+    return found
 
 
 def maybe_pick_switch(

@@ -29,28 +29,29 @@ class SmartGridConfig:
     range_stop_bps: float = 180.0
     requote_bps: float = 25.0
     min_notional: float = 5.0
-    # First buy closer to mid so hot dips fill (deeper rungs keep full step for fee edge)
-    first_bid_bps: float = 18.0
-    # Multi-pair: rank budgets (USDT) and grid counts — user: 6 / 10 / 20 style
+    # Deeper first bid → fewer noise fills / less fee churn
+    first_bid_bps: float = 28.0
     multi_enabled: bool = True
-    max_active_pairs: int = 4
-    # User: 4 pairs × $6 grid × 3 orders (slot auto-stretches to clear Binance min/order)
-    pair_budgets_usdt: tuple[float, ...] = (6.0, 6.0, 6.0, 6.0)
-    pair_levels: tuple[int, ...] = (3, 3, 3, 3)
-    reserve_frac: float = 0.15  # keep cash buffer
-    # --- Exit: stop only (no maker TP). Fee-aware arm so 0.25% trail can profit. ---
+    max_active_pairs: int = 2  # focus: 2 concurrent hot grids
+    # 2 pairs × ~$25 × 2 levels (clears Binance min notional cleanly)
+    pair_budgets_usdt: tuple[float, ...] = (25.0, 25.0)
+    pair_levels: tuple[int, ...] = (2, 2)
+    reserve_frac: float = 0.20
+    # --- Exit: stop only + breakeven floor after arm ---
     pause_buys_when_long: bool = True
-    use_maker_tp: bool = False  # user: only stop; no sell-limit TP
-    take_profit_bps: float = 35.0  # unused while use_maker_tp=False
+    use_maker_tp: bool = False
+    take_profit_bps: float = 35.0
     trail_sl_bps: float = 25.0  # 0.25% from peak once armed
-    # Don't arm tight trail until pump covers fees+trail (~0.50%); else chop = guaranteed loss
-    trail_arm_bps: float = 50.0
-    hard_sl_bps: float = 80.0  # before arm: only exit on −0.80% dump
-    stop_loss_bps: float = 80.0  # alias / floor
+    trail_arm_bps: float = 60.0  # need +0.60% before tight trail
+    hard_sl_bps: float = 100.0  # pre-arm dump stop −1.0%
+    stop_loss_bps: float = 100.0
+    # Once armed, never trail-sell below entry + fee buffer (breakeven-aware)
+    breakeven_bps: float = 25.0
     giveback_bps: float = 25.0
-    max_hold_sec: float = 0.0  # 0 = disabled
-    max_inv_frac: float = 0.45  # pause new risk when inventory ≥ this of equity
-    exit_cooloff_sec: float = 120.0  # no rebuy on symbol after stop exit
+    max_hold_sec: float = 0.0
+    max_inv_frac: float = 0.50
+    exit_cooloff_sec: float = 180.0
+    max_round_trips_day: int = 16  # daily trade cap (fee protection)
 
 
 @dataclass
@@ -82,6 +83,8 @@ class MultiGridBook:
 
     pairs: dict[str, SmartGridState] = field(default_factory=dict)
     last_reason: str = ""
+    day_key: str = ""
+    round_trips_today: int = 0
 
 
 @dataclass
@@ -247,11 +250,13 @@ def inventory_exit_decision(
         state.trail_armed = True
     hard_sl = entry * (1.0 - abs(hard) / 10_000)
     trail_sl = peak * (1.0 - abs(trail) / 10_000)
+    be = float(getattr(cfg, "breakeven_bps", 25.0) or 0.0)
+    be_floor = entry * (1.0 + abs(be) / 10_000) if be > 0 else 0.0
     if state.trail_armed:
-        # Once armed, SL ratchets up with peak and never below prior SL
-        sl = max(float(state.trail_sl_px or 0.0), trail_sl, hard_sl)
+        # Ratchet with peak; never below prior SL; never below breakeven+fee once armed
+        sl = max(float(state.trail_sl_px or 0.0), trail_sl, hard_sl, be_floor)
     else:
-        # Pre-arm: ignore tight trail — only hard dump exit
+        # Pre-arm: only hard dump exit
         sl = hard_sl
     state.trail_sl_px = sl
 

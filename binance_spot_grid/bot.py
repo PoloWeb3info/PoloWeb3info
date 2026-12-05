@@ -178,28 +178,31 @@ class GridBot:
         self._hot_cfg = HotScannerConfig(
             enabled=str(os.getenv("AUTO_HOT_PAIR") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
-            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 100_000),
-            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 300)),
-            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 80)),
-            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.15),
-            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 0.85),
-            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 800),
-            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 1200),
+            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 200_000),
+            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 400)),
+            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 60)),
+            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.30),
+            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.10),
+            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 1000),
+            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 2000),
             max_vol_ratio=float(os.getenv("HOT_MAX_VOL_RATIO") or 12),
-            max_tick_bps=float(os.getenv("HOT_MAX_TICK_BPS") or 50),
-            min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.015),
-            min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.25),
-            min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.25),
-            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 50),
+            max_tick_bps=float(os.getenv("HOT_MAX_TICK_BPS") or 40),
+            min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.02),
+            min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
+            min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
+            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),  # ≥1% / 15m
+            max_spread_bps=float(os.getenv("HOT_MAX_SPREAD_BPS") or 25),
+            strict_vol_gain=str(os.getenv("HOT_STRICT") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
             require_green=str(os.getenv("HOT_REQUIRE_GREEN") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
             scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 45),
-            flat_scan_interval_sec=float(os.getenv("HOT_FLAT_SCAN_SEC") or 25),
-            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 90),
+            flat_scan_interval_sec=float(os.getenv("HOT_FLAT_SCAN_SEC") or 30),
+            switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 120),
             min_hold_before_switch_sec=float(
-                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 60
+                os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 120
             ),
-            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 4)),
+            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 2)),
             block_cold_rebuy=str(os.getenv("HOT_BLOCK_COLD_REBUY") or "1")
             .strip()
             .lower()
@@ -216,32 +219,32 @@ class GridBot:
         self._sg_book = MultiGridBook()
         _budgets = tuple(
             float(x)
-            for x in str(os.getenv("SG_PAIR_BUDGETS") or "6,6,6,6").split(",")
+            for x in str(os.getenv("SG_PAIR_BUDGETS") or "25,25").split(",")
             if x.strip()
-        ) or (6.0, 6.0, 6.0, 6.0)
+        ) or (25.0, 25.0)
         _levels = tuple(
             int(float(x))
-            for x in str(os.getenv("SG_PAIR_LEVELS") or "3,3,3,3").split(",")
+            for x in str(os.getenv("SG_PAIR_LEVELS") or "2,2").split(",")
             if x.strip()
-        ) or (3, 3, 3, 3)
+        ) or (2, 2)
         self._sg_cfg = SmartGridConfig(
             maker_fee=float(os.getenv("MM_MAKER_FEE") or mm.maker_fee or 0.001),
             taker_fee=float(os.getenv("MOM_TAKER_FEE") or 0.001),
             fee_mult=float(os.getenv("SG_FEE_MULT") or 3.0),
             min_step_bps=float(os.getenv("SG_MIN_STEP_BPS") or 60.0),
-            levels=int(float(os.getenv("SG_LEVELS") or 3)),
+            levels=int(float(os.getenv("SG_LEVELS") or 2)),
             quote_frac=float(os.getenv("SG_QUOTE_FRAC") or 0.85),
-            max_tick_bps=float(os.getenv("SG_MAX_TICK_BPS") or 50.0),
+            max_tick_bps=float(os.getenv("SG_MAX_TICK_BPS") or 40.0),
             range_stop_bps=float(os.getenv("SG_RANGE_STOP_BPS") or 180.0),
             requote_bps=float(os.getenv("SG_REQUOTE_BPS") or 25.0),
             min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
-            first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 18.0),
+            first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 28.0),
             multi_enabled=str(os.getenv("SG_MULTI_PAIR") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
-            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 4)),
+            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 2)),
             pair_budgets_usdt=_budgets,
             pair_levels=_levels,
-            reserve_frac=float(os.getenv("SG_RESERVE_FRAC") or 0.15),
+            reserve_frac=float(os.getenv("SG_RESERVE_FRAC") or 0.20),
             pause_buys_when_long=str(os.getenv("SG_PAUSE_BUYS_LONG") or "1")
             .strip()
             .lower()
@@ -249,14 +252,18 @@ class GridBot:
             use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
-            trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25% once armed
-            trail_arm_bps=float(os.getenv("SG_TRAIL_ARM_BPS") or 50.0),  # need +0.50% first
-            hard_sl_bps=float(os.getenv("SG_HARD_SL_BPS") or 80.0),  # pre-arm dump stop
+            trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),
+            trail_arm_bps=float(os.getenv("SG_TRAIL_ARM_BPS") or 60.0),
+            hard_sl_bps=float(os.getenv("SG_HARD_SL_BPS") or 100.0),
+            breakeven_bps=float(os.getenv("SG_BREAKEVEN_BPS") or 25.0),
             giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 25.0),
-            stop_loss_bps=float(os.getenv("SG_HARD_SL_BPS") or os.getenv("SG_STOP_LOSS_BPS") or 80.0),
-            max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),  # off
-            max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.45),
-            exit_cooloff_sec=float(os.getenv("SG_EXIT_COOLOFF_SEC") or 120.0),
+            stop_loss_bps=float(
+                os.getenv("SG_HARD_SL_BPS") or os.getenv("SG_STOP_LOSS_BPS") or 100.0
+            ),
+            max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),
+            max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.50),
+            exit_cooloff_sec=float(os.getenv("SG_EXIT_COOLOFF_SEC") or 180.0),
+            max_round_trips_day=int(float(os.getenv("SG_MAX_RT_DAY") or 16)),
         )
 
     def _make_exchange(self) -> Exchange:
@@ -1687,10 +1694,12 @@ class GridBot:
                     order = self.exchange.create_taker_order(symbol, "sell", size, px)
                     if float(order.filled or 0) > 0:
                         self._record_fill(order, strategy="smart_grid")
+                        self._note_smart_grid_round_trip()
                         logger.info(
-                            "smart_grid RANGE STOP %s sell %.4f",
+                            "smart_grid RANGE STOP %s sell %.4f rt_today=%d",
                             symbol,
                             float(order.filled or 0),
+                            self._sg_book.round_trips_today,
                         )
                     self.config.symbol = prev
                     if isinstance(self.exchange, BinanceExchange):
@@ -1737,9 +1746,27 @@ class GridBot:
         row["levels"] = levels
         return placed, row
 
+    def _rollover_sg_day(self) -> None:
+        from datetime import date
+
+        key = date.today().isoformat()
+        if self._sg_book.day_key != key:
+            self._sg_book.day_key = key
+            self._sg_book.round_trips_today = 0
+
+    def _note_smart_grid_round_trip(self) -> None:
+        self._rollover_sg_day()
+        self._sg_book.round_trips_today += 1
+
+    def _smart_grid_rt_capped(self) -> bool:
+        self._rollover_sg_day()
+        cap = int(getattr(self._sg_cfg, "max_round_trips_day", 0) or 0)
+        return cap > 0 and self._sg_book.round_trips_today >= cap
+
     def _run_smart_grid_once(self) -> None:
-        """Multi-pair fee-aware grids on concurrent hot names (20/10/6 USDT slots)."""
+        """Multi-pair fee-aware grids on concurrent hot names (2×$25 focus)."""
         self._cycle += 1
+        self._rollover_sg_day()
         mid = self._current_price()
         bal = self.exchange.fetch_balance()
         quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
@@ -1821,7 +1848,16 @@ class GridBot:
 
         if self._sg_cfg.multi_enabled and self._hot_cfg.enabled:
             # Only open new buy slots when we have free quote (avoid bag spiral)
-            if quote_free < self._sg_cfg.min_notional * 1.2:
+            if self._smart_grid_rt_capped():
+                self._sg_book.last_reason = (
+                    f"daily_rt_cap_{self._sg_book.round_trips_today}"
+                )
+                hot = []
+                logger.info(
+                    "smart_grid daily RT cap hit (%d) — exits only",
+                    self._sg_book.round_trips_today,
+                )
+            elif quote_free < self._sg_cfg.min_notional * 1.2:
                 self._sg_book.last_reason = f"pause_buys_quote_{quote_free:.2f}"
                 hot = []
             else:

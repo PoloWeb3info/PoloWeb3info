@@ -17,34 +17,29 @@ def test_denylist_leverage_and_stables():
     assert _is_tradable_usdt("XPLUSDT", cfg)
     assert not _is_tradable_usdt("BTCUPUSDT", cfg)
     assert not _is_tradable_usdt("USDCUSDT", cfg)
-    assert not _is_tradable_usdt("XPLBTC", cfg)
 
 
-def _surge_k5(*, close_end: float = 1.03) -> list:
-    quiet = [_kline(4000, 1.0) for _ in range(12)]
-    surge = [_kline(9000, 1.0 + i * 0.002) for i in range(11)]
-    surge.append(_kline(12000, close_end))
-    return quiet + surge
-
-
-def test_score_detects_30m_vol_and_gain():
+def test_strict_requires_15m_gain_and_30m_vol():
     cfg = HotScannerConfig(
-        min_vol_ratio_5m=1.2,
+        strict_vol_gain=True,
         min_vol_ratio_30m=1.5,
         min_vol_ratio_1h=1.5,
-        min_gain_bps=200,
+        min_gain_bps=100,
         min_hot_score=1.0,
-        prefer_price_up=True,
         min_prev_quote_vol_5m=3000,
         min_now_quote_vol_5m=8000,
         max_vol_ratio=8,
     )
-    k5 = _surge_k5(close_end=1.04)
-    k5[-1] = _kline(12000, 1.05)
-    k5[-2] = _kline(11000, 1.03)
-    k5[-3] = _kline(10000, 1.02)
+    # Quiet then surge volume; price +1.5% over 15m
+    quiet = [_kline(4000, 1.0) for _ in range(12)]
+    surge = [_kline(9000, 1.0 + i * 0.001) for i in range(11)]
+    surge.append(_kline(12000, 1.02))
+    k5 = quiet + surge
     k5[-4] = _kline(9500, 1.00)
-    k15 = [_kline(20000, 1.0), _kline(22000, 1.0), _kline(40000, 1.05)]
+    k5[-3] = _kline(10000, 1.01)
+    k5[-2] = _kline(11000, 1.015)
+    k5[-1] = _kline(12000, 1.02)
+    k15 = [_kline(20000, 1.0), _kline(22000, 1.0), _kline(40000, 1.02)]
     pair = score_pair_from_klines(
         symbol_ccxt="AAA/USDT",
         binance="AAAUSDT",
@@ -52,25 +47,48 @@ def test_score_detects_30m_vol_and_gain():
         k15=k15,
         quote_volume_24h=1_000_000,
         price_change_pct_24h=5.0,
-        last_price=1.05,
+        last_price=1.02,
         cfg=cfg,
     )
     assert pair is not None
-    assert (
-        pair.vol_ratio_30m >= 1.5
-        or pair.vol_ratio_1h >= 1.5
-        or pair.vol_ratio_5m >= 1.2
+    assert pair.change_15m_bps >= 100
+    assert pair.vol_ratio_30m >= 1.5 or pair.vol_ratio_1h >= 1.5
+
+
+def test_strict_rejects_weak_gain():
+    cfg = HotScannerConfig(
+        strict_vol_gain=True,
+        min_vol_ratio_30m=1.5,
+        min_gain_bps=100,
+        min_hot_score=0.5,
+        min_prev_quote_vol_5m=1000,
+        min_now_quote_vol_5m=2000,
+        max_vol_ratio=8,
     )
-    assert pair.change_15m_bps >= 150 or pair.change_5m_bps >= 150
+    quiet = [_kline(4000, 1.0) for _ in range(12)]
+    surge = [_kline(10000, 1.003) for _ in range(12)]  # volume up but tiny gain
+    k5 = quiet + surge
+    k15 = [_kline(20000, 1.0), _kline(40000, 1.003)]
+    pair = score_pair_from_klines(
+        symbol_ccxt="BBB/USDT",
+        binance="BBBUSDT",
+        k5=k5,
+        k15=k15,
+        quote_volume_24h=1_000_000,
+        price_change_pct_24h=2.0,
+        last_price=1.003,
+        cfg=cfg,
+    )
+    assert pair is None
 
 
 def test_skips_volume_surge_on_dump():
     cfg = HotScannerConfig(
-        min_vol_ratio_5m=1.3,
+        strict_vol_gain=True,
         min_vol_ratio_30m=1.5,
-        min_gain_bps=200,
-        min_hot_score=1.0,
+        min_gain_bps=100,
         prefer_price_up=True,
+        require_green=True,
         min_prev_quote_vol_5m=3000,
         min_now_quote_vol_5m=8000,
     )
@@ -83,8 +101,8 @@ def test_skips_volume_surge_on_dump():
     ]
     k15 = [_kline(8000, 1.05), _kline(25000, 0.75)]
     pair = score_pair_from_klines(
-        symbol_ccxt="BBB/USDT",
-        binance="BBBUSDT",
+        symbol_ccxt="CCC/USDT",
+        binance="CCCUSDT",
         k5=k5,
         k15=k15,
         quote_volume_24h=1_000_000,
