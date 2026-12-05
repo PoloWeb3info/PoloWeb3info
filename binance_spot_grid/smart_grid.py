@@ -483,7 +483,7 @@ def multi_grid_status(
         "last_reason": book.last_reason,
         "pairs": pair_rows,
         "note": (
-            "Concurrent hot grids + no-hold exits: TP / trail giveback / stop / max-hold. "
-            "Buys pause while long. Hot = +50% vol + early gain."
+            "2-pair focus (~$25×2): stop-only exits (arm +0.60% then trail −0.25% "
+            "with breakeven floor). No maker TP. Buys pause while long."
         ),
     }

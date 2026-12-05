@@ -595,6 +595,7 @@ def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
         ],
         "note": (
             "Auto hot multi-pair: +50% vol vs prior 30m/1h AND ~2%+ gain in 5–15m. "
-            "Concurrent small grids (6/10/20 USDT). Fine-tick only."
+            "Strict: vol≥1.5× (30m/1h) AND 15m gain≥1%; skip wide spread/tick. "
+            "Max 2 concurrent ~$25 grids."
         ),
     }

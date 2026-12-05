@@ -286,8 +286,48 @@ class GridBot:
         )
 
     def equity_usdt(self, price: float) -> float:
+        """Mark-to-market equity in USDT.
+
+        Multi-pair smart_grid holds several bases at once — counting only the
+        active symbol understates equity and lies about session PnL. Sum USDT
+        plus every dust-filtered alt marked at last price when we can.
+        """
         bal = self.exchange.fetch_balance()
-        return bal["quote"] + bal["base"] * price
+        quote = float(bal.get("quote") or 0.0)
+        base = float(bal.get("base") or 0.0)
+        single = quote + base * float(price or 0.0)
+        # Paper / single-symbol path
+        if self.config.paper or not getattr(self, "_smart_grid_enabled", False):
+            return single
+        raw_ex = getattr(self.exchange, "_exchange", None)
+        if raw_ex is None or not hasattr(raw_ex, "fetch_balance"):
+            return single
+        try:
+            raw = raw_ex.fetch_balance()
+            totals = raw.get("total") or {}
+            eq = float(totals.get("USDT") or 0.0)
+            # include USDC as ~1:1 cash
+            eq += float(totals.get("USDC") or 0.0)
+            for asset, qty in totals.items():
+                q = float(qty or 0.0)
+                if q <= 0 or asset in {"USDT", "USDC", "USD", "BNFCR", "BUSD"}:
+                    continue
+                sym = f"{asset}/USDT"
+                try:
+                    t = raw_ex.fetch_ticker(sym)
+                    px = float(t.get("last") or t.get("close") or 0.0)
+                except Exception:
+                    continue
+                notional = q * px
+                if notional < 0.30:
+                    continue
+                eq += notional
+            # Prefer portfolio mark when it looks sane (≥ half of single-symbol)
+            if eq >= max(1.0, single * 0.5):
+                return eq
+        except Exception:
+            logger.debug("portfolio equity mark failed", exc_info=True)
+        return single
 
     def bootstrap(self) -> None:
         if (self._momentum_enabled or self._smart_grid_enabled) and not self._vg_cfg.enabled:
