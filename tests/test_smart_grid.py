@@ -173,3 +173,65 @@ def test_pause_buys_when_long_no_tp():
     # Hold only — no buys, no maker sells until trail hits
     assert orders == []
     assert "trail" in (st.last_reason or st.inv_guard_reason)
+
+
+def test_maker_tp_places_resting_sell():
+    cfg = SmartGridConfig(
+        use_maker_tp=True,
+        take_profit_bps=35,
+        trail_sl_bps=25,
+        max_hold_sec=0,
+        min_notional=5,
+    )
+    st = SmartGridState(
+        entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975, entry_is_seed=False
+    )
+    d = inventory_exit_decision(
+        mid=1.01,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=10.0,
+    )
+    assert d is not None and d["taker"] is False
+    assert d["side"] == "sell"
+    assert d["price"] > 1.01
+
+
+def test_orphan_bag_flattens_ioc():
+    cfg = SmartGridConfig(use_maker_tp=True, trail_sl_bps=25, min_notional=5)
+    st = SmartGridState(
+        entry_px=1.0, entry_ts=1.0, peak_px=1.0, trail_sl_px=0.9975, entry_is_seed=True
+    )
+    d = inventory_exit_decision(
+        mid=1.02,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=10.0,
+    )
+    assert d is not None and d["taker"] is True
+    assert "orphan" in d["reason"]
+
+
+def test_bids_anchor_to_mid_not_stale_center():
+    cfg = SmartGridConfig(
+        min_step_bps=60, first_bid_bps=18, min_notional=5, max_tick_bps=50, requote_bps=50
+    )
+    st = SmartGridState(center=1.05)  # stale high center
+    orders = plan_grid(
+        mid=1.0,
+        inventory=0,
+        quote_free=90,
+        equity=90,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        budget_usdt=20,
+        levels_override=3,
+    )
+    buys = [o["price"] for o in orders if o["side"] == "buy"]
+    assert buys
+    assert max(buys) < 1.0  # never cross mid / ask

@@ -244,7 +244,7 @@ class GridBot:
             .strip()
             .lower()
             in {"1", "true", "yes", "on"},
-            use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "0").strip().lower()
+            use_maker_tp=str(os.getenv("SG_USE_MAKER_TP") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
             trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),  # 0.25%
@@ -1490,12 +1490,13 @@ class GridBot:
         bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
         state.symbol = symbol
-        # Seed entry from last buy fill (exact SL base); else mid
+        # Seed entry from last buy fill (exact SL base). Mid-only = orphan → flatten.
         if inv * mid >= self._sg_cfg.min_notional and state.entry_px <= 0:
-            entry = mid
+            entry = 0.0
+            # 1) local ledger
             try:
                 ledger = list_trades(
-                    trades_path_from_status(self.config.status_path), limit=80
+                    trades_path_from_status(self.config.status_path), limit=120
                 )
                 for t in reversed(ledger.get("trades") or []):
                     if str(t.get("symbol") or "") != symbol:
@@ -1508,7 +1509,35 @@ class GridBot:
                         break
             except OSError:
                 pass
-            state.entry_px = entry
+            # 2) exchange myTrades fallback (orphan bags often missing from ledger)
+            if entry <= 0 and hasattr(self.exchange, "_exchange"):
+                try:
+                    raw = self.exchange._exchange.fetch_my_trades(  # type: ignore[attr-defined]
+                        symbol, limit=30
+                    )
+                    for t in reversed(raw or []):
+                        if str(t.get("side") or "").lower() != "buy":
+                            continue
+                        px = float(t.get("price") or 0.0)
+                        if px > 0:
+                            entry = px
+                            break
+                except Exception:
+                    logger.debug("myTrades seed %s failed", symbol, exc_info=True)
+            if entry > 0:
+                state.entry_px = entry
+                state.entry_is_seed = False
+                state.peak_px = max(entry, mid)
+                trail = float(self._sg_cfg.trail_sl_bps or 25.0)
+                state.trail_sl_px = state.peak_px * (1.0 - trail / 10_000)
+            else:
+                # Unknown cost — mark orphan so exit path IOC-flattens
+                state.entry_px = mid
+                state.entry_is_seed = True
+                state.peak_px = mid
+                state.trail_sl_px = mid * (
+                    1.0 - float(self._sg_cfg.trail_sl_bps or 25.0) / 10_000
+                )
             state.entry_ts = time.time()
         min_n = float(self._sg_cfg.min_notional)
         if hasattr(self.exchange, "fetch_min_notional"):
@@ -1626,7 +1655,30 @@ class GridBot:
             open_orders=open_n,
         )
         if not ok and self.risk.state.halted:
-            logger.error("smart_grid halted: %s", reason)
+            logger.error("smart_grid halted: %s — flattening bags before stop", reason)
+            # Still allow protective exits; never bag-hold under a halt
+            if hasattr(self.exchange, "list_spot_base_holdings"):
+                try:
+                    holdings = self.exchange.list_spot_base_holdings(  # type: ignore[attr-defined]
+                        quote="USDT", min_notional=self._sg_cfg.min_notional
+                    )
+                except Exception:
+                    holdings = []
+                for sym, _qty, _mid in holdings[:12]:
+                    st = self._sg_book.pairs.get(sym) or SmartGridState(symbol=sym)
+                    st.entry_is_seed = True  # force IOC flatten
+                    self._sg_book.pairs[sym] = st
+                    try:
+                        self._quote_grid_on_symbol(
+                            symbol=sym,
+                            state=st,
+                            budget_usdt=0.0,
+                            levels=1,
+                            quote_free=quote_free,
+                            equity=equity,
+                        )
+                    except Exception:
+                        logger.exception("halt flatten %s failed", sym)
             for sym in list(self._sg_book.pairs.keys()) + [self.config.symbol]:
                 if hasattr(self.exchange, "cancel_all"):
                     try:

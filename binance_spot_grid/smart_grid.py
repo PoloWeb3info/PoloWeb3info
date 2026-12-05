@@ -37,13 +37,13 @@ class SmartGridConfig:
     pair_budgets_usdt: tuple[float, ...] = (20.0, 10.0, 6.0)
     pair_levels: tuple[int, ...] = (5, 4, 3)
     reserve_frac: float = 0.25  # keep cash buffer
-    # --- Trailing SL only (no maker TP) — all pairs ---
+    # --- Exits: maker TP (pump) + trailing SL (peak−0.25%) ---
     pause_buys_when_long: bool = True
-    use_maker_tp: bool = False  # user: TP thakbe na — exit only via trailing SL
-    take_profit_bps: float = 35.0  # unused when use_maker_tp=False
+    use_maker_tp: bool = True  # resting sell above mid during pump (maker)
+    take_profit_bps: float = 35.0  # resting sell target above entry/mid
     trail_sl_bps: float = 25.0  # 0.25%: SL = peak_mid − 0.25% (ratchets up only)
     stop_loss_bps: float = 25.0  # floor SL at entry − 0.25% before trail engages
-    giveback_bps: float = 25.0  # unused; trailing SL is the exit
+    giveback_bps: float = 25.0  # unused; trailing SL is the hard exit
     max_hold_sec: float = 0.0  # 0 = disabled
     max_inv_frac: float = 0.45  # pause new risk when inventory ≥ this of equity
 
@@ -62,6 +62,7 @@ class SmartGridState:
     symbol: str = ""
     entry_px: float = 0.0
     entry_ts: float = 0.0
+    entry_is_seed: bool = False  # unknown cost → flatten IOC, don't bag-hold
     peak_bps: float = 0.0
     peak_px: float = 0.0  # highest mid since entry (trail anchor)
     trail_sl_px: float = 0.0  # ratchet-up stop price
@@ -163,6 +164,7 @@ def mark_inventory(
     if inv_n < min_notional or mid <= 0:
         state.entry_px = 0.0
         state.entry_ts = 0.0
+        state.entry_is_seed = False
         state.peak_bps = 0.0
         state.peak_px = 0.0
         state.trail_sl_px = 0.0
@@ -171,6 +173,7 @@ def mark_inventory(
     if state.entry_px <= 0:
         state.entry_px = mid
         state.entry_ts = ts
+        state.entry_is_seed = True  # no fill known yet
         state.peak_bps = 0.0
         state.peak_px = mid
         # Initial SL = buy − trail%
@@ -196,12 +199,13 @@ def inventory_exit_decision(
     min_notional: float | None = None,
     now: float | None = None,
 ) -> dict[str, Any] | None:
-    """0.25% trailing SL + rising maker TP (all pairs).
+    """Trailing SL (taker) + rising maker TP (all pairs).
 
     - Buy → SL starts at entry − trail_bps
     - Pump → peak rises; SL = peak − trail_bps (ratchet up only)
-    - Mid ≤ trail SL → IOC sell
-    - Maker TP also lifts with mid/peak so sells chase the pump
+    - Mid ≤ trail SL → IOC sell (taker)
+    - Else resting sell limit above mid (maker TP) so pump can fill early
+    - Unknown cost basis (orphan bag) → IOC flatten immediately
     """
     floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
     if inventory * mid < floor_n:
@@ -219,6 +223,18 @@ def inventory_exit_decision(
     held = ts - float(state.entry_ts or ts)
     entry = float(state.entry_px or mid)
     sl = float(state.trail_sl_px or entry * (1.0 - trail / 10_000))
+
+    # 0) Orphan / seeded bag — no real fill → flatten now (bag-hold root cause)
+    if state.entry_is_seed:
+        state.inv_guard_reason = f"orphan_flatten_mid{mid:.6g}_u{u_bps:.0f}"
+        return {
+            "side": "sell",
+            "price": mid * 0.997,
+            "amount": inventory,
+            "level": -1,
+            "taker": True,
+            "reason": state.inv_guard_reason,
+        }
 
     # 1) Trailing stop hit (includes initial entry−0.25%)
     if mid <= sl:
@@ -246,22 +262,25 @@ def inventory_exit_decision(
             "reason": state.inv_guard_reason,
         }
 
-    # 3) No maker TP — hold until trailing SL hits (user request)
+    # 3) Trail-only mode (no resting TP)
     if not cfg.use_maker_tp:
         state.inv_guard_reason = (
             f"hold_trail_sl{sl:.6g}_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
         )
         return None
 
-    # Optional maker TP path (disabled by default)
+    # 4) Maker TP — limit above mid/entry so pump fills early (lower fee)
     tp = max(float(cfg.take_profit_bps), round_trip_fee_bps(cfg) * 1.15, trail)
     base_tp = entry * (1.0 + tp / 10_000)
     chase_tp = mid * (1.0 + max(8.0, min(trail, 20.0)) / 10_000)
     sell_px = max(base_tp, chase_tp, mid * 1.0002)
     sell_px = min(sell_px, mid * (1.0 + max(trail * 2, tp) / 10_000))
     sell_px = max(tick_size, round(sell_px / tick_size) * tick_size)
+    # Must stay above mid or LIMIT_MAKER rejects / becomes taker
+    if sell_px <= mid:
+        sell_px = max(tick_size, round((mid * 1.0003) / tick_size) * tick_size)
     state.inv_guard_reason = (
-        f"trail_tp_sl{sl:.6g}_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
+        f"maker_tp_sl{sl:.6g}_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
     )
     return {
         "side": "sell",
@@ -334,8 +353,7 @@ def plan_grid(
         if exit_o and not exit_o.get("taker"):
             state.last_reason = str(exit_o.get("reason") or "inv_maker_tp")
             return [exit_o]
-        # Trail-only hold: no resting sell limits
-        state.last_reason = state.inv_guard_reason or "hold_trail_sl_only"
+        state.last_reason = state.inv_guard_reason or "hold_trail_or_tp"
         return []
 
     if budget_usdt is None:
@@ -354,14 +372,19 @@ def plan_grid(
 
     orders: list[dict[str, Any]] = []
     first_bps = max(8.0, min(float(cfg.first_bid_bps), step * 0.5))
+    # Anchor bids to live mid (not stale center) so LIMIT_MAKER never crosses ask
+    bid_ref = mid if mid > 0 else center
     for i in range(1, buy_rungs + 1):
         if i == 1:
             offset = first_bps
         else:
             offset = first_bps + (i - 1) * step
-        buy_px = center * (1 - offset / 10_000)
+        buy_px = bid_ref * (1 - offset / 10_000)
         buy_px = max(tick_size, round(buy_px / tick_size) * tick_size)
-        if per_bid >= floor_n * 1.02 and buy_px > 0:
+        # Hard cap: at least 1 tick under mid
+        if mid > 0 and buy_px >= mid:
+            buy_px = max(tick_size, round((mid - tick_size) / tick_size) * tick_size)
+        if per_bid >= floor_n * 1.02 and buy_px > 0 and buy_px < mid:
             amt = per_bid / buy_px
             orders.append({"side": "buy", "price": buy_px, "amount": amt, "level": -i, "taker": False})
 
