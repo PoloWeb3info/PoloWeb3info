@@ -1685,7 +1685,22 @@ class GridBot:
                         [(s.symbol, s.budget_usdt, s.levels) for s in slots],
                     )
             else:
-                self._sg_book.last_reason = "multi_no_fine_tick_hot"
+                fb = self.config.symbol
+                st = self._sg_book.pairs.get(fb) or SmartGridState(symbol=fb)
+                self._sg_book.pairs[fb] = st
+                placed, row = self._quote_grid_on_symbol(
+                    symbol=fb,
+                    state=st,
+                    budget_usdt=min(20.0, equity * 0.25),
+                    levels=4,
+                    quote_free=quote_free,
+                    equity=equity,
+                )
+                row["rank"] = 0
+                row["fallback"] = True
+                pair_rows.append(row)
+                total_placed += placed
+                self._sg_book.last_reason = f"fallback_{fb}_no_hot_slot"
 
             if slots:
                 self._sg_book.last_reason = (
