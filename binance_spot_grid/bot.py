@@ -197,8 +197,10 @@ class GridBot:
                     pass
                 self._mom_state.entry_px = entry
                 self._mom_state.entry_ts = time.time()
+                self._mom_state.entry_is_seed = True
                 # Don't inherit stale realized from a previous process crash path
-                self._mom_state.realized_pnl = float(self.risk.state.realized_pnl_usdt or 0.0)
+                self._mom_state.realized_pnl = 0.0
+                self.risk.state.realized_pnl_usdt = 0.0
             logger.info(
                 "momentum advanced IOC — buy>=%.2f strong>=%.2f sell<=%.2f "
                 "tp=%.0fbps sl=%.0fbps hold=%.0fs slip=%.0fbps frac=%.2f min_venues=%d",

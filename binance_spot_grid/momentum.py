@@ -84,6 +84,7 @@ class MomentumState:
     venues_ok: int = 0
     local_ret_bps: float = 0.0
     local_impulse_bps: float = 0.0  # short-window signed mid move
+    entry_is_seed: bool = False  # True after restart seed — skip fake SL
 
 
 def update_vol(state: MomentumState, mid: float, alpha: float = 0.12) -> None:
@@ -296,12 +297,17 @@ def decide(
 
         if pnl_bps >= cfg.take_profit_bps:
             return "sell", f"take_profit_{pnl_bps:.0f}bps", inventory
-        if pnl_bps <= -cfg.stop_loss_bps:
+        # Seeded restart entries must not SL (ledger/mid mismatch → panic sell)
+        if pnl_bps <= -cfg.stop_loss_bps and not state.entry_is_seed:
             return "sell", f"stop_loss_{pnl_bps:.0f}bps", inventory
 
         # Anti-whipsaw: right after buy, ignore soft dump votes unless deep red
         if in_min_hold and pnl_bps > -cfg.stop_loss_bps * 0.6:
             return "hold", f"min_hold_{held_sec:.0f}s_pnl_{pnl_bps:.0f}bps", 0.0
+        if state.entry_is_seed and pnl_bps > -cfg.stop_loss_bps * 1.5:
+            # Hold through seed noise; still allow hard multi-venue dump below
+            if state.venue_votes_sell < max(agree + 1, 3):
+                return "hold", f"seed_hold_pnl_{pnl_bps:.0f}bps", 0.0
 
         # Down sell: avoid fee-churn exits at ~0 bps (RT fee ~20bps).
         fee_cut_bps = -max(12.0, fee_rt_bps * 0.55)
@@ -421,12 +427,13 @@ def note_momentum_fill(
     if side_l == "buy":
         new_inv = state.inv_base + amt
         if new_inv > 0:
-            if state.inv_base > 0 and state.entry_px > 0:
+            if state.inv_base > 0 and state.entry_px > 0 and not state.entry_is_seed:
                 state.entry_px = (state.entry_px * state.inv_base + px * amt) / new_inv
             else:
                 state.entry_px = px
         state.inv_base = new_inv
         state.entry_ts = now
+        state.entry_is_seed = False
         state.last_action = "buy"
     elif side_l == "sell":
         if state.entry_px > 0:
