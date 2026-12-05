@@ -328,28 +328,45 @@
     $("m-strategy").textContent = strat;
     const pill = $("strategy-pill");
     pill.textContent =
-      strat === "momentum"
-        ? "momentum IOC"
-        : strat === "market_maker"
-          ? "market maker"
-          : strat === "volume_gen"
-            ? "volume gen"
-            : "grid";
+      strat === "smart_grid"
+        ? "smart grid"
+        : strat === "momentum"
+          ? "momentum IOC"
+          : strat === "market_maker"
+            ? "market maker"
+            : strat === "volume_gen"
+              ? "volume gen"
+              : "grid";
     pill.className = "status-chip strategy";
 
     const title = $("strategy-panel-title");
     const blurb = $("strategy-panel-blurb");
     if (title) {
       title.textContent =
-        strat === "momentum"
-          ? "Momentum"
-          : strat === "market_maker"
-            ? "Market maker"
-            : "Strategy";
+        strat === "smart_grid"
+          ? "Smart grid"
+          : strat === "momentum"
+            ? "Momentum"
+            : strat === "market_maker"
+              ? "Market maker"
+              : "Strategy";
     }
-    if (blurb && strat === "momentum") {
+    if (blurb && strat === "smart_grid") {
       blurb.innerHTML =
-        "Multi-venue + Binance local pump → IOC buy/sell. Session PnL = equity − start; realized nets taker fees.";
+        "Fee-aware grid: step ≥3× fees, fine-tick liquid pairs only, post-only ladder. No IOC noise scalp.";
+    } else if (blurb && strat === "momentum") {
+      blurb.innerHTML =
+        "Multi-venue IOC (local pump off by default). Session PnL = equity − start; realized nets fees.";
+    }
+    const sg = s.smart_grid;
+    const mmBoxEarly = $("mm-status");
+    if (mmBoxEarly && strat === "smart_grid" && sg) {
+      mmBoxEarly.innerHTML = `
+        <strong>Smart grid</strong> · ${sg.last_reason || "—"} ·
+        step ${fmtNum(sg.step_bps, 0)} bps · tick ${fmtNum(sg.tick_bps, 1)} bps ·
+        range ${fmtNum(sg.lower, priceDigits(sg.lower))} → ${fmtNum(sg.upper, priceDigits(sg.upper))} ·
+        inv ${fmtNum(sg.inventory, 4)}
+      `;
     }
 
     const momBox = $("mom-status");

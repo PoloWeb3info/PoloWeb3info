@@ -268,6 +268,18 @@ class BinanceExchange(Exchange):
         ticker = self._exchange.fetch_ticker(symbol)
         return float(ticker["last"])
 
+    def fetch_tick_size(self, symbol: str) -> float:
+        """PRICE_FILTER tickSize (0.0 if unknown)."""
+        try:
+            self._exchange.load_markets(False)
+            market = self._exchange.market(symbol)
+            for f in (market.get("info") or {}).get("filters") or []:
+                if f.get("filterType") == "PRICE_FILTER":
+                    return float(f.get("tickSize") or 0.0)
+        except Exception:
+            logger.debug("tick size lookup failed", exc_info=True)
+        return 0.0
+
     def fetch_balance(self) -> dict[str, float]:
         bal = self._exchange.fetch_balance()
         free = bal.get("free") or {}

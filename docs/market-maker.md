@@ -6,6 +6,18 @@ Default strategy (`STRATEGY=market_maker`) for live Spot trading.
 
 Place **dense post-only (LIMIT_MAKER) quotes** so completed round-trips can clear Binance maker fees, instead of rare wide grid fills.
 
+## Smart grid mode (`STRATEGY=smart_grid`) — recommended
+
+Research-aligned **fee-aware spot grid** (Gate/Bitget/Freya guides):
+
+- Grid **step ≥ 3× round-trip fees** (default ≥60 bps) so fills can clear costs
+- **Fine-tick liquid pairs only** (rejects BANK-like 100 bps/tick death spirals)
+- Few levels (default 6), **post-only** maker ladder — not IOC noise scalp
+- Optional `AUTO_HOT_PAIR` switch when flat (still tick/liquidity filtered)
+- Range stop if price collapses through the grid
+
+Honest: grids profit in ranges; trends/fees can still lose. Not 100% win-rate.
+
 ## Momentum scalp mode (`STRATEGY=momentum`)
 
 Directional **IOC market buy/sell** (not resting MM).

@@ -45,6 +45,7 @@ class MomentumConfig:
     bounce_arm_sec: float = 60.0  # was 120 — dump_watch was blocking real pumps
     local_pump_bps: float = 6.0  # Binance mid impulse → buy even if venues lag
     local_flow_buy: float = 0.25  # strong buy tape on Binance
+    local_pump_enabled: bool = False  # IOC local_pump caused fee death spirals
     tick_size: float = 0.00001
     min_notional: float = 5.0  # Binance spot min; was 6 → tiny buys looked "flat"
     ioc_slip_bps: float = 25.0  # thin alt books need room or IOC fills dust
@@ -335,8 +336,8 @@ def decide(
     if buy_cooloff:
         return "hold", "buy_cooloff", 0.0
 
-    local = _local_pump(state, cfg, score)
-    # Local Binance pump overrides dump_watch / lagging venues (user: miss pump না)
+    local = bool(cfg.local_pump_enabled) and _local_pump(state, cfg, score)
+    # Local Binance pump overrides dump_watch / lagging venues (off by default)
     if local and state.local_impulse_bps > -cfg.local_pump_bps:
         state.bounce_armed_until = 0.0
         size = _buy_size(quote_free, equity, mid, cfg)

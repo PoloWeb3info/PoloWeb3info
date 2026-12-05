@@ -58,14 +58,16 @@ class HotScannerConfig:
     min_prev_quote_vol_5m: float = 2_000.0  # avoid 0→spike fake ratios on new listings
     min_now_quote_vol_5m: float = 5_000.0
     max_vol_ratio: float = 8.0  # cap extreme ratios for ranking stability
+    max_tick_bps: float = 10.0  # BANK=100bps/tick → instant stop-loss death
+    min_last_price: float = 0.05  # skip ultra-penny noise names
     prefer_price_up: bool = True
     max_spread_bps: float = 35.0
     scan_interval_sec: float = 60.0
     flat_scan_interval_sec: float = 25.0  # rescan faster when ready to switch
-    switch_cooloff_sec: float = 90.0
-    min_hold_before_switch_sec: float = 45.0
+    switch_cooloff_sec: float = 120.0
+    min_hold_before_switch_sec: float = 180.0
     block_cold_rebuy: bool = True  # don't rebuy current if it's not in hot top
-    rotate_cold_position: bool = True  # sell cold bag to free switch (safe-ish)
+    rotate_cold_position: bool = False  # IOC rotate was pure fee churn
     denylist: tuple[str, ...] = ()
     allowlist: tuple[str, ...] = ()  # if set, only these bases
 
@@ -265,6 +267,8 @@ def _prefilter_tickers(
         except (TypeError, ValueError):
             continue
         if qv < cfg.min_quote_volume_24h or cnt < cfg.min_trades_24h or last <= 0:
+            continue
+        if last < cfg.min_last_price:
             continue
         rows.append(
             {

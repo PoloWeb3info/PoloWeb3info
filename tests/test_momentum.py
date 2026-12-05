@@ -235,6 +235,7 @@ def test_local_pump_overrides_dump_watch():
     cfg = MomentumConfig(
         local_pump_bps=6,
         local_flow_buy=0.25,
+        local_pump_enabled=True,
         min_venue_agree=2,
         min_notional=5,
         position_frac=0.65,
