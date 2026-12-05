@@ -33,10 +33,11 @@ class SmartGridConfig:
     first_bid_bps: float = 18.0
     # Multi-pair: rank budgets (USDT) and grid counts — user: 6 / 10 / 20 style
     multi_enabled: bool = True
-    max_active_pairs: int = 3
-    pair_budgets_usdt: tuple[float, ...] = (20.0, 10.0, 6.0)
-    pair_levels: tuple[int, ...] = (5, 4, 3)
-    reserve_frac: float = 0.25  # keep cash buffer
+    max_active_pairs: int = 4
+    # User: 4 pairs × $6 grid × 3 orders (slot auto-stretches to clear Binance min/order)
+    pair_budgets_usdt: tuple[float, ...] = (6.0, 6.0, 6.0, 6.0)
+    pair_levels: tuple[int, ...] = (3, 3, 3, 3)
+    reserve_frac: float = 0.15  # keep cash buffer
     # --- Exit: ONLY trailing stop (peak−0.25%). No maker/sell-limit TP. ---
     pause_buys_when_long: bool = True
     use_maker_tp: bool = False  # user: only stop; no sell-limit TP
@@ -125,16 +126,24 @@ def allocate_pair_slots(
     while len(levels) < len(budgets):
         levels.append(3)
     deploy = max(0.0, equity * (1.0 - cfg.reserve_frac))
-    want = sum(budgets[: len(symbols_meta)])
+    n = min(len(budgets), len(symbols_meta))
+    # Stretch each slot so N grid orders can clear exchange min notional
+    sized: list[tuple[float, int]] = []
+    for i in range(n):
+        lv = max(1, int(levels[i]))
+        need = cfg.min_notional * lv * 1.05
+        b = max(float(budgets[i]), need)
+        sized.append((b, lv))
+    want = sum(b for b, _ in sized)
     scale = 1.0 if want <= 0 else min(1.0, deploy / want)
     slots: list[PairSlot] = []
-    for i, meta in enumerate(symbols_meta[: len(budgets)]):
-        b = float(budgets[i]) * scale
-        lv = int(levels[i])
-        # Ensure each level can clear exchange min notional when possible
+    for i, meta in enumerate(symbols_meta[:n]):
+        b, lv = sized[i]
+        b = float(b) * scale
         if b < cfg.min_notional:
             continue
-        lv = max(1, min(lv, int(b // cfg.min_notional)))
+        if b < cfg.min_notional * lv:
+            lv = max(1, min(lv, int(b // cfg.min_notional)))
         slots.append(
             PairSlot(
                 symbol=str(meta["symbol"]),

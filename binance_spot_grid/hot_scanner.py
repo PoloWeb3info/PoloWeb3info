@@ -77,7 +77,7 @@ class HotScannerConfig:
     min_hold_before_switch_sec: float = 60.0
     block_cold_rebuy: bool = True
     rotate_cold_position: bool = False
-    max_active_pairs: int = 3  # concurrent multi-grid slots
+    max_active_pairs: int = 4  # concurrent multi-grid slots
     denylist: tuple[str, ...] = ()
     allowlist: tuple[str, ...] = ()
 

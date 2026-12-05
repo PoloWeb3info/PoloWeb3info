@@ -197,7 +197,7 @@ class GridBot:
             min_hold_before_switch_sec=float(
                 os.getenv("HOT_MIN_HOLD_SYMBOL_SEC") or 60
             ),
-            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 3)),
+            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 4)),
             block_cold_rebuy=str(os.getenv("HOT_BLOCK_COLD_REBUY") or "1")
             .strip()
             .lower()
@@ -214,20 +214,20 @@ class GridBot:
         self._sg_book = MultiGridBook()
         _budgets = tuple(
             float(x)
-            for x in str(os.getenv("SG_PAIR_BUDGETS") or "20,10,6").split(",")
+            for x in str(os.getenv("SG_PAIR_BUDGETS") or "6,6,6,6").split(",")
             if x.strip()
-        ) or (20.0, 10.0, 6.0)
+        ) or (6.0, 6.0, 6.0, 6.0)
         _levels = tuple(
             int(float(x))
-            for x in str(os.getenv("SG_PAIR_LEVELS") or "5,4,3").split(",")
+            for x in str(os.getenv("SG_PAIR_LEVELS") or "3,3,3,3").split(",")
             if x.strip()
-        ) or (5, 4, 3)
+        ) or (3, 3, 3, 3)
         self._sg_cfg = SmartGridConfig(
             maker_fee=float(os.getenv("MM_MAKER_FEE") or mm.maker_fee or 0.001),
             taker_fee=float(os.getenv("MOM_TAKER_FEE") or 0.001),
             fee_mult=float(os.getenv("SG_FEE_MULT") or 3.0),
             min_step_bps=float(os.getenv("SG_MIN_STEP_BPS") or 60.0),
-            levels=int(float(os.getenv("SG_LEVELS") or 6)),
+            levels=int(float(os.getenv("SG_LEVELS") or 3)),
             quote_frac=float(os.getenv("SG_QUOTE_FRAC") or 0.85),
             max_tick_bps=float(os.getenv("SG_MAX_TICK_BPS") or 50.0),
             range_stop_bps=float(os.getenv("SG_RANGE_STOP_BPS") or 180.0),
@@ -236,10 +236,10 @@ class GridBot:
             first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 18.0),
             multi_enabled=str(os.getenv("SG_MULTI_PAIR") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
-            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 3)),
+            max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 4)),
             pair_budgets_usdt=_budgets,
             pair_levels=_levels,
-            reserve_frac=float(os.getenv("SG_RESERVE_FRAC") or 0.25),
+            reserve_frac=float(os.getenv("SG_RESERVE_FRAC") or 0.15),
             pause_buys_when_long=str(os.getenv("SG_PAUSE_BUYS_LONG") or "1")
             .strip()
             .lower()

@@ -42,12 +42,12 @@ def test_xpl_tick_ok():
     assert ok
 
 
-def test_allocate_20_10_6_slots():
+def test_allocate_4x6x3_slots_stretch_for_min_notional():
     cfg = SmartGridConfig(
-        pair_budgets_usdt=(20.0, 10.0, 6.0),
-        pair_levels=(5, 4, 3),
-        max_active_pairs=3,
-        reserve_frac=0.25,
+        pair_budgets_usdt=(6.0, 6.0, 6.0, 6.0),
+        pair_levels=(3, 3, 3, 3),
+        max_active_pairs=4,
+        reserve_frac=0.15,
         min_notional=5.0,
     )
     slots = allocate_pair_slots(
@@ -55,14 +55,16 @@ def test_allocate_20_10_6_slots():
             {"symbol": "A/USDT", "score": 3, "change_15m_bps": 250, "vol_ratio_30m": 2},
             {"symbol": "B/USDT", "score": 2, "change_15m_bps": 220, "vol_ratio_30m": 1.8},
             {"symbol": "C/USDT", "score": 1.5, "change_15m_bps": 210, "vol_ratio_30m": 1.6},
+            {"symbol": "D/USDT", "score": 1.2, "change_15m_bps": 200, "vol_ratio_30m": 1.5},
         ],
-        equity=90,
+        equity=100,
         cfg=cfg,
     )
-    assert len(slots) == 3
-    assert slots[0].budget_usdt >= slots[1].budget_usdt >= slots[2].budget_usdt
-    assert slots[0].levels >= 3
-    assert sum(s.budget_usdt for s in slots) <= 90 * 0.75 + 0.01
+    assert len(slots) == 4
+    assert all(s.levels == 3 for s in slots)
+    # $6 alone cannot fund 3×$5 — allocator stretches so 3 orders can place
+    assert all(s.budget_usdt >= 15 for s in slots)
+    assert sum(s.budget_usdt for s in slots) <= 100 * 0.85 + 0.01
 
 
 def test_first_bid_near_touch():
