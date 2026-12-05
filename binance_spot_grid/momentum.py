@@ -229,7 +229,14 @@ def _effective_buy_score(state: MomentumState, cfg: MomentumConfig) -> float:
 
 
 def _local_pump(state: MomentumState, cfg: MomentumConfig, score: float) -> bool:
-    """Binance mid/tape pumping — don't wait for lagging venue consensus."""
+    """Binance mid/tape pumping — don't wait for lagging venue consensus.
+
+    Still refuse clear multi-venue dumps (those were fee-churn losses).
+    """
+    if state.venue_votes_sell >= 3 and score < 0:
+        return False
+    if score <= -0.20 and state.flow < cfg.local_flow_buy:
+        return False
     mid_up = (
         state.local_impulse_bps >= cfg.local_pump_bps
         or state.local_ret_bps >= cfg.local_pump_bps * 0.7
@@ -290,20 +297,25 @@ def decide(
         if in_min_hold and pnl_bps > -cfg.stop_loss_bps * 0.6:
             return "hold", f"min_hold_{held_sec:.0f}s_pnl_{pnl_bps:.0f}bps", 0.0
 
-        # Down move → sell (user: down time a sell). Prefer real red / strong dump.
-        hard_dump = state.venue_votes_sell >= max(agree + 1, 3) and score <= cfg.sell_score
-        soft_dump = state.venue_votes_sell >= agree and pnl_bps <= 0
+        # Down sell: avoid fee-churn exits at ~0 bps (RT fee ~20bps).
+        fee_cut_bps = -max(12.0, fee_rt_bps * 0.55)
+        hard_dump = (
+            state.venue_votes_sell >= max(agree + 1, 3)
+            and score <= cfg.sell_score
+            and pnl_bps <= 5
+        )
+        soft_dump = state.venue_votes_sell >= agree and pnl_bps <= fee_cut_bps
         if hard_dump or soft_dump:
             return "sell", f"down_venue_votes_{state.venue_votes_sell}", inventory
-        if score <= cfg.sell_score and state.venue_votes_sell >= 1 and pnl_bps <= 0:
+        if score <= cfg.sell_score and state.venue_votes_sell >= 1 and pnl_bps <= fee_cut_bps:
             return "sell", f"down_score_{score:.2f}_v{state.venue_votes_sell}", inventory
         if (
             score <= cfg.sell_score
             and state.venue_consensus_ret < -cfg.venue_ret_bps * 0.5
-            and pnl_bps <= 0
+            and pnl_bps <= fee_cut_bps
         ):
             return "sell", f"down_consensus_ret_{state.venue_consensus_ret:.1f}", inventory
-        # Up / flat → hold
+        # Up / flat / tiny red → hold (wait TP or real dump/SL)
         return "hold", f"hold_up_pnl_{pnl_bps:.0f}bps", 0.0
 
     # --- FLAT: buy on up / local pump / bounce (never buy pure dump) ---
@@ -412,9 +424,11 @@ def note_momentum_fill(
         state.last_action = "buy"
     elif side_l == "sell":
         if state.entry_px > 0:
-            pnl = (px - state.entry_px) * amt
+            # Net of estimated taker fees both sides (panel was showing gross / 0)
+            fees = cfg.taker_fee * (state.entry_px * amt + px * amt)
+            pnl = (px - state.entry_px) * amt - fees
             state.realized_pnl += pnl
-            if px > state.entry_px * (1 + 1e-12):
+            if pnl > 0:
                 state.wins += 1
             # Dump-ish exit → bounce cooloff
             if px < state.entry_px:

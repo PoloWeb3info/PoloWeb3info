@@ -242,7 +242,7 @@ def test_local_pump_overrides_dump_watch():
     )
     st = MomentumState()
     st.venues_ok = 4
-    st.venue_votes_sell = 3  # would previously dump_watch forever
+    st.venue_votes_sell = 1  # lagging soft dump — local tape still buys
     st.venue_votes_buy = 0
     st.local_impulse_bps = 10.0
     st.local_ret_bps = 8.0
@@ -255,11 +255,24 @@ def test_local_pump_overrides_dump_watch():
         quote_free=96,
         equity=96,
         cfg=cfg,
-        score=-0.2,
+        score=0.05,
     )
     assert action == "buy"
     assert "local_pump" in reason
     assert size * 0.0255 >= 50
+
+
+def test_local_pump_skips_hard_venue_dump():
+    cfg = MomentumConfig(local_pump_bps=6, min_notional=5, min_venue_agree=2)
+    st = MomentumState()
+    st.venue_votes_sell = 3
+    st.local_impulse_bps = 12.0
+    st.flow = 0.5
+    action, reason, _ = decide(
+        st, mid=0.0255, inventory=0, quote_free=96, equity=96, cfg=cfg, score=-0.3
+    )
+    assert action == "hold"
+    assert "dump_watch" in reason or "wait" in reason
 
 
 def test_lead_pump_with_one_venue_vote():

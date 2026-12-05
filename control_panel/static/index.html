@@ -94,19 +94,28 @@
                 <div class="value" id="m-orders">—</div>
               </div>
               <div class="metric">
-                <span class="label">PnL</span>
+                <span class="label" id="lbl-pnl">Session PnL</span>
                 <div class="value" id="m-pnl">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Realized</span>
+                <div class="value" id="m-realized">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Fees</span>
+                <div class="value" id="m-fees">—</div>
               </div>
               <div class="metric" id="metric-avail">
                 <span class="label" id="lbl-avail">Available</span>
                 <div class="value" id="m-avail">—</div>
               </div>
               <div class="metric">
-                <span class="label">Grid range</span>
+                <span class="label" id="lbl-range">Grid range</span>
                 <div class="value" id="m-range">—</div>
               </div>
             </div>
             <div class="flags" id="flags"></div>
+            <div id="mom-status" class="vg-status hidden"></div>
             <div id="vg-status" class="vg-status hidden"></div>
             <div class="actions">
               <button class="btn btn-primary" id="btn-run-toggle" type="button" data-running="0">
@@ -300,14 +309,13 @@
           </div>
 
           <div class="panel">
-            <div class="panel-h"><h2>Market maker</h2></div>
-            <div class="warn-box">
-              Live <strong>fee-aware</strong> quotes (Avellaneda–Stoikov style): reservation price
-              skewed by inventory, half-spread floored at maker fee + edge so round-trips can clear
-              fees, widen on vol. Hard safety: inventory cap, max daily loss, kill switch.
+            <div class="panel-h"><h2 id="strategy-panel-title">Strategy</h2></div>
+            <div class="warn-box" id="strategy-panel-blurb">
+              Live multi-venue <strong>momentum IOC</strong> (or fee-aware MM): Session PnL =
+              equity − start; Realized = closed trades net of fees.
             </div>
             <p class="hint" id="mm-hint" style="margin-top: 0.65rem">
-              Strategy defaults to <code>market_maker</code>. Volume-gen / paper paths removed from UX.
+              Active strategy comes from <code>STRATEGY</code> in bot env.
             </p>
             <div id="mm-status" class="vg-status"></div>
           </div>
@@ -427,6 +435,6 @@
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="/static/app.js?v=20261205d"></script>
+    <script src="/static/app.js?v=20261205e"></script>
   </body>
 </html>

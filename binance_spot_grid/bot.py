@@ -179,7 +179,22 @@ class GridBot:
             inv = float(bal.get("base") or 0.0)
             if inv * price >= self._mom_cfg.min_notional:
                 self._mom_state.inv_base = inv
-                self._mom_state.entry_px = price
+                entry = price
+                # Prefer last real buy fill so panel/uPnL aren't mid-seeded noise
+                try:
+                    ledger = list_trades(
+                        trades_path_from_status(self.config.status_path), limit=50
+                    )
+                    for t in reversed(ledger.get("trades") or []):
+                        if str(t.get("side") or "").lower() != "buy":
+                            continue
+                        px = float(t.get("price") or 0.0)
+                        if px > 0:
+                            entry = px
+                            break
+                except OSError:
+                    pass
+                self._mom_state.entry_px = entry
                 self._mom_state.entry_ts = time.time()
             logger.info(
                 "momentum advanced IOC — buy>=%.2f strong>=%.2f sell<=%.2f "
@@ -448,6 +463,21 @@ class GridBot:
         except Exception:
             logger.debug("open orders unavailable", exc_info=True)
             open_orders = []
+        equity = float(bal["quote"] + bal["base"] * price)
+        start_eq = float(self.risk.state.starting_equity_usdt or 0.0)
+        session_pnl = equity - start_eq if start_eq > 0 else 0.0
+        realized = float(self.risk.state.realized_pnl_usdt or 0.0)
+        if self._momentum_enabled and abs(self._mom_state.realized_pnl) > abs(realized):
+            realized = float(self._mom_state.realized_pnl)
+        strategy = (
+            "volume_gen"
+            if self._vg_cfg.enabled
+            else (
+                "momentum"
+                if self._momentum_enabled
+                else ("market_maker" if self._mm_enabled else "grid")
+            )
+        )
         payload: dict[str, Any] = {
             "mode": "paper" if self.config.paper else "live",
             "symbol": self.config.symbol,
@@ -457,7 +487,10 @@ class GridBot:
             "fills": self._fills,
             "base": bal["base"],
             "quote": bal["quote"],
-            "equity_usdt": bal["quote"] + bal["base"] * price,
+            "equity_usdt": equity,
+            "equity": equity,
+            "starting_equity_usdt": start_eq,
+            "session_pnl_usdt": session_pnl,
             "open_orders": len(open_orders),
             "grid_levels": len(self.levels),
             "lower": self.config.grid.lower_price,
@@ -465,28 +498,49 @@ class GridBot:
             "order_size": self.config.grid.order_size,
             "risk_halted": self.risk.state.halted,
             "halt_reason": self.risk.state.halt_reason,
-            "realized_pnl_usdt": self.risk.state.realized_pnl_usdt,
+            "realized_pnl_usdt": realized,
             "kill_switch": self.config.risk.kill_switch,
-            "strategy": (
-                "volume_gen"
-                if self._vg_cfg.enabled
-                else ("market_maker" if self._mm_enabled else "grid")
-            ),
+            "strategy": strategy,
             "market_source": self.config.market_source,
         }
         if self._vg_cfg.enabled:
             payload["volume_gen"] = self._vg_status()
+        if self._momentum_enabled and "momentum" not in (extra or {}):
+            try:
+                payload["momentum"] = momentum_status(
+                    self._mom_state,
+                    self._mom_cfg,
+                    price,
+                    float(bal.get("base") or 0.0),
+                )
+            except Exception:
+                logger.debug("momentum status unavailable", exc_info=True)
         try:
             ledger = list_trades(trades_path_from_status(self.config.status_path), limit=20)
-            payload["last_trade"] = (ledger.get("summary") or {}).get("last_trade")
-            payload["trade_summary"] = ledger.get("summary")
+            summary = ledger.get("summary") or {}
+            payload["last_trade"] = summary.get("last_trade")
+            payload["trade_summary"] = summary
             payload["recent_trades"] = ledger.get("trades") or []
+            payload["fees_usdt"] = float(summary.get("fees_total") or 0.0)
+            payload["trade_count"] = int(summary.get("count") or 0)
         except OSError:
             payload["last_trade"] = None
             payload["trade_summary"] = None
             payload["recent_trades"] = []
+            payload["fees_usdt"] = 0.0
+            payload["trade_count"] = 0
         if extra:
             payload.update(extra)
+        # Recompute PnL fields after extra merge (momentum may update realized)
+        if self._momentum_enabled:
+            mom = payload.get("momentum") or {}
+            if mom.get("realized_pnl") is not None:
+                payload["realized_pnl_usdt"] = float(mom.get("realized_pnl") or 0.0)
+            payload["unrealized_bps"] = mom.get("unrealized_bps")
+            payload["entry_px"] = mom.get("entry_px")
+        eq2 = float(payload.get("equity_usdt") or equity)
+        if start_eq > 0:
+            payload["session_pnl_usdt"] = eq2 - start_eq
         if self._mm_enabled and "market_maker" not in payload:
             try:
                 payload["market_maker"] = self._mm_status()
@@ -1047,6 +1101,7 @@ class GridBot:
                     filled = float(order.filled or 0.0)
                     if filled > 0:
                         fill_px = float(order.price)
+                        prev_pnl = float(self._mom_state.realized_pnl)
                         note_momentum_fill(
                             self._mom_state,
                             side="sell",
@@ -1054,6 +1109,9 @@ class GridBot:
                             amount=filled,
                             cfg=self._mom_cfg,
                         )
+                        delta = float(self._mom_state.realized_pnl) - prev_pnl
+                        if abs(delta) > 0:
+                            self.risk.record_realized_pnl(delta)
                         self._fills += 1
                         self._record_fill(order, strategy="momentum")
                         logger.info(

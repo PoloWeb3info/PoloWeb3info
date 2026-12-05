@@ -321,17 +321,58 @@
   function renderStrategyStatus(s) {
     const mm = s.market_maker;
     const vg = s.volume_gen;
+    const mom = s.momentum;
     const strat =
-      s.strategy || (mm ? "market_maker" : vg ? "volume_gen" : "grid");
+      s.strategy ||
+      (mom ? "momentum" : mm ? "market_maker" : vg ? "volume_gen" : "grid");
     $("m-strategy").textContent = strat;
     const pill = $("strategy-pill");
     pill.textContent =
-      strat === "market_maker"
-        ? "market maker"
-        : strat === "volume_gen"
-          ? "volume gen"
-          : "grid";
+      strat === "momentum"
+        ? "momentum IOC"
+        : strat === "market_maker"
+          ? "market maker"
+          : strat === "volume_gen"
+            ? "volume gen"
+            : "grid";
     pill.className = "status-chip strategy";
+
+    const title = $("strategy-panel-title");
+    const blurb = $("strategy-panel-blurb");
+    if (title) {
+      title.textContent =
+        strat === "momentum"
+          ? "Momentum"
+          : strat === "market_maker"
+            ? "Market maker"
+            : "Strategy";
+    }
+    if (blurb && strat === "momentum") {
+      blurb.innerHTML =
+        "Multi-venue + Binance local pump → IOC buy/sell. Session PnL = equity − start; realized nets taker fees.";
+    }
+
+    const momBox = $("mom-status");
+    if (momBox) {
+      if (strat === "momentum" && mom) {
+        momBox.classList.remove("hidden");
+        const u = Number(mom.unrealized_bps ?? s.unrealized_bps ?? 0);
+        const uCls = u > 0 ? "pos" : u < 0 ? "neg" : "";
+        momBox.innerHTML = `
+          <strong>Momentum</strong> · ${mom.last_reason || "—"} ·
+          score ${fmtNum(mom.score, 2)} ·
+          venues buy ${mom.venue_votes_buy ?? 0}/sell ${mom.venue_votes_sell ?? 0}
+          (${mom.venues_ok ?? 0} ok) ·
+          entry ${mom.entry_px ? fmtNum(mom.entry_px, priceDigits(mom.entry_px)) : "—"} ·
+          uPnL <span class="${uCls}">${fmtNum(u, 1)} bps</span> ·
+          trades ${mom.trades ?? 0} · wins ${mom.wins ?? 0} ·
+          realized ${fmtNum(mom.realized_pnl, 4)} USDT
+        `;
+      } else {
+        momBox.classList.add("hidden");
+        momBox.innerHTML = "";
+      }
+    }
 
     const mmBox = $("mm-status");
     if (mmBox) {
@@ -452,10 +493,31 @@
       (liveOrderCount ?? "—") + (isPaper ? " · simulated" : " · exchange");
     renderOpenOrders(s);
 
-    const pnl = Number(s.realized_pnl_usdt ?? 0);
+    const sessionPnl = Number(
+      s.session_pnl_usdt ??
+        (s.starting_equity_usdt
+          ? Number(s.equity_usdt ?? 0) - Number(s.starting_equity_usdt)
+          : s.realized_pnl_usdt ?? 0)
+    );
+    const realized = Number(
+      s.momentum?.realized_pnl ?? s.realized_pnl_usdt ?? 0
+    );
+    const fees = Number(s.fees_usdt ?? s.trade_summary?.fees_total ?? 0);
     const pnlEl = $("m-pnl");
-    pnlEl.textContent = fmtNum(pnl, 4) + " USDT" + (isPaper ? " · sim" : "");
-    pnlEl.className = "value " + (pnl > 0 ? "pos" : pnl < 0 ? "neg" : "");
+    pnlEl.textContent = fmtNum(sessionPnl, 4) + " USDT" + (isPaper ? " · sim" : "");
+    pnlEl.className = "value " + (sessionPnl > 0 ? "pos" : sessionPnl < 0 ? "neg" : "");
+    const realizedEl = $("m-realized");
+    if (realizedEl) {
+      realizedEl.textContent =
+        fmtNum(realized, 4) + " USDT" + (isPaper ? " · sim" : "");
+      realizedEl.className =
+        "value " + (realized > 0 ? "pos" : realized < 0 ? "neg" : "");
+    }
+    const feesEl = $("m-fees");
+    if (feesEl) {
+      feesEl.textContent = fmtNum(fees, 4) + " USDT";
+      feesEl.className = "value " + (fees > 0 ? "neg" : "");
+    }
 
     const availEl = $("m-avail");
     const lblAvail = $("lbl-avail");
@@ -474,14 +536,34 @@
       lblAvail.textContent = "Sim quote bal";
       availEl.textContent = fmtNum(s.quote, 2) + " USDT · sim";
     } else {
-      lblAvail.textContent = "Available";
-      availEl.textContent = "—";
+      // Live bot status often has base/quote even without separate API block
+      lblAvail.textContent = "Balance";
+      const q = Number(s.quote ?? 0);
+      const b = Number(s.base ?? 0);
+      availEl.textContent =
+        fmtNum(q, 2) +
+        " USDT" +
+        (b > 0 ? ` · ${fmtNum(b, 2)} base` : "");
     }
 
-    $("m-range").textContent = `${fmtNum(s.lower, priceDigits(s.lower))} → ${fmtNum(
-      s.upper,
-      priceDigits(s.upper)
-    )}`;
+    const strat =
+      s.strategy ||
+      (s.momentum ? "momentum" : s.market_maker ? "market_maker" : "grid");
+    const lblRange = $("lbl-range");
+    if (strat === "momentum") {
+      if (lblRange) lblRange.textContent = "Entry / uPnL";
+      const entry = s.entry_px ?? s.momentum?.entry_px;
+      const ubps = s.unrealized_bps ?? s.momentum?.unrealized_bps;
+      $("m-range").textContent = entry
+        ? `${fmtNum(entry, priceDigits(entry))} · ${fmtNum(ubps, 1)} bps`
+        : "flat · live mid";
+    } else {
+      if (lblRange) lblRange.textContent = "Grid range";
+      $("m-range").textContent = `${fmtNum(s.lower, priceDigits(s.lower))} → ${fmtNum(
+        s.upper,
+        priceDigits(s.upper)
+      )}`;
+    }
     $("updated-meta").textContent =
       s.available === false
         ? s.error || "status unavailable"

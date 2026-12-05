@@ -192,15 +192,27 @@ def _read_status() -> dict[str, Any]:
         else None
     )
     _attach_live_balances(data)
-    # Enrich last trade from ledger if status file is stale
-    if not data.get("last_trade"):
-        try:
-            ledger = trade_ledger.list_trades(docker_ops.trades_path(), limit=5)
-            data["last_trade"] = (ledger.get("summary") or {}).get("last_trade")
-            data.setdefault("trade_summary", ledger.get("summary"))
-            data.setdefault("recent_trades", ledger.get("trades") or [])
-        except OSError:
-            pass
+    # Enrich last trade / fees from ledger if status file is stale
+    try:
+        ledger = trade_ledger.list_trades(docker_ops.trades_path(), limit=50)
+        summary = ledger.get("summary") or {}
+        if not data.get("last_trade"):
+            data["last_trade"] = summary.get("last_trade")
+        data.setdefault("trade_summary", summary)
+        data.setdefault("recent_trades", ledger.get("trades") or [])
+        data.setdefault("fees_usdt", float(summary.get("fees_total") or 0.0))
+        data.setdefault("trade_count", int(summary.get("count") or 0))
+    except OSError:
+        pass
+    # Session PnL = equity − start (panel was stuck at 0 from unused risk.realized)
+    start = float(data.get("starting_equity_usdt") or 0.0)
+    equity = float(data.get("equity_usdt") or data.get("equity") or 0.0)
+    if start > 0:
+        data["session_pnl_usdt"] = equity - start
+    mom = data.get("momentum") or {}
+    if mom.get("realized_pnl") is not None:
+        data["realized_pnl_usdt"] = float(mom.get("realized_pnl") or 0.0)
+    data.setdefault("equity_label", "Equity" if not is_paper else "Paper equity (simulated)")
     return data
 
 
