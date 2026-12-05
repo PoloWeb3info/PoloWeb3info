@@ -42,7 +42,9 @@ class MomentumConfig:
     venue_basis_bps: float = 4.0  # slightly more sensitive lead
     venue_ret_bps: float = 5.0
     min_venue_agree: int = 2
-    bounce_arm_sec: float = 120.0
+    bounce_arm_sec: float = 60.0  # was 120 — dump_watch was blocking real pumps
+    local_pump_bps: float = 6.0  # Binance mid impulse → buy even if venues lag
+    local_flow_buy: float = 0.25  # strong buy tape on Binance
     tick_size: float = 0.00001
     min_notional: float = 5.0  # Binance spot min; was 6 → tiny buys looked "flat"
     ioc_slip_bps: float = 25.0  # thin alt books need room or IOC fills dust
@@ -80,6 +82,8 @@ class MomentumState:
     venue_consensus_ret: float = 0.0
     venue_consensus_basis: float = 0.0
     venues_ok: int = 0
+    local_ret_bps: float = 0.0
+    local_impulse_bps: float = 0.0  # short-window signed mid move
 
 
 def update_vol(state: MomentumState, mid: float, alpha: float = 0.12) -> None:
@@ -88,6 +92,9 @@ def update_vol(state: MomentumState, mid: float, alpha: float = 0.12) -> None:
     if state.last_mid and state.last_mid > 0:
         import math
 
+        signed = (mid - state.last_mid) / state.last_mid * 10_000
+        state.local_impulse_bps = signed
+        state.local_ret_bps = 0.55 * state.local_ret_bps + 0.45 * signed
         ret = abs(math.log(mid / state.last_mid))
         state.sigma = max(0.0001, (1 - alpha) * state.sigma + alpha * ret)
     state.last_mid = mid
@@ -221,6 +228,19 @@ def _effective_buy_score(state: MomentumState, cfg: MomentumConfig) -> float:
     return cfg.buy_score
 
 
+def _local_pump(state: MomentumState, cfg: MomentumConfig, score: float) -> bool:
+    """Binance mid/tape pumping — don't wait for lagging venue consensus."""
+    mid_up = (
+        state.local_impulse_bps >= cfg.local_pump_bps
+        or state.local_ret_bps >= cfg.local_pump_bps * 0.7
+        or state.trend_bps >= cfg.local_pump_bps
+    )
+    tape_up = state.flow >= cfg.local_flow_buy and (
+        state.local_impulse_bps > 0 or state.local_ret_bps > 0 or score > 0
+    )
+    return bool(mid_up or tape_up)
+
+
 def decide(
     state: MomentumState,
     *,
@@ -286,11 +306,24 @@ def decide(
         # Up / flat → hold
         return "hold", f"hold_up_pnl_{pnl_bps:.0f}bps", 0.0
 
-    # --- FLAT: only buy on up / bounce (never buy into dump) ---
+    # --- FLAT: buy on up / local pump / bounce (never buy pure dump) ---
     if buy_cooloff:
         return "hold", "buy_cooloff", 0.0
 
-    if state.venue_votes_sell >= agree:
+    local = _local_pump(state, cfg, score)
+    # Local Binance pump overrides dump_watch / lagging venues (user: miss pump না)
+    if local and state.local_impulse_bps > -cfg.local_pump_bps:
+        state.bounce_armed_until = 0.0
+        size = _buy_size(quote_free, equity, mid, cfg)
+        if size > 0:
+            return (
+                "buy",
+                f"local_pump_{state.local_impulse_bps:.1f}bps_f{state.flow:.2f}",
+                size,
+            )
+
+    # Only arm dump-watch when venues dump AND Binance mid not rising
+    if state.venue_votes_sell >= agree and not local and state.local_ret_bps <= 0:
         state.bounce_armed_until = max(
             state.bounce_armed_until, now + cfg.bounce_arm_sec
         )
@@ -304,10 +337,10 @@ def decide(
         and state.venue_votes_sell == 0
         and score >= cfg.strong_buy_score
     )
-    if strong_pump:
+    if strong_pump or (state.venue_votes_buy >= need_votes and score >= cfg.buy_score):
         state.bounce_armed_until = 0.0
         bounce_armed = False
-        need_votes = agree
+        need_votes = max(1, agree - 1) if state.venue_votes_buy >= 1 else agree
 
     buy_need = _effective_buy_score(state, cfg)
 
@@ -316,9 +349,19 @@ def decide(
             size = _buy_size(quote_free, equity, mid, cfg)
             if size > 0:
                 return "buy", f"bounce_buy_{score:.2f}_v{state.venue_votes_buy}", size
+        # Single-venue lead + positive score while bounce-armed
+        if state.venue_votes_buy >= 1 and score >= cfg.bounce_buy_score:
+            size = _buy_size(quote_free, equity, mid, cfg)
+            if size > 0:
+                return "buy", f"bounce_lead_{score:.2f}_v{state.venue_votes_buy}", size
         return "hold", f"bounce_wait_score_{score:.2f}", 0.0
 
+    # Allow 1-venue lead when score already strong (was waiting forever at 0/2)
     if state.venues_ok >= 2 and state.venue_votes_buy < need_votes:
+        if score >= cfg.buy_score and state.venue_votes_buy >= 1 and state.venue_votes_sell == 0:
+            size = _buy_size(quote_free, equity, mid, cfg)
+            if size > 0:
+                return "buy", f"lead_pump_{score:.2f}_v{state.venue_votes_buy}", size
         return "hold", f"wait_venue_votes_{state.venue_votes_buy}/{need_votes}", 0.0
 
     if score >= buy_need and state.venue_votes_buy >= need_votes:
@@ -421,9 +464,10 @@ def momentum_status(state: MomentumState, cfg: MomentumConfig, mid: float, inven
         "stop_loss_bps": cfg.stop_loss_bps,
         "min_venue_agree": cfg.min_venue_agree,
         "min_hold_sec": cfg.min_hold_sec,
+        "local_ret_bps": state.local_ret_bps,
+        "local_impulse_bps": state.local_impulse_bps,
         "note": (
-            "Advanced multi-venue IOC: fast entry on ≥3-venue pump, anti-whipsaw "
-            "min-hold, aggressive IOC slip for thin books, hold while green / sell "
-            "on real dump. Spot long-only — profit not guaranteed."
+            "Follow Binance mid/tape first (local_pump), plus multi-venue confirm. "
+            "Anti-whipsaw min-hold; IOC slip+top-up. Spot long-only — not guaranteed."
         ),
     }

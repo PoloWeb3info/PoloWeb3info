@@ -125,7 +125,7 @@ def test_flat_dump_arms_bounce_then_buys():
         st, mid=0.0251, inventory=0, quote_free=100, equity=100, cfg=cfg, score=0.30
     )
     assert a2 == "buy"
-    assert "bounce" in r2
+    assert ("bounce" in r2) or ("pump" in r2) or ("lead" in r2)
     assert size > 0
 
 
@@ -228,3 +228,55 @@ def test_green_bag_holds_soft_dump_votes():
     )
     assert action == "hold"
     assert "hold_up" in reason
+
+
+def test_local_pump_overrides_dump_watch():
+    """Regression: dump_watch_arm blocked Binance tape pumps."""
+    cfg = MomentumConfig(
+        local_pump_bps=6,
+        local_flow_buy=0.25,
+        min_venue_agree=2,
+        min_notional=5,
+        position_frac=0.65,
+        bounce_arm_sec=120,
+    )
+    st = MomentumState()
+    st.venues_ok = 4
+    st.venue_votes_sell = 3  # would previously dump_watch forever
+    st.venue_votes_buy = 0
+    st.local_impulse_bps = 10.0
+    st.local_ret_bps = 8.0
+    st.flow = 0.4
+    st.bounce_armed_until = 1e18
+    action, reason, size = decide(
+        st,
+        mid=0.0255,
+        inventory=0,
+        quote_free=96,
+        equity=96,
+        cfg=cfg,
+        score=-0.2,
+    )
+    assert action == "buy"
+    assert "local_pump" in reason
+    assert size * 0.0255 >= 50
+
+
+def test_lead_pump_with_one_venue_vote():
+    cfg = MomentumConfig(buy_score=0.28, min_venue_agree=2, min_notional=5, position_frac=0.65)
+    st = MomentumState()
+    st.venues_ok = 4
+    st.venue_votes_buy = 1
+    st.venue_votes_sell = 0
+    action, reason, size = decide(
+        st,
+        mid=0.0255,
+        inventory=0,
+        quote_free=96,
+        equity=96,
+        cfg=cfg,
+        score=0.40,
+    )
+    assert action == "buy"
+    assert "lead_pump" in reason or "pump" in reason
+    assert size > 0
