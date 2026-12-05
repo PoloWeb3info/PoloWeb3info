@@ -124,6 +124,8 @@ def load_config(
         strategy = "volume_gen"
     if strategy in {"mm", "as", "avellaneda", "maker"}:
         strategy = "market_maker"
+    if strategy in {"momentum", "scalp", "directional", "ioc"}:
+        strategy = "momentum"
 
     side_mode = str(
         os.getenv("VOLUME_GEN_SIDE_MODE")
@@ -259,8 +261,8 @@ def load_config(
 
 
 def _validate(cfg: BotConfig) -> None:
-    if cfg.strategy not in {"market_maker", "grid", "volume_gen"}:
-        raise ValueError("strategy must be market_maker, grid, or volume_gen")
+    if cfg.strategy not in {"market_maker", "grid", "volume_gen", "momentum"}:
+        raise ValueError("strategy must be market_maker, grid, volume_gen, or momentum")
     if cfg.market_source not in {"spot", "alpha"}:
         raise ValueError("market_source must be spot or alpha")
     if cfg.strategy == "grid":

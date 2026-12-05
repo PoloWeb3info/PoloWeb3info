@@ -6,6 +6,19 @@ Default strategy (`STRATEGY=market_maker`) for live Spot trading.
 
 Place **dense post-only (LIMIT_MAKER) quotes** so completed round-trips can clear Binance maker fees, instead of rare wide grid fills.
 
+## Momentum scalp mode (`STRATEGY=momentum`)
+
+Directional **IOC market buy/sell** (not resting MM). Fuses Bybit mid + Binance tape + depth + EMA trend:
+
+| Signal | Action |
+|--------|--------|
+| Strong pump score | IOC **buy** ~45% free quote |
+| Strong dump while long | IOC **sell** early (down-side path) |
+| +TP / −SL bps | IOC exit |
+| After dump cooloff | bounce **buy** on recovery score |
+
+Spot cannot short — “profit on down” = sell before deeper dump, then rebuy lower. Env: `STRATEGY=momentum`, `MOM_TAKE_PROFIT_BPS`, `MOM_STOP_LOSS_BPS`, `MOM_BUY_SCORE`.
+
 ## Safe alpha + Bybit lead
 
 | Mode | Behavior |

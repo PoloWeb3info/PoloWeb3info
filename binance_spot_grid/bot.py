@@ -33,6 +33,16 @@ from .market_maker import (
     update_vol,
     _regime_target_frac,
 )
+from .momentum import (
+    MomentumConfig,
+    MomentumState,
+    decide as momentum_decide,
+    fuse_score,
+    momentum_status,
+    note_momentum_fill,
+    update_bybit as momentum_update_bybit,
+    update_vol as momentum_update_vol,
+)
 from .risk import RiskManager
 from .status import write_status
 from .trades import append_trade, list_trades, trades_path_from_status
@@ -102,7 +112,26 @@ class GridBot:
             in {"1", "true", "yes", "on"},
         )
         self._mm_enabled = config.strategy == "market_maker"
+        self._momentum_enabled = config.strategy == "momentum"
         self._last_lead_side = ""
+        self._mom_state = MomentumState()
+        self._mom_cfg = MomentumConfig(
+            taker_fee=float(os.getenv("MOM_TAKER_FEE") or mm.maker_fee or 0.001),
+            min_edge_bps=float(os.getenv("MOM_MIN_EDGE_BPS") or 25.0),
+            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.55),
+            sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.45),
+            bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.40),
+            position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.45),
+            max_position_frac=float(os.getenv("MOM_MAX_POSITION_FRAC") or 0.70),
+            take_profit_bps=float(os.getenv("MOM_TAKE_PROFIT_BPS") or 35.0),
+            stop_loss_bps=float(os.getenv("MOM_STOP_LOSS_BPS") or 45.0),
+            cooloff_sec=float(os.getenv("MOM_COOLOFF_SEC") or 45.0),
+            dump_cooloff_sec=float(os.getenv("MOM_DUMP_COOLOFF_SEC") or 60.0),
+            vol_brake_sigma=float(os.getenv("MOM_VOL_BRAKE_SIGMA") or 0.0035),
+            bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 10.0),
+            bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 12.0),
+            tick_size=float(mm.tick_size or 0.00001),
+        )
 
     def _make_exchange(self) -> Exchange:
         if self.config.market_source == "alpha" and not self.config.paper:
@@ -128,6 +157,29 @@ class GridBot:
         return bal["quote"] + bal["base"] * price
 
     def bootstrap(self) -> None:
+        if self._momentum_enabled and not self._vg_cfg.enabled:
+            price = self._current_price()
+            self.risk.bootstrap_equity(self.equity_usdt(price))
+            if hasattr(self.exchange, "cancel_all"):
+                n = self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+                if n:
+                    logger.info("canceled %d orders before momentum start", n)
+            bal = self.exchange.fetch_balance()
+            inv = float(bal.get("base") or 0.0)
+            if inv * price >= self._mom_cfg.min_notional:
+                self._mom_state.inv_base = inv
+                self._mom_state.entry_px = price
+                self._mom_state.entry_ts = time.time()
+            logger.info(
+                "momentum mode — IOC scalp buy>=%.2f sell<=%.2f tp=%.0fbps sl=%.0fbps frac=%.2f",
+                self._mom_cfg.buy_score,
+                self._mom_cfg.sell_score,
+                self._mom_cfg.take_profit_bps,
+                self._mom_cfg.stop_loss_bps,
+                self._mom_cfg.position_frac,
+            )
+            return
+
         if self._mm_enabled and not self._vg_cfg.enabled:
             price = self._current_price()
             self.risk.bootstrap_equity(self.equity_usdt(price))
@@ -540,7 +592,7 @@ class GridBot:
                 out["large_flow"] = float(flow.get("large_flow") or 0.0)
             except Exception:
                 logger.debug("mm tape unavailable", exc_info=True)
-        if self._mm_cfg.bybit_lead:
+        if self._mm_cfg.bybit_lead or self._momentum_enabled:
             try:
                 bb = fetch_bybit_mid(self.config.symbol)
                 out["bybit_mid"] = float(bb["mid"])
@@ -827,7 +879,185 @@ class GridBot:
                 self._fills,
             )
 
+    def _run_momentum_once(self) -> None:
+        """Directional IOC: follow Bybit+tape+book → market buy/sell."""
+        self._cycle += 1
+        mid = self._current_price()
+        bal = self.exchange.fetch_balance()
+        equity = self.equity_usdt(mid)
+        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=float(bal.get("base") or 0.0),
+            open_orders=len(open_orders),
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("momentum halted: %s", reason)
+            if hasattr(self.exchange, "cancel_all"):
+                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            self._write_status(
+                mid,
+                {
+                    "strategy": "momentum",
+                    "halted": True,
+                    "halt_reason": self.risk.state.halt_reason,
+                    "momentum": momentum_status(
+                        self._mom_state,
+                        self._mom_cfg,
+                        mid,
+                        float(bal.get("base") or 0.0),
+                    ),
+                },
+            )
+            self._running = False
+            return
+
+        if open_orders and hasattr(self.exchange, "cancel_all"):
+            self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+
+        inv = float(bal.get("base") or 0.0)
+        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        momentum_update_vol(self._mom_state, mid)
+
+        ctx = self._mm_book_ctx(mid)
+        bybit_mid = ctx.get("bybit_mid")
+        # Force bybit fetch even if MM bybit flag off
+        if bybit_mid is None:
+            try:
+                bybit_mid = float(fetch_bybit_mid(self.config.symbol)["mid"])
+            except Exception:
+                bybit_mid = None
+        momentum_update_bybit(self._mom_state, mid, bybit_mid)
+
+        # Local trend from MM dual-EMA helper state (lightweight)
+        update_vol(self._mm_state, mid, self._mm_cfg)
+        from .market_maker import update_trend
+
+        regime = update_trend(
+            self._mm_state, mid, self._mm_cfg, float(ctx.get("imbalance") or 0.0)
+        )
+        score = fuse_score(
+            self._mom_state,
+            flow=float(ctx.get("trade_flow") or 0.0) * 0.6
+            + float(ctx.get("large_flow") or 0.0) * 0.4,
+            imbalance=float(ctx.get("imbalance") or 0.0),
+            trend_bps=float(self._mm_state.trend_bps),
+            cfg=self._mom_cfg,
+        )
+        self._mom_state.regime = regime
+
+        action, reason, size = momentum_decide(
+            self._mom_state,
+            mid=mid,
+            inventory=inv,
+            quote_free=quote_free,
+            equity=equity,
+            cfg=self._mom_cfg,
+            score=score,
+        )
+        self._mom_state.last_reason = reason
+
+        best_bid = ctx.get("best_bid") or mid * 0.999
+        best_ask = ctx.get("best_ask") or mid * 1.001
+        tick = self._mom_cfg.tick_size
+
+        if action == "buy" and size > 0 and hasattr(self.exchange, "create_taker_order"):
+            # IOC buy at ask + 2 ticks (take liquidity)
+            px = float(best_ask) + 2 * tick
+            try:
+                # lot step ~0.1
+                size = math.floor(size * 10) / 10
+                if size * px >= self._mom_cfg.min_notional:
+                    order = self.exchange.create_taker_order(
+                        self.config.symbol, "buy", size, px
+                    )
+                    filled = float(order.filled or 0.0)
+                    if filled > 0:
+                        fill_px = float(order.price)
+                        note_momentum_fill(
+                            self._mom_state,
+                            side="buy",
+                            price=fill_px,
+                            amount=filled,
+                            cfg=self._mom_cfg,
+                        )
+                        self._fills += 1
+                        self._record_fill(order, strategy="momentum")
+                        logger.info(
+                            "momentum BUY %.1f @ %.8f score=%.2f reason=%s",
+                            filled,
+                            fill_px,
+                            score,
+                            reason,
+                        )
+                    else:
+                        logger.info("momentum buy IOC unfilled reason=%s", reason)
+            except Exception:
+                logger.exception("momentum buy failed")
+
+        elif action == "sell" and size > 0 and hasattr(self.exchange, "create_taker_order"):
+            px = max(tick, float(best_bid) - 2 * tick)
+            try:
+                size = math.floor(min(size, inv) * 10) / 10
+                if size * px >= self._mom_cfg.min_notional:
+                    order = self.exchange.create_taker_order(
+                        self.config.symbol, "sell", size, px
+                    )
+                    filled = float(order.filled or 0.0)
+                    if filled > 0:
+                        fill_px = float(order.price)
+                        note_momentum_fill(
+                            self._mom_state,
+                            side="sell",
+                            price=fill_px,
+                            amount=filled,
+                            cfg=self._mom_cfg,
+                        )
+                        self._fills += 1
+                        self._record_fill(order, strategy="momentum")
+                        logger.info(
+                            "momentum SELL %.1f @ %.8f score=%.2f reason=%s pnl=%.4f",
+                            filled,
+                            fill_px,
+                            score,
+                            reason,
+                            self._mom_state.realized_pnl,
+                        )
+                    else:
+                        logger.info("momentum sell IOC unfilled reason=%s", reason)
+            except Exception:
+                logger.exception("momentum sell failed")
+
+        bal2 = self.exchange.fetch_balance()
+        self._write_status(
+            mid,
+            {
+                "strategy": "momentum",
+                "momentum": momentum_status(
+                    self._mom_state,
+                    self._mom_cfg,
+                    mid,
+                    float(bal2.get("base") or 0.0),
+                ),
+                "equity": self.equity_usdt(mid),
+            },
+        )
+        if self._cycle % 10 == 0:
+            logger.info(
+                "mom cycle=%d mid=%.8f score=%.2f inv=%.1f reason=%s trades=%d pnl=%.4f",
+                self._cycle,
+                mid,
+                score,
+                float(bal2.get("base") or 0.0),
+                reason,
+                self._mom_state.trades,
+                self._mom_state.realized_pnl,
+            )
+
     def run_once(self) -> None:
+        if self._momentum_enabled and not self._vg_cfg.enabled:
+            self._run_momentum_once()
+            return
         if self._mm_enabled and not self._vg_cfg.enabled:
             self._run_market_maker_once()
             return
