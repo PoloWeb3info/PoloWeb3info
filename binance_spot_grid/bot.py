@@ -16,7 +16,11 @@ from .grid import (
     initial_orders,
     paired_order_after_fill,
 )
-from .market_data import fetch_orderbook_for_symbol
+from .market_data import (
+    fetch_orderbook_for_symbol,
+    fetch_recent_trades,
+    summarize_trade_flow,
+)
 from .market_maker import (
     MMConfig,
     MMState,
@@ -459,38 +463,68 @@ class GridBot:
                 self._vg_state.last_skip_reason or "ok",
             )
 
-    def _mm_book_ctx(self, mid: float) -> tuple[float, float | None, float | None]:
-        """Return (imbalance, best_bid, best_ask) from public book when possible."""
+    def _mm_book_ctx(self, mid: float) -> dict[str, Any]:
+        """Depth + public tape context for flow-aware quotes."""
+        out: dict[str, Any] = {
+            "imbalance": 0.0,
+            "best_bid": None,
+            "best_ask": None,
+            "bid_qty": 0.0,
+            "ask_qty": 0.0,
+            "trade_flow": 0.0,
+            "large_flow": 0.0,
+        }
         try:
             book = fetch_orderbook_for_symbol(
                 self.config.symbol,
                 market_source=self.config.market_source,
-                limit=10,
+                limit=20,
             )
             bids = book.get("bids") or []
             asks = book.get("asks") or []
-            imb = book_imbalance(bids, asks, depth=5)
+            out["imbalance"] = book_imbalance(bids, asks, depth=10)
             bb = book.get("best_bid")
             ba = book.get("best_ask")
             if bb is None and bids:
                 bb = float(bids[0]["price"] if isinstance(bids[0], dict) else bids[0][0])
             if ba is None and asks:
                 ba = float(asks[0]["price"] if isinstance(asks[0], dict) else asks[0][0])
-            return imb, (float(bb) if bb is not None else None), (float(ba) if ba is not None else None)
+            out["best_bid"] = float(bb) if bb is not None else None
+            out["best_ask"] = float(ba) if ba is not None else None
+            if bids:
+                out["bid_qty"] = float(
+                    bids[0]["qty"] if isinstance(bids[0], dict) else bids[0][1]
+                )
+            if asks:
+                out["ask_qty"] = float(
+                    asks[0]["qty"] if isinstance(asks[0], dict) else asks[0][1]
+                )
         except Exception:
             logger.debug("mm book unavailable", exc_info=True)
-            return 0.0, None, None
+        if self.config.market_source != "alpha":
+            try:
+                tape = fetch_recent_trades(self.config.symbol, limit=80)
+                flow = summarize_trade_flow(tape)
+                out["trade_flow"] = float(flow.get("flow") or 0.0)
+                out["large_flow"] = float(flow.get("large_flow") or 0.0)
+            except Exception:
+                logger.debug("mm tape unavailable", exc_info=True)
+        return out
 
     def _mm_compute(self, mid: float, inv: float) -> list[dict[str, Any]]:
-        imb, bb, ba = self._mm_book_ctx(mid)
+        ctx = self._mm_book_ctx(mid)
         return compute_quotes(
             mid=mid,
             inventory=inv,
             cfg=self._mm_cfg,
             state=self._mm_state,
-            imbalance=imb,
-            best_bid=bb,
-            best_ask=ba,
+            imbalance=float(ctx["imbalance"]),
+            best_bid=ctx["best_bid"],
+            best_ask=ctx["best_ask"],
+            bid_qty=float(ctx["bid_qty"]),
+            ask_qty=float(ctx["ask_qty"]),
+            trade_flow=float(ctx["trade_flow"]),
+            large_flow=float(ctx["large_flow"]),
         )
 
     def _mm_status(self) -> dict[str, Any]:

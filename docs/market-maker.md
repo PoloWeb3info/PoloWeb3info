@@ -30,6 +30,8 @@ Also: microprice fair value, adaptive edge, EWMA vol widen, post-only, ~95–97%
 
 **Why old bids never filled:** fee-floor parked ~50bps under mid; bullish tape never revisited those prices. Bull mode fixes that by chasing the touch.
 
+See also [depth-tape-mm.md](depth-tape-mm.md) — multi-level depth + public trade-flow (CVD) design.
+
 ## Safety (always on)
 
 | Control | Role |

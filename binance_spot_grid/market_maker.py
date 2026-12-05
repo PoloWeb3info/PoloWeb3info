@@ -86,6 +86,11 @@ class MMState:
     trend_bps: float = 0.0
     stop_level: str = ""  # "" | soft | hard
     unrealized_bps: float = 0.0
+    depth_imb: float = 0.0
+    trade_flow: float = 0.0
+    large_flow: float = 0.0
+    flow_signal: float = 0.0
+    toxicity: float = 0.0  # |flow| when fighting our inventory — widen
 
 
 def _round_tick(price: float, tick: float, *, side: str) -> float:
@@ -97,36 +102,78 @@ def _round_tick(price: float, tick: float, *, side: str) -> float:
     return math.ceil(n - 1e-12) * tick
 
 
-def book_imbalance(bids: list[Any] | None, asks: list[Any] | None, *, depth: int = 5) -> float:
-    def _notional(levels: list[Any], n: int) -> float:
+def _level_qty_px(lvl: Any) -> tuple[float, float]:
+    if isinstance(lvl, (list, tuple)) and len(lvl) >= 2:
+        return float(lvl[0]), float(lvl[1])
+    if isinstance(lvl, dict):
+        px = float(lvl.get("price") or 0)
+        qty = float(lvl.get("qty") or lvl.get("amount") or 0)
+        return px, qty
+    return 0.0, 0.0
+
+
+def book_imbalance(bids: list[Any] | None, asks: list[Any] | None, *, depth: int = 10) -> float:
+    """Multi-level depth imbalance (+1 bid-heavy). Near levels weigh more."""
+
+    def _w_notional(levels: list[Any], n: int) -> float:
         total = 0.0
-        for lvl in (levels or [])[:n]:
-            if isinstance(lvl, (list, tuple)) and len(lvl) >= 2:
-                total += float(lvl[0]) * float(lvl[1])
-            elif isinstance(lvl, dict):
-                qty = float(lvl.get("qty") or lvl.get("amount") or 0)
-                total += float(lvl.get("price") or 0) * qty
+        for i, lvl in enumerate((levels or [])[:n]):
+            px, qty = _level_qty_px(lvl)
+            if px <= 0 or qty <= 0:
+                continue
+            w = 0.85**i
+            total += px * qty * w
         return total
 
-    b = _notional(bids, depth)
-    a = _notional(asks, depth)
+    b = _w_notional(bids, depth)
+    a = _w_notional(asks, depth)
     if b + a <= 0:
         return 0.0
     return max(-1.0, min(1.0, (b - a) / (b + a)))
 
 
-def microprice(mid: float, imbalance: float, best_bid: float | None, best_ask: float | None, weight: float) -> float:
+def l1_microprice(best_bid: float, best_ask: float, bid_qty: float, ask_qty: float) -> float:
+    """Stoikov L1 microprice: (Qb·Pa + Qa·Pb) / (Qa + Qb)."""
+    den = bid_qty + ask_qty
+    if den <= 0 or best_ask <= best_bid:
+        return 0.5 * (best_bid + best_ask)
+    return (bid_qty * best_ask + ask_qty * best_bid) / den
+
+
+def microprice(
+    mid: float,
+    imbalance: float,
+    best_bid: float | None,
+    best_ask: float | None,
+    weight: float,
+    *,
+    bid_qty: float = 0.0,
+    ask_qty: float = 0.0,
+    trade_flow: float = 0.0,
+) -> float:
     if mid <= 0:
         return mid
     if best_bid and best_ask and best_ask > best_bid:
-        mp = best_bid * (1 + imbalance) / 2 + best_ask * (1 - imbalance) / 2
+        if bid_qty > 0 and ask_qty > 0:
+            mp = l1_microprice(best_bid, best_ask, bid_qty, ask_qty)
+        else:
+            mp = best_bid * (1 + imbalance) / 2 + best_ask * (1 - imbalance) / 2
         half = 0.5 * (best_ask - best_bid)
-        mp2 = mid + imbalance * half
+        signal = max(-1.0, min(1.0, 0.55 * imbalance + 0.45 * trade_flow))
+        mp2 = mid + signal * half * 3.0
         fair = 0.5 * (mp + mp2)
     else:
         fair = mid
     w = max(0.0, min(1.0, weight))
     return (1 - w) * mid + w * fair
+
+
+def combine_flow_signal(*, depth_imb: float, trade_flow: float, large_flow: float) -> float:
+    """Blend multi-level depth + tape + large prints → one pressure signal."""
+    return max(
+        -1.0,
+        min(1.0, 0.45 * depth_imb + 0.40 * trade_flow + 0.15 * large_flow),
+    )
 
 
 def update_vol(state: MMState, mid: float, cfg: MMConfig) -> float:
@@ -220,19 +267,32 @@ def compute_quotes(
     imbalance: float = 0.0,
     best_bid: float | None = None,
     best_ask: float | None = None,
+    bid_qty: float = 0.0,
+    ask_qty: float = 0.0,
+    trade_flow: float = 0.0,
+    large_flow: float = 0.0,
 ) -> list[dict[str, Any]]:
     if mid <= 0 or cfg.order_size <= 0:
         state.last_skip = "invalid mid/size"
         return []
 
+    flow = combine_flow_signal(
+        depth_imb=imbalance, trade_flow=trade_flow, large_flow=large_flow
+    )
     state.last_imbalance = imbalance
+    state.depth_imb = imbalance
+    state.trade_flow = trade_flow
+    state.large_flow = large_flow
+    state.flow_signal = flow
+
     if abs(state.inv_base - inventory) > max(1.0, 0.05 * max(inventory, 1.0)):
         state.inv_base = inventory
         if inventory <= 0:
             state.avg_cost = 0.0
 
     update_vol(state, mid, cfg)
-    regime = update_trend(state, mid, cfg, imbalance)
+    # Regime uses combined flow (depth + tape), not depth alone
+    regime = update_trend(state, mid, cfg, flow)
     sigma = max(state.sigma, cfg.vol_floor)
 
     target_frac = _regime_target_frac(cfg, regime)
@@ -241,11 +301,20 @@ def compute_quotes(
     if cfg.max_inventory > 0:
         inv_error = max(-1.0, min(1.0, (inventory - target) / cfg.max_inventory))
 
-    fair = microprice(mid, imbalance, best_bid, best_ask, cfg.imbalance_weight)
+    fair = microprice(
+        mid,
+        imbalance,
+        best_bid,
+        best_ask,
+        cfg.imbalance_weight,
+        bid_qty=bid_qty,
+        ask_qty=ask_qty,
+        trade_flow=trade_flow,
+    )
     state.last_fair = fair
 
     skew_price = inv_error * cfg.gamma * max(sigma, 0.0004) * cfg.tau * fair * 8.0
-    skew_price -= imbalance * fair * (cfg.skew_cap_bps / 10_000.0) * 0.35
+    skew_price -= flow * fair * (cfg.skew_cap_bps / 10_000.0) * 0.45
     if regime == "bull":
         skew_price -= fair * 0.0008  # lean long (higher reservation → higher bids)
     elif regime == "bear":
@@ -255,10 +324,24 @@ def compute_quotes(
     reservation = fair - skew_price
 
     edge = _adaptive_edge(state, cfg, inv_error)
+    # Adverse selection: when tape fights our inventory, widen (HFT-book style AdvSel)
+    toxic = 0.0
+    if inventory > 0 and flow < -0.15:
+        toxic = abs(flow)
+    elif inventory <= target * 0.5 and flow > 0.35:
+        # Chasing into strong buy tape → mild toxicity on bids
+        toxic = abs(flow) * 0.35
+    state.toxicity = toxic
+
     fee_floor = fair * (cfg.maker_fee + edge)
     vol_widen = fair * sigma * cfg.vol_widen_mult
     inv_widen = fair * abs(inv_error) * (cfg.skew_cap_bps / 10_000.0) * 0.45
-    half_range = max(fee_floor, fee_floor * 0.5 + vol_widen * 0.5, fee_floor + inv_widen)
+    adv_widen = fair * toxic * 0.0015  # up to ~15bps extra when fully toxic
+    half_range = max(
+        fee_floor,
+        fee_floor * 0.5 + vol_widen * 0.5,
+        fee_floor + inv_widen + adv_widen,
+    )
 
     # --- Regime-specific half-spreads (asymmetric) ---
     if regime == "bull":
@@ -326,9 +409,14 @@ def compute_quotes(
         bid_px = _round_tick(reservation - offset_bid, tick, side="buy")
         ask_px = _round_tick(reservation + offset_ask, tick, side="sell")
 
-        # BULL (or bid-heavy / fill-starved): join/improve live bid so fills happen
-        chase = regime == "bull" or imbalance > 0.35 or state.cycles_since_fill >= cfg.starve_cycles
-        if chase and best_bid and best_ask and regime != "bear":
+        # BULL (or bid-heavy / buy-tape / fill-starved): join touch so fills happen
+        chase = (
+            regime == "bull"
+            or flow > 0.25
+            or imbalance > 0.35
+            or state.cycles_since_fill >= cfg.starve_cycles
+        )
+        if chase and best_bid and best_ask and regime != "bear" and not stop_dump:
             join = best_bid + tick * max(0, cfg.bull_bid_join_ticks)
             # post-only: must stay strictly below best ask
             join = min(join, best_ask - tick)
@@ -452,6 +540,11 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
         "fair": state.last_fair,
         "sigma": state.sigma,
         "imbalance": state.last_imbalance,
+        "depth_imb": state.depth_imb,
+        "trade_flow": state.trade_flow,
+        "large_flow": state.large_flow,
+        "flow_signal": state.flow_signal,
+        "toxicity": state.toxicity,
         "inventory": inventory,
         "target_inventory": target,
         "avg_cost": state.avg_cost,
@@ -475,8 +568,8 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
         "last_skip": state.last_skip,
         "quotes": state.last_quotes,
         "note": (
-            "BULL: touch-chase + trail asks. BEAR/stop: soft −8bps / hard −15bps "
-            "vs avg_cost dumps at touch. RANGE: fee-floor AS + cost-basis asks. "
-            "Daily loss + peak-equity trail halt also apply."
+            "Follows multi-level depth + public tape (aggressor CVD) + large prints. "
+            "Fair=Stoikov microprice; AS inventory skew; AdvSel widen when flow toxic. "
+            "BULL touch-chase; BEAR/stop soft−8/hard−15bps; daily+peak loss halts."
         ),
     }

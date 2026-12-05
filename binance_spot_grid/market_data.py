@@ -11,6 +11,10 @@ _SPOT_DEPTH = (
     "https://data-api.binance.vision/api/v3/depth?symbol={symbol}&limit={limit}",
     "https://api.binance.com/api/v3/depth?symbol={symbol}&limit={limit}",
 )
+_SPOT_TRADES = (
+    "https://data-api.binance.vision/api/v3/trades?symbol={symbol}&limit={limit}",
+    "https://api.binance.com/api/v3/trades?symbol={symbol}&limit={limit}",
+)
 _ALPHA_DEPTH = (
     "https://www.binance.com/bapi/defi/v1/public/alpha-trade/fullDepth"
     "?symbol={symbol}&limit={limit}"
@@ -82,6 +86,78 @@ def fetch_spot_orderbook(symbol: str, *, limit: int = 20) -> dict[str, Any]:
     book = _parse_book(data.get("bids") or [], data.get("asks") or [])
     book.update({"source": "spot", "symbol": symbol, "binance_symbol": binance})
     return book
+
+
+def fetch_recent_trades(symbol: str, *, limit: int = 80) -> list[dict[str, Any]]:
+    """Public recent trades (tape). isBuyerMaker=False → aggressive buy."""
+    binance = ccxt_to_binance(symbol)
+    last_err: Exception | None = None
+    data = None
+    for tmpl in _SPOT_TRADES:
+        try:
+            data = _http_get_json(tmpl.format(symbol=binance, limit=limit))
+            break
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
+            last_err = exc
+    if data is None:
+        raise RuntimeError(f"spot trades failed: {last_err}")
+    out: list[dict[str, Any]] = []
+    for row in data or []:
+        try:
+            qty = float(row.get("qty") or 0)
+            px = float(row.get("price") or 0)
+            if qty <= 0 or px <= 0:
+                continue
+            buyer_maker = bool(row.get("isBuyerMaker"))
+            out.append(
+                {
+                    "price": px,
+                    "qty": qty,
+                    "notional": px * qty,
+                    # aggressor buy if seller was maker
+                    "aggressor": "sell" if buyer_maker else "buy",
+                    "ts": float(row.get("time") or 0) / 1000.0,
+                    "id": row.get("id"),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def summarize_trade_flow(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """CVD-style aggressor imbalance + large-print flag from recent tape."""
+    buy_n = sell_n = 0.0
+    sizes: list[float] = []
+    for t in trades:
+        n = float(t.get("notional") or 0)
+        sizes.append(n)
+        if t.get("aggressor") == "buy":
+            buy_n += n
+        else:
+            sell_n += n
+    total = buy_n + sell_n
+    flow = 0.0 if total <= 0 else max(-1.0, min(1.0, (buy_n - sell_n) / total))
+    median = 0.0
+    if sizes:
+        s = sorted(sizes)
+        median = s[len(s) // 2]
+    large = [t for t in trades if float(t.get("notional") or 0) >= max(median * 4, 50.0)]
+    large_buy = sum(float(t["notional"]) for t in large if t.get("aggressor") == "buy")
+    large_sell = sum(float(t["notional"]) for t in large if t.get("aggressor") == "sell")
+    large_flow = 0.0
+    lt = large_buy + large_sell
+    if lt > 0:
+        large_flow = max(-1.0, min(1.0, (large_buy - large_sell) / lt))
+    return {
+        "flow": flow,
+        "buy_notional": buy_n,
+        "sell_notional": sell_n,
+        "trade_count": len(trades),
+        "large_count": len(large),
+        "large_flow": large_flow,
+        "median_notional": median,
+    }
 
 
 def resolve_alpha_trade_symbol(display_symbol: str) -> str | None:

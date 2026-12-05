@@ -97,6 +97,13 @@ def test_bear_suppresses_outer_buys():
     assert len(buys) <= 1  # outer buys suppressed
 
 
+def test_flow_signal_blends_tape():
+    from binance_spot_grid.market_maker import combine_flow_signal
+
+    s = combine_flow_signal(depth_imb=0.5, trade_flow=0.5, large_flow=0.0)
+    assert s > 0.4
+
+
 def test_hard_stop_dumps_at_touch():
     cfg = MMConfig(
         order_size=1800,
