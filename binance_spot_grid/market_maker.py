@@ -151,9 +151,13 @@ def update_trend(state: MMState, mid: float, cfg: MMConfig, imbalance: float = 0
     # Imbalance confirms regime (bid-heavy helps bull, ask-heavy helps bear)
     bull_cut = cfg.bull_trend_bps / 10_000.0
     bear_cut = cfg.bear_trend_bps / 10_000.0
-    if trend > bull_cut or (trend > bull_cut * 0.4 and imbalance > 0.25):
+    if trend > bull_cut or (trend > -bull_cut * 0.15 and imbalance > 0.35) or (
+        trend > bull_cut * 0.25 and imbalance > 0.2
+    ):
         state.regime = "bull"
-    elif trend < -bear_cut or (trend < -bear_cut * 0.4 and imbalance < -0.25):
+    elif trend < -bear_cut or (trend < bear_cut * 0.15 and imbalance < -0.35) or (
+        trend < -bear_cut * 0.25 and imbalance < -0.2
+    ):
         state.regime = "bear"
     else:
         state.regime = "range"
@@ -307,8 +311,9 @@ def compute_quotes(
         bid_px = _round_tick(reservation - offset_bid, tick, side="buy")
         ask_px = _round_tick(reservation + offset_ask, tick, side="sell")
 
-        # BULL: join/improve the live bid so we actually get fills
-        if regime == "bull" and best_bid and best_ask:
+        # BULL (or bid-heavy / fill-starved): join/improve live bid so fills happen
+        chase = regime == "bull" or imbalance > 0.35 or state.cycles_since_fill >= cfg.starve_cycles
+        if chase and best_bid and best_ask and regime != "bear":
             join = best_bid + tick * max(0, cfg.bull_bid_join_ticks)
             # post-only: must stay strictly below best ask
             join = min(join, best_ask - tick)
