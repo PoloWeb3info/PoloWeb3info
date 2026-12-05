@@ -28,7 +28,7 @@ class SmartGridConfig:
     max_tick_bps: float = 50.0
     range_stop_bps: float = 180.0
     requote_bps: float = 25.0
-    min_notional: float = 5.0
+    min_notional: float = 10.0  # user floor: every place/exit ≥ $10
     # Deeper first bid → fewer noise fills / less fee churn
     first_bid_bps: float = 28.0
     multi_enabled: bool = True

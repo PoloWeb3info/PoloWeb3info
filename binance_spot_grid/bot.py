@@ -162,7 +162,7 @@ class GridBot:
             local_pump_enabled=str(os.getenv("MOM_LOCAL_PUMP") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
             tick_size=float(mm.tick_size or 0.00001),
-            min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
+            min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 10.0),
             ioc_slip_bps=float(os.getenv("MOM_IOC_SLIP_BPS") or 25.0),
         )
         deny = tuple(
@@ -243,7 +243,9 @@ class GridBot:
             max_tick_bps=float(os.getenv("SG_MAX_TICK_BPS") or 40.0),
             range_stop_bps=float(os.getenv("SG_RANGE_STOP_BPS") or 180.0),
             requote_bps=float(os.getenv("SG_REQUOTE_BPS") or 25.0),
-            min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
+            min_notional=float(
+                os.getenv("SG_MIN_NOTIONAL") or os.getenv("MOM_MIN_NOTIONAL") or 10.0
+            ),
             first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 28.0),
             multi_enabled=str(os.getenv("SG_MULTI_PAIR") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
