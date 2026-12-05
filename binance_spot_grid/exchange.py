@@ -43,6 +43,16 @@ class Exchange(ABC):
         level_index: int | None = None,
     ) -> Order: ...
 
+    def create_taker_order(
+        self,
+        symbol: str,
+        side: str,
+        amount: float,
+        price: float,
+    ) -> Order:
+        """Immediate/marketable fill helper. Default: limit then force-match in paper."""
+        return self.create_limit_order(symbol, side, amount, price)
+
     @abstractmethod
     def cancel_order(self, order_id: str, symbol: str) -> None: ...
 
@@ -85,13 +95,14 @@ class PaperExchange(Exchange):
 
         for _ in range(steps):
             shock = random.uniform(-self.volatility, self.volatility)
-            self.price = max(1.0, self.price * (1.0 + shock))
+            # Floor must allow sub-$1 alts (e.g. ALPHA ~0.01), not clamp to 1.0
+            self.price = max(1e-12, self.price * (1.0 + shock))
             self._tick += 1
             self._match_orders()
         return self.price
 
     def set_price(self, price: float) -> None:
-        self.price = max(1.0, price)
+        self.price = max(1e-12, price)
         self._match_orders()
 
     def _match_orders(self) -> None:
@@ -145,7 +156,10 @@ class PaperExchange(Exchange):
         amount: float,
         price: float,
         level_index: int | None = None,
+        *,
+        post_only: bool = False,
     ) -> Order:
+        del post_only  # paper always rests; ignore post-only flag
         order = Order(
             id=self._next_id(),
             symbol=symbol,
@@ -156,6 +170,43 @@ class PaperExchange(Exchange):
         )
         self._orders[order.id] = order
         self._match_orders()
+        return order
+
+    def create_taker_order(
+        self,
+        symbol: str,
+        side: str,
+        amount: float,
+        price: float,
+    ) -> Order:
+        """Paper: fill immediately at given price (simulates taking top of book)."""
+        px = max(1e-12, float(price))
+        fee = amount * px * self.fee_rate
+        if side == "buy":
+            cost = amount * px + fee
+            if self.quote < cost:
+                raise RuntimeError("paper taker buy: insufficient quote")
+            self.quote -= cost
+            self.base += amount
+        elif side == "sell":
+            if self.base < amount:
+                raise RuntimeError("paper taker sell: insufficient base")
+            self.base -= amount
+            self.quote += amount * px - fee
+        else:
+            raise ValueError(f"invalid side: {side}")
+        self.price = px
+        order = Order(
+            id=self._next_id(),
+            symbol=symbol,
+            side=side,
+            price=px,
+            amount=amount,
+            status="closed",
+            filled=amount,
+        )
+        self._fill_queue.append(order)
+        logger.info("paper taker %s %s @ %s x %s", side, symbol, px, amount)
         return order
 
     def cancel_order(self, order_id: str, symbol: str) -> None:
@@ -220,9 +271,13 @@ class BinanceExchange(Exchange):
     def fetch_balance(self) -> dict[str, float]:
         bal = self._exchange.fetch_balance()
         free = bal.get("free") or {}
+        total = bal.get("total") or {}
+        # Inventory uses total (free+locked); free kept for spending checks
         return {
-            "base": float(free.get(self.base_asset, 0.0)),
-            "quote": float(free.get(self.quote_asset, 0.0)),
+            "base": float(total.get(self.base_asset, free.get(self.base_asset, 0.0)) or 0.0),
+            "quote": float(total.get(self.quote_asset, free.get(self.quote_asset, 0.0)) or 0.0),
+            "base_free": float(free.get(self.base_asset, 0.0) or 0.0),
+            "quote_free": float(free.get(self.quote_asset, 0.0) or 0.0),
         }
 
     def create_limit_order(
@@ -232,9 +287,23 @@ class BinanceExchange(Exchange):
         amount: float,
         price: float,
         level_index: int | None = None,
+        *,
+        post_only: bool = False,
     ) -> Order:
+        # Respect LOT_SIZE / PRICE_FILTER (truncate; never round up into insufficient bal)
+        try:
+            amount = float(self._exchange.amount_to_precision(symbol, amount))
+            price = float(self._exchange.price_to_precision(symbol, price))
+        except Exception as exc:
+            raise RuntimeError(f"precision reject {symbol} amount={amount}: {exc}") from exc
+        if amount <= 0:
+            raise RuntimeError(f"amount rounds to zero for {symbol}")
+        params: dict[str, Any] = {}
+        if post_only:
+            # CCXT maps postOnly → Binance spot LIMIT_MAKER (reject if would take)
+            params["postOnly"] = True
         raw: dict[str, Any] = self._exchange.create_order(
-            symbol, "limit", side, amount, price
+            symbol, "limit", side, amount, price, params
         )
         order = Order(
             id=str(raw["id"]),
@@ -247,6 +316,36 @@ class BinanceExchange(Exchange):
             level_index=level_index,
         )
         self._level_map[order.id] = level_index
+        return order
+
+    def create_taker_order(
+        self,
+        symbol: str,
+        side: str,
+        amount: float,
+        price: float,
+    ) -> Order:
+        """Live: IOC limit at top-of-book (single side — never paired self-trade)."""
+        raw: dict[str, Any] = self._exchange.create_order(
+            symbol,
+            "limit",
+            side,
+            amount,
+            price,
+            {"timeInForce": "IOC"},
+        )
+        order = Order(
+            id=str(raw["id"]),
+            symbol=symbol,
+            side=side,
+            price=float(raw.get("average") or raw.get("price") or price),
+            amount=float(raw.get("filled") or raw.get("amount") or amount),
+            status=str(raw.get("status") or "closed"),
+            filled=float(raw.get("filled") or 0.0),
+        )
+        self._level_map[order.id] = None
+        if order.filled > 0:
+            self._seen_fills.add(order.id)
         return order
 
     def cancel_order(self, order_id: str, symbol: str) -> None:
@@ -272,13 +371,16 @@ class BinanceExchange(Exchange):
         return result
 
     def poll_fills(self, symbol: str) -> list[Order]:
-        # Check closed orders that we haven't reported yet.
-        # CCXT fetch_closed_orders may be limited; we also re-check open → gone.
+        # Only report fills for orders this process placed (_level_map).
+        # Otherwise every restart re-imports historical closed orders as "new" fills.
         closed = self._exchange.fetch_closed_orders(symbol, limit=50)
         newly: list[Order] = []
         for raw in closed:
             oid = str(raw["id"])
             if oid in self._seen_fills:
+                continue
+            if oid not in self._level_map:
+                self._seen_fills.add(oid)
                 continue
             if str(raw.get("status")) not in {"closed", "filled"}:
                 continue

@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trading Bot</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css?v=20261205d" />
+  </head>
+  <body>
+    <!-- Visible by default so a JS failure / session wipe never leaves a blank page -->
+    <section id="login-gate" class="gate">
+      <div class="gate-card">
+        <h1 class="brand">Trading Bot</h1>
+        <p class="tagline">Spot Grid control panel — enter password to continue.</p>
+        <form id="login-form">
+          <label class="field">
+            Password
+            <input
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+          <button class="btn btn-primary" type="submit">Log in</button>
+        </form>
+        <p class="hint" style="margin-top: 0.85rem">
+          If the panel looks empty after a deploy, refresh and log in again.
+        </p>
+      </div>
+    </section>
+
+    <div id="app" class="app-shell hidden">
+      <header class="topbar">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">TB</div>
+          <div>
+            <h1>Trading Bot</h1>
+            <div class="sub">Binance Spot Grid · control</div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="status-chip" id="run-pill"
+            ><span class="dot" id="live-dot"></span><span id="run-label">—</span></span
+          >
+          <span class="status-chip paper" id="mode-pill">paper</span>
+          <span class="status-chip" id="strategy-pill">grid</span>
+          <span class="status-chip muted" id="keys-pill">keys off</span>
+          <button class="btn btn-ghost" id="btn-refresh" type="button">Refresh</button>
+          <button class="btn btn-ghost" id="btn-logout" type="button">Logout</button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <section class="col col-left">
+          <div class="panel">
+            <div class="panel-h">
+              <h2>Live status</h2>
+              <div class="meta" id="updated-meta">—</div>
+            </div>
+            <div id="sim-banner" class="warn-box hidden">
+              PAPER mode — numbers below are <strong>simulated</strong> (local paper exchange). Not
+              real Binance orders or balances.
+            </div>
+            <div class="metrics">
+              <div class="metric">
+                <span class="label">Mode</span>
+                <div class="value" id="m-mode">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Strategy</span>
+                <div class="value" id="m-strategy">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Symbol</span>
+                <div class="value" id="m-symbol">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Price</span>
+                <div class="value" id="m-price">—</div>
+              </div>
+              <div class="metric">
+                <span class="label" id="lbl-equity">Paper equity</span>
+                <div class="value" id="m-equity">—</div>
+              </div>
+              <div class="metric">
+                <span class="label" id="lbl-orders">Paper orders</span>
+                <div class="value" id="m-orders">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">PnL</span>
+                <div class="value" id="m-pnl">—</div>
+              </div>
+              <div class="metric" id="metric-avail">
+                <span class="label" id="lbl-avail">Available</span>
+                <div class="value" id="m-avail">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Grid range</span>
+                <div class="value" id="m-range">—</div>
+              </div>
+            </div>
+            <div class="flags" id="flags"></div>
+            <div id="vg-status" class="vg-status hidden"></div>
+            <div class="actions">
+              <button class="btn btn-primary" id="btn-run-toggle" type="button" data-running="0">
+                Start
+              </button>
+              <button class="btn btn-warn" id="btn-kill-on" type="button">Kill on</button>
+              <button class="btn btn-ghost" id="btn-kill-off" type="button">Kill off</button>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-last-trade">
+            <div class="panel-h">
+              <h2>Last trade</h2>
+              <div class="meta" id="last-trade-meta">—</div>
+            </div>
+            <div id="last-trade-card" class="last-trade-card empty">
+              <div class="lt-side" id="lt-side">—</div>
+              <div class="lt-main">
+                <div class="lt-symbol" id="lt-symbol">No trades yet</div>
+                <div class="lt-detail" id="lt-detail">Fills appear here after the bot executes.</div>
+              </div>
+              <div class="lt-right">
+                <div class="lt-price" id="lt-price">—</div>
+                <div class="lt-fee" id="lt-fee">—</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-open-orders">
+            <div class="panel-h">
+              <h2>Open orders</h2>
+              <div class="meta" id="open-orders-meta">—</div>
+            </div>
+            <p class="hint" id="open-orders-hint">
+              Live orders from Binance for the active symbol. Paper mode shows bot-local count only.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table" id="open-orders-table">
+                <thead>
+                  <tr>
+                    <th>Side</th>
+                    <th>Price</th>
+                    <th>Amount</th>
+                    <th>Filled</th>
+                    <th>Notional</th>
+                    <th>Status</th>
+                    <th>Id</th>
+                  </tr>
+                </thead>
+                <tbody id="open-orders-body">
+                  <tr class="empty-row"><td colspan="7">No open orders</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-trades">
+            <div class="panel-h">
+              <h2>All trades</h2>
+              <div class="meta trade-tabs">
+                <button type="button" class="tab active" data-trade-src="auto" id="tab-auto">Auto</button>
+                <button type="button" class="tab" data-trade-src="local" id="tab-local">Bot ledger</button>
+                <button type="button" class="tab" data-trade-src="binance" id="tab-binance">API</button>
+              </div>
+            </div>
+            <p class="hint" id="trades-hint">
+              Paper fills stay in the bot ledger. With API keys, the API tab loads Binance myTrades.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table" id="trades-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Side</th>
+                    <th>Symbol</th>
+                    <th>Price</th>
+                    <th>Amount</th>
+                    <th>Notional</th>
+                    <th>Fee</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody id="trades-body">
+                  <tr class="empty-row"><td colspan="8">No trades yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-fees">
+            <div class="panel-h">
+              <h2>Fees &amp; volume</h2>
+              <div class="meta" id="fees-meta">Inspectable totals</div>
+            </div>
+            <div class="metrics cols-3" id="fees-metrics">
+              <div class="metric">
+                <span class="label">Trades</span>
+                <div class="value" id="f-count">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Quote volume</span>
+                <div class="value" id="f-volume">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Fees paid</span>
+                <div class="value" id="f-fees">—</div>
+              </div>
+              <div class="metric">
+                <span class="label">Buys / sells</span>
+                <div class="value" id="f-sides">—</div>
+              </div>
+              <div class="metric">
+                <span class="label" id="lbl-api-quote">API quote free</span>
+                <div class="value" id="f-api-quote">—</div>
+              </div>
+              <div class="metric">
+                <span class="label" id="lbl-api-base">API base free</span>
+                <div class="value" id="f-api-base">—</div>
+              </div>
+            </div>
+            <div id="fees-breakdown" class="fees-breakdown muted">Fee assets appear after fills.</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Find a pair</h2></div>
+            <p class="hint">
+              Search <strong>Spot</strong> or <strong>Alpha listed</strong>. Selecting a pair drives
+              the live order book on the right. Paper default.
+            </p>
+            <form id="pair-form" autocomplete="off">
+              <div class="pair-row" style="grid-template-columns: 8.5rem 7.5rem minmax(0, 1fr)">
+                <label class="field">
+                  Market
+                  <select id="pair-source">
+                    <option value="spot" selected>Spot</option>
+                    <option value="alpha">Alpha listed</option>
+                  </select>
+                </label>
+                <label class="field">
+                  Quote
+                  <select id="pair-quote">
+                    <option value="USDT" selected>USDT</option>
+                    <option value="">All</option>
+                    <option value="USDC">USDC</option>
+                    <option value="BTC">BTC</option>
+                    <option value="ETH">ETH</option>
+                  </select>
+                </label>
+                <label class="field">
+                  Pair
+                  <div class="typeahead">
+                    <input
+                      id="pair-input"
+                      placeholder="Search e.g. BTC/USDT or SHARE"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="pair-list"
+                      autocomplete="off"
+                    />
+                    <ul id="pair-list" class="typeahead-list hidden" role="listbox"></ul>
+                  </div>
+                </label>
+              </div>
+              <p class="hint hidden" id="alpha-hint" style="margin-top: 0.55rem">
+                Alpha list from Binance public token API. Paper uses Alpha prices / fullDepth book.
+              </p>
+              <div class="form-grid cols-4" style="margin-top: 0.65rem">
+                <label class="field">
+                  Last price
+                  <input id="pair-price" readonly placeholder="—" />
+                </label>
+                <label class="field">
+                  Grid lower
+                  <input id="pair-lower" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Grid upper
+                  <input id="pair-upper" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Order size
+                  <input id="pair-size" inputmode="decimal" />
+                </label>
+              </div>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.65rem">
+                <button class="btn btn-ghost" id="btn-suggest" type="button">Suggest ±2%</button>
+                <button class="btn btn-primary" type="submit">Start live MM on pair</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Market maker</h2></div>
+            <div class="warn-box">
+              Live <strong>fee-aware</strong> quotes (Avellaneda–Stoikov style): reservation price
+              skewed by inventory, half-spread floored at maker fee + edge so round-trips can clear
+              fees, widen on vol. Hard safety: inventory cap, max daily loss, kill switch.
+            </div>
+            <p class="hint" id="mm-hint" style="margin-top: 0.65rem">
+              Strategy defaults to <code>market_maker</code>. Volume-gen / paper paths removed from UX.
+            </p>
+            <div id="mm-status" class="vg-status"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Safe knobs</h2></div>
+            <form id="env-form">
+              <div class="form-grid cols-4">
+                <label class="field">
+                  Order size
+                  <input id="env-size" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Max inventory
+                  <input id="env-max-pos" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Max daily loss
+                  <input id="env-max-loss" inputmode="decimal" />
+                </label>
+                <label class="field hidden">
+                  Grid lower
+                  <input id="env-lower" inputmode="decimal" />
+                </label>
+                <label class="field hidden">
+                  Grid upper
+                  <input id="env-upper" inputmode="decimal" />
+                </label>
+              </div>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem">
+                <button class="btn btn-primary" type="submit">Save &amp; restart</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Trading mode</h2></div>
+            <p class="hint">
+              <strong style="color: var(--yellow)">Live only</strong> — paper / volume-gen removed from
+              the default path. Spot trade API key required (no withdraw).
+            </p>
+            <div class="mode-row">
+              <button class="btn btn-danger" id="btn-live" type="button" disabled>Confirm live…</button>
+              <button class="btn btn-ghost hidden" id="btn-paper" type="button">Paper (hidden)</button>
+            </div>
+            <div class="warn-box danger-box" id="live-warn">
+              Live uses real funds. API key must be <strong>spot trade only</strong> — never withdraw.
+              Kill switch and max daily loss remain active.
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-h"><h2>Binance API keys</h2></div>
+            <p class="hint">
+              Saved to server <code>.env</code> as <code>BINANCE_API_KEY</code> /
+              <code>BINANCE_API_SECRET</code>. Masked after save — never shown in full again.
+            </p>
+            <div class="keys-status" id="keys-status">Keys: not set</div>
+            <form id="keys-form" autocomplete="off">
+              <div class="form-grid">
+                <label class="field" style="grid-column: 1 / -1">
+                  API key
+                  <input
+                    id="api-key"
+                    type="password"
+                    name="api_key"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Paste API key"
+                  />
+                </label>
+                <label class="field" style="grid-column: 1 / -1">
+                  API secret
+                  <input
+                    id="api-secret"
+                    type="password"
+                    name="api_secret"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Paste API secret"
+                  />
+                </label>
+              </div>
+              <div class="actions" style="border-top: none; padding-top: 0.65rem">
+                <button class="btn btn-primary" type="submit">Save keys</button>
+                <button class="btn btn-ghost" id="btn-clear-keys" type="button">Clear keys</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <aside class="col col-book">
+          <div class="panel book-panel">
+            <div class="panel-h">
+              <h2>Order book</h2>
+              <div class="meta" id="book-meta">Select a pair</div>
+            </div>
+            <div class="book-spread" id="book-spread">
+              <span>Spread</span>
+              <strong id="book-spread-val">—</strong>
+              <span class="pill" id="book-spread-pill">—</span>
+            </div>
+            <div class="book-head">
+              <span>Price</span>
+              <span>Size</span>
+              <span>Total</span>
+            </div>
+            <div class="book-asks" id="book-asks"></div>
+            <div class="book-mid" id="book-mid">—</div>
+            <div class="book-bids" id="book-bids"></div>
+            <p class="hint book-foot" id="book-foot">
+              Spot: Binance depth · Alpha: fullDepth. Polls while a pair is selected.
+            </p>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="/static/app.js?v=20261205d"></script>
+  </body>
+</html>

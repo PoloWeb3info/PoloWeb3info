@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 class RiskState:
     day: date = field(default_factory=date.today)
     starting_equity_usdt: float = 0.0
+    peak_equity_usdt: float = 0.0
     realized_pnl_usdt: float = 0.0
     halted: bool = False
     halt_reason: str = ""
@@ -27,6 +28,7 @@ class RiskManager:
 
     def bootstrap_equity(self, equity_usdt: float) -> None:
         self.state.starting_equity_usdt = equity_usdt
+        self.state.peak_equity_usdt = equity_usdt
         self.state.day = date.today()
         self.state.realized_pnl_usdt = 0.0
 
@@ -35,6 +37,7 @@ class RiskManager:
         if today != self.state.day:
             self.state.day = today
             self.state.starting_equity_usdt = equity_usdt
+            self.state.peak_equity_usdt = equity_usdt
             self.state.realized_pnl_usdt = 0.0
             if not self.config.kill_switch:
                 self.state.halted = False
@@ -66,6 +69,8 @@ class RiskManager:
             return False, self.state.halt_reason or "halted"
 
         self._rollover_day(equity_usdt)
+        if equity_usdt > self.state.peak_equity_usdt:
+            self.state.peak_equity_usdt = equity_usdt
 
         daily_loss = self.state.starting_equity_usdt - equity_usdt
         if daily_loss >= self.config.max_daily_loss_usdt:
@@ -74,6 +79,17 @@ class RiskManager:
                 f"{self.config.max_daily_loss_usdt}"
             )
             return False, self.state.halt_reason
+
+        # Peak-equity trailing stop (stronger lose-safe on ~$100 books)
+        trail = float(getattr(self.config, "peak_trail_loss_usdt", 0.0) or 0.0)
+        if trail > 0 and self.state.peak_equity_usdt > 0:
+            drop = self.state.peak_equity_usdt - equity_usdt
+            if drop >= trail:
+                self.halt(
+                    f"peak equity trail stop: dropped {drop:.4f} from peak "
+                    f"{self.state.peak_equity_usdt:.4f} (limit {trail})"
+                )
+                return False, self.state.halt_reason
 
         if open_orders >= self.config.max_open_orders:
             return False, f"max open orders ({self.config.max_open_orders})"

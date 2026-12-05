@@ -1,8 +1,10 @@
-"""Spot grid bot orchestration loop."""
+"""Bot orchestration: market-maker (default), grid, optional volume-gen."""
 
 from __future__ import annotations
 
 import logging
+import math
+import os
 import signal
 import time
 from typing import Any
@@ -14,8 +16,38 @@ from .grid import (
     initial_orders,
     paired_order_after_fill,
 )
+from .market_data import (
+    fetch_bybit_mid,
+    fetch_orderbook_for_symbol,
+    fetch_recent_trades,
+    summarize_trade_flow,
+)
+from .market_maker import (
+    MMConfig,
+    MMState,
+    book_imbalance,
+    compute_quotes,
+    mm_status_dict,
+    note_fill,
+    should_requote,
+    update_vol,
+    _regime_target_frac,
+)
+from .momentum import (
+    MomentumConfig,
+    MomentumState,
+    decide as momentum_decide,
+    fuse_score,
+    momentum_status,
+    note_momentum_fill,
+    update_multi_venue,
+    update_vol as momentum_update_vol,
+)
+from .venues import fetch_multi_venue_mids
 from .risk import RiskManager
 from .status import write_status
+from .trades import append_trade, list_trades, trades_path_from_status
+from .volume_gen import VolumeGenConfig, VolumeGenState, evaluate_and_trade
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +67,84 @@ class GridBot:
         self._fills = 0
         self._cycle = 0
         self._buy_cost_basis: dict[int, float] = {}  # level -> avg buy price
+        self._vg_state = VolumeGenState()
+        size = config.volume_gen.order_size or config.grid.order_size
+        self._vg_cfg = VolumeGenConfig(
+            enabled=config.strategy == "volume_gen" or config.volume_gen.enabled,
+            max_spread_pct=config.volume_gen.max_spread_pct,
+            min_interval_sec=config.volume_gen.min_interval_sec,
+            order_size=size,
+        )
+        self._mm_state = MMState()
+        mm = config.market_maker
+        self._mm_cfg = MMConfig(
+            gamma=mm.gamma,
+            kappa=mm.kappa,
+            tau=mm.tau,
+            maker_fee=mm.maker_fee,
+            min_edge=mm.min_edge,
+            quote_levels=mm.quote_levels,
+            order_size=float(mm.order_size or config.grid.order_size),
+            max_inventory=float(mm.max_inventory or config.risk.max_position),
+            tick_size=mm.tick_size,
+            target_inventory_frac=float(getattr(mm, "target_inventory_frac", 0.45) or 0.45),
+            requote_threshold_bps=float(getattr(mm, "requote_threshold_bps", 6.0) or 6.0),
+            level_spacing_bps=float(getattr(mm, "level_spacing_bps", 5.0) or 5.0),
+            inv_soft_stop_bps=float(os.getenv("MM_SOFT_STOP_BPS") or 25.0),
+            inv_hard_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 90.0),
+            bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 90.0),
+            bull_target_frac=float(os.getenv("MM_BULL_TARGET_FRAC") or 0.45),
+            max_quote_frac=float(os.getenv("MM_MAX_QUOTE_FRAC") or 0.40),
+            safe_alpha=str(os.getenv("MM_SAFE_ALPHA") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
+            vol_brake_sigma=float(os.getenv("MM_VOL_BRAKE_SIGMA") or 0.0025),
+            markout_pause_bps=float(os.getenv("MM_MARKOUT_PAUSE_BPS") or 18.0),
+            max_hold_sec=float(os.getenv("MM_MAX_HOLD_SEC") or 900.0),
+            hard_cooloff_sec=float(os.getenv("MM_HARD_COOLOFF_SEC") or 300.0),
+            no_average_down=str(os.getenv("MM_NO_AVERAGE_DOWN") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
+            bybit_lead=str(os.getenv("BYBIT_LEAD") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
+            bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 12.0),
+            bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 15.0),
+            bybit_buy_needs_uptrend=str(os.getenv("BYBIT_BUY_NEEDS_UPTREND") or "1")
+            .strip()
+            .lower()
+            in {"1", "true", "yes", "on"},
+        )
+        self._mm_enabled = config.strategy == "market_maker"
+        self._momentum_enabled = config.strategy == "momentum"
+        self._last_lead_side = ""
+        self._mom_state = MomentumState()
+        self._mom_cfg = MomentumConfig(
+            taker_fee=float(os.getenv("MOM_TAKER_FEE") or mm.maker_fee or 0.001),
+            min_edge_bps=float(os.getenv("MOM_MIN_EDGE_BPS") or 12.0),
+            buy_score=float(os.getenv("MOM_BUY_SCORE") or 0.35),
+            sell_score=float(os.getenv("MOM_SELL_SCORE") or -0.25),
+            bounce_buy_score=float(os.getenv("MOM_BOUNCE_BUY_SCORE") or 0.28),
+            position_frac=float(os.getenv("MOM_POSITION_FRAC") or 0.55),
+            max_position_frac=float(os.getenv("MOM_MAX_POSITION_FRAC") or 0.85),
+            take_profit_bps=float(os.getenv("MOM_TAKE_PROFIT_BPS") or 25.0),
+            stop_loss_bps=float(os.getenv("MOM_STOP_LOSS_BPS") or 35.0),
+            cooloff_sec=float(os.getenv("MOM_COOLOFF_SEC") or 20.0),
+            dump_cooloff_sec=float(os.getenv("MOM_DUMP_COOLOFF_SEC") or 45.0),
+            vol_brake_sigma=float(os.getenv("MOM_VOL_BRAKE_SIGMA") or 0.0045),
+            bybit_lead_bps=float(os.getenv("BYBIT_LEAD_BPS") or 10.0),
+            bybit_ret_bps=float(os.getenv("BYBIT_RET_BPS") or 12.0),
+            venue_basis_bps=float(os.getenv("VENUE_BASIS_BPS") or 5.0),
+            venue_ret_bps=float(os.getenv("VENUE_RET_BPS") or 6.0),
+            min_venue_agree=int(float(os.getenv("MIN_VENUE_AGREE") or 2)),
+            tick_size=float(mm.tick_size or 0.00001),
+            min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
+        )
 
     def _make_exchange(self) -> Exchange:
+        if self.config.market_source == "alpha" and not self.config.paper:
+            raise ValueError(
+                "Live Binance Alpha venue orders are not available via API keys "
+                "(official Alpha API is market-data only). Use PAPER=true for "
+                f"{self.config.symbol}, or wait until the token lists on Spot."
+            )
         if self.config.paper:
             logger.info("using PaperExchange (no API keys required)")
             return PaperExchange(
@@ -54,18 +162,110 @@ class GridBot:
         return bal["quote"] + bal["base"] * price
 
     def bootstrap(self) -> None:
+        if self._momentum_enabled and not self._vg_cfg.enabled:
+            price = self._current_price()
+            self.risk.bootstrap_equity(self.equity_usdt(price))
+            if hasattr(self.exchange, "cancel_all"):
+                n = self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+                if n:
+                    logger.info("canceled %d orders before momentum start", n)
+            bal = self.exchange.fetch_balance()
+            inv = float(bal.get("base") or 0.0)
+            if inv * price >= self._mom_cfg.min_notional:
+                self._mom_state.inv_base = inv
+                self._mom_state.entry_px = price
+                self._mom_state.entry_ts = time.time()
+            logger.info(
+                "momentum multi-venue IOC — buy>=%.2f sell<=%.2f tp=%.0fbps sl=%.0fbps "
+                "frac=%.2f min_venues=%d (Bybit+MEXC+OKX+Coinbase)",
+                self._mom_cfg.buy_score,
+                self._mom_cfg.sell_score,
+                self._mom_cfg.take_profit_bps,
+                self._mom_cfg.stop_loss_bps,
+                self._mom_cfg.position_frac,
+                self._mom_cfg.min_venue_agree,
+            )
+            return
+
+        if self._mm_enabled and not self._vg_cfg.enabled:
+            price = self._current_price()
+            self.risk.bootstrap_equity(self.equity_usdt(price))
+            logger.info(
+                "market_maker mode — fee floor=%.1fbps edge=%.1fbps levels=%d size=%s max_inv=%s",
+                self._mm_cfg.maker_fee * 1e4,
+                self._mm_cfg.min_edge * 1e4,
+                self._mm_cfg.quote_levels,
+                self._mm_cfg.order_size,
+                self._mm_cfg.max_inventory,
+            )
+            # Clear leftover grid orders so MM owns the book
+            if hasattr(self.exchange, "cancel_all"):
+                n = self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+                if n:
+                    logger.info("canceled %d pre-existing orders before MM start", n)
+            # Seed avg_cost from mid only for real inventory (ignore dust leftovers)
+            bal0 = self.exchange.fetch_balance()
+            inv0 = float(bal0.get("base") or 0.0)
+            if inv0 * price >= 5.0 and self._mm_state.avg_cost <= 0:
+                self._mm_state.avg_cost = price
+                self._mm_state.inv_base = inv0
+                logger.info("seeded avg_cost=%.8f from mid for inv=%.4f", price, inv0)
+            elif inv0 * price < 5.0:
+                self._mm_state.avg_cost = 0.0
+                self._mm_state.inv_base = 0.0
+            self._mm_requote(force=True)
+            return
+
+        if self._vg_cfg.enabled:
+            logger.info(
+                "volume_gen mode — no grid bootstrap (max_spread=%.4f%% interval=%.0fs)",
+                self._vg_cfg.max_spread_pct,
+                self._vg_cfg.min_interval_sec,
+            )
+            price = self._current_price()
+            self.risk.bootstrap_equity(self.equity_usdt(price))
+            self._write_status(price, {"strategy": "volume_gen", "volume_gen": self._vg_status()})
+            return
+
         price = self.exchange.fetch_ticker_price(self.config.symbol)
         equity = self.equity_usdt(price)
         self.risk.bootstrap_equity(equity)
 
+        # Cancel stale orders far from mid (e.g. after a wide auto-grid) so we
+        # can re-seed a tight band that can actually fill.
+        stale_pct = 0.025  # 2.5%
         open_orders = self.exchange.fetch_open_orders(self.config.symbol)
-        if open_orders:
-            logger.info("found %d existing open orders; leaving them", len(open_orders))
+        kept = 0
+        for order in open_orders:
+            try:
+                dist = abs(float(order.price) - price) / price if price > 0 else 0.0
+            except (TypeError, ValueError, ZeroDivisionError):
+                dist = 1.0
+            if dist > stale_pct:
+                logger.warning(
+                    "canceling stale %s @ %.8f (%.2f%% from mid %.8f)",
+                    order.side,
+                    float(order.price),
+                    dist * 100.0,
+                    price,
+                )
+                try:
+                    self.exchange.cancel_order(order.id, self.config.symbol)
+                except Exception:
+                    logger.exception("failed to cancel stale order %s", order.id)
+            else:
+                kept += 1
+        if kept:
+            logger.info(
+                "keeping %d open order(s) within %.1f%% of mid — skip re-bootstrap",
+                kept,
+                stale_pct * 100.0,
+            )
             return
 
         specs = initial_orders(price, self.levels, self.config.grid.order_size)
         logger.info(
-            "bootstrapping %d grid orders around mid=%.2f", len(specs), price
+            "bootstrapping %d grid orders around mid=%.8f", len(specs), price
         )
         bal = self.exchange.fetch_balance()
         for spec in specs:
@@ -86,17 +286,98 @@ class GridBot:
             if not ok:
                 logger.warning("skip order %s: %s", spec, reason)
                 continue
-            self.exchange.create_limit_order(
-                self.config.symbol,
-                spec["side"],
-                spec["amount"],
-                spec["price"],
-                level_index=spec["level_index"],
-            )
+            try:
+                self.exchange.create_limit_order(
+                    self.config.symbol,
+                    spec["side"],
+                    spec["amount"],
+                    spec["price"],
+                    level_index=spec["level_index"],
+                )
+            except Exception:
+                logger.exception(
+                    "skip bootstrap order %s %s @ %s — exchange rejected",
+                    spec["side"],
+                    spec["amount"],
+                    spec["price"],
+                )
+                continue
             bal = self.exchange.fetch_balance()
+
+    def _current_price(self) -> float:
+        try:
+            book = fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=5,
+            )
+            if book.get("mid"):
+                mid = float(book["mid"])
+                if self.config.paper and hasattr(self.exchange, "set_price"):
+                    self.exchange.set_price(mid)  # type: ignore[attr-defined]
+                return mid
+        except Exception:
+            logger.debug("book price unavailable; falling back to ticker", exc_info=True)
+        return self.exchange.fetch_ticker_price(self.config.symbol)
+
+    def _vg_status(self) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "mode": "round_trip",
+            "intent": "fee_only",
+            "max_spread_pct": self._vg_cfg.max_spread_pct,
+            "min_interval_sec": self._vg_cfg.min_interval_sec,
+            "order_size": self._vg_cfg.order_size,
+            "trades": self._vg_state.trades,
+            "round_trips": self._vg_state.round_trips,
+            "volume_base": self._vg_state.volume_base,
+            "volume_quote": self._vg_state.volume_quote,
+            "fees_paid_est": self._vg_state.fees_paid,
+            "skipped_wide": self._vg_state.skipped_wide,
+            "skipped_rate": self._vg_state.skipped_rate,
+            "skipped_liquidity": self._vg_state.skipped_liquidity,
+            "partial_or_stuck": self._vg_state.partial_or_stuck,
+            "last_skip_reason": self._vg_state.last_skip_reason,
+            "last_spread_pct": self._vg_state.last_spread_pct,
+            "last_latency_ms": self._vg_state.last_latency_ms,
+            "last_bid_qty": self._vg_state.last_bid_qty,
+            "last_ask_qty": self._vg_state.last_ask_qty,
+            "last_side": self._vg_state.last_side,
+            "market_source": self.config.market_source,
+            "tos_note": (
+                "Opt-in fee-only round-trip: buy ask + sell bid when spread ≤ limit and "
+                "same size is on both best levels. Takes external liquidity (not self-match). "
+                "Residual risk: partial fills, latency, tiny spread loss. "
+                "Abusive volume generation may violate exchange ToS — use responsibly."
+            ),
+        }
+
+    def _record_fill(self, order: Order, *, strategy: str | None = None) -> None:
+        fee_rate = float(getattr(self.exchange, "fee_rate", 0.001) or 0.001)
+        fee = float(order.filled or order.amount) * float(order.price) * fee_rate
+        source = "paper" if self.config.paper else "binance"
+        if (strategy or self.config.strategy) == "volume_gen":
+            source = "volume_gen_paper" if self.config.paper else "volume_gen_live"
+        try:
+            append_trade(
+                trades_path_from_status(self.config.status_path),
+                symbol=order.symbol,
+                side=order.side,
+                price=float(order.price),
+                amount=float(order.filled or order.amount),
+                fee=fee,
+                fee_asset="USDT",
+                order_id=str(order.id),
+                source=source,
+                strategy=strategy or ("volume_gen" if self._vg_cfg.enabled else "grid"),
+                extra={"level_index": order.level_index},
+            )
+        except OSError:
+            logger.exception("failed to persist trade")
 
     def _handle_fill(self, order: Order) -> None:
         self._fills += 1
+        self._record_fill(order, strategy="grid")
         level_index = order.level_index
         if level_index is None:
             logger.warning("fill without level_index: %s", order.id)
@@ -153,7 +434,11 @@ class GridBot:
 
     def _write_status(self, price: float, extra: dict[str, Any] | None = None) -> None:
         bal = self.exchange.fetch_balance()
-        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        try:
+            open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        except Exception:
+            logger.debug("open orders unavailable", exc_info=True)
+            open_orders = []
         payload: dict[str, Any] = {
             "mode": "paper" if self.config.paper else "live",
             "symbol": self.config.symbol,
@@ -173,12 +458,626 @@ class GridBot:
             "halt_reason": self.risk.state.halt_reason,
             "realized_pnl_usdt": self.risk.state.realized_pnl_usdt,
             "kill_switch": self.config.risk.kill_switch,
+            "strategy": (
+                "volume_gen"
+                if self._vg_cfg.enabled
+                else ("market_maker" if self._mm_enabled else "grid")
+            ),
+            "market_source": self.config.market_source,
         }
+        if self._vg_cfg.enabled:
+            payload["volume_gen"] = self._vg_status()
+        try:
+            ledger = list_trades(trades_path_from_status(self.config.status_path), limit=20)
+            payload["last_trade"] = (ledger.get("summary") or {}).get("last_trade")
+            payload["trade_summary"] = ledger.get("summary")
+            payload["recent_trades"] = ledger.get("trades") or []
+        except OSError:
+            payload["last_trade"] = None
+            payload["trade_summary"] = None
+            payload["recent_trades"] = []
         if extra:
             payload.update(extra)
+        if self._mm_enabled and "market_maker" not in payload:
+            try:
+                payload["market_maker"] = self._mm_status()
+            except Exception:
+                logger.debug("mm status unavailable", exc_info=True)
         write_status(self.config.status_path, payload)
 
+    def _run_volume_gen_once(self) -> None:
+        self._cycle += 1
+        try:
+            book = fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=5,
+            )
+        except Exception as exc:
+            logger.warning("orderbook fetch failed: %s", exc)
+            price = self.exchange.fetch_ticker_price(self.config.symbol)
+            self._vg_state.last_skip_reason = f"book_error:{exc}"
+            self._write_status(price)
+            return
+
+        price = float(book.get("mid") or book.get("best_ask") or book.get("best_bid") or 0)
+        if price <= 0:
+            price = self.exchange.fetch_ticker_price(self.config.symbol)
+        elif self.config.paper and hasattr(self.exchange, "set_price"):
+            self.exchange.set_price(price)  # type: ignore[attr-defined]
+
+        bal = self.exchange.fetch_balance()
+        equity = bal["quote"] + bal["base"] * price
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=bal["base"],
+            open_orders=0,
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("halted: %s", reason)
+            self._write_status(price, {"halted": True})
+            self._running = False
+            return
+
+        def _refresh() -> dict[str, Any]:
+            return fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=5,
+            )
+
+        orders = evaluate_and_trade(
+            exchange=self.exchange,
+            symbol=self.config.symbol,
+            book=book,
+            cfg=self._vg_cfg,
+            state=self._vg_state,
+            # Paper: no mid-flight refresh (instant). Live: re-check before leg 2.
+            refresh_book=None if self.config.paper else _refresh,
+        )
+        for order in orders:
+            if order.filled > 0:
+                self._fills += 1
+                self._record_fill(order, strategy="volume_gen")
+
+        self._write_status(price)
+        if self._cycle % 12 == 0:
+            logger.info(
+                "vg cycle=%d price=%.6f spread=%s rts=%d latency=%sms skip=%s",
+                self._cycle,
+                price,
+                self._vg_state.last_spread_pct,
+                self._vg_state.round_trips,
+                self._vg_state.last_latency_ms,
+                self._vg_state.last_skip_reason or "ok",
+            )
+
+    def _mm_book_ctx(self, mid: float) -> dict[str, Any]:
+        """Depth + public tape + Bybit lead context for flow-aware quotes."""
+        out: dict[str, Any] = {
+            "imbalance": 0.0,
+            "best_bid": None,
+            "best_ask": None,
+            "bid_qty": 0.0,
+            "ask_qty": 0.0,
+            "trade_flow": 0.0,
+            "large_flow": 0.0,
+            "bybit_mid": None,
+        }
+        try:
+            book = fetch_orderbook_for_symbol(
+                self.config.symbol,
+                market_source=self.config.market_source,
+                limit=20,
+            )
+            bids = book.get("bids") or []
+            asks = book.get("asks") or []
+            out["imbalance"] = book_imbalance(bids, asks, depth=10)
+            bb = book.get("best_bid")
+            ba = book.get("best_ask")
+            if bb is None and bids:
+                bb = float(bids[0]["price"] if isinstance(bids[0], dict) else bids[0][0])
+            if ba is None and asks:
+                ba = float(asks[0]["price"] if isinstance(asks[0], dict) else asks[0][0])
+            out["best_bid"] = float(bb) if bb is not None else None
+            out["best_ask"] = float(ba) if ba is not None else None
+            if bids:
+                out["bid_qty"] = float(
+                    bids[0]["qty"] if isinstance(bids[0], dict) else bids[0][1]
+                )
+            if asks:
+                out["ask_qty"] = float(
+                    asks[0]["qty"] if isinstance(asks[0], dict) else asks[0][1]
+                )
+        except Exception:
+            logger.debug("mm book unavailable", exc_info=True)
+        if self.config.market_source != "alpha":
+            try:
+                tape = fetch_recent_trades(self.config.symbol, limit=80)
+                flow = summarize_trade_flow(tape)
+                out["trade_flow"] = float(flow.get("flow") or 0.0)
+                out["large_flow"] = float(flow.get("large_flow") or 0.0)
+            except Exception:
+                logger.debug("mm tape unavailable", exc_info=True)
+        if self._mm_cfg.bybit_lead or self._momentum_enabled:
+            try:
+                bb = fetch_bybit_mid(self.config.symbol)
+                out["bybit_mid"] = float(bb["mid"])
+            except Exception:
+                logger.debug("bybit lead unavailable", exc_info=True)
+        return out
+
+    def _mm_compute(self, mid: float, inv: float) -> list[dict[str, Any]]:
+        ctx = self._mm_book_ctx(mid)
+        return compute_quotes(
+            mid=mid,
+            inventory=inv,
+            cfg=self._mm_cfg,
+            state=self._mm_state,
+            imbalance=float(ctx["imbalance"]),
+            best_bid=ctx["best_bid"],
+            best_ask=ctx["best_ask"],
+            bid_qty=float(ctx["bid_qty"]),
+            ask_qty=float(ctx["ask_qty"]),
+            trade_flow=float(ctx["trade_flow"]),
+            large_flow=float(ctx["large_flow"]),
+            bybit_mid=ctx.get("bybit_mid"),
+        )
+
+    def _mm_status(self) -> dict[str, Any]:
+        mid = self._current_price()
+        bal = self.exchange.fetch_balance()
+        return mm_status_dict(self._mm_cfg, self._mm_state, bal["base"], mid)
+
+    def _mm_requote(self, *, force: bool = False) -> None:
+        mid = self._current_price()
+        update_vol(self._mm_state, mid, self._mm_cfg)
+        bal = self.exchange.fetch_balance()
+        inv = float(bal.get("base") or 0.0)
+        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        quotes = self._mm_compute(mid, inv)
+        # Cap buy budget toward regime target inventory
+        target = self._mm_cfg.max_inventory * _regime_target_frac(
+            self._mm_cfg, self._mm_state.regime
+        )
+        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        if not force and not should_requote(
+            mid=mid,
+            new_quotes=quotes,
+            open_orders=open_orders,
+            cfg=self._mm_cfg,
+            state=self._mm_state,
+        ):
+            self._mm_state.last_skip = "hold quotes"
+            self._write_status(
+                mid,
+                {"strategy": "market_maker", "market_maker": self._mm_status()},
+            )
+            return
+
+        if open_orders and hasattr(self.exchange, "cancel_all"):
+            self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            open_orders = []
+            # After cancel, free balances unlock — requote against full book
+            bal = self.exchange.fetch_balance()
+            inv = float(bal.get("base") or 0.0)
+            quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+            quotes = self._mm_compute(mid, inv)
+
+        equity = self.equity_usdt(mid)
+        # XPL LOT_SIZE step 0.1 — truncate locally before exchange precision
+        lot_step = max(float(self._mm_cfg.tick_size), 0.1)  # amount step ≈ 0.1 for alts
+        # Prefer exchange step when available
+        if hasattr(self.exchange, "_exchange"):
+            try:
+                market = self.exchange._exchange.market(self.config.symbol)  # type: ignore[attr-defined]
+                step = float((market.get("precision") or {}).get("amount") or 0) or None
+                if step and step > 0:
+                    lot_step = step
+            except Exception:
+                pass
+
+        def _floor_lot(qty: float) -> float:
+            if lot_step <= 0:
+                return qty
+            return math.floor(qty / lot_step + 1e-12) * lot_step
+
+        # Deploy free quote toward target inventory (leave dust buffer)
+        buy_specs = [q for q in quotes if q.get("side") == "buy"]
+        raw_buy_notional = sum(
+            float(q["amount"]) * float(q["price"]) for q in buy_specs if float(q["price"]) > 0
+        )
+        # Cap quote deploy — full-book all-in then stop-out was the fee death spiral
+        below_target = inv < target * 0.9
+        cap = float(getattr(self._mm_cfg, "max_quote_frac", 0.55) or 0.55)
+        # Stops / cooloff / underwater NEVER allow buys (Bybit lead must not override)
+        if self._mm_state.stop_level in {"soft", "hard", "time", "cooloff", "bear"}:
+            quote_frac = 0.0
+        elif self._mm_state.pause_buys:
+            quote_frac = 0.0
+        elif self._mm_state.lead_side == "buy":
+            quote_frac = min(cap, 0.45 if below_target else 0.30)
+        elif self._mm_state.regime == "bull":
+            quote_frac = min(cap, 0.45 if below_target else 0.30)
+        elif self._mm_state.regime == "bear":
+            quote_frac = 0.10
+        else:
+            quote_frac = min(cap, 0.40 if below_target else 0.25)
+        quote_budget = max(0.0, quote_free * quote_frac)
+        # Also don't buy more than remaining room to max_inventory
+        room_to_target = max(0.0, self._mm_cfg.max_inventory - inv)
+        if mid > 0 and room_to_target * mid < quote_budget:
+            quote_budget = max(0.0, room_to_target * mid * 0.98)
+        if buy_specs and raw_buy_notional > 0 and quote_budget > 0:
+            scale = quote_budget / raw_buy_notional
+            # Cap scale-up so a single level stays within inventory room
+            room = max(0.0, self._mm_cfg.max_inventory - inv)
+            for q in buy_specs:
+                amt = float(q["amount"]) * scale
+                q["amount"] = max(0.0, amt)
+            total_buy_amt = sum(float(q["amount"]) for q in buy_specs)
+            if room > 0 and total_buy_amt > room:
+                inv_scale = room / total_buy_amt
+                for q in buy_specs:
+                    q["amount"] = float(q["amount"]) * inv_scale
+
+        for spec in quotes:
+            side = spec["side"]
+            amount = float(spec["amount"])
+            price = float(spec["price"])
+            if side == "buy" and quote_free < amount * price:
+                # Scale down to available quote
+                amount = max(0.0, (quote_free * 0.98) / price) if price > 0 else 0.0
+            if side == "sell":
+                base_free = float(bal.get("base_free", bal.get("base") or 0.0))
+                amount = min(amount, base_free)
+            amount = _floor_lot(amount)
+            if amount < lot_step - 1e-12:
+                continue  # dust / below LOT_SIZE
+            if amount * price < 5.0:
+                continue  # Binance min notional
+            ok, reason = self.risk.check(
+                equity_usdt=equity,
+                base_position=inv,
+                open_orders=len(open_orders),
+                proposed_side=side,
+                proposed_amount=amount,
+            )
+            if not ok:
+                logger.warning("mm skip %s: %s", side, reason)
+                continue
+            try:
+                # post-only when supported (live Binance)
+                try:
+                    order = self.exchange.create_limit_order(
+                        self.config.symbol,
+                        side,
+                        amount,
+                        price,
+                        level_index=spec.get("level_index"),
+                        post_only=True,  # type: ignore[call-arg]
+                    )
+                except TypeError:
+                    order = self.exchange.create_limit_order(
+                        self.config.symbol,
+                        side,
+                        amount,
+                        price,
+                        level_index=spec.get("level_index"),
+                    )
+                open_orders.append(order)
+                if side == "buy":
+                    quote_free -= amount * price
+                    inv += amount  # track pending inventory for risk on later buys
+                else:
+                    inv -= amount
+                    if "base_free" in bal:
+                        bal["base_free"] = float(bal["base_free"]) - amount
+            except Exception:
+                logger.exception("mm place %s @ %s failed", side, price)
+                continue
+
+        self._write_status(
+            mid,
+            {"strategy": "market_maker", "market_maker": self._mm_status()},
+        )
+
+    def _run_market_maker_once(self) -> None:
+        self._cycle += 1
+        self._mm_state.cycles_since_fill += 1
+        mid = self._current_price()
+        update_vol(self._mm_state, mid, self._mm_cfg)
+        bal = self.exchange.fetch_balance()
+        equity = self.equity_usdt(mid)
+        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=bal["base"],
+            open_orders=len(open_orders),
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("halted: %s — canceling open orders", reason)
+            if hasattr(self.exchange, "cancel_all"):
+                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            self._write_status(
+                mid,
+                {
+                    "halted": True,
+                    "strategy": "market_maker",
+                    "market_maker": self._mm_status(),
+                },
+            )
+            self._running = False
+            return
+
+        fills = self.exchange.poll_fills(self.config.symbol)
+        got_fill = False
+        for fill in fills:
+            self._fills += 1
+            got_fill = True
+            amt = float(fill.filled or fill.amount)
+            note_fill(
+                self._mm_state,
+                side=str(fill.side),
+                price=float(fill.price),
+                amount=amt,
+                mid=mid,
+            )
+            self._record_fill(fill, strategy="market_maker")
+            logger.info(
+                "mm fill %s %.4f @ %.8f avg_cost=%.8f rts=%d",
+                fill.side,
+                amt,
+                float(fill.price),
+                self._mm_state.avg_cost,
+                self._mm_state.round_trips,
+            )
+
+        # Pre-compute once so stop_level / Bybit lead are fresh before requote
+        self._mm_compute(mid, float(bal.get("base") or 0.0))
+        # Only HARD stop forces cancel/replace; soft waits for fee-aware breakeven
+        force_stop = self._mm_state.stop_level == "hard"
+        lead_flip = self._mm_state.lead_side != self._last_lead_side
+        if lead_flip and self._mm_state.lead_side:
+            logger.info(
+                "bybit lead=%s basis=%.1fbps ret=%.1fbps bybit=%.8f binance=%.8f",
+                self._mm_state.lead_side,
+                self._mm_state.bybit_basis_bps,
+                self._mm_state.bybit_ret_bps,
+                float(self._mm_state.bybit_mid or 0),
+                mid,
+            )
+        self._last_lead_side = self._mm_state.lead_side
+        if self._mm_state.vol_brake:
+            logger.warning("vol brake sigma=%.5f — cancel quotes", self._mm_state.sigma)
+            if hasattr(self.exchange, "cancel_all"):
+                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+        if self._mm_state.stop_level == "soft":
+            logger.info(
+                "soft-stop unrealized=%.1fbps — hold for breakeven+fee asks (no panic sell)",
+                self._mm_state.unrealized_bps,
+            )
+        elif force_stop:
+            logger.warning(
+                "HARD stop-loss unrealized=%.1fbps — forcing flatten",
+                self._mm_state.unrealized_bps,
+            )
+        else:
+            # Dust/flat: ensure stale avg_cost cannot block new bids
+            base_now = float(bal.get("base") or 0.0)
+            if base_now * mid < 5.0 and self._mm_state.avg_cost > 0:
+                self._mm_state.avg_cost = 0.0
+                self._mm_state.inv_base = 0.0
+                self._mm_state.stop_level = ""
+        self._mm_requote(
+            force=got_fill or force_stop or lead_flip or self._mm_state.vol_brake
+        )
+        if self._cycle % 12 == 0:
+            st = self._mm_status()
+            logger.info(
+                "mm cycle=%d mid=%.8f sigma=%.5f inv=%.4f bid=%s ask=%s open=%d fills=%d",
+                self._cycle,
+                mid,
+                st["sigma"],
+                st["inventory"],
+                st["best_bid"],
+                st["best_ask"],
+                len(open_orders),
+                self._fills,
+            )
+
+    def _run_momentum_once(self) -> None:
+        """Directional IOC: follow Bybit+tape+book → market buy/sell."""
+        self._cycle += 1
+        mid = self._current_price()
+        bal = self.exchange.fetch_balance()
+        equity = self.equity_usdt(mid)
+        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=float(bal.get("base") or 0.0),
+            open_orders=len(open_orders),
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("momentum halted: %s", reason)
+            if hasattr(self.exchange, "cancel_all"):
+                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            self._write_status(
+                mid,
+                {
+                    "strategy": "momentum",
+                    "halted": True,
+                    "halt_reason": self.risk.state.halt_reason,
+                    "momentum": momentum_status(
+                        self._mom_state,
+                        self._mom_cfg,
+                        mid,
+                        float(bal.get("base") or 0.0),
+                    ),
+                },
+            )
+            self._running = False
+            return
+
+        if open_orders and hasattr(self.exchange, "cancel_all"):
+            self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+
+        inv = float(bal.get("base") or 0.0)
+        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        momentum_update_vol(self._mom_state, mid)
+
+        ctx = self._mm_book_ctx(mid)
+        try:
+            venue_mids = fetch_multi_venue_mids(self.config.symbol)
+        except Exception:
+            logger.debug("multi-venue fetch failed", exc_info=True)
+            venue_mids = {}
+        if not venue_mids and ctx.get("bybit_mid"):
+            venue_mids = {"bybit": float(ctx["bybit_mid"])}
+        update_multi_venue(
+            self._mom_state,
+            binance_mid=mid,
+            venue_mids=venue_mids,
+            cfg=self._mom_cfg,
+        )
+
+        # Local trend from MM dual-EMA helper state (lightweight)
+        update_vol(self._mm_state, mid, self._mm_cfg)
+        from .market_maker import update_trend
+
+        regime = update_trend(
+            self._mm_state, mid, self._mm_cfg, float(ctx.get("imbalance") or 0.0)
+        )
+        score = fuse_score(
+            self._mom_state,
+            flow=float(ctx.get("trade_flow") or 0.0) * 0.6
+            + float(ctx.get("large_flow") or 0.0) * 0.4,
+            imbalance=float(ctx.get("imbalance") or 0.0),
+            trend_bps=float(self._mm_state.trend_bps),
+            cfg=self._mom_cfg,
+        )
+        self._mom_state.regime = regime
+
+        action, reason, size = momentum_decide(
+            self._mom_state,
+            mid=mid,
+            inventory=inv,
+            quote_free=quote_free,
+            equity=equity,
+            cfg=self._mom_cfg,
+            score=score,
+        )
+        self._mom_state.last_reason = reason
+
+        best_bid = ctx.get("best_bid") or mid * 0.999
+        best_ask = ctx.get("best_ask") or mid * 1.001
+        tick = self._mom_cfg.tick_size
+
+        if action == "buy" and size > 0 and hasattr(self.exchange, "create_taker_order"):
+            # IOC buy at ask + 2 ticks (take liquidity)
+            px = float(best_ask) + 2 * tick
+            try:
+                # lot step ~0.1
+                size = math.floor(size * 10) / 10
+                if size * px >= self._mom_cfg.min_notional:
+                    order = self.exchange.create_taker_order(
+                        self.config.symbol, "buy", size, px
+                    )
+                    filled = float(order.filled or 0.0)
+                    if filled > 0:
+                        fill_px = float(order.price)
+                        note_momentum_fill(
+                            self._mom_state,
+                            side="buy",
+                            price=fill_px,
+                            amount=filled,
+                            cfg=self._mom_cfg,
+                        )
+                        self._fills += 1
+                        self._record_fill(order, strategy="momentum")
+                        logger.info(
+                            "momentum BUY %.1f @ %.8f score=%.2f reason=%s",
+                            filled,
+                            fill_px,
+                            score,
+                            reason,
+                        )
+                    else:
+                        logger.info("momentum buy IOC unfilled reason=%s", reason)
+            except Exception:
+                logger.exception("momentum buy failed")
+
+        elif action == "sell" and size > 0 and hasattr(self.exchange, "create_taker_order"):
+            px = max(tick, float(best_bid) - 2 * tick)
+            try:
+                size = math.floor(min(size, inv) * 10) / 10
+                if size * px >= self._mom_cfg.min_notional:
+                    order = self.exchange.create_taker_order(
+                        self.config.symbol, "sell", size, px
+                    )
+                    filled = float(order.filled or 0.0)
+                    if filled > 0:
+                        fill_px = float(order.price)
+                        note_momentum_fill(
+                            self._mom_state,
+                            side="sell",
+                            price=fill_px,
+                            amount=filled,
+                            cfg=self._mom_cfg,
+                        )
+                        self._fills += 1
+                        self._record_fill(order, strategy="momentum")
+                        logger.info(
+                            "momentum SELL %.1f @ %.8f score=%.2f reason=%s pnl=%.4f",
+                            filled,
+                            fill_px,
+                            score,
+                            reason,
+                            self._mom_state.realized_pnl,
+                        )
+                    else:
+                        logger.info("momentum sell IOC unfilled reason=%s", reason)
+            except Exception:
+                logger.exception("momentum sell failed")
+
+        bal2 = self.exchange.fetch_balance()
+        self._write_status(
+            mid,
+            {
+                "strategy": "momentum",
+                "momentum": momentum_status(
+                    self._mom_state,
+                    self._mom_cfg,
+                    mid,
+                    float(bal2.get("base") or 0.0),
+                ),
+                "equity": self.equity_usdt(mid),
+            },
+        )
+        if self._cycle % 10 == 0:
+            logger.info(
+                "mom cycle=%d mid=%.8f score=%.2f inv=%.1f reason=%s trades=%d pnl=%.4f",
+                self._cycle,
+                mid,
+                score,
+                float(bal2.get("base") or 0.0),
+                reason,
+                self._mom_state.trades,
+                self._mom_state.realized_pnl,
+            )
+
     def run_once(self) -> None:
+        if self._momentum_enabled and not self._vg_cfg.enabled:
+            self._run_momentum_once()
+            return
+        if self._mm_enabled and not self._vg_cfg.enabled:
+            self._run_market_maker_once()
+            return
+        if self._vg_cfg.enabled:
+
+            self._run_volume_gen_once()
+            return
+
         self._cycle += 1
         price = self.exchange.fetch_ticker_price(self.config.symbol)
         bal = self.exchange.fetch_balance()
@@ -223,13 +1122,21 @@ class GridBot:
         signal.signal(signal.SIGINT, _stop)
         signal.signal(signal.SIGTERM, _stop)
 
+        strat = (
+            "volume_gen"
+            if self._vg_cfg.enabled
+            else (
+                "momentum"
+                if self._momentum_enabled
+                else ("market_maker" if self._mm_enabled else "grid")
+            )
+        )
         logger.info(
-            "starting grid bot symbol=%s paper=%s levels=%d range=[%.2f, %.2f]",
+            "starting bot strategy=%s symbol=%s paper=%s market_source=%s",
+            strat,
             self.config.symbol,
             self.config.paper,
-            self.config.grid.levels,
-            self.config.grid.lower_price,
-            self.config.grid.upper_price,
+            self.config.market_source,
         )
         self.bootstrap()
 

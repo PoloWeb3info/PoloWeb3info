@@ -16,12 +16,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0"]
+panel = [
+  "fastapi>=0.115.0,<0.120.0",
+  "uvicorn[standard]>=0.32.0,<0.34.0",
+  "python-multipart>=0.0.12",
+  "pydantic>=2.9.0,<3",
+]
 
 [project.scripts]
 binance-spot-grid = "binance_spot_grid.__main__:main"
+trading-bot-panel = "control_panel.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["binance_spot_grid*"]
+include = ["binance_spot_grid*", "control_panel*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

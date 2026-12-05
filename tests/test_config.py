@@ -55,3 +55,21 @@ def test_live_requires_keys(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="BINANCE_API"):
         load_config(config_path=cfg_path)
+
+
+def test_volume_gen_strategy_env(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        "paper: true\ngrid:\n  lower_price: 1\n  upper_price: 2\n"
+        "  levels: 2\n  order_size: 0.001\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PAPER", "true")
+    monkeypatch.setenv("VOLUME_GEN", "true")
+    monkeypatch.setenv("VOLUME_GEN_MAX_SPREAD_PCT", "0.001")
+    monkeypatch.setenv("MARKET_SOURCE", "spot")
+    cfg = load_config(config_path=cfg_path)
+    assert cfg.strategy == "volume_gen"
+    assert cfg.volume_gen.enabled is True
+    assert cfg.volume_gen.max_spread_pct == 0.001
