@@ -275,6 +275,23 @@ def test_local_pump_skips_hard_venue_dump():
     assert "dump_watch" in reason or "wait" in reason
 
 
+def test_flow_alone_without_mid_rise_no_local_buy():
+    cfg = MomentumConfig(local_pump_bps=6, local_flow_buy=0.25, min_notional=5, min_venue_agree=2)
+    st = MomentumState()
+    st.venues_ok = 4
+    st.venue_votes_buy = 0
+    st.venue_votes_sell = 0
+    st.local_impulse_bps = 0.0
+    st.local_ret_bps = 0.0
+    st.flow = 0.49
+    action, reason, size = decide(
+        st, mid=0.0255, inventory=0, quote_free=96, equity=96, cfg=cfg, score=0.32
+    )
+    assert action == "hold"
+    assert size == 0
+    assert "local_pump" not in reason
+
+
 def test_lead_pump_with_one_venue_vote():
     cfg = MomentumConfig(buy_score=0.28, min_venue_agree=2, min_notional=5, position_frac=0.65)
     st = MomentumState()

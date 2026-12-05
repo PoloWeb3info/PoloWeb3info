@@ -242,8 +242,14 @@ def _local_pump(state: MomentumState, cfg: MomentumConfig, score: float) -> bool
         or state.local_ret_bps >= cfg.local_pump_bps * 0.7
         or state.trend_bps >= cfg.local_pump_bps
     )
-    tape_up = state.flow >= cfg.local_flow_buy and (
-        state.local_impulse_bps > 0 or state.local_ret_bps > 0 or score > 0
+    # Tape alone is not enough (restart noise / flat flow) — need rising mid too
+    tape_up = (
+        state.flow >= cfg.local_flow_buy
+        and (
+            state.local_impulse_bps >= cfg.local_pump_bps * 0.5
+            or state.local_ret_bps >= cfg.local_pump_bps * 0.5
+        )
+        and score > -0.05
     )
     return bool(mid_up or tape_up)
 
