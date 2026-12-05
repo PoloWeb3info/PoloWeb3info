@@ -119,6 +119,17 @@ def test_trail_sl_ratchets_up_with_pump():
     assert d is None
     assert st.trail_sl_px >= 1.017
     assert st.peak_px >= 1.02
+    # Pullback still above new SL — stop must NOT move down
+    d_hold = inventory_exit_decision(
+        mid=1.018,
+        inventory=20.0,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        now=10.5,
+    )
+    assert d_hold is None
+    assert st.trail_sl_px >= 1.017
     d2 = inventory_exit_decision(
         mid=1.017,
         inventory=20.0,

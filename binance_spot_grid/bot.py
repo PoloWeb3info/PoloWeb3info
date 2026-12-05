@@ -1143,6 +1143,69 @@ class GridBot:
         except OSError:
             return None
 
+    def _trail_state_path(self) -> "Path":
+        from pathlib import Path
+
+        return Path(self.config.status_path).resolve().parent / "sg_trail_state.json"
+
+    def _persist_trail_states(self) -> None:
+        """Keep peak/trail SL across restarts so stop keeps ratcheting up."""
+        try:
+            import json
+            from pathlib import Path
+
+            out: dict[str, Any] = {}
+            for sym, st in self._sg_book.pairs.items():
+                if float(st.entry_px or 0) <= 0:
+                    continue
+                out[sym] = {
+                    "entry_px": float(st.entry_px),
+                    "entry_ts": float(st.entry_ts or 0),
+                    "entry_is_seed": bool(st.entry_is_seed),
+                    "peak_px": float(st.peak_px or 0),
+                    "peak_bps": float(st.peak_bps or 0),
+                    "trail_sl_px": float(st.trail_sl_px or 0),
+                }
+            path = self._trail_state_path()
+            path.write_text(json.dumps(out, indent=0), encoding="utf-8")
+        except OSError:
+            logger.debug("trail state persist failed", exc_info=True)
+
+    def _load_trail_state(self, symbol: str, state: SmartGridState) -> None:
+        """Restore peak/trail for a symbol if memory was wiped (restart/halt)."""
+        if float(state.entry_px or 0) > 0 and float(state.peak_px or 0) > 0:
+            return
+        try:
+            import json
+
+            path = self._trail_state_path()
+            if not path.exists():
+                return
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            row = raw.get(symbol) or {}
+            entry = float(row.get("entry_px") or 0)
+            peak = float(row.get("peak_px") or 0)
+            sl = float(row.get("trail_sl_px") or 0)
+            if entry <= 0 or peak <= 0:
+                return
+            state.entry_px = entry
+            state.entry_ts = float(row.get("entry_ts") or time.time())
+            state.entry_is_seed = bool(row.get("entry_is_seed") or False)
+            state.peak_px = peak
+            state.peak_bps = float(row.get("peak_bps") or 0)
+            state.trail_sl_px = sl if sl > 0 else peak * (
+                1.0 - float(self._sg_cfg.trail_sl_bps or 25.0) / 10_000
+            )
+            logger.info(
+                "restored trail %s entry=%.6g peak=%.6g sl=%.6g",
+                symbol,
+                state.entry_px,
+                state.peak_px,
+                state.trail_sl_px,
+            )
+        except Exception:
+            logger.debug("trail state load failed", exc_info=True)
+
     def _switch_trading_symbol(self, new_symbol: str, reason: str) -> None:
         """Safely move momentum bot to another Binance spot USDT pair (flat only)."""
         old = self.config.symbol
@@ -1492,6 +1555,9 @@ class GridBot:
         bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
         state.symbol = symbol
+        # Restore peak/trail from disk before seeding (survives halt/restart)
+        if inv * mid >= self._sg_cfg.min_notional:
+            self._load_trail_state(symbol, state)
         # Seed entry from last buy fill (exact SL base). Mid-only = orphan → flatten.
         if inv * mid >= self._sg_cfg.min_notional and state.entry_px <= 0:
             entry = 0.0
@@ -1526,21 +1592,26 @@ class GridBot:
                             break
                 except Exception:
                     logger.debug("myTrades seed %s failed", symbol, exc_info=True)
+            trail = float(self._sg_cfg.trail_sl_bps or 25.0)
             if entry > 0:
                 state.entry_px = entry
                 state.entry_is_seed = False
-                state.peak_px = max(entry, mid)
-                trail = float(self._sg_cfg.trail_sl_bps or 25.0)
-                state.trail_sl_px = state.peak_px * (1.0 - trail / 10_000)
+                state.peak_px = max(float(state.peak_px or 0.0), entry, mid)
+                state.trail_sl_px = max(
+                    float(state.trail_sl_px or 0.0),
+                    state.peak_px * (1.0 - trail / 10_000),
+                )
             else:
-                # Unknown cost — mark orphan so exit path IOC-flattens
                 state.entry_px = mid
                 state.entry_is_seed = True
-                state.peak_px = mid
-                state.trail_sl_px = mid * (
-                    1.0 - float(self._sg_cfg.trail_sl_bps or 25.0) / 10_000
+                state.peak_px = max(float(state.peak_px or 0.0), mid)
+                state.trail_sl_px = max(
+                    float(state.trail_sl_px or 0.0),
+                    mid * (1.0 - trail / 10_000),
                 )
             state.entry_ts = time.time()
+        prev_peak = float(state.peak_px or 0.0)
+        prev_sl = float(state.trail_sl_px or 0.0)
         min_n = float(self._sg_cfg.min_notional)
         if hasattr(self.exchange, "fetch_min_notional"):
             try:
@@ -1572,6 +1643,22 @@ class GridBot:
             levels_override=levels,
             min_notional=min_n,
         )
+        # Prove trail ratchets with pump (user audit)
+        if (
+            inv * mid >= min_n
+            and float(state.peak_px or 0) > prev_peak * 1.00005
+        ):
+            logger.info(
+                "trail ratchet %s peak %.6g→%.6g sl %.6g→%.6g mid=%.6g",
+                symbol,
+                prev_peak,
+                float(state.peak_px),
+                prev_sl,
+                float(state.trail_sl_px),
+                mid,
+            )
+        if inv * mid >= self._sg_cfg.min_notional * 0.35:
+            self._persist_trail_states()
         if desired and desired[0].get("taker") and desired[0]["side"] == "sell":
             if hasattr(self.exchange, "cancel_all"):
                 self.exchange.cancel_all(symbol)  # type: ignore[attr-defined]

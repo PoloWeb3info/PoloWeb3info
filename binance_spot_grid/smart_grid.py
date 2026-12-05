@@ -170,7 +170,8 @@ def mark_inventory(
     """Track entry, peak mid, and ratchet-up trailing SL. Returns uPnL bps."""
     ts = time.time() if now is None else now
     inv_n = inventory * mid
-    if inv_n < min_notional or mid <= 0:
+    # Only clear trail state when truly flat (avoid wipe on dust blips / partials)
+    if mid <= 0 or inv_n < min_notional * 0.35:
         state.entry_px = 0.0
         state.entry_ts = 0.0
         state.entry_is_seed = False
@@ -178,6 +179,9 @@ def mark_inventory(
         state.peak_px = 0.0
         state.trail_sl_px = 0.0
         state.inv_guard_reason = ""
+        return 0.0
+    if inv_n < min_notional:
+        # Below tradeable size — keep peak/SL memory, no exit math yet
         return 0.0
     if state.entry_px <= 0:
         state.entry_px = mid
@@ -187,14 +191,16 @@ def mark_inventory(
         state.peak_px = mid
         # Initial SL = buy − trail%
         state.trail_sl_px = mid * (1.0 - abs(trail_bps) / 10_000)
+    prev_peak = float(state.peak_px or 0.0)
+    prev_sl = float(state.trail_sl_px or 0.0)
     # Peak mid only moves up with pump
-    state.peak_px = max(float(state.peak_px or 0.0), mid, float(state.entry_px))
+    state.peak_px = max(prev_peak, mid, float(state.entry_px))
     u_bps = (mid - state.entry_px) / state.entry_px * 10_000
     state.peak_bps = max(float(state.peak_bps), u_bps)
     # Trailing SL = peak − trail%; never moves down
     candidate = float(state.peak_px) * (1.0 - abs(trail_bps) / 10_000)
     floor_sl = float(state.entry_px) * (1.0 - abs(trail_bps) / 10_000)
-    state.trail_sl_px = max(float(state.trail_sl_px or 0.0), candidate, floor_sl)
+    state.trail_sl_px = max(prev_sl, candidate, floor_sl)
     return u_bps
 
 
@@ -235,11 +241,13 @@ def inventory_exit_decision(
     # ONLY exit: trailing stop (peak−0.25%). No sell-limit TP, no orphan dump.
     if mid <= sl:
         state.inv_guard_reason = (
-            f"trail_sl_{trail:.0f}bps_hit_mid{mid:.6g}_sl{sl:.6g}_u{u_bps:.0f}"
+            f"trail_sl_{trail:.0f}bps_hit_mid{mid:.6g}_sl{sl:.6g}"
+            f"_peak{float(state.peak_px):.6g}_u{u_bps:.0f}"
         )
+        # Tight IOC: ~5bps under mid (old 0.998 ≈ −20bps stacked on the −25bps SL)
         return {
             "side": "sell",
-            "price": mid * 0.998,
+            "price": mid * 0.9995,
             "amount": inventory,
             "level": -1,
             "taker": True,
@@ -251,7 +259,7 @@ def inventory_exit_decision(
         state.inv_guard_reason = f"max_hold_{held:.0f}s_u{u_bps:.0f}"
         return {
             "side": "sell",
-            "price": mid * 0.998,
+            "price": mid * 0.9995,
             "amount": inventory,
             "level": -1,
             "taker": True,
