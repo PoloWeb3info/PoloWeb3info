@@ -78,9 +78,11 @@ class GridBot:
             target_inventory_frac=float(getattr(mm, "target_inventory_frac", 0.45) or 0.45),
             requote_threshold_bps=float(getattr(mm, "requote_threshold_bps", 6.0) or 6.0),
             level_spacing_bps=float(getattr(mm, "level_spacing_bps", 5.0) or 5.0),
-            inv_soft_stop_bps=float(os.getenv("MM_SOFT_STOP_BPS") or 8.0),
-            inv_hard_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 15.0),
-            bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 15.0),
+            inv_soft_stop_bps=float(os.getenv("MM_SOFT_STOP_BPS") or 20.0),
+            inv_hard_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 55.0),
+            bear_stop_bps=float(os.getenv("MM_HARD_STOP_BPS") or 55.0),
+            bull_target_frac=float(os.getenv("MM_BULL_TARGET_FRAC") or 0.55),
+            max_quote_frac=float(os.getenv("MM_MAX_QUOTE_FRAC") or 0.55),
         )
         self._mm_enabled = config.strategy == "market_maker"
 
@@ -597,14 +599,17 @@ class GridBot:
         raw_buy_notional = sum(
             float(q["amount"]) * float(q["price"]) for q in buy_specs if float(q["price"]) > 0
         )
-        # Bull / below target: deploy almost all free quote; bear: keep dry powder
+        # Cap quote deploy — full-book all-in then stop-out was the fee death spiral
         below_target = inv < target * 0.9
-        if self._mm_state.regime == "bull":
-            quote_frac = 0.97 if below_target else 0.7
+        cap = float(getattr(self._mm_cfg, "max_quote_frac", 0.55) or 0.55)
+        if self._mm_state.stop_level in {"soft", "hard"}:
+            quote_frac = 0.0  # no buys while stopping
+        elif self._mm_state.regime == "bull":
+            quote_frac = min(cap, 0.55 if below_target else 0.35)
         elif self._mm_state.regime == "bear":
-            quote_frac = 0.25
+            quote_frac = 0.15
         else:
-            quote_frac = 0.95 if below_target else 0.55
+            quote_frac = min(cap, 0.50 if below_target else 0.30)
         quote_budget = max(0.0, quote_free * quote_frac)
         # Also don't buy more than remaining room to max_inventory
         room_to_target = max(0.0, self._mm_cfg.max_inventory - inv)
@@ -731,11 +736,16 @@ class GridBot:
 
         # Pre-compute once so stop_level is fresh before requote decision
         self._mm_compute(mid, float(bal.get("base") or 0.0))
-        force_stop = self._mm_state.stop_level in {"soft", "hard"}
-        if force_stop:
+        # Only HARD stop forces cancel/replace; soft waits for fee-aware breakeven
+        force_stop = self._mm_state.stop_level == "hard"
+        if self._mm_state.stop_level == "soft":
+            logger.info(
+                "soft-stop unrealized=%.1fbps — hold for breakeven+fee asks (no panic sell)",
+                self._mm_state.unrealized_bps,
+            )
+        elif force_stop:
             logger.warning(
-                "stop-loss %s unrealized=%.1fbps — forcing flatten quotes",
-                self._mm_state.stop_level,
+                "HARD stop-loss unrealized=%.1fbps — forcing flatten",
                 self._mm_state.unrealized_bps,
             )
         self._mm_requote(force=got_fill or force_stop)

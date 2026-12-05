@@ -108,13 +108,13 @@ def test_hard_stop_dumps_at_touch():
     cfg = MMConfig(
         order_size=1800,
         max_inventory=3800,
-        inv_soft_stop_bps=8,
-        inv_hard_stop_bps=15,
+        inv_soft_stop_bps=20,
+        inv_hard_stop_bps=55,
         tick_size=0.00001,
     )
     st = MMState()
     note_fill(st, side="buy", price=0.02726, amount=2000)
-    mid = 0.02726 * (1 - 0.0020)  # −20 bps → hard stop
+    mid = 0.02726 * (1 - 0.0060)  # −60 bps → hard stop
     bb, ba = mid - 0.00001, mid + 0.00001
     q = compute_quotes(
         mid=mid, inventory=2000, cfg=cfg, state=st, best_bid=bb, best_ask=ba
@@ -124,3 +124,24 @@ def test_hard_stop_dumps_at_touch():
     asks = [x for x in q if x["side"] == "sell"]
     assert asks
     assert min(a["price"] for a in asks) <= ba + cfg.tick_size
+
+
+def test_soft_stop_does_not_sell_below_cost_plus_fees():
+    cfg = MMConfig(
+        order_size=1800,
+        max_inventory=3800,
+        inv_soft_stop_bps=20,
+        inv_hard_stop_bps=55,
+        maker_fee=0.001,
+        tick_size=0.00001,
+    )
+    st = MMState()
+    note_fill(st, side="buy", price=0.02726, amount=2000)
+    mid = 0.02726 * (1 - 0.0025)  # −25 bps → soft only
+    q = compute_quotes(mid=mid, inventory=2000, cfg=cfg, state=st)
+    assert st.stop_level == "soft"
+    floor = 0.02726 * (1 + 0.002 + 0.0001)
+    asks = [x for x in q if x["side"] == "sell"]
+    assert asks
+    assert min(a["price"] for a in asks) >= floor * 0.999
+    assert not any(x["side"] == "buy" for x in q)

@@ -18,15 +18,17 @@ Dual-EMA + book imbalance → regime **bull / bear / range**:
 
 Also: microprice fair value, adaptive edge, EWMA vol widen, post-only, ~95–97% free-quote deploy in bull while building inventory.
 
-## Strong stop-loss (lose kom)
+## Strong stop-loss (lose kom — no panic sell)
 
 | Layer | Trigger | Action |
 |-------|---------|--------|
-| Soft inventory stop | mid ≤ avg_cost − **8 bps** | Asks → touch; buys almost off |
-| Hard inventory stop | mid ≤ avg_cost − **15 bps** | Flatten all inventory at touch; no buys |
+| Soft inventory stop | mid ≤ avg_cost − **20 bps** | **No buys**; asks stay ≥ cost+2×fee (wait breakeven) |
+| Hard inventory stop | mid ≤ avg_cost − **55 bps** | Crash flatten at touch only |
 | Max daily loss | equity drop ≥ **$5** from day start | Halt + cancel |
 | Peak trail | equity drop ≥ **$4** from session peak | Halt + cancel |
 | Kill switch | panel / env | Immediate halt |
+
+**Bug fixed:** old soft −8bps dump sold below cost → locked losses + fees. Soft stop now never sells under fee-aware breakeven.
 
 **Why old bids never filled:** fee-floor parked ~50bps under mid; bullish tape never revisited those prices. Bull mode fixes that by chasing the touch.
 

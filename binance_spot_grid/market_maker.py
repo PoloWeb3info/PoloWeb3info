@@ -42,7 +42,7 @@ class MMConfig:
     max_inventory: float = 2500.0
     skew_cap_bps: float = 35.0
     target_inventory_frac: float = 0.45  # range default
-    bull_target_frac: float = 0.78  # hold more in uptrend
+    bull_target_frac: float = 0.55  # was 0.78 — less inventory blowups
     bear_target_frac: float = 0.12  # nearly flat in downtrend
     imbalance_weight: float = 0.65
     starve_cycles: int = 12
@@ -55,13 +55,13 @@ class MMConfig:
     bull_bid_join_ticks: int = 0
     # Bull ask trail above fair (bps) — don't sell early in uptrend
     bull_ask_trail_bps: float = 25.0
-    # Strong inventory stop-loss (all regimes): mid vs avg_cost
-    inv_soft_stop_bps: float = 8.0   # tighten asks + block buys
-    inv_hard_stop_bps: float = 15.0  # dump entire inventory at touch
-    # Legacy alias used by older callers
-    bear_stop_bps: float = 15.0
-    # Chase requote if best bid lags mid by more than this in bull
+    # Inventory stops vs avg_cost (soft NEVER sells below cost+fees)
+    inv_soft_stop_bps: float = 20.0  # pause buys; wait for breakeven+fee exit
+    inv_hard_stop_bps: float = 55.0  # real crash only — dump at touch
+    bear_stop_bps: float = 55.0
     bull_chase_lag_bps: float = 12.0
+    # Don't deploy full book in one shot (churn/fee death)
+    max_quote_frac: float = 0.55
 
 
 @dataclass
@@ -365,34 +365,41 @@ def compute_quotes(
         sell_tilt = min(1.5, sell_tilt + 0.3)
         buy_tilt = max(0.15, buy_tilt * 0.55)
 
-    # Strong stop-loss vs avg_cost (ALL regimes) — keep losses small
+    # Stops vs avg_cost — soft waits for fee-aware breakeven; hard dumps only on crash
     stop_dump = False
     soft_stop = False
     state.stop_level = ""
     state.unrealized_bps = 0.0
     if inventory > 0 and state.avg_cost > 0 and mid > 0:
         state.unrealized_bps = (mid - state.avg_cost) / state.avg_cost * 10_000
-        hard_bps = min(cfg.inv_hard_stop_bps, cfg.bear_stop_bps)
-        soft_bps = min(cfg.inv_soft_stop_bps, hard_bps)
+        hard_bps = max(cfg.inv_hard_stop_bps, cfg.bear_stop_bps)
+        soft_bps = min(cfg.inv_soft_stop_bps, hard_bps - 5.0)
         if state.unrealized_bps <= -hard_bps:
+            # Crash flatten — accept loss to stop bleeding
             stop_dump = True
             state.stop_level = "hard"
             half_ask = cfg.tick_size
             sell_tilt = 2.0
             buy_tilt = 0.0
-            half_bid = fair  # park bids far / unused
+            half_bid = fair
         elif state.unrealized_bps <= -soft_bps or regime == "bear":
+            # Do NOT sell below cost+fees — wait for recovery / breakeven exit
             soft_stop = True
             state.stop_level = "soft" if state.unrealized_bps <= -soft_bps else "bear"
-            half_ask = max(cfg.tick_size * 2, fair * 0.00015)
-            sell_tilt = max(sell_tilt, 1.5)
-            buy_tilt = min(buy_tilt, 0.1)
+            buy_tilt = 0.0  # no averaging down into a loser by default
+            sell_tilt = max(sell_tilt, 1.0)
 
+    # Fee-aware ask floor: never take a RT that loses to fees (except hard dump)
     cost_ask_floor = 0.0
-    if inventory > 0 and state.avg_cost > 0 and not stop_dump and not soft_stop:
-        # Bull: require larger edge so we don't sell the uptrend too early
-        trail = cfg.min_edge + (cfg.bull_ask_trail_bps / 10_000.0 if regime == "bull" else 0.0)
-        cost_ask_floor = state.avg_cost * (1.0 + 2.0 * cfg.maker_fee + trail)
+    if inventory > 0 and state.avg_cost > 0 and not stop_dump:
+        if soft_stop or regime == "bear":
+            # Breakeven after round-trip fees (both legs)
+            cost_ask_floor = state.avg_cost * (1.0 + 2.0 * cfg.maker_fee + cfg.edge_tight)
+        else:
+            trail = cfg.min_edge + (
+                cfg.bull_ask_trail_bps / 10_000.0 if regime == "bull" else 0.0
+            )
+            cost_ask_floor = state.avg_cost * (1.0 + 2.0 * cfg.maker_fee + trail)
 
     quotes: list[dict[str, Any]] = []
     spacing = fair * (cfg.level_spacing_bps / 10_000.0)
@@ -425,11 +432,10 @@ def compute_quotes(
             else:
                 bid_px = max(bid_px, _round_tick(join - i * max(spacing, tick * 2), tick, side="buy"))
 
-        # Stop / BEAR: park asks at/near best ask for fast exit
-        if (stop_dump or soft_stop or regime == "bear") and best_ask and best_bid:
+        # Hard dump only: join touch. Soft/bear: still respect cost_ask_floor below.
+        if stop_dump and best_ask and best_bid:
             join_ask = max(best_ask, best_bid + tick)
-            if i == 0 or stop_dump:
-                ask_px = min(ask_px, _round_tick(join_ask, tick, side="sell"))
+            ask_px = min(ask_px, _round_tick(join_ask, tick, side="sell"))
             ask_px = max(ask_px, best_bid + tick)
 
         bid_px = min(bid_px, fair - tick, mid - tick)
