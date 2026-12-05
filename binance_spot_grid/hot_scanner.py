@@ -77,8 +77,8 @@ class HotScannerConfig:
     min_last_price: float = 0.02
     prefer_price_up: bool = True
     require_green: bool = True
-    # Skip wide L1 spread. 15 bps = 0.15%. (0.005%/0.05% rejects nearly all alts.)
-    max_spread_bps: float = 15.0
+    # Skip wide L1 spread. 20 bps = 0.20% — allows liquid alts, blocks junk books.
+    max_spread_bps: float = 20.0
     strict_vol_gain: bool = True  # require 30m/1h vol≥1.5× AND 15m gain≥floor
     scan_interval_sec: float = 45.0
     flat_scan_interval_sec: float = 30.0
