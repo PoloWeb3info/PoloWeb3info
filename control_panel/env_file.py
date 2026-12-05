@@ -17,6 +17,8 @@ SAFE_KEYS = frozenset(
         "MAX_POSITION",
         "KILL_SWITCH",
         "PAPER_START_PRICE",
+        "PAPER_BASE_BALANCE",
+        "PAPER_QUOTE_BALANCE",
         "STRATEGY",
         "MARKET_SOURCE",
         "VOLUME_GEN",
@@ -145,6 +147,7 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             "ORDER_SIZE",
             "MAX_POSITION",
             "PAPER_START_PRICE",
+            "PAPER_QUOTE_BALANCE",
             "VOLUME_GEN_MAX_SPREAD_PCT",
             "VOLUME_GEN_MIN_INTERVAL_SEC",
             "VOLUME_GEN_ORDER_SIZE",
@@ -153,6 +156,11 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             num = float(val)
             if num <= 0:
                 raise ValueError(f"{key} must be positive")
+            cleaned[key] = val
+        elif key == "PAPER_BASE_BALANCE":
+            num = float(val)
+            if num < 0:
+                raise ValueError("PAPER_BASE_BALANCE must be >= 0")
             cleaned[key] = val
         else:
             cleaned[key] = val
