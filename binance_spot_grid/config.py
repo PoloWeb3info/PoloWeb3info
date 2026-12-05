@@ -30,20 +30,35 @@ class RiskConfig:
 
 @dataclass
 class VolumeGenBotConfig:
-    """Tight-spread volume helper (opt-in). See volume_gen.py ToS note."""
+    """Deprecated — kept for env compatibility; unused when strategy=market_maker."""
 
     enabled: bool = False
     max_spread_pct: float = 0.001
     min_interval_sec: float = 15.0
-    side_mode: str = "alternate"  # buy | sell | alternate
-    # empty → use grid.order_size
+    side_mode: str = "alternate"
     order_size: float | None = None
+
+
+@dataclass
+class MarketMakerBotConfig:
+    """Fee-aware inventory-skew MM (Avellaneda–Stoikov style)."""
+
+    enabled: bool = False
+    gamma: float = 0.15
+    kappa: float = 1.5
+    tau: float = 1.0
+    maker_fee: float = 0.001
+    min_edge: float = 0.0003
+    quote_levels: int = 2
+    order_size: float | None = None  # default → grid.order_size
+    max_inventory: float | None = None  # default → risk.max_position
+    tick_size: float = 0.00001
 
 
 @dataclass
 class BotConfig:
     symbol: str = "BTC/USDT"
-    paper: bool = True
+    paper: bool = False  # live-first; paper only for offline tests
     poll_interval_sec: float = 5.0
     status_path: str = "data/status.json"
     log_path: str = "data/bot.log"
@@ -54,10 +69,11 @@ class BotConfig:
     api_secret: str = ""
     # spot | alpha — which public book the volume helper / paper prices watch
     market_source: str = "spot"
-    strategy: str = "grid"  # grid | volume_gen
+    strategy: str = "grid"  # load_config defaults env STRATEGY→market_maker
     grid: GridConfig = field(default_factory=GridConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     volume_gen: VolumeGenBotConfig = field(default_factory=VolumeGenBotConfig)
+    market_maker: MarketMakerBotConfig = field(default_factory=MarketMakerBotConfig)
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -98,10 +114,12 @@ def load_config(
     vg_raw = raw.get("volume_gen") or {}
 
     strategy = str(
-        os.getenv("STRATEGY") or raw.get("strategy") or "grid"
+        os.getenv("STRATEGY") or raw.get("strategy") or "market_maker"
     ).strip().lower()
     if _as_bool(os.getenv("VOLUME_GEN"), False):
         strategy = "volume_gen"
+    if strategy in {"mm", "as", "avellaneda", "maker"}:
+        strategy = "market_maker"
 
     side_mode = str(
         os.getenv("VOLUME_GEN_SIDE_MODE")
@@ -122,7 +140,7 @@ def load_config(
 
     cfg = BotConfig(
         symbol=str(os.getenv("SYMBOL") or raw.get("symbol") or "BTC/USDT"),
-        paper=_as_bool(os.getenv("PAPER"), _as_bool(raw.get("paper"), True)),
+        paper=_as_bool(os.getenv("PAPER"), _as_bool(raw.get("paper"), False)),
         poll_interval_sec=_as_float(
             os.getenv("POLL_INTERVAL_SEC"),
             _as_float(raw.get("poll_interval_sec"), 5.0),
@@ -204,14 +222,34 @@ def load_config(
             side_mode=side_mode,
             order_size=vg_order_size,
         ),
+        market_maker=MarketMakerBotConfig(
+            enabled=strategy == "market_maker",
+            gamma=_as_float(os.getenv("MM_GAMMA"), 0.15),
+            kappa=_as_float(os.getenv("MM_KAPPA"), 1.5),
+            tau=_as_float(os.getenv("MM_TAU"), 1.0),
+            maker_fee=_as_float(os.getenv("MM_MAKER_FEE"), 0.001),
+            min_edge=_as_float(os.getenv("MM_MIN_EDGE"), 0.0003),
+            quote_levels=_as_int(os.getenv("MM_QUOTE_LEVELS"), 2),
+            order_size=(
+                float(os.getenv("MM_ORDER_SIZE"))
+                if os.getenv("MM_ORDER_SIZE") not in (None, "")
+                else None
+            ),
+            max_inventory=(
+                float(os.getenv("MM_MAX_INVENTORY"))
+                if os.getenv("MM_MAX_INVENTORY") not in (None, "")
+                else None
+            ),
+            tick_size=_as_float(os.getenv("MM_TICK_SIZE"), 0.00001),
+        ),
     )
     _validate(cfg)
     return cfg
 
 
 def _validate(cfg: BotConfig) -> None:
-    if cfg.strategy not in {"grid", "volume_gen"}:
-        raise ValueError("strategy must be grid or volume_gen")
+    if cfg.strategy not in {"market_maker", "grid", "volume_gen"}:
+        raise ValueError("strategy must be market_maker, grid, or volume_gen")
     if cfg.market_source not in {"spot", "alpha"}:
         raise ValueError("market_source must be spot or alpha")
     if cfg.strategy == "grid":

@@ -27,6 +27,17 @@ SAFE_KEYS = frozenset(
         "VOLUME_GEN_SIDE_MODE",
         "VOLUME_GEN_ORDER_SIZE",
         "POLL_INTERVAL_SEC",
+        "MM_GAMMA",
+        "MM_KAPPA",
+        "MM_TAU",
+        "MM_MAKER_FEE",
+        "MM_MIN_EDGE",
+        "MM_QUOTE_LEVELS",
+        "MM_ORDER_SIZE",
+        "MM_MAX_INVENTORY",
+        "MM_TICK_SIZE",
+        "MAX_DAILY_LOSS_USDT",
+        "MAX_OPEN_ORDERS",
     }
 )
 
@@ -119,8 +130,10 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             cleaned[key] = "true" if low in {"true", "1", "yes", "on"} else "false"
         elif key == "STRATEGY":
             low = val.lower()
-            if low not in {"grid", "volume_gen"}:
-                raise ValueError("STRATEGY must be grid or volume_gen")
+            if low in {"mm", "as", "avellaneda", "maker"}:
+                low = "market_maker"
+            if low not in {"market_maker", "grid", "volume_gen"}:
+                raise ValueError("STRATEGY must be market_maker, grid, or volume_gen")
             cleaned[key] = low
         elif key == "MARKET_SOURCE":
             low = val.lower()
@@ -152,11 +165,25 @@ def update_env(path: Path, updates: dict[str, str]) -> dict[str, str]:
             "VOLUME_GEN_MIN_INTERVAL_SEC",
             "VOLUME_GEN_ORDER_SIZE",
             "POLL_INTERVAL_SEC",
+            "MM_ORDER_SIZE",
+            "MM_MAX_INVENTORY",
+            "MM_TICK_SIZE",
+            "MM_GAMMA",
+            "MM_KAPPA",
+            "MM_TAU",
+            "MM_MAKER_FEE",
+            "MM_MIN_EDGE",
+            "MAX_DAILY_LOSS_USDT",
         }:
             num = float(val)
             if num <= 0:
                 raise ValueError(f"{key} must be positive")
             cleaned[key] = val
+        elif key in {"MM_QUOTE_LEVELS", "MAX_OPEN_ORDERS"}:
+            num = int(float(val))
+            if num < 1:
+                raise ValueError(f"{key} must be >= 1")
+            cleaned[key] = str(num)
         elif key == "PAPER_BASE_BALANCE":
             num = float(val)
             if num < 0:

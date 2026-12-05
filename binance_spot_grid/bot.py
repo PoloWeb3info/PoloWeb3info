@@ -1,4 +1,4 @@
-"""Spot grid bot orchestration loop (+ optional volume-gen strategy)."""
+"""Bot orchestration: market-maker (default), grid, optional volume-gen."""
 
 from __future__ import annotations
 
@@ -15,6 +15,14 @@ from .grid import (
     paired_order_after_fill,
 )
 from .market_data import fetch_orderbook_for_symbol
+from .market_maker import (
+    MMConfig,
+    MMState,
+    compute_quotes,
+    mm_status_dict,
+    should_requote,
+    update_vol,
+)
 from .risk import RiskManager
 from .status import write_status
 from .trades import append_trade, list_trades, trades_path_from_status
@@ -46,6 +54,20 @@ class GridBot:
             min_interval_sec=config.volume_gen.min_interval_sec,
             order_size=size,
         )
+        self._mm_state = MMState()
+        mm = config.market_maker
+        self._mm_cfg = MMConfig(
+            gamma=mm.gamma,
+            kappa=mm.kappa,
+            tau=mm.tau,
+            maker_fee=mm.maker_fee,
+            min_edge=mm.min_edge,
+            quote_levels=mm.quote_levels,
+            order_size=float(mm.order_size or config.grid.order_size),
+            max_inventory=float(mm.max_inventory or config.risk.max_position),
+            tick_size=mm.tick_size,
+        )
+        self._mm_enabled = config.strategy == "market_maker"
 
     def _make_exchange(self) -> Exchange:
         if self.config.market_source == "alpha" and not self.config.paper:
@@ -71,6 +93,25 @@ class GridBot:
         return bal["quote"] + bal["base"] * price
 
     def bootstrap(self) -> None:
+        if self._mm_enabled and not self._vg_cfg.enabled:
+            price = self._current_price()
+            self.risk.bootstrap_equity(self.equity_usdt(price))
+            logger.info(
+                "market_maker mode — fee floor=%.1fbps edge=%.1fbps levels=%d size=%s max_inv=%s",
+                self._mm_cfg.maker_fee * 1e4,
+                self._mm_cfg.min_edge * 1e4,
+                self._mm_cfg.quote_levels,
+                self._mm_cfg.order_size,
+                self._mm_cfg.max_inventory,
+            )
+            # Clear leftover grid orders so MM owns the book
+            if hasattr(self.exchange, "cancel_all"):
+                n = self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+                if n:
+                    logger.info("canceled %d pre-existing orders before MM start", n)
+            self._mm_requote(force=True)
+            return
+
         if self._vg_cfg.enabled:
             logger.info(
                 "volume_gen mode — no grid bootstrap (max_spread=%.4f%% interval=%.0fs)",
@@ -313,7 +354,11 @@ class GridBot:
             "halt_reason": self.risk.state.halt_reason,
             "realized_pnl_usdt": self.risk.state.realized_pnl_usdt,
             "kill_switch": self.config.risk.kill_switch,
-            "strategy": "volume_gen" if self._vg_cfg.enabled else "grid",
+            "strategy": (
+                "volume_gen"
+                if self._vg_cfg.enabled
+                else ("market_maker" if self._mm_enabled else "grid")
+            ),
             "market_source": self.config.market_source,
         }
         if self._vg_cfg.enabled:
@@ -329,6 +374,11 @@ class GridBot:
             payload["recent_trades"] = []
         if extra:
             payload.update(extra)
+        if self._mm_enabled and "market_maker" not in payload:
+            try:
+                payload["market_maker"] = self._mm_status()
+            except Exception:
+                logger.debug("mm status unavailable", exc_info=True)
         write_status(self.config.status_path, payload)
 
     def _run_volume_gen_once(self) -> None:
@@ -398,8 +448,156 @@ class GridBot:
                 self._vg_state.last_skip_reason or "ok",
             )
 
+    def _mm_status(self) -> dict[str, Any]:
+        mid = self._current_price()
+        bal = self.exchange.fetch_balance()
+        return mm_status_dict(self._mm_cfg, self._mm_state, bal["base"], mid)
+
+    def _mm_requote(self, *, force: bool = False) -> None:
+        mid = self._current_price()
+        update_vol(self._mm_state, mid, self._mm_cfg)
+        bal = self.exchange.fetch_balance()
+        inv = float(bal.get("base") or 0.0)
+        quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
+        quotes = compute_quotes(
+            mid=mid, inventory=inv, cfg=self._mm_cfg, state=self._mm_state
+        )
+        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        if not force and not should_requote(
+            mid=mid, new_quotes=quotes, open_orders=open_orders, cfg=self._mm_cfg
+        ):
+            self._mm_state.last_skip = "hold quotes"
+            self._write_status(
+                mid,
+                {"strategy": "market_maker", "market_maker": self._mm_status()},
+            )
+            return
+
+        if open_orders and hasattr(self.exchange, "cancel_all"):
+            self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            open_orders = []
+
+        equity = self.equity_usdt(mid)
+        for spec in quotes:
+            side = spec["side"]
+            amount = float(spec["amount"])
+            price = float(spec["price"])
+            if side == "buy" and quote_free < amount * price:
+                # Scale down to available quote
+                amount = max(0.0, (quote_free * 0.98) / price) if price > 0 else 0.0
+            if side == "sell":
+                base_free = float(bal.get("base_free", bal.get("base") or 0.0))
+                amount = min(amount, base_free)
+            if amount * price < 5.0 and side == "buy":
+                continue  # Binance min notional
+            if amount <= 0:
+                continue
+            ok, reason = self.risk.check(
+                equity_usdt=equity,
+                base_position=inv,
+                open_orders=len(open_orders),
+                proposed_side=side,
+                proposed_amount=amount,
+            )
+            if not ok:
+                logger.warning("mm skip %s: %s", side, reason)
+                continue
+            try:
+                kwargs: dict[str, Any] = {"level_index": spec.get("level_index")}
+                # post-only when supported (live Binance)
+                try:
+                    order = self.exchange.create_limit_order(
+                        self.config.symbol,
+                        side,
+                        amount,
+                        price,
+                        level_index=spec.get("level_index"),
+                        post_only=True,  # type: ignore[call-arg]
+                    )
+                except TypeError:
+                    order = self.exchange.create_limit_order(
+                        self.config.symbol,
+                        side,
+                        amount,
+                        price,
+                        level_index=spec.get("level_index"),
+                    )
+                open_orders.append(order)
+                if side == "buy":
+                    quote_free -= amount * price
+                else:
+                    inv -= amount
+                    if "base_free" in bal:
+                        bal["base_free"] = float(bal["base_free"]) - amount
+            except Exception:
+                logger.exception("mm place %s @ %s failed", side, price)
+                continue
+
+        self._write_status(
+            mid,
+            {"strategy": "market_maker", "market_maker": self._mm_status()},
+        )
+
+    def _run_market_maker_once(self) -> None:
+        self._cycle += 1
+        mid = self._current_price()
+        update_vol(self._mm_state, mid, self._mm_cfg)
+        bal = self.exchange.fetch_balance()
+        equity = self.equity_usdt(mid)
+        open_orders = self.exchange.fetch_open_orders(self.config.symbol)
+        ok, reason = self.risk.check(
+            equity_usdt=equity,
+            base_position=bal["base"],
+            open_orders=len(open_orders),
+        )
+        if not ok and self.risk.state.halted:
+            logger.error("halted: %s — canceling open orders", reason)
+            if hasattr(self.exchange, "cancel_all"):
+                self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
+            self._write_status(
+                mid,
+                {
+                    "halted": True,
+                    "strategy": "market_maker",
+                    "market_maker": self._mm_status(),
+                },
+            )
+            self._running = False
+            return
+
+        fills = self.exchange.poll_fills(self.config.symbol)
+        for fill in fills:
+            self._fills += 1
+            self._mm_state.maker_fills += 1
+            self._record_fill(fill, strategy="market_maker")
+            logger.info(
+                "mm fill %s %.4f @ %.8f",
+                fill.side,
+                float(fill.filled or fill.amount),
+                float(fill.price),
+            )
+
+        self._mm_requote(force=False)
+        if self._cycle % 12 == 0:
+            st = self._mm_status()
+            logger.info(
+                "mm cycle=%d mid=%.8f sigma=%.5f inv=%.4f bid=%s ask=%s open=%d fills=%d",
+                self._cycle,
+                mid,
+                st["sigma"],
+                st["inventory"],
+                st["best_bid"],
+                st["best_ask"],
+                len(open_orders),
+                self._fills,
+            )
+
     def run_once(self) -> None:
+        if self._mm_enabled and not self._vg_cfg.enabled:
+            self._run_market_maker_once()
+            return
         if self._vg_cfg.enabled:
+
             self._run_volume_gen_once()
             return
 
@@ -447,9 +645,14 @@ class GridBot:
         signal.signal(signal.SIGINT, _stop)
         signal.signal(signal.SIGTERM, _stop)
 
+        strat = (
+            "volume_gen"
+            if self._vg_cfg.enabled
+            else ("market_maker" if self._mm_enabled else "grid")
+        )
         logger.info(
             "starting bot strategy=%s symbol=%s paper=%s market_source=%s",
-            "volume_gen" if self._vg_cfg.enabled else "grid",
+            strat,
             self.config.symbol,
             self.config.paper,
             self.config.market_source,

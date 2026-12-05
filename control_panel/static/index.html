@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css?v=20261205c" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261205d" />
   </head>
   <body>
     <!-- Visible by default so a JS failure / session wipe never leaves a blank page -->
@@ -293,48 +293,23 @@
                 </label>
               </div>
               <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.65rem">
-                <button class="btn btn-ghost" id="btn-suggest" type="button">Suggest ±10%</button>
-                <button class="btn btn-primary" type="submit">Start grid on pair</button>
+                <button class="btn btn-ghost" id="btn-suggest" type="button">Suggest ±2%</button>
+                <button class="btn btn-primary" type="submit">Start live MM on pair</button>
               </div>
             </form>
           </div>
 
           <div class="panel">
-            <div class="panel-h"><h2>Volume generator</h2></div>
-            <div class="warn-box danger-box">
-              Fee-only intent: when spread ≤ <strong>0.001%</strong> and the <strong>same size</strong>
-              is on best bid <em>and</em> best ask, place buy+sell near-instantly (~10–20ms) against
-              the book (external liquidity — not self-match). Residual risk: partial fills, latency,
-              tiny spread loss. Abusive volume gen can violate ToS — paper first; live needs keys.
+            <div class="panel-h"><h2>Market maker</h2></div>
+            <div class="warn-box">
+              Live <strong>fee-aware</strong> quotes (Avellaneda–Stoikov style): reservation price
+              skewed by inventory, half-spread floored at maker fee + edge so round-trips can clear
+              fees, widen on vol. Hard safety: inventory cap, max daily loss, kill switch.
             </div>
-            <form id="vg-form">
-              <label class="check-row">
-                <input type="checkbox" id="vg-enabled" />
-                <span>Volume generator — round-trip at ≤0.001% (same size both sides)</span>
-              </label>
-              <div class="form-grid cols-3" style="margin-top: 0.65rem">
-                <label class="field">
-                  Max spread %
-                  <input id="vg-spread" inputmode="decimal" value="0.001" />
-                </label>
-                <label class="field">
-                  Min interval (s)
-                  <input id="vg-interval" inputmode="decimal" value="15" />
-                </label>
-                <label class="field">
-                  Order size
-                  <input id="vg-size" inputmode="decimal" placeholder="uses pair size" />
-                </label>
-              </div>
-              <label class="check-row" style="margin-top: 0.75rem">
-                <input type="checkbox" id="vg-ack" />
-                <span>I understand fee-only intent, residual risk, and ToS — opt in</span>
-              </label>
-              <div class="actions" style="border-top: none; padding-top: 0.65rem; margin-top: 0.55rem">
-                <button class="btn btn-primary" type="submit">Apply strategy</button>
-                <button class="btn btn-ghost" id="btn-vg-off" type="button">Back to grid</button>
-              </div>
-            </form>
+            <p class="hint" id="mm-hint" style="margin-top: 0.65rem">
+              Strategy defaults to <code>market_maker</code>. Volume-gen / paper paths removed from UX.
+            </p>
+            <div id="mm-status" class="vg-status"></div>
           </div>
 
           <div class="panel">
@@ -342,18 +317,25 @@
             <form id="env-form">
               <div class="form-grid cols-4">
                 <label class="field">
-                  Grid lower
-                  <input id="env-lower" inputmode="decimal" />
-                </label>
-                <label class="field">
-                  Grid upper
-                  <input id="env-upper" inputmode="decimal" />
-                </label>
-                <label class="field">
                   Order size
                   <input id="env-size" inputmode="decimal" />
                 </label>
-                <div></div>
+                <label class="field">
+                  Max inventory
+                  <input id="env-max-pos" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  Max daily loss
+                  <input id="env-max-loss" inputmode="decimal" />
+                </label>
+                <label class="field hidden">
+                  Grid lower
+                  <input id="env-lower" inputmode="decimal" />
+                </label>
+                <label class="field hidden">
+                  Grid upper
+                  <input id="env-upper" inputmode="decimal" />
+                </label>
               </div>
               <div class="actions" style="border-top: none; padding-top: 0.65rem">
                 <button class="btn btn-primary" type="submit">Save &amp; restart</button>
@@ -364,16 +346,16 @@
           <div class="panel">
             <div class="panel-h"><h2>Trading mode</h2></div>
             <p class="hint">
-              Default is <strong style="color: var(--green)">paper</strong>. Live needs API keys and
-              an explicit confirm — spot trade only, no withdraw.
+              <strong style="color: var(--yellow)">Live only</strong> — paper / volume-gen removed from
+              the default path. Spot trade API key required (no withdraw).
             </p>
             <div class="mode-row">
-              <button class="btn btn-primary" id="btn-paper" type="button">Paper</button>
-              <button class="btn btn-danger" id="btn-live" type="button" disabled>Enable live…</button>
+              <button class="btn btn-danger" id="btn-live" type="button" disabled>Confirm live…</button>
+              <button class="btn btn-ghost hidden" id="btn-paper" type="button">Paper (hidden)</button>
             </div>
             <div class="warn-box danger-box" id="live-warn">
-              Live uses real funds. Create a Binance API key with <strong>spot trade only</strong> —
-              never enable withdraw. You must confirm before switching.
+              Live uses real funds. API key must be <strong>spot trade only</strong> — never withdraw.
+              Kill switch and max daily loss remain active.
             </div>
           </div>
 
@@ -445,6 +427,6 @@
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="/static/app.js?v=20261205c"></script>
+    <script src="/static/app.js?v=20261205d"></script>
   </body>
 </html>

@@ -35,6 +35,8 @@ class EnvUpdate(BaseModel):
     GRID_UPPER: str | None = None
     ORDER_SIZE: str | None = None
     MAX_POSITION: str | None = None
+    MAX_DAILY_LOSS_USDT: str | None = None
+    MAX_OPEN_ORDERS: str | None = None
     KILL_SWITCH: str | None = None
     PAPER_START_PRICE: str | None = None
     PAPER_BASE_BALANCE: str | None = None
@@ -47,6 +49,11 @@ class EnvUpdate(BaseModel):
     VOLUME_GEN_SIDE_MODE: str | None = None
     VOLUME_GEN_ORDER_SIZE: str | None = None
     POLL_INTERVAL_SEC: str | None = None
+    MM_ORDER_SIZE: str | None = None
+    MM_MAX_INVENTORY: str | None = None
+    MM_MAKER_FEE: str | None = None
+    MM_MIN_EDGE: str | None = None
+    MM_QUOTE_LEVELS: str | None = None
     confirm_live: bool = False
     restart: bool = Field(default=True)
 
@@ -75,9 +82,11 @@ class StartPairBody(BaseModel):
     GRID_UPPER: str | None = None
     ORDER_SIZE: str | None = None
     MAX_POSITION: str | None = None
+    strategy: str | None = Field(default="market_maker")
+    confirm_live: bool = False
     auto_grid: bool = Field(
         default=True,
-        description="If true and grid bounds omitted, set ±10% around last price",
+        description="If true and grid bounds omitted, set ±2% around last price",
     )
 
 
@@ -811,15 +820,34 @@ async def api_bot_start_pair(
         "SYMBOL": sym,
         "MARKET_SOURCE": "alpha" if effective_source == "alpha" else "spot",
     }
+    want_mm = (body.strategy or "market_maker").strip().lower() in {
+        "market_maker",
+        "mm",
+        "as",
+    }
     if forced_paper:
         updates["PAPER"] = "true"
+    elif src == "spot" and want_mm:
+        # Live-first MM path for tradable spot
+        if not paper_now or body.confirm_live:
+            _require_live_allowed(path, confirm_live=True)
+            updates["PAPER"] = "false"
+            updates["STRATEGY"] = "market_maker"
+            updates["VOLUME_GEN"] = "false"
+        else:
+            updates["PAPER"] = "true"
     elif "PAPER" not in current:
-        updates["PAPER"] = "true"
+        updates["PAPER"] = "false" if want_mm and src == "spot" else "true"
 
     if body.ORDER_SIZE:
         updates["ORDER_SIZE"] = body.ORDER_SIZE
+        updates["MM_ORDER_SIZE"] = body.ORDER_SIZE
     elif price < 1:
-        updates["ORDER_SIZE"] = "50" if price < 0.05 else "1"
+        # ~$15–20 notional at typical alt prices for denser MM fills
+        notional_target = 18.0
+        sz = max(5.0 / price, notional_target / price)
+        updates["ORDER_SIZE"] = str(int(sz)) if sz >= 10 else f"{sz:.4f}"
+        updates["MM_ORDER_SIZE"] = updates["ORDER_SIZE"]
     elif src == "alpha":
         updates["ORDER_SIZE"] = "10"
 
@@ -828,10 +856,12 @@ async def api_bot_start_pair(
     )
     if body.MAX_POSITION:
         updates["MAX_POSITION"] = body.MAX_POSITION
+        updates["MM_MAX_INVENTORY"] = body.MAX_POSITION
     else:
-        updates["MAX_POSITION"] = str(
-            max(order_size * 5, float(current.get("MAX_POSITION") or 0) or order_size)
-        )
+        # Use most of ~100 USDT book: cap inventory ~70% of capital in base
+        max_inv = max(order_size * 4, (70.0 / price) if price > 0 else order_size * 4)
+        updates["MAX_POSITION"] = str(int(max_inv))
+        updates["MM_MAX_INVENTORY"] = updates["MAX_POSITION"]
 
     if body.GRID_LOWER and body.GRID_UPPER:
         updates["GRID_LOWER"] = body.GRID_LOWER
@@ -841,7 +871,9 @@ async def api_bot_start_pair(
         updates["GRID_LOWER"] = str(lower)
         updates["GRID_UPPER"] = str(upper)
 
-    if paper_now or updates.get("PAPER") == "true":
+    if updates.get("PAPER") == "true" or (
+        paper_now and updates.get("PAPER") != "false"
+    ):
         updates["PAPER_START_PRICE"] = str(price)
         if src == "alpha":
             cur_q = (current.get("PAPER_QUOTE_BALANCE") or "").strip()
@@ -854,6 +886,12 @@ async def api_bot_start_pair(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     restart_result = docker_ops.restart_bot()
+    paper_out = (values.get("PAPER") or ("true" if paper_now else "false")).lower() in {
+        "true",
+        "1",
+        "yes",
+        "on",
+    }
     return {
         "ok": restart_result.ok,
         "source": effective_source,
@@ -863,7 +901,7 @@ async def api_bot_start_pair(
         "stdout": restart_result.stdout,
         "stderr": restart_result.stderr,
         "container_running": docker_ops.container_running(),
-        "paper": paper_now,
+        "paper": paper_out,
         "market_status": (pair_meta or alpha_meta or {}).get("status"),
         "alpha_id": (alpha_meta or {}).get("alpha_id"),
         "alpha_trade_symbol": (alpha_meta or {}).get("alpha_trade_symbol"),

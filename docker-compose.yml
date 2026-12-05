@@ -6,23 +6,23 @@ services:
     env_file:
       - .env
     environment:
-      PAPER: "${PAPER:-true}"
-      SYMBOL: "${SYMBOL:-BTC/USDT}"
+      PAPER: "${PAPER:-false}"
+      SYMBOL: "${SYMBOL:-XPL/USDT}"
       BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
       BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
       GRID_LOWER: "${GRID_LOWER:-90000}"
       GRID_UPPER: "${GRID_UPPER:-110000}"
       GRID_LEVELS: "${GRID_LEVELS:-10}"
-      ORDER_SIZE: "${ORDER_SIZE:-0.0001}"
-      MAX_POSITION: "${MAX_POSITION:-0.001}"
+      ORDER_SIZE: "${ORDER_SIZE:-700}"
+      MAX_POSITION: "${MAX_POSITION:-2700}"
       # echoed so panel updates to MAX_POSITION / PAPER_START_PRICE apply on recreate
-      MAX_OPEN_ORDERS: "${MAX_OPEN_ORDERS:-20}"
-      MAX_DAILY_LOSS_USDT: "${MAX_DAILY_LOSS_USDT:-25}"
+      MAX_OPEN_ORDERS: "${MAX_OPEN_ORDERS:-8}"
+      MAX_DAILY_LOSS_USDT: "${MAX_DAILY_LOSS_USDT:-10}"
       KILL_SWITCH: "${KILL_SWITCH:-false}"
       PAPER_START_PRICE: "${PAPER_START_PRICE:-}"
       PAPER_BASE_BALANCE: "${PAPER_BASE_BALANCE:-0}"
       PAPER_QUOTE_BALANCE: "${PAPER_QUOTE_BALANCE:-1000}"
-      STRATEGY: "${STRATEGY:-grid}"
+      STRATEGY: "${STRATEGY:-market_maker}"
       MARKET_SOURCE: "${MARKET_SOURCE:-spot}"
       VOLUME_GEN: "${VOLUME_GEN:-false}"
       VOLUME_GEN_MAX_SPREAD_PCT: "${VOLUME_GEN_MAX_SPREAD_PCT:-0.001}"
@@ -30,6 +30,15 @@ services:
       VOLUME_GEN_SIDE_MODE: "${VOLUME_GEN_SIDE_MODE:-alternate}"
       VOLUME_GEN_ORDER_SIZE: "${VOLUME_GEN_ORDER_SIZE:-}"
       POLL_INTERVAL_SEC: "${POLL_INTERVAL_SEC:-5}"
+      MM_GAMMA: "${MM_GAMMA:-0.15}"
+      MM_KAPPA: "${MM_KAPPA:-1.5}"
+      MM_TAU: "${MM_TAU:-1.0}"
+      MM_MAKER_FEE: "${MM_MAKER_FEE:-0.001}"
+      MM_MIN_EDGE: "${MM_MIN_EDGE:-0.0003}"
+      MM_QUOTE_LEVELS: "${MM_QUOTE_LEVELS:-2}"
+      MM_ORDER_SIZE: "${MM_ORDER_SIZE:-}"
+      MM_MAX_INVENTORY: "${MM_MAX_INVENTORY:-}"
+      MM_TICK_SIZE: "${MM_TICK_SIZE:-0.00001}"
     volumes:
       - ./data:/app/data
       - ./config.yaml:/app/config.yaml:ro

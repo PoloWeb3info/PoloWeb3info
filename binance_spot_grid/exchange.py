@@ -156,7 +156,10 @@ class PaperExchange(Exchange):
         amount: float,
         price: float,
         level_index: int | None = None,
+        *,
+        post_only: bool = False,
     ) -> Order:
+        del post_only  # paper always rests; ignore post-only flag
         order = Order(
             id=self._next_id(),
             symbol=symbol,
@@ -268,9 +271,13 @@ class BinanceExchange(Exchange):
     def fetch_balance(self) -> dict[str, float]:
         bal = self._exchange.fetch_balance()
         free = bal.get("free") or {}
+        total = bal.get("total") or {}
+        # Inventory uses total (free+locked); free kept for spending checks
         return {
-            "base": float(free.get(self.base_asset, 0.0)),
-            "quote": float(free.get(self.quote_asset, 0.0)),
+            "base": float(total.get(self.base_asset, free.get(self.base_asset, 0.0)) or 0.0),
+            "quote": float(total.get(self.quote_asset, free.get(self.quote_asset, 0.0)) or 0.0),
+            "base_free": float(free.get(self.base_asset, 0.0) or 0.0),
+            "quote_free": float(free.get(self.quote_asset, 0.0) or 0.0),
         }
 
     def create_limit_order(
@@ -280,9 +287,15 @@ class BinanceExchange(Exchange):
         amount: float,
         price: float,
         level_index: int | None = None,
+        *,
+        post_only: bool = False,
     ) -> Order:
+        params: dict[str, Any] = {}
+        if post_only:
+            # CCXT maps postOnly → Binance spot LIMIT_MAKER (reject if would take)
+            params["postOnly"] = True
         raw: dict[str, Any] = self._exchange.create_order(
-            symbol, "limit", side, amount, price
+            symbol, "limit", side, amount, price, params
         )
         order = Order(
             id=str(raw["id"]),

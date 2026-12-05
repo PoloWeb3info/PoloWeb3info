@@ -318,36 +318,48 @@
     }, 1500);
   }
 
-  function renderVgStatus(s) {
-    const box = $("vg-status");
+  function renderStrategyStatus(s) {
+    const mm = s.market_maker;
     const vg = s.volume_gen;
-    const strat = s.strategy || (vg ? "volume_gen" : "grid");
+    const strat =
+      s.strategy || (mm ? "market_maker" : vg ? "volume_gen" : "grid");
     $("m-strategy").textContent = strat;
     const pill = $("strategy-pill");
-    pill.textContent = strat === "volume_gen" ? "volume gen" : "grid";
+    pill.textContent =
+      strat === "market_maker"
+        ? "market maker"
+        : strat === "volume_gen"
+          ? "volume gen"
+          : "grid";
     pill.className = "status-chip strategy";
+
+    const mmBox = $("mm-status");
+    if (mmBox) {
+      if (strat === "market_maker" && mm) {
+        mmBox.classList.remove("hidden");
+        mmBox.innerHTML = `
+          <strong>Fee-aware MM</strong> · floor ${fmtNum(mm.half_spread_floor_bps, 1)} bps ·
+          fee ${fmtNum(mm.maker_fee_bps, 1)} + edge ${fmtNum(mm.min_edge_bps, 1)} ·
+          σ ${fmtNum((mm.sigma || 0) * 1e4, 2)} bps · inv ${fmtNum(mm.inventory, 2)} /
+          ${fmtNum(mm.max_inventory, 0)} ·
+          bid ${mm.best_bid == null ? "—" : fmtNum(mm.best_bid, priceDigits(mm.best_bid))} ·
+          ask ${mm.best_ask == null ? "—" : fmtNum(mm.best_ask, priceDigits(mm.best_ask))} ·
+          fills ${mm.maker_fills ?? 0} · ${mm.last_skip || "quoting"}
+        `;
+      } else {
+        mmBox.innerHTML = "";
+      }
+    }
+
+    const box = $("vg-status");
+    if (!box) return;
     if (strat !== "volume_gen" || !vg) {
       box.classList.add("hidden");
       box.innerHTML = "";
       return;
     }
     box.classList.remove("hidden");
-    box.innerHTML = `
-      <strong>Volume gen (fee-only RT)</strong> · max spread ${fmtNum(vg.max_spread_pct, 4)}% ·
-      interval ${fmtNum(vg.min_interval_sec, 0)}s · size ${fmtNum(vg.order_size, 6)}<br/>
-      round-trips ${vg.round_trips ?? 0} · fills ${vg.trades ?? 0} ·
-      quote vol ${fmtNum(vg.volume_quote, 2)} · fees est ${fmtNum(vg.fees_paid_est, 4)} ·
-      latency ${vg.last_latency_ms == null ? "—" : fmtNum(vg.last_latency_ms, 1) + "ms"} ·
-      bid/ask qty ${fmtNum(vg.last_bid_qty, 4)}/${fmtNum(vg.last_ask_qty, 4)} ·
-      last spread ${vg.last_spread_pct == null ? "—" : fmtNum(vg.last_spread_pct, 6) + "%"} ·
-      ${vg.last_skip_reason || "ready"}
-    `;
-    if (!$("vg-enabled").dataset.userTouched) {
-      $("vg-enabled").checked = true;
-      if (vg.max_spread_pct != null) $("vg-spread").value = String(vg.max_spread_pct);
-      if (vg.min_interval_sec != null) $("vg-interval").value = String(vg.min_interval_sec);
-      if (vg.order_size != null && $("vg-size")) $("vg-size").value = String(vg.order_size);
-    }
+    box.innerHTML = `<strong>Legacy volume gen</strong> · ${vg.last_skip_reason || "—"}`;
   }
 
   function renderOpenOrders(s) {
@@ -498,7 +510,7 @@
       flags.appendChild(span);
     }
 
-    renderVgStatus(s);
+    renderStrategyStatus(s);
 
     if (s.symbol && (!watchSymbol || watchSymbol === s.symbol)) {
       const src = s.market_source || watchSource || "spot";
@@ -518,20 +530,17 @@
   async function loadEnv() {
     const data = await api("/api/env");
     const v = data.values || {};
-    $("env-lower").value = v.GRID_LOWER || "";
-    $("env-upper").value = v.GRID_UPPER || "";
-    $("env-size").value = v.ORDER_SIZE || "";
-    if (!$("pair-size").value) $("pair-size").value = v.ORDER_SIZE || "0.0001";
+    if ($("env-lower")) $("env-lower").value = v.GRID_LOWER || "";
+    if ($("env-upper")) $("env-upper").value = v.GRID_UPPER || "";
+    if ($("env-size")) $("env-size").value = v.MM_ORDER_SIZE || v.ORDER_SIZE || "";
+    if ($("env-max-pos")) $("env-max-pos").value = v.MM_MAX_INVENTORY || v.MAX_POSITION || "";
+    if ($("env-max-loss")) $("env-max-loss").value = v.MAX_DAILY_LOSS_USDT || "";
+    if (!$("pair-size").value) $("pair-size").value = v.MM_ORDER_SIZE || v.ORDER_SIZE || "500";
     if (!$("pair-input").value && v.SYMBOL) $("pair-input").value = v.SYMBOL;
     if (v.MARKET_SOURCE && $("pair-source")) {
       $("pair-source").value = v.MARKET_SOURCE;
       syncAlphaHint();
     }
-    if (v.VOLUME_GEN_MAX_SPREAD_PCT) $("vg-spread").value = v.VOLUME_GEN_MAX_SPREAD_PCT;
-    if (v.VOLUME_GEN_MIN_INTERVAL_SEC) $("vg-interval").value = v.VOLUME_GEN_MIN_INTERVAL_SEC;
-    if (v.VOLUME_GEN_ORDER_SIZE && $("vg-size")) $("vg-size").value = v.VOLUME_GEN_ORDER_SIZE;
-    const vgOn = (v.STRATEGY || "") === "volume_gen" || v.VOLUME_GEN === "true";
-    if (!$("vg-enabled").dataset.userTouched) $("vg-enabled").checked = vgOn;
     if (v.SYMBOL) setWatch(v.SYMBOL, v.MARKET_SOURCE || "spot");
     renderSecrets(data.secrets || (await api("/api/keys")));
   }
@@ -747,16 +756,11 @@
     )
   );
 
-  $("btn-paper").addEventListener("click", () =>
-    runAction(
-      () =>
-        api("/api/mode", {
-          method: "POST",
-          body: JSON.stringify({ paper: true, restart: true }),
-        }),
-      "Paper mode"
-    )
-  );
+  if ($("btn-paper")) {
+    $("btn-paper").addEventListener("click", () =>
+      toast("Paper mode removed from default path — live MM only", true)
+    );
+  }
 
   $("btn-live").addEventListener("click", async () => {
     if (!secrets.keys_ready) {
@@ -802,8 +806,8 @@
   });
 
   $("btn-clear-keys").addEventListener("click", async () => {
-    if (!window.confirm("Clear Binance API keys and force paper mode?")) return;
-    await runAction(() => api("/api/keys", { method: "DELETE" }), "Keys cleared · paper");
+    if (!window.confirm("Clear Binance API keys? Live trading will stop until keys are saved again.")) return;
+    await runAction(() => api("/api/keys", { method: "DELETE" }), "Keys cleared");
     $("api-key").value = "";
     $("api-secret").value = "";
   });
@@ -815,9 +819,14 @@
         api("/api/env", {
           method: "POST",
           body: JSON.stringify({
-            GRID_LOWER: $("env-lower").value,
-            GRID_UPPER: $("env-upper").value,
             ORDER_SIZE: $("env-size").value,
+            MM_ORDER_SIZE: $("env-size").value,
+            MAX_POSITION: $("env-max-pos") ? $("env-max-pos").value : undefined,
+            MM_MAX_INVENTORY: $("env-max-pos") ? $("env-max-pos").value : undefined,
+            MAX_DAILY_LOSS_USDT: $("env-max-loss") ? $("env-max-loss").value : undefined,
+            STRATEGY: "market_maker",
+            PAPER: "false",
+            confirm_live: true,
             restart: true,
           }),
         }),
@@ -825,60 +834,13 @@
     );
   });
 
-  $("vg-enabled").addEventListener("change", () => {
-    $("vg-enabled").dataset.userTouched = "1";
-  });
-
-  $("vg-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const enabled = $("vg-enabled").checked;
-    if (enabled && !$("vg-ack").checked) {
-      toast("Check the ToS / risk acknowledgement first", true);
-      return;
-    }
-    const symbol = $("pair-input").value.trim() || watchSymbol || null;
-    const size =
-      ($("vg-size") && $("vg-size").value.trim()) ||
-      $("pair-size").value ||
-      $("env-size").value ||
-      null;
-    await runAction(
-      () =>
-        api("/api/bot/volume-gen", {
-          method: "POST",
-          body: JSON.stringify({
-            enabled,
-            max_spread_pct: Number($("vg-spread").value || 0.001),
-            min_interval_sec: Number($("vg-interval").value || 15),
-            side_mode: "alternate",
-            order_size: size,
-            market_source: marketSource(),
-            symbol,
-            acknowledge_risk: $("vg-ack").checked,
-            restart: true,
-          }),
-        }),
-      enabled ? "Volume generator ON — fee-only round-trip (paper-first)" : "Strategy → grid"
-    );
-    delete $("vg-enabled").dataset.userTouched;
-  });
-
-  $("btn-vg-off").addEventListener("click", async () => {
-    $("vg-enabled").checked = false;
-    await runAction(
-      () =>
-        api("/api/bot/volume-gen", {
-          method: "POST",
-          body: JSON.stringify({
-            enabled: false,
-            acknowledge_risk: true,
-            restart: true,
-          }),
-        }),
-      "Back to grid strategy"
-    );
-  });
-
+  // Legacy volume-gen UI removed — no-op if nodes absent
+  if ($("vg-form")) {
+    $("vg-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      toast("Volume generator removed — using live market maker", true);
+    });
+  }
   $("pair-input").addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -928,7 +890,7 @@
     if (!sym) return toast("Pick a pair first", true);
     try {
       await loadTicker(sym);
-      toast("Suggested ±10% grid");
+      toast("Suggested ±2% band");
     } catch (err) {
       toast(err.message, true);
     }
@@ -944,14 +906,15 @@
           method: "POST",
           body: JSON.stringify({
             symbol,
-            source: marketSource(),
-            GRID_LOWER: $("pair-lower").value || null,
-            GRID_UPPER: $("pair-upper").value || null,
+            source: "spot",
             ORDER_SIZE: $("pair-size").value || null,
-            auto_grid: !($("pair-lower").value && $("pair-upper").value),
+            MAX_POSITION: $("env-max-pos") ? $("env-max-pos").value : null,
+            auto_grid: true,
+            strategy: "market_maker",
+            confirm_live: true,
           }),
         }),
-      `Started grid ${symbol}`
+      `Started live MM ${symbol}`
     );
     if (data && data.note) toast(data.note);
     setWatch(symbol, marketSource());
