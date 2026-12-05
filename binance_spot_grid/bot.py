@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import signal
 import time
 from typing import Any
@@ -478,6 +479,23 @@ class GridBot:
             open_orders = []
 
         equity = self.equity_usdt(mid)
+        # XPL LOT_SIZE step 0.1 — truncate locally before exchange precision
+        lot_step = max(float(self._mm_cfg.tick_size), 0.1)  # amount step ≈ 0.1 for alts
+        # Prefer exchange step when available
+        if hasattr(self.exchange, "_exchange"):
+            try:
+                market = self.exchange._exchange.market(self.config.symbol)  # type: ignore[attr-defined]
+                step = float((market.get("precision") or {}).get("amount") or 0) or None
+                if step and step > 0:
+                    lot_step = step
+            except Exception:
+                pass
+
+        def _floor_lot(qty: float) -> float:
+            if lot_step <= 0:
+                return qty
+            return math.floor(qty / lot_step + 1e-12) * lot_step
+
         for spec in quotes:
             side = spec["side"]
             amount = float(spec["amount"])
@@ -488,10 +506,11 @@ class GridBot:
             if side == "sell":
                 base_free = float(bal.get("base_free", bal.get("base") or 0.0))
                 amount = min(amount, base_free)
-            if amount * price < 5.0 and side == "buy":
+            amount = _floor_lot(amount)
+            if amount < lot_step - 1e-12:
+                continue  # dust / below LOT_SIZE
+            if amount * price < 5.0:
                 continue  # Binance min notional
-            if amount <= 0:
-                continue
             ok, reason = self.risk.check(
                 equity_usdt=equity,
                 base_position=inv,

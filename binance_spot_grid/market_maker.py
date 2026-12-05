@@ -137,12 +137,17 @@ def compute_quotes(
         # Spot: sell only what we hold (partial OK)
         can_sell = sell_size > 0
 
-        if can_buy and bid_px > 0 and buy_size * bid_px >= 5.0:
+        # Truncate sizes to 1 decimal (typical Binance alt LOT_SIZE step 0.1)
+        buy_size = math.floor(buy_size * 10 + 1e-12) / 10
+        sell_size = math.floor(sell_size * 10 + 1e-12) / 10
+        can_sell = sell_size >= 0.1
+
+        if can_buy and bid_px > 0 and buy_size >= 0.1 and buy_size * bid_px >= 5.0:
             quotes.append(
                 {
                     "side": "buy",
                     "price": round(bid_px, 8),
-                    "amount": round(buy_size, 4),
+                    "amount": buy_size,
                     "level_index": i,
                 }
             )
@@ -151,7 +156,7 @@ def compute_quotes(
                 {
                     "side": "sell",
                     "price": round(ask_px, 8),
-                    "amount": round(sell_size, 4),
+                    "amount": sell_size,
                     "level_index": i,
                 }
             )

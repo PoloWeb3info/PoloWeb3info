@@ -290,6 +290,14 @@ class BinanceExchange(Exchange):
         *,
         post_only: bool = False,
     ) -> Order:
+        # Respect LOT_SIZE / PRICE_FILTER (truncate; never round up into insufficient bal)
+        try:
+            amount = float(self._exchange.amount_to_precision(symbol, amount))
+            price = float(self._exchange.price_to_precision(symbol, price))
+        except Exception as exc:
+            raise RuntimeError(f"precision reject {symbol} amount={amount}: {exc}") from exc
+        if amount <= 0:
+            raise RuntimeError(f"amount rounds to zero for {symbol}")
         params: dict[str, Any] = {}
         if post_only:
             # CCXT maps postOnly → Binance spot LIMIT_MAKER (reject if would take)
