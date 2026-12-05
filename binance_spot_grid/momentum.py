@@ -37,9 +37,10 @@ class MomentumConfig:
     vol_brake_sigma: float = 0.0035
     bybit_lead_bps: float = 10.0
     bybit_ret_bps: float = 12.0
-    venue_basis_bps: float = 8.0
-    venue_ret_bps: float = 10.0
+    venue_basis_bps: float = 6.0
+    venue_ret_bps: float = 8.0
     min_venue_agree: int = 2  # ≥2 of Bybit/MEXC/OKX/Coinbase must agree
+    bounce_arm_sec: float = 180.0  # after flat-dump, watch for rebound buy
     tick_size: float = 0.00001
     min_notional: float = 6.0
 
@@ -66,6 +67,7 @@ class MomentumState:
     sigma: float = 0.0005
     last_mid: float | None = None
     dump_cooloff_until: float = 0.0
+    bounce_armed_until: float = 0.0
     signals: dict[str, float] = field(default_factory=dict)
     venue_mids: dict[str, float] = field(default_factory=dict)
     venue_last: dict[str, float] = field(default_factory=dict)
@@ -245,27 +247,36 @@ def decide(
     if long:
         return "hold", "hold_long", 0.0
 
-    # Flat — require multi-venue agreement (smaller but more reliable edge)
-    if state.venues_ok >= 2 and state.venue_votes_buy < agree:
-        return "hold", f"wait_venue_votes_{state.venue_votes_buy}/{agree}", 0.0
+    # Flat + multi-venue dump → arm bounce window (how we trade downs when flat)
+    if state.venue_votes_sell >= agree:
+        state.bounce_armed_until = max(
+            state.bounce_armed_until, now + cfg.bounce_arm_sec
+        )
+        return "hold", f"dump_watch_arm_v{state.venue_votes_sell}", 0.0
 
-    if now < state.dump_cooloff_until:
-        if (
-            score >= cfg.bounce_buy_score
-            and score > 0
-            and state.venue_votes_buy >= max(1, agree - 1)
-        ):
+    bounce_armed = now < state.bounce_armed_until or now < state.dump_cooloff_until
+    need_votes = max(1, agree - 1) if bounce_armed else agree
+
+    # Rebound after dump: sell votes gone, score recovering, ≥1–2 buy votes
+    if bounce_armed and state.venue_votes_sell == 0:
+        if score >= cfg.bounce_buy_score and state.venue_votes_buy >= need_votes:
             size = _buy_size(quote_free, equity, mid, cfg)
             if size > 0:
                 return "buy", f"bounce_buy_{score:.2f}_v{state.venue_votes_buy}", size
-        return "hold", "dump_cooloff", 0.0
+        if score < cfg.bounce_buy_score:
+            return "hold", f"bounce_wait_score_{score:.2f}", 0.0
 
-    if score >= cfg.buy_score and state.venue_votes_buy >= agree:
+    # Fresh pump — full consensus
+    if state.venues_ok >= 2 and state.venue_votes_buy < need_votes:
+        return "hold", f"wait_venue_votes_{state.venue_votes_buy}/{need_votes}", 0.0
+
+    if score >= cfg.buy_score and state.venue_votes_buy >= need_votes:
         if abs(score) * 50.0 < fee_rt_bps + cfg.min_edge_bps * 0.2:
             return "hold", "edge_too_thin", 0.0
         size = _buy_size(quote_free, equity, mid, cfg)
         if size > 0:
-            return "buy", f"pump_consensus_{score:.2f}_v{state.venue_votes_buy}", size
+            tag = "bounce" if bounce_armed else "pump_consensus"
+            return "buy", f"{tag}_{score:.2f}_v{state.venue_votes_buy}", size
 
     return "hold", f"wait_score_{score:.2f}_v{state.venue_votes_buy}", 0.0
 
@@ -354,6 +365,7 @@ def momentum_status(state: MomentumState, cfg: MomentumConfig, mid: float, inven
         "last_reason": state.last_reason,
         "cooloff_until": state.cooloff_until,
         "dump_cooloff_until": state.dump_cooloff_until,
+        "bounce_armed_until": state.bounce_armed_until,
         "take_profit_bps": cfg.take_profit_bps,
         "stop_loss_bps": cfg.stop_loss_bps,
         "min_venue_agree": cfg.min_venue_agree,

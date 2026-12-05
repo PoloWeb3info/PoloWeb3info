@@ -32,6 +32,7 @@ def test_blocks_buy_without_venue_votes():
     st = MomentumState()
     st.venues_ok = 3
     st.venue_votes_buy = 0
+    st.venue_votes_sell = 0
     action, reason, size = decide(
         st,
         mid=0.025,
@@ -44,6 +45,32 @@ def test_blocks_buy_without_venue_votes():
     assert action == "hold"
     assert "venue_votes" in reason
     assert size == 0
+
+
+def test_flat_dump_arms_bounce_then_buys():
+    cfg = MomentumConfig(
+        bounce_buy_score=0.35,
+        min_venue_agree=2,
+        bounce_arm_sec=180,
+        min_notional=6,
+    )
+    st = MomentumState()
+    st.venues_ok = 4
+    st.venue_votes_sell = 3
+    a1, r1, _ = decide(
+        st, mid=0.025, inventory=0, quote_free=100, equity=100, cfg=cfg, score=-0.5
+    )
+    assert a1 == "hold" and "dump_watch" in r1
+    assert st.bounce_armed_until > 0
+    # Rebound: sell votes clear, buy votes appear
+    st.venue_votes_sell = 0
+    st.venue_votes_buy = 1
+    a2, r2, size = decide(
+        st, mid=0.0251, inventory=0, quote_free=100, equity=100, cfg=cfg, score=0.40
+    )
+    assert a2 == "buy"
+    assert "bounce" in r2
+    assert size > 0
 
 
 def test_dump_exits_long_with_votes():
