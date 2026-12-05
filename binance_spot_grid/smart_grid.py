@@ -28,6 +28,8 @@ class SmartGridConfig:
     range_stop_bps: float = 180.0
     requote_bps: float = 25.0
     min_notional: float = 5.0
+    # First buy closer to mid so hot dips fill (deeper rungs keep full step for fee edge)
+    first_bid_bps: float = 18.0
     # Multi-pair: rank budgets (USDT) and grid counts — user: 6 / 10 / 20 style
     multi_enabled: bool = True
     max_active_pairs: int = 3
@@ -188,8 +190,14 @@ def plan_grid(
     per_bid = bid_budget / buy_rungs if buy_rungs else 0.0
 
     orders: list[dict[str, Any]] = []
+    first_bps = max(8.0, min(float(cfg.first_bid_bps), step * 0.5))
     for i in range(1, buy_rungs + 1):
-        buy_px = center * (1 - i * step / 10_000)
+        # Rung 1: near-touch; deeper rungs: full fee-aware step
+        if i == 1:
+            offset = first_bps
+        else:
+            offset = first_bps + (i - 1) * step
+        buy_px = center * (1 - offset / 10_000)
         buy_px = max(tick_size, round(buy_px / tick_size) * tick_size)
         if per_bid >= floor_n * 1.02 and buy_px > 0:
             amt = per_bid / buy_px

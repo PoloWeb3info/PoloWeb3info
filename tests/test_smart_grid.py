@@ -65,6 +65,26 @@ def test_allocate_20_10_6_slots():
     assert sum(s.budget_usdt for s in slots) <= 90 * 0.75 + 0.01
 
 
+def test_first_bid_near_touch():
+    cfg = SmartGridConfig(min_step_bps=60, first_bid_bps=18, min_notional=5, max_tick_bps=50)
+    st = SmartGridState()
+    orders = plan_grid(
+        mid=1.0,
+        inventory=0,
+        quote_free=90,
+        equity=90,
+        tick_size=0.0001,
+        cfg=cfg,
+        state=st,
+        budget_usdt=20,
+        levels_override=3,
+    )
+    buys = sorted([o["price"] for o in orders if o["side"] == "buy"], reverse=True)
+    assert buys
+    first_bps = (1.0 - buys[0]) / 1.0 * 10_000
+    assert 10 <= first_bps <= 25  # near-touch, not full 60
+
+
 def test_cold_budget_zero_asks_only():
     cfg = SmartGridConfig(min_step_bps=60, min_notional=5, max_tick_bps=10)
     st = SmartGridState(center=1.0)

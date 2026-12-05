@@ -233,6 +233,7 @@ class GridBot:
             range_stop_bps=float(os.getenv("SG_RANGE_STOP_BPS") or 180.0),
             requote_bps=float(os.getenv("SG_REQUOTE_BPS") or 25.0),
             min_notional=float(os.getenv("MOM_MIN_NOTIONAL") or 5.0),
+            first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 18.0),
             multi_enabled=str(os.getenv("SG_MULTI_PAIR") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
             max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 3)),
