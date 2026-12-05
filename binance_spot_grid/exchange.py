@@ -293,6 +293,22 @@ class BinanceExchange(Exchange):
             logger.debug("market status lookup failed", exc_info=True)
             return False
 
+    def fetch_min_notional(self, symbol: str) -> float:
+        """MIN_NOTIONAL / NOTIONAL filter floor (USDT), default 5."""
+        try:
+            self._exchange.load_markets(False)
+            market = self._exchange.market(symbol)
+            limits = (market.get("limits") or {}).get("cost") or {}
+            mn = float(limits.get("min") or 0.0)
+            if mn > 0:
+                return mn
+            for f in (market.get("info") or {}).get("filters") or []:
+                if f.get("filterType") in {"NOTIONAL", "MIN_NOTIONAL"}:
+                    return float(f.get("minNotional") or f.get("notional") or 5.0)
+        except Exception:
+            logger.debug("min notional lookup failed", exc_info=True)
+        return 5.0
+
     def fetch_balance(self) -> dict[str, float]:
         bal = self._exchange.fetch_balance()
         free = bal.get("free") or {}

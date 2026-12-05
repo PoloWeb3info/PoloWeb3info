@@ -1477,6 +1477,15 @@ class GridBot:
         bal = self._bal_for_symbol(symbol)
         inv = float(bal.get("base") or 0.0)
         state.symbol = symbol
+        min_n = float(self._sg_cfg.min_notional)
+        if hasattr(self.exchange, "fetch_min_notional"):
+            try:
+                min_n = max(min_n, float(self.exchange.fetch_min_notional(symbol)))  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        # Shrink level count so each rung clears exchange min notional (+5% buffer)
+        safe_levels = max(1, int(budget_usdt // (min_n * 1.05))) if budget_usdt > 0 else levels
+        levels = max(1, min(levels, safe_levels))
         ok_sym, why = symbol_tradeable(mid, tick, self._sg_cfg)
         if not ok_sym:
             state.last_reason = why
@@ -1497,6 +1506,7 @@ class GridBot:
             state=state,
             budget_usdt=budget_usdt,
             levels_override=levels,
+            min_notional=min_n,
         )
         if desired and desired[0].get("taker") and desired[0]["side"] == "sell":
             if hasattr(self.exchange, "cancel_all"):
@@ -1505,7 +1515,7 @@ class GridBot:
             try:
                 size = math.floor(float(d0["amount"]) * 1000) / 1000
                 px = float(d0["price"])
-                if size * px >= self._sg_cfg.min_notional and hasattr(
+                if size * px >= min_n and hasattr(
                     self.exchange, "create_taker_order"
                 ):
                     # Temporarily point exchange base for ledger clarity
@@ -1543,7 +1553,10 @@ class GridBot:
             try:
                 amt = float(d["amount"])
                 px = float(d["price"])
-                if amt * px < self._sg_cfg.min_notional:
+                # Bump size slightly so precision truncation still clears NOTIONAL
+                if amt * px < min_n * 1.02:
+                    amt = (min_n * 1.05) / max(px, 1e-12)
+                if amt * px < min_n:
                     continue
                 self.exchange.create_limit_order(
                     symbol,
@@ -1554,8 +1567,8 @@ class GridBot:
                     post_only=True,
                 )
                 placed += 1
-            except Exception:
-                logger.debug("smart_grid place %s failed", symbol, exc_info=True)
+            except Exception as exc:
+                logger.info("smart_grid place %s failed: %s", symbol, exc)
         bal2 = self._bal_for_symbol(symbol)
         row = smart_grid_status(
             state, self._sg_cfg, mid, float(bal2.get("base") or 0.0)

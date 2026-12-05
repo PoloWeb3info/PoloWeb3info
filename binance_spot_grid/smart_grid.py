@@ -141,6 +141,7 @@ def plan_grid(
     state: SmartGridState,
     budget_usdt: float | None = None,
     levels_override: int | None = None,
+    min_notional: float | None = None,
 ) -> list[dict[str, Any]]:
     """Return desired resting orders [{side, price, amount, level, taker?}]."""
     state.tick_bps = tick_bps(tick_size, mid)
@@ -152,6 +153,7 @@ def plan_grid(
 
     step = grid_step_bps(cfg)
     state.step_bps = step
+    floor_n = float(min_notional if min_notional is not None else cfg.min_notional)
     n_levels = int(levels_override or cfg.levels)
     state.levels = n_levels
     # Prefer more bids on first move; half of levels as buy rungs
@@ -167,7 +169,7 @@ def plan_grid(
     state.upper = center * (1 + max(1, half) * step / 10_000)
 
     inv_notional = inventory * mid
-    long = inv_notional >= cfg.min_notional
+    long = inv_notional >= floor_n
 
     if long and mid <= state.lower * (1 - cfg.range_stop_bps / 10_000):
         state.last_reason = f"range_stop_{((mid - state.lower) / state.lower) * 10_000:.0f}bps"
@@ -180,13 +182,16 @@ def plan_grid(
     state.budget_usdt = budget
     # Don't overspend locked quote across multi-pair
     bid_budget = min(budget, quote_free * 0.95) if budget > 0 else 0.0
+    # Collapse rungs if each would fall under exchange min notional
+    if bid_budget > 0 and buy_rungs > 1 and bid_budget / buy_rungs < floor_n * 1.05:
+        buy_rungs = max(1, int(bid_budget // (floor_n * 1.05)))
     per_bid = bid_budget / buy_rungs if buy_rungs else 0.0
 
     orders: list[dict[str, Any]] = []
     for i in range(1, buy_rungs + 1):
         buy_px = center * (1 - i * step / 10_000)
         buy_px = max(tick_size, round(buy_px / tick_size) * tick_size)
-        if per_bid >= cfg.min_notional and buy_px > 0:
+        if per_bid >= floor_n * 1.02 and buy_px > 0:
             amt = per_bid / buy_px
             orders.append({"side": "buy", "price": buy_px, "amount": amt, "level": -i, "taker": False})
 
@@ -196,7 +201,7 @@ def plan_grid(
         for i in range(1, sell_rungs + 1):
             sell_px = center * (1 + i * step / 10_000)
             sell_px = max(tick_size, round(sell_px / tick_size) * tick_size)
-            if sell_amt * sell_px >= cfg.min_notional:
+            if sell_amt * sell_px >= floor_n:
                 orders.append(
                     {
                         "side": "sell",
