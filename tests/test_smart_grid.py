@@ -9,10 +9,12 @@ from binance_spot_grid.smart_grid import (
 
 
 def test_rejects_bank_like_coarse_tick():
-    cfg = SmartGridConfig(max_tick_bps=10)
-    ok, why = symbol_tradeable(0.01, 0.0001, cfg)
+    cfg = SmartGridConfig(max_tick_bps=50)
+    ok, why = symbol_tradeable(0.01, 0.0001, cfg)  # 100 bps/tick
     assert not ok
     assert "tick_too_coarse" in why
+    ok2, _ = symbol_tradeable(2.1, 0.01, cfg)  # CREAM ~47 bps — allowed for grid
+    assert ok2
 
 
 def test_step_at_least_3x_fees():

@@ -63,8 +63,8 @@ class HotScannerConfig:
     min_prev_quote_vol_5m: float = 1_000.0
     min_now_quote_vol_5m: float = 2_000.0
     max_vol_ratio: float = 8.0
-    max_tick_bps: float = 10.0
-    min_last_price: float = 0.05
+    max_tick_bps: float = 50.0  # grid step 60bps; ban only ultra-coarse (BANK=100)
+    min_last_price: float = 0.02
     prefer_price_up: bool = True
     max_spread_bps: float = 35.0
     scan_interval_sec: float = 45.0

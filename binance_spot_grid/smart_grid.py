@@ -23,7 +23,8 @@ class SmartGridConfig:
     min_step_bps: float = 60.0
     levels: int = 6
     quote_frac: float = 0.85
-    max_tick_bps: float = 10.0
+    # Grid spacing is ≥60bps; ticks up to ~50bps are OK (IOC −50bps stops were the bug)
+    max_tick_bps: float = 50.0
     range_stop_bps: float = 180.0
     requote_bps: float = 25.0
     min_notional: float = 5.0
