@@ -124,6 +124,13 @@ class GridBot:
                 n = self.exchange.cancel_all(self.config.symbol)  # type: ignore[attr-defined]
                 if n:
                     logger.info("canceled %d pre-existing orders before MM start", n)
+            # Seed avg_cost from mid when restarting with inventory (stops need a basis)
+            bal0 = self.exchange.fetch_balance()
+            inv0 = float(bal0.get("base") or 0.0)
+            if inv0 > 0 and self._mm_state.avg_cost <= 0:
+                self._mm_state.avg_cost = price
+                self._mm_state.inv_base = inv0
+                logger.info("seeded avg_cost=%.8f from mid for inv=%.4f", price, inv0)
             self._mm_requote(force=True)
             return
 
