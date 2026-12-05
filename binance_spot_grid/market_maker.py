@@ -1,23 +1,24 @@
-"""Advanced fee-aware inventory-skew market maker (practical Avellaneda–Stoikov).
+"""Trend-aware fee-aware market maker (practical Avellaneda–Stoikov + regime).
 
-Retail Spot realities (e.g. XPL):
-  - Touch spread often << 2× maker fee → pure touch round-trips lose to fees.
-  - Profit comes from: (1) oscillation through fee-floored levels,
-    (2) inventory target so both sides can work, (3) cost-basis asks that
-    lock round-trip edge after fees, (4) microprice skew vs adverse selection.
+Problem on thin alts (XPL): classic fee-floor bids sit ~13–50bps under mid.
+In a bullish tape price never comes back → zero fills.
 
-Core:
-  fair = microprice(mid, imbalance) or mid
-  reservation = fair − skew(inventory − target)
-  half ≥ maker_fee + adaptive_edge; widen on vol
-  asks floored by avg_cost×(1+2×fee+edge) when holding inventory
+Regime design (user request):
+  BULL  — chase touch on bids (get filled), hold more inventory, trail asks high
+          (let winners run → more profit in uptrend).
+  BEAR  — lose-safe: cut bids, exit inventory near touch, widen, low target.
+  RANGE — classic fee-floor AS + cost-basis asks.
+
+Fair = microprice; reservation skewed to regime target inventory.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+
+Regime = Literal["bull", "bear", "range"]
 
 
 @dataclass
@@ -27,9 +28,8 @@ class MMConfig:
     tau: float = 1.0
     maker_fee: float = 0.001
     min_edge: float = 0.0003
-    # Adaptive edge band (fraction): tighten toward min when starved of fills
-    edge_tight: float = 0.0001  # 1 bp
-    edge_wide: float = 0.0006  # 6 bp
+    edge_tight: float = 0.0001
+    edge_wide: float = 0.0006
     vol_ewma_alpha: float = 0.08
     vol_floor: float = 0.00015
     vol_widen_mult: float = 2.5
@@ -38,15 +38,27 @@ class MMConfig:
     order_size: float = 500.0
     size_decay: float = 0.7
     tick_size: float = 0.00001
-    requote_threshold_bps: float = 6.0  # preserve queue priority
+    requote_threshold_bps: float = 6.0
     max_inventory: float = 2500.0
     skew_cap_bps: float = 35.0
-    # Hold ~45% of max inventory so asks can work (two-sided MM)
-    target_inventory_frac: float = 0.45
-    # Microprice weight on book imbalance ∈ [0,1]
+    target_inventory_frac: float = 0.45  # range default
+    bull_target_frac: float = 0.78  # hold more in uptrend
+    bear_target_frac: float = 0.12  # nearly flat in downtrend
     imbalance_weight: float = 0.65
-    # Cycles without fill before tightening edge
-    starve_cycles: int = 24
+    starve_cycles: int = 12
+    # Trend EMAs (in poll units; poll~5s → fast~30s, slow~2–3min)
+    ema_fast_alpha: float = 0.25
+    ema_slow_alpha: float = 0.06
+    bull_trend_bps: float = 8.0  # fast>slow by this → bull
+    bear_trend_bps: float = 8.0
+    # How far under best_bid we join in bull (0 = join/improve touch)
+    bull_bid_join_ticks: int = 0
+    # Bull ask trail above fair (bps) — don't sell early in uptrend
+    bull_ask_trail_bps: float = 25.0
+    # Bear stop: if mid below avg_cost by this, dump near touch
+    bear_stop_bps: float = 40.0
+    # Chase requote if best bid lags mid by more than this in bull
+    bull_chase_lag_bps: float = 12.0
 
 
 @dataclass
@@ -59,12 +71,16 @@ class MMState:
     round_trips: int = 0
     maker_fills: int = 0
     last_skip: str = ""
-    avg_cost: float = 0.0  # inventory VWAP (quote per base)
+    avg_cost: float = 0.0
     inv_base: float = 0.0
     cycles_since_fill: int = 0
     last_imbalance: float = 0.0
     last_fair: float | None = None
     adaptive_edge: float = 0.0003
+    ema_fast: float | None = None
+    ema_slow: float | None = None
+    regime: Regime = "range"
+    trend_bps: float = 0.0
 
 
 def _round_tick(price: float, tick: float, *, side: str) -> float:
@@ -77,7 +93,6 @@ def _round_tick(price: float, tick: float, *, side: str) -> float:
 
 
 def book_imbalance(bids: list[Any] | None, asks: list[Any] | None, *, depth: int = 5) -> float:
-    """+1 = bid-heavy (buy pressure), −1 = ask-heavy. Uses top `depth` notionals."""
     def _notional(levels: list[Any], n: int) -> float:
         total = 0.0
         for lvl in (levels or [])[:n]:
@@ -99,9 +114,7 @@ def microprice(mid: float, imbalance: float, best_bid: float | None, best_ask: f
     if mid <= 0:
         return mid
     if best_bid and best_ask and best_ask > best_bid:
-        # Standard microprice blend toward heavier side
         mp = best_bid * (1 + imbalance) / 2 + best_ask * (1 - imbalance) / 2
-        # Also push fair with imbalance through half-spread
         half = 0.5 * (best_ask - best_bid)
         mp2 = mid + imbalance * half
         fair = 0.5 * (mp + mp2)
@@ -122,8 +135,32 @@ def update_vol(state: MMState, mid: float, cfg: MMConfig) -> float:
     return state.sigma
 
 
+def update_trend(state: MMState, mid: float, cfg: MMConfig, imbalance: float = 0.0) -> Regime:
+    """Update dual EMA trend and set regime bull/bear/range."""
+    if mid <= 0:
+        return state.regime
+    if state.ema_fast is None:
+        state.ema_fast = mid
+        state.ema_slow = mid
+    else:
+        state.ema_fast = cfg.ema_fast_alpha * mid + (1 - cfg.ema_fast_alpha) * state.ema_fast
+        state.ema_slow = cfg.ema_slow_alpha * mid + (1 - cfg.ema_slow_alpha) * state.ema_slow
+    assert state.ema_fast is not None and state.ema_slow is not None
+    trend = (state.ema_fast - state.ema_slow) / mid
+    state.trend_bps = trend * 10_000
+    # Imbalance confirms regime (bid-heavy helps bull, ask-heavy helps bear)
+    bull_cut = cfg.bull_trend_bps / 10_000.0
+    bear_cut = cfg.bear_trend_bps / 10_000.0
+    if trend > bull_cut or (trend > bull_cut * 0.4 and imbalance > 0.25):
+        state.regime = "bull"
+    elif trend < -bear_cut or (trend < -bear_cut * 0.4 and imbalance < -0.25):
+        state.regime = "bear"
+    else:
+        state.regime = "range"
+    return state.regime
+
+
 def note_fill(state: MMState, *, side: str, price: float, amount: float) -> None:
-    """Update inventory VWAP / round-trip counters after a maker fill."""
     state.maker_fills += 1
     state.cycles_since_fill = 0
     px = float(price)
@@ -145,12 +182,21 @@ def note_fill(state: MMState, *, side: str, price: float, amount: float) -> None
             state.avg_cost = 0.0
 
 
+def _regime_target_frac(cfg: MMConfig, regime: Regime) -> float:
+    if regime == "bull":
+        return cfg.bull_target_frac
+    if regime == "bear":
+        return cfg.bear_target_frac
+    return cfg.target_inventory_frac
+
+
 def _adaptive_edge(state: MMState, cfg: MMConfig, inv_error: float) -> float:
-    """Tighten when starved; widen when inventory is stressed."""
     edge = cfg.min_edge
     if state.cycles_since_fill >= cfg.starve_cycles:
         edge = cfg.edge_tight
     if abs(inv_error) > 0.55:
+        edge = max(edge, cfg.edge_wide)
+    if state.regime == "bear":
         edge = max(edge, cfg.edge_wide)
     state.adaptive_edge = edge
     return edge
@@ -166,20 +212,22 @@ def compute_quotes(
     best_bid: float | None = None,
     best_ask: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Return list of {side, price, amount, level_index} maker quotes."""
     if mid <= 0 or cfg.order_size <= 0:
         state.last_skip = "invalid mid/size"
         return []
 
     state.last_imbalance = imbalance
-    # Keep inv tracker roughly in sync if bot restarts mid-session
     if abs(state.inv_base - inventory) > max(1.0, 0.05 * max(inventory, 1.0)):
         state.inv_base = inventory
         if inventory <= 0:
             state.avg_cost = 0.0
 
+    update_vol(state, mid, cfg)
+    regime = update_trend(state, mid, cfg, imbalance)
     sigma = max(state.sigma, cfg.vol_floor)
-    target = cfg.max_inventory * max(0.0, min(1.0, cfg.target_inventory_frac))
+
+    target_frac = _regime_target_frac(cfg, regime)
+    target = cfg.max_inventory * target_frac
     inv_error = 0.0
     if cfg.max_inventory > 0:
         inv_error = max(-1.0, min(1.0, (inventory - target) / cfg.max_inventory))
@@ -187,78 +235,117 @@ def compute_quotes(
     fair = microprice(mid, imbalance, best_bid, best_ask, cfg.imbalance_weight)
     state.last_fair = fair
 
-    # Skew reservation against inventory error (want to return to target)
     skew_price = inv_error * cfg.gamma * max(sigma, 0.0004) * cfg.tau * fair * 8.0
-    # Extra microprice chase: lean with flow a little when flat-ish
     skew_price -= imbalance * fair * (cfg.skew_cap_bps / 10_000.0) * 0.35
+    if regime == "bull":
+        skew_price -= fair * 0.0008  # lean long (higher reservation → higher bids)
+    elif regime == "bear":
+        skew_price += fair * 0.0012  # lean short / exit
     max_skew = fair * (cfg.skew_cap_bps / 10_000.0)
     skew_price = max(-max_skew, min(max_skew, skew_price))
     reservation = fair - skew_price
 
     edge = _adaptive_edge(state, cfg, inv_error)
     fee_floor = fair * (cfg.maker_fee + edge)
-
-    as_term = cfg.gamma * (sigma**2) * cfg.tau * fair
-    try:
-        as_term += (
-            (2.0 / max(cfg.gamma, 1e-6))
-            * math.log(1.0 + cfg.gamma / max(cfg.kappa, 1e-6))
-            * fair
-            * 0.01
-        )
-    except (ValueError, ZeroDivisionError):
-        pass
     vol_widen = fair * sigma * cfg.vol_widen_mult
     inv_widen = fair * abs(inv_error) * (cfg.skew_cap_bps / 10_000.0) * 0.45
-    half = max(fee_floor, as_term * 0.5 + vol_widen * 0.5, fee_floor + inv_widen)
+    half_range = max(fee_floor, fee_floor * 0.5 + vol_widen * 0.5, fee_floor + inv_widen)
 
-    # Cost-basis ask floor: lock fee+edge round-trip when we hold inventory
+    # --- Regime-specific half-spreads (asymmetric) ---
+    if regime == "bull":
+        # Chase fills: bids near touch; asks trail for trend profit
+        half_bid = max(cfg.tick_size, fair * 0.00015)  # ~1.5 bps
+        half_ask = max(fee_floor * 1.2, fair * (cfg.bull_ask_trail_bps / 10_000.0))
+        buy_tilt, sell_tilt = 1.4, 0.25
+    elif regime == "bear":
+        half_bid = half_range * 1.6  # stay away — don't catch knives
+        half_ask = max(cfg.tick_size * 2, fair * 0.0002)  # exit near touch
+        buy_tilt, sell_tilt = 0.2, 1.45
+    else:
+        half_bid = half_range
+        half_ask = half_range
+        buy_tilt = max(0.2, 1.0 - max(0.0, inv_error) * 1.4)
+        sell_tilt = max(0.2, 1.0 + min(0.0, inv_error) * 1.4)
+
+    if inv_error < -0.15 and regime != "bear":
+        buy_tilt = min(1.5, buy_tilt + 0.3)
+    if inv_error > 0.15:
+        sell_tilt = min(1.5, sell_tilt + 0.3)
+        buy_tilt = max(0.15, buy_tilt * 0.55)
+
+    # Lose-safe: underwater inventory in bear → dump near touch (ignore cost floor)
+    stop_dump = False
+    if (
+        regime == "bear"
+        and inventory > 0
+        and state.avg_cost > 0
+        and mid < state.avg_cost * (1.0 - cfg.bear_stop_bps / 10_000.0)
+    ):
+        stop_dump = True
+        half_ask = cfg.tick_size
+        sell_tilt = 1.6
+        buy_tilt = 0.05
+
     cost_ask_floor = 0.0
-    if inventory > 0 and state.avg_cost > 0:
-        cost_ask_floor = state.avg_cost * (1.0 + 2.0 * cfg.maker_fee + edge)
+    if inventory > 0 and state.avg_cost > 0 and not stop_dump and regime != "bear":
+        # Bull: require larger edge so we don't sell the uptrend too early
+        trail = cfg.min_edge + (cfg.bull_ask_trail_bps / 10_000.0 if regime == "bull" else 0.0)
+        cost_ask_floor = state.avg_cost * (1.0 + 2.0 * cfg.maker_fee + trail)
 
     quotes: list[dict[str, Any]] = []
     spacing = fair * (cfg.level_spacing_bps / 10_000.0)
     inv_left = inventory
-
-    # Size tilt: below target → bigger bids; above → bigger asks
-    buy_tilt = max(0.2, 1.0 - max(0.0, inv_error) * 1.4)
-    sell_tilt = max(0.2, 1.0 + min(0.0, inv_error) * 1.4)
-    if inv_error < -0.15:  # need to accumulate
-        buy_tilt = min(1.35, buy_tilt + 0.35)
-        sell_tilt = max(0.15, sell_tilt * 0.5)
-    elif inv_error > 0.15:  # overweight
-        sell_tilt = min(1.35, sell_tilt + 0.35)
-        buy_tilt = max(0.15, buy_tilt * 0.5)
+    tick = cfg.tick_size
 
     for i in range(max(1, cfg.quote_levels)):
-        # Near-touch aggression on the inventory-correcting side (still ≥ fee floor)
-        side_half_bid = half * (0.85 if inv_error < -0.1 else 1.0)
-        side_half_ask = half * (0.85 if inv_error > 0.1 else 1.0)
-        offset_bid = side_half_bid + i * spacing
-        offset_ask = side_half_ask + i * spacing
+        offset_bid = half_bid + i * spacing
+        offset_ask = half_ask + i * spacing
         size = cfg.order_size * (cfg.size_decay**i)
         if size <= 0:
             continue
 
-        bid_px = _round_tick(reservation - offset_bid, cfg.tick_size, side="buy")
-        ask_px = _round_tick(reservation + offset_ask, cfg.tick_size, side="sell")
+        bid_px = _round_tick(reservation - offset_bid, tick, side="buy")
+        ask_px = _round_tick(reservation + offset_ask, tick, side="sell")
 
-        # Never cross the book / fair
-        bid_px = min(bid_px, fair - cfg.tick_size, mid - cfg.tick_size)
-        ask_px = max(ask_px, fair + cfg.tick_size, mid + cfg.tick_size)
+        # BULL: join/improve the live bid so we actually get fills
+        if regime == "bull" and best_bid and best_ask:
+            join = best_bid + tick * max(0, cfg.bull_bid_join_ticks)
+            # post-only: must stay strictly below best ask
+            join = min(join, best_ask - tick)
+            if i == 0:
+                bid_px = max(bid_px, _round_tick(join, tick, side="buy"))
+            else:
+                bid_px = max(bid_px, _round_tick(join - i * max(spacing, tick * 2), tick, side="buy"))
+
+        # BEAR: park asks at/near best ask for lose-safe exit
+        if regime == "bear" and best_ask and best_bid and i == 0:
+            join_ask = max(best_ask, best_bid + tick)
+            ask_px = min(ask_px, _round_tick(join_ask, tick, side="sell"))
+            ask_px = max(ask_px, best_bid + tick)
+
+        bid_px = min(bid_px, fair - tick, mid - tick)
+        if best_ask:
+            bid_px = min(bid_px, best_ask - tick)
+        ask_px = max(ask_px, fair + tick, mid + tick)
+        if best_bid:
+            ask_px = max(ask_px, best_bid + tick)
         if cost_ask_floor > 0:
-            ask_px = max(ask_px, _round_tick(cost_ask_floor, cfg.tick_size, side="sell"))
+            ask_px = max(ask_px, _round_tick(cost_ask_floor, tick, side="sell"))
 
         buy_size = size * buy_tilt
         sell_size = min(size * sell_tilt, max(0.0, inv_left))
-        # Always keep a min-notional ask once we hold enough base (else no RTs)
         if ask_px > 0 and inv_left * ask_px >= 5.0:
             min_sell = math.ceil((5.0 / ask_px) * 10 - 1e-12) / 10
             sell_size = max(sell_size, min(inv_left, min_sell))
-            # Below ~half target: only first level ask (preserve inventory build)
-            if inv_error < -0.2 and i > 0:
-                sell_size = 0.0
+            if regime == "bull" and inv_error < -0.05 and i > 0:
+                sell_size = 0.0  # don't bleed inventory in uptrend on outer asks
+            if regime == "bear":
+                # Dump as much as possible on first levels
+                sell_size = min(inv_left, max(sell_size, size * sell_tilt))
+
+        # Bear: suppress buys hard
+        if regime == "bear" and i > 0:
+            buy_size = 0.0
 
         can_buy = inventory + buy_size <= cfg.max_inventory + 1e-12
         buy_size = math.floor(buy_size * 10 + 1e-12) / 10
@@ -300,8 +387,8 @@ def should_requote(
     new_quotes: list[dict[str, Any]],
     open_orders: list[Any],
     cfg: MMConfig,
+    state: MMState | None = None,
 ) -> bool:
-    """True if we should cancel/replace resting quotes. Biased to hold queue."""
     if not open_orders or not new_quotes or mid <= 0:
         return True
     open_bids = [float(o.price) for o in open_orders if str(o.side).lower() == "buy"]
@@ -309,7 +396,14 @@ def should_requote(
     new_bids = [q["price"] for q in new_quotes if q["side"] == "buy"]
     new_asks = [q["price"] for q in new_quotes if q["side"] == "sell"]
     thr = mid * (cfg.requote_threshold_bps / 10_000.0)
-    # Must requote if a side appears/disappears (e.g. inventory enables asks)
+
+    # Bull chase: if resting bid lagged mid badly, force requote even inside thr
+    if state and state.regime == "bull" and open_bids:
+        lag_bps = (mid - max(open_bids)) / mid * 10_000
+        if lag_bps > cfg.bull_chase_lag_bps:
+            return True
+        thr = mid * (3.0 / 10_000.0)  # chase tighter in bull
+
     if bool(open_bids) != bool(new_bids) or bool(open_asks) != bool(new_asks):
         return True
     if abs(len(open_bids) - len(new_bids)) > 1 or abs(len(open_asks) - len(new_asks)) > 1:
@@ -322,10 +416,12 @@ def should_requote(
 
 
 def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) -> dict[str, Any]:
-    target = cfg.max_inventory * cfg.target_inventory_frac
+    target = cfg.max_inventory * _regime_target_frac(cfg, state.regime)
     return {
         "enabled": True,
-        "style": "as_fee_aware_target_inv_microprice",
+        "style": "trend_aware_as_mm",
+        "regime": state.regime,
+        "trend_bps": state.trend_bps,
         "mid": mid,
         "fair": state.last_fair,
         "sigma": state.sigma,
@@ -349,7 +445,8 @@ def mm_status_dict(cfg: MMConfig, state: MMState, inventory: float, mid: float) 
         "last_skip": state.last_skip,
         "quotes": state.last_quotes,
         "note": (
-            "Target-inventory AS MM: microprice skew, adaptive edge, cost-basis "
-            "ask floor (avg_cost×(1+2×fee+edge)), vol widen, queue-preserving requotes."
+            "BULL: touch-chase bids + high inventory target + trailed asks. "
+            "BEAR: lose-safe exits near touch, suppressed bids. "
+            "RANGE: fee-floor AS + cost-basis asks."
         ),
     }

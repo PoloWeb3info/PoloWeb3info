@@ -6,18 +6,19 @@ Default strategy (`STRATEGY=market_maker`) for live Spot trading.
 
 Place **dense post-only (LIMIT_MAKER) quotes** so completed round-trips can clear Binance maker fees, instead of rare wide grid fills.
 
-## Quote logic (advanced practical Avellaneda–Stoikov)
+## Quote logic (trend-aware Avellaneda–Stoikov)
 
-1. **Fair value** = microprice(mid, book imbalance) — lean against adverse flow.
-2. **Target inventory** ≈ `MM_TARGET_INV_FRAC` × max inventory (default **45%**) so both sides can work.
-3. **Reservation** = fair − skew(inventory − target). Below target → aggressive bids; above → aggressive asks.
-4. **Half-spread floor** = `maker_fee + adaptive_edge` (tightens when starved of fills, widens under inventory stress).
-5. **Cost-basis ask floor**: when holding inventory, asks ≥ `avg_cost × (1 + 2×fee + edge)` so completed round-trips clear fees.
-6. Widen on **EWMA vol**; denser levels (`MM_QUOTE_LEVELS=3`, tighter spacing).
-7. **Queue-preserving requotes** (higher threshold) — cancel/replace only when needed.
-8. Post-only; sells sized to free base; buys capped by inventory room + ~95% free quote when below target.
+Dual-EMA + book imbalance → regime **bull / bear / range**:
 
-**Reality check:** on 1-tick books, touch spread ≪ 2× maker fee. Profit is from oscillation through fee-floored levels + cost-basis exits — not from capturing the 1-tick touch alone.
+| Regime | Behavior |
+|--------|----------|
+| **BULL** | Join/improve touch on bids (so fills happen in uptrends); target inv ~78%; asks trail high for more uptrend profit; chase requotes if bids lag mid |
+| **BEAR** | Lose-safe: suppress buys, exit inventory near touch; stop-dump if mid ≪ avg_cost; target inv ~12% |
+| **RANGE** | Classic fee-floor AS + cost-basis asks (`avg_cost×(1+2×fee+edge)`) |
+
+Also: microprice fair value, adaptive edge, EWMA vol widen, post-only, ~95–97% free-quote deploy in bull while building inventory.
+
+**Why old bids never filled:** fee-floor parked ~50bps under mid; bullish tape never revisited those prices. Bull mode fixes that by chasing the touch.
 
 ## Safety (always on)
 

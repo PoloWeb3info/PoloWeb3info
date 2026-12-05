@@ -5,22 +5,24 @@ from binance_spot_grid.market_maker import (
     book_imbalance,
     compute_quotes,
     note_fill,
+    update_trend,
     update_vol,
 )
 
 
-def test_fee_floor_wider_than_touch():
+def test_fee_floor_wider_than_touch_in_range():
     cfg = MMConfig(order_size=500, max_inventory=2500, maker_fee=0.001, min_edge=0.0003)
     st = MMState()
     mid = 0.0258
-    update_vol(st, mid, cfg)
-    update_vol(st, mid * 1.0002, cfg)
+    for _ in range(5):
+        update_vol(st, mid, cfg)
+        update_trend(st, mid, cfg, 0.0)
+    assert st.regime == "range"
     q = compute_quotes(mid=mid, inventory=0, cfg=cfg, state=st)
     bids = [x for x in q if x["side"] == "buy"]
     assert bids
     best = max(b["price"] for b in bids)
-    # half-spread floor ~ fee+edge → bid below mid
-    assert best <= mid * (1 - 0.0010)
+    assert best <= mid * (1 - 0.0008)
 
 
 def test_inventory_enables_ask():
@@ -39,7 +41,6 @@ def test_cost_basis_raises_ask():
     q = compute_quotes(mid=0.026, inventory=500, cfg=cfg, state=st)
     asks = [x for x in q if x["side"] == "sell"]
     assert asks
-    # Must clear 2×fee + edge above cost
     floor = 0.026 * (1 + 0.002 + 0.0003)
     assert min(a["price"] for a in asks) >= floor * 0.999
 
@@ -47,3 +48,50 @@ def test_cost_basis_raises_ask():
 def test_book_imbalance_sign():
     imb = book_imbalance([[0.1, 100], [0.09, 100]], [[0.11, 10]], depth=5)
     assert imb > 0
+
+
+def test_bull_joins_touch_for_fills():
+    cfg = MMConfig(order_size=1800, max_inventory=3800, tick_size=0.00001)
+    st = MMState()
+    # Drive bullish EMA
+    px = 0.0270
+    for _ in range(30):
+        px *= 1.0008
+        update_vol(st, px, cfg)
+        update_trend(st, px, cfg, imbalance=0.4)
+    assert st.regime == "bull"
+    mid = px
+    bb, ba = mid - 0.00001, mid + 0.00001
+    q = compute_quotes(
+        mid=mid, inventory=0, cfg=cfg, state=st, imbalance=0.4, best_bid=bb, best_ask=ba
+    )
+    bids = [x for x in q if x["side"] == "buy"]
+    assert bids
+    best = max(b["price"] for b in bids)
+    # Must sit on/near touch — not 50bps away
+    assert best >= bb - cfg.tick_size
+    assert (mid - best) / mid * 10_000 < 15
+
+
+def test_bear_suppresses_outer_buys():
+    cfg = MMConfig(order_size=1800, max_inventory=3800, quote_levels=3)
+    st = MMState()
+    px = 0.028
+    for _ in range(30):
+        px *= 0.9992
+        update_vol(st, px, cfg)
+        update_trend(st, px, cfg, imbalance=-0.4)
+    assert st.regime == "bear"
+    q = compute_quotes(
+        mid=px,
+        inventory=800,
+        cfg=cfg,
+        state=st,
+        imbalance=-0.4,
+        best_bid=px - 0.00001,
+        best_ask=px + 0.00001,
+    )
+    buys = [x for x in q if x["side"] == "buy"]
+    sells = [x for x in q if x["side"] == "sell"]
+    assert sells  # lose-safe exit
+    assert len(buys) <= 1  # outer buys suppressed

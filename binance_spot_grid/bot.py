@@ -25,6 +25,7 @@ from .market_maker import (
     note_fill,
     should_requote,
     update_vol,
+    _regime_target_frac,
 )
 from .risk import RiskManager
 from .status import write_status
@@ -499,13 +500,18 @@ class GridBot:
         bal = self.exchange.fetch_balance()
         inv = float(bal.get("base") or 0.0)
         quote_free = float(bal.get("quote_free", bal.get("quote") or 0.0))
-        # Cap buy budget so we leave room to hold ~target inventory in base
-        target = self._mm_cfg.max_inventory * self._mm_cfg.target_inventory_frac
-        # Prefer building toward target: spend most free quote until near target
         quotes = self._mm_compute(mid, inv)
+        # Cap buy budget toward regime target inventory
+        target = self._mm_cfg.max_inventory * _regime_target_frac(
+            self._mm_cfg, self._mm_state.regime
+        )
         open_orders = self.exchange.fetch_open_orders(self.config.symbol)
         if not force and not should_requote(
-            mid=mid, new_quotes=quotes, open_orders=open_orders, cfg=self._mm_cfg
+            mid=mid,
+            new_quotes=quotes,
+            open_orders=open_orders,
+            cfg=self._mm_cfg,
+            state=self._mm_state,
         ):
             self._mm_state.last_skip = "hold quotes"
             self._write_status(
@@ -546,9 +552,14 @@ class GridBot:
         raw_buy_notional = sum(
             float(q["amount"]) * float(q["price"]) for q in buy_specs if float(q["price"]) > 0
         )
-        # If below target, use ~95% quote; near/above target, keep lighter bids
+        # Bull / below target: deploy almost all free quote; bear: keep dry powder
         below_target = inv < target * 0.9
-        quote_frac = 0.95 if below_target else 0.55
+        if self._mm_state.regime == "bull":
+            quote_frac = 0.97 if below_target else 0.7
+        elif self._mm_state.regime == "bear":
+            quote_frac = 0.25
+        else:
+            quote_frac = 0.95 if below_target else 0.55
         quote_budget = max(0.0, quote_free * quote_frac)
         # Also don't buy more than remaining room to max_inventory
         room_to_target = max(0.0, self._mm_cfg.max_inventory - inv)
