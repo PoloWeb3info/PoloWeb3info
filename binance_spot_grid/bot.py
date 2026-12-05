@@ -178,19 +178,21 @@ class GridBot:
         self._hot_cfg = HotScannerConfig(
             enabled=str(os.getenv("AUTO_HOT_PAIR") or "0").strip().lower()
             in {"1", "true", "yes", "on"},
-            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 150_000),
-            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 500)),
-            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 50)),
-            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.20),
-            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 1.05),
-            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 1000),
-            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 2000),
-            max_vol_ratio=float(os.getenv("HOT_MAX_VOL_RATIO") or 8),
+            min_quote_volume_24h=float(os.getenv("HOT_MIN_QUOTE_VOL_24H") or 100_000),
+            min_trades_24h=int(float(os.getenv("HOT_MIN_TRADES_24H") or 300)),
+            candidate_pool=int(float(os.getenv("HOT_CANDIDATE_POOL") or 80)),
+            min_vol_ratio_5m=float(os.getenv("HOT_MIN_VOL_RATIO_5M") or 1.15),
+            min_hot_score=float(os.getenv("HOT_MIN_SCORE") or 0.85),
+            min_prev_quote_vol_5m=float(os.getenv("HOT_MIN_PREV_VOL_5M") or 800),
+            min_now_quote_vol_5m=float(os.getenv("HOT_MIN_NOW_VOL_5M") or 1200),
+            max_vol_ratio=float(os.getenv("HOT_MAX_VOL_RATIO") or 12),
             max_tick_bps=float(os.getenv("HOT_MAX_TICK_BPS") or 50),
-            min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.05),
-            min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
-            min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
-            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),
+            min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.015),
+            min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.25),
+            min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.25),
+            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 50),
+            require_green=str(os.getenv("HOT_REQUIRE_GREEN") or "1").strip().lower()
+            in {"1", "true", "yes", "on"},
             scan_interval_sec=float(os.getenv("HOT_SCAN_SEC") or 45),
             flat_scan_interval_sec=float(os.getenv("HOT_FLAT_SCAN_SEC") or 25),
             switch_cooloff_sec=float(os.getenv("HOT_SWITCH_COOLOFF_SEC") or 90),
@@ -1832,42 +1834,12 @@ class GridBot:
                         [(s.symbol, s.budget_usdt, s.levels) for s in slots],
                     )
             else:
-                fb = str(os.getenv("SYMBOL") or "XPL/USDT")
-                if hasattr(self.exchange, "is_market_trading"):
-                    try:
-                        if not self.exchange.is_market_trading(fb):  # type: ignore[attr-defined]
-                            fb = "XPL/USDT"
-                    except Exception:
-                        fb = "XPL/USDT"
-                if fb != self.config.symbol:
-                    self._switch_trading_symbol(fb, "fallback_tradable")
-                st = self._sg_book.pairs.get(fb) or SmartGridState(symbol=fb)
-                self._sg_book.pairs[fb] = st
-                # Drop leftover BREAK-market book entries
-                for dead in list(self._sg_book.pairs.keys()):
-                    if dead == fb:
-                        continue
-                    if hasattr(self.exchange, "is_market_trading"):
-                        try:
-                            if not self.exchange.is_market_trading(dead):  # type: ignore[attr-defined]
-                                if hasattr(self.exchange, "cancel_all"):
-                                    self.exchange.cancel_all(dead)  # type: ignore[attr-defined]
-                                del self._sg_book.pairs[dead]
-                        except Exception:
-                            pass
-                placed, row = self._quote_grid_on_symbol(
-                    symbol=fb,
-                    state=st,
-                    budget_usdt=min(20.0, equity * 0.25),
-                    levels=4,
-                    quote_free=quote_free,
-                    equity=equity,
+                # No hot volume+gain names — wait. Do NOT fallback-buy XPL (bag spiral).
+                self._sg_book.last_reason = (
+                    f"waiting_hot_scan err={self._hot_state.last_error or '-'}"
+                    f" reason={self._hot_state.last_reason or '-'}"
                 )
-                row["rank"] = 0
-                row["fallback"] = True
-                pair_rows.append(row)
-                total_placed += placed
-                self._sg_book.last_reason = f"fallback_{fb}_no_hot_slot"
+                logger.info("multi_grid waiting for hot volume+gain pairs")
 
             if slots:
                 self._sg_book.last_reason = (
