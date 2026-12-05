@@ -269,20 +269,29 @@ class GridBot:
             if self._hot_cfg.enabled:
                 persisted = self._load_persisted_symbol()
                 if persisted and persisted != self.config.symbol:
-                    # Never restore coarse-tick death pairs (e.g. BANK)
+                    # Never restore coarse-tick / BREAK markets (FIRO/CREAM/BANK)
+                    trading_ok = True
+                    if hasattr(self.exchange, "is_market_trading"):
+                        try:
+                            trading_ok = bool(
+                                self.exchange.is_market_trading(persisted)  # type: ignore[attr-defined]
+                            )
+                        except Exception:
+                            trading_ok = False
                     self._switch_trading_symbol(persisted, "restore_probe")
                     probe_mid = self._current_price()
                     probe_tick = self._resolve_tick_size(probe_mid)
                     ok_p, why_p = symbol_tradeable(probe_mid, probe_tick, self._sg_cfg)
-                    if not ok_p:
+                    if not trading_ok or not ok_p:
+                        why = why_p if not ok_p else "market_not_trading"
+                        fallback = str(os.getenv("SYMBOL") or "XPL/USDT")
                         logger.warning(
                             "skip restore %s (%s) — falling back to %s",
                             persisted,
-                            why_p,
-                            os.getenv("SYMBOL") or "XPL/USDT",
+                            why,
+                            fallback,
                         )
-                        fallback = str(os.getenv("SYMBOL") or "XPL/USDT")
-                        self._switch_trading_symbol(fallback, "reject_coarse_restore")
+                        self._switch_trading_symbol(fallback, "reject_bad_restore")
                         self._persist_active_symbol(fallback)
                     else:
                         logger.info("restoring hot active symbol %s", persisted)
@@ -1689,9 +1698,29 @@ class GridBot:
                         [(s.symbol, s.budget_usdt, s.levels) for s in slots],
                     )
             else:
-                fb = self.config.symbol
+                fb = str(os.getenv("SYMBOL") or "XPL/USDT")
+                if hasattr(self.exchange, "is_market_trading"):
+                    try:
+                        if not self.exchange.is_market_trading(fb):  # type: ignore[attr-defined]
+                            fb = "XPL/USDT"
+                    except Exception:
+                        fb = "XPL/USDT"
+                if fb != self.config.symbol:
+                    self._switch_trading_symbol(fb, "fallback_tradable")
                 st = self._sg_book.pairs.get(fb) or SmartGridState(symbol=fb)
                 self._sg_book.pairs[fb] = st
+                # Drop leftover BREAK-market book entries
+                for dead in list(self._sg_book.pairs.keys()):
+                    if dead == fb:
+                        continue
+                    if hasattr(self.exchange, "is_market_trading"):
+                        try:
+                            if not self.exchange.is_market_trading(dead):  # type: ignore[attr-defined]
+                                if hasattr(self.exchange, "cancel_all"):
+                                    self.exchange.cancel_all(dead)  # type: ignore[attr-defined]
+                                del self._sg_book.pairs[dead]
+                        except Exception:
+                            pass
                 placed, row = self._quote_grid_on_symbol(
                     symbol=fb,
                     state=st,
