@@ -1,4 +1,4 @@
-"""PRD §19 secure deps: authentication + RBAC + rate limit + audit."""
+"""PRD §19/§20 secure deps: auth + 2FA + RBAC + IP + session/CSRF + rate limit + audit."""
 
 from __future__ import annotations
 
@@ -10,6 +10,15 @@ from spot_ta_bot.admin.deps import PASSWORD
 from spot_ta_bot.modules.backend_api.audit import record_api_audit
 from spot_ta_bot.modules.backend_api.rate_limit import global_limiter
 from spot_ta_bot.modules.backend_api.rbac import has_permission, resolve_role
+from spot_ta_bot.modules.security_failure.auth import (
+    get_session,
+    ip_allowed,
+    timing_safe_password_check,
+    totp_enabled,
+    totp_secret,
+    validate_csrf,
+    verify_totp,
+)
 
 
 def require_secure(
@@ -23,12 +32,46 @@ def require_secure(
         request: Request,
         x_admin_password: str | None = Header(default=None),
         x_admin_role: str | None = Header(default=None),
+        x_admin_session: str | None = Header(default=None),
+        x_csrf_token: str | None = Header(default=None),
+        x_admin_totp: str | None = Header(default=None),
     ) -> dict[str, Any]:
         path = request.url.path
         method = request.method
         actor = "admin"
+        client_ip = request.client.host if request.client else None
 
-        if not x_admin_password or x_admin_password != PASSWORD:
+        if not ip_allowed(client_ip):
+            record_api_audit(
+                actor="anonymous",
+                method=method,
+                path=path,
+                permission=permission,
+                ok=False,
+                detail={"error": "ip_not_allowed", "ip": client_ip},
+            )
+            raise HTTPException(status_code=403, detail="ip_not_allowed")
+
+        session = get_session(x_admin_session)
+        authed = False
+        role = resolve_role(x_admin_role)
+
+        if session is not None:
+            authed = True
+            role = session.role or role
+            if mutating and not validate_csrf(session, x_csrf_token, mutating=True):
+                record_api_audit(
+                    actor=actor,
+                    method=method,
+                    path=path,
+                    permission=permission,
+                    ok=False,
+                    detail={"error": "csrf_invalid"},
+                )
+                raise HTTPException(status_code=403, detail="csrf_invalid")
+        elif timing_safe_password_check(x_admin_password, PASSWORD):
+            authed = True
+        else:
             record_api_audit(
                 actor="anonymous",
                 method=method,
@@ -39,7 +82,20 @@ def require_secure(
             )
             raise HTTPException(status_code=401, detail="Authentication required")
 
-        role = resolve_role(x_admin_role)
+        if not authed:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+        if totp_enabled() and not verify_totp(totp_secret(), x_admin_totp or ""):
+            record_api_audit(
+                actor=actor,
+                method=method,
+                path=path,
+                permission=permission,
+                ok=False,
+                detail={"error": "totp_required_or_invalid"},
+            )
+            raise HTTPException(status_code=401, detail="totp_required_or_invalid")
+
         if not has_permission(permission, role=role):
             record_api_audit(
                 actor=actor,
@@ -69,8 +125,15 @@ def require_secure(
             path=path,
             permission=permission,
             ok=True,
-            detail={"role": role, "mutating": mutating},
+            detail={"role": role, "mutating": mutating, "session": bool(session)},
         )
-        return {"actor": actor, "role": role, "permission": permission, "rate_limit": gate}
+        return {
+            "actor": actor,
+            "role": role,
+            "permission": permission,
+            "rate_limit": gate,
+            "session": bool(session),
+            "ip": client_ip,
+        }
 
     return _dep

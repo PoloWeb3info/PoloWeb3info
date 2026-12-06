@@ -39,6 +39,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "api_integration",  # PRD §17 — official Spot REST/WS catalog + rate-limit policy
     "database_structure",  # PRD §18 — PostgreSQL tables + decimal/UTC/immutability rules
     "backend_api",  # PRD §19 — secure internal admin API (auth/RBAC/audit/rate-limit)
+    "security_failure",  # PRD §20 — mandatory security + critical failure gates
     "admin_dashboard",
 )
 
@@ -119,6 +120,23 @@ class SystemWorkflow:
             mark("binance_market_data", candle_count=len(candles), api=md.get("api_monitor"))
         except Exception as exc:  # noqa: BLE001
             return fail("binance_market_data", str(exc))
+
+        # PRD §20 — evaluate critical failure gates early (staleness / disconnect / restart)
+        from spot_ta_bot.modules.security_failure.failure import (
+            evaluate_failure_gates,
+            note_order_timeout,
+            note_protection_verification,
+        )
+
+        api_monitor = md.get("api_monitor") if isinstance(md.get("api_monitor"), dict) else {}
+        ws_status = self.backend.websocket.status()
+        last_price_ts = float(api_monitor.get("last_ok_ts") or time.time())
+        failure_gates = evaluate_failure_gates(
+            api_monitor=api_monitor,
+            websocket=ws_status,
+            last_price_ts=last_price_ts,
+        )
+        failure_gates_dict = failure_gates.as_dict()
 
         # 2) Market Scanner
         price = float(ticker.get("last") or book.get("mid") or 0)
@@ -483,6 +501,9 @@ class SystemWorkflow:
         except Exception:  # noqa: BLE001
             strategy_eval = {}
 
+        # §20 rule 1 — stale market data disables new signals
+        if not failure_gates.allow_new_signals:
+            signals_on = False
         scored = self.backend.signal_scoring.score(
             symbol=symbol,
             analysis=analysis,
@@ -490,6 +511,14 @@ class SystemWorkflow:
             strategy_enabled=signals_on,
             mtf=mtf,
         )
+        if not failure_gates.allow_new_signals:
+            scored["allow_trade"] = False
+            if scored.get("action") == "buy":
+                scored["action"] = "hold"
+            reasons = list(scored.get("reasons") or [])
+            reasons.append("section_20_market_data_stale_signals_disabled")
+            scored["reasons"] = reasons
+            scored["failure_gates"] = failure_gates_dict
         # Soft MTF score scale still applied when generate didn't hard-block (belt + suspenders)
         if mtf and mtf.get("ready") and not any(
             (f or {}).get("side") == "block" and str((f or {}).get("code") or "").startswith("mtf_veto")
@@ -971,6 +1000,34 @@ class SystemWorkflow:
             trade_placement.blocked_reason = "section_11_entry_timeout_reevaluate"
             scored["entry_timeout"] = pending_tick.get("timeouts")
             scored["trade_placement"] = trade_placement.as_dict()
+            # §20 rule 3 — order timeout → reconcile before retry
+            for oid in pending_tick.get("timeouts") or []:
+                note_order_timeout(str(oid if not isinstance(oid, dict) else oid.get("order_id") or oid))
+
+        # Re-evaluate gates with risk outcome before entries (§20 rules 2–5, 7)
+        failure_gates = evaluate_failure_gates(
+            api_monitor=api_monitor,
+            websocket=ws_status,
+            last_price_ts=last_price_ts,
+            risk_ok=bool(risk.allow) if risk is not None else None,
+            protection_verified=None,
+        )
+        failure_gates_dict = failure_gates.as_dict()
+        if failure_gates.reject_trade or not failure_gates.allow_new_entries:
+            scored["allow_trade"] = False
+            reasons = list(scored.get("reasons") or [])
+            for r in failure_gates.reasons:
+                tag = f"section_20_{r}"
+                if tag not in reasons:
+                    reasons.append(tag)
+            scored["reasons"] = reasons
+            if approval.allow and (failure_gates.reject_trade or not failure_gates.allow_new_entries):
+                approval = replace(
+                    approval,
+                    allow=False,
+                    reason="section_20_failure_gate:" + ",".join(failure_gates.reasons[:3]),
+                )
+                mark("risk_approval", **approval.as_dict())
 
         # 11) Paper Trading / Authorized Execution — ONLY via Order Management Engine
         # Prefer §11 Step 5 plan: limit/post-only pending; marketable/market only if planned
@@ -995,6 +1052,15 @@ class SystemWorkflow:
                 "executed": False,
                 "reason": f"live_blocked:{sec.reason}",
                 "gate": "legal",
+            }
+        elif not failure_gates.allow_new_entries or failure_gates.reject_trade or failure_gates.block_until_reconciled:
+            exec_result = {
+                "engine": "order_engine",
+                "executed": False,
+                "reason": "section_20_failure_gate:" + ",".join(failure_gates.reasons[:4] or ["blocked"]),
+                "gate": "security_failure",
+                "failure_gates": failure_gates_dict,
+                "reconcile_before_retry": failure_gates.reconcile_before_retry,
             }
         elif pending_tick.get("filled"):
             exec_result = {
@@ -1206,6 +1272,25 @@ class SystemWorkflow:
                 trade_placement.blocked_reason = "section_11_protection_failure:" + ",".join(
                     protection.reasons or []
                 )
+        # §20 rule 6 — unverified protection → emergency alert
+        if fill_confirmation.confirmed or protection.protection_active or protection.failure:
+            note_protection_verification(
+                bool(protection.verified) and not bool(protection.failure),
+                detail={
+                    "verified": protection.verified,
+                    "failure": protection.failure,
+                    "critical_alert": protection.critical_alert,
+                },
+            )
+            if protection.failure or not protection.verified:
+                failure_gates = evaluate_failure_gates(
+                    api_monitor=api_monitor,
+                    websocket=ws_status,
+                    last_price_ts=last_price_ts,
+                    risk_ok=bool(risk.allow) if risk is not None else None,
+                    protection_verified=False,
+                )
+                failure_gates_dict = failure_gates.as_dict()
         scored["trade_placement"] = trade_placement.as_dict()
         mark(
             "protection_and_exit",
@@ -1543,6 +1628,45 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §20 — Security and Failure Management (final gate snapshot)
+        security_failure_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            security_failure_snap = self.backend.security_failure.evaluate(
+                api_monitor=api_monitor,
+                websocket=ws_status,
+                last_price_ts=last_price_ts,
+                risk_ok=bool(risk.allow) if risk is not None else None,
+                protection_verified=(
+                    None
+                    if not (fill_confirmation.confirmed or protection.protection_active or protection.failure)
+                    else bool(protection.verified) and not bool(protection.failure)
+                ),
+            )
+            failure_gates_dict = (security_failure_snap.get("gates") or failure_gates_dict)
+        except Exception as exc:  # noqa: BLE001
+            security_failure_snap = {"ok": False, "error": str(exc)[:200], "gates": failure_gates_dict}
+        mark(
+            "security_failure",
+            section="20_security_and_failure_management",
+            security_is_mandatory=True,
+            control_count=(
+                security_failure_snap.get("control_count") if isinstance(security_failure_snap, dict) else 17
+            ),
+            gates=failure_gates_dict,
+            live_auto_enable_forbidden=True,
+            hard_rules={
+                "security_is_mandatory": True,
+                "stale_data_disables_new_signals": True,
+                "disconnect_disables_new_entries": True,
+                "timeout_requires_reconcile_before_retry": True,
+                "unverified_balance_disables_new_entries": True,
+                "risk_failure_rejects_trade": True,
+                "unverified_protection_triggers_emergency": True,
+                "restart_requires_reconcile_before_resume": True,
+                "never_auto_enable_live_after_restart": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1586,6 +1710,8 @@ class SystemWorkflow:
             "api_integration": api_integration_snap,
             "database_structure": database_structure_snap,
             "backend_api": backend_api_snap,
+            "security_failure": security_failure_snap,
+            "failure_gates": failure_gates_dict,
             "signal_management": signal_mgmt,
             "invariant": {
                 "strategy_never_sends_orders": True,
@@ -1593,5 +1719,6 @@ class SystemWorkflow:
                 "path": "strategy_intent → risk_approval → order_management",
                 "live_never_auto_enabled_after_restart": True,
                 "historical_signals_immutable_after_execution": True,
+                "security_is_mandatory": True,
             },
         }

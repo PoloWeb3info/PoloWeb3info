@@ -27,6 +27,7 @@ from spot_ta_bot.modules.database_structure import DatabaseStructureEngine
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
+from spot_ta_bot.modules.security_failure import SecurityFailureEngine
 from spot_ta_bot.modules.stop_take import PaperRiskLimits, StopTakeConfig
 
 
@@ -80,6 +81,7 @@ class BackendRuntime:
         )
         self.database_structure = DatabaseStructureEngine()
         self.backend_api = BackendApiEngine()
+        self.security_failure = SecurityFailureEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -158,6 +160,14 @@ class BackendRuntime:
                 "hard_rule": "never_overwrite_actual_exchange_execution_records",
             },
             "backend_api_engine": self.backend_api.evaluate(),
+            "security_failure_engine": {
+                "ok": True,
+                "section": "20_security_and_failure_management",
+                "security_is_mandatory": True,
+                "control_count": 17,
+                "critical_failure_rules": 8,
+                "live_never_auto_enabled": True,
+            },
         }
 
     def build_analysis(self, symbol: str, candles: list[dict[str, float]]) -> AnalysisSnapshot:

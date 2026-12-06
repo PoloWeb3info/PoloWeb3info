@@ -32,6 +32,7 @@ EXPECTED_TITLES = [
     "API Integration",
     "Database Structure",
     "Backend and API Design",
+    "Security and Failure Management",
     "Risk Management",
     "Backtesting",
     "Paper Trading",
@@ -45,7 +46,7 @@ EXPECTED_TITLES = [
 
 
 def test_admin_module_registry_has_named_modules() -> None:
-    assert len(ADMIN_MODULES) == 28
+    assert len(ADMIN_MODULES) == 29
     titles = [m["title"] for m in ADMIN_MODULES]
     assert titles == EXPECTED_TITLES
 
@@ -68,7 +69,7 @@ def test_admin_modules_via_testclient(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
     monkeypatch.setenv("ADMIN_PASSWORD", "change-me")
     client = TestClient(app)
-    assert client.get("/api/health").json()["admin_modules"] == 28
+    assert client.get("/api/health").json()["admin_modules"] == 29
     for mod in ADMIN_MODULES:
         assert client.get(mod["path"]).status_code == 401
         r = client.get(mod["path"], headers={"X-Admin-Password": "change-me"})
@@ -78,10 +79,13 @@ def test_admin_modules_via_testclient(tmp_path: Path, monkeypatch: pytest.Monkey
 
 def test_admin_auth_rejects_missing_password() -> None:
     import asyncio
+    from unittest.mock import MagicMock
 
     async def _run() -> None:
+        req = MagicMock()
+        req.client = MagicMock(host="127.0.0.1")
         with pytest.raises(HTTPException) as ei:
-            await require_admin(None)
+            await require_admin(req, None)
         assert ei.value.status_code == 401
 
     asyncio.run(_run())
@@ -93,5 +97,5 @@ def test_health_handler_reports_module_count() -> None:
 
     data = asyncio.run(health())
     assert data["ok"] is True
-    assert data["admin_modules"] == 28
+    assert data["admin_modules"] == 29
     assert data["spot_only"] is True

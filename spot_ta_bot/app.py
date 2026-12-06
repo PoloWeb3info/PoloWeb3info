@@ -98,16 +98,37 @@ class SpotTABot:
         self.workflow = SystemWorkflow(self.backend)
         self.db = DatabaseService()
         self.db_startup: dict[str, Any] = {}
+        self.startup_reconcile: dict[str, Any] = {}
         self.cycle = 0
         self.running = False
         self.last_backtest: dict[str, Any] | None = None
         self.last_error: str = ""
+        self._restart_marked = False
         # PRD §14 Mode 3: restart never promotes live — execution stays sim until gates pass.
         if self._requested_mode == "live" and not security_state().live_orders_allowed:
             logger.warning(
                 "Mode 3 live requested but blocked (%s); never auto-enabled after restart",
                 security_state().reason,
             )
+
+    def ensure_security_startup(self) -> dict[str, Any]:
+        """PRD §20 rules 7–8: mark restart, reconcile orders/balances, never auto-enable live."""
+        from spot_ta_bot.modules.security_failure import mark_restart
+        from spot_ta_bot.modules.security_failure.failure import failure_state_snapshot
+        from spot_ta_bot.modules.security_failure.ops import reconcile_on_startup
+
+        if not self._restart_marked:
+            mark_restart()
+            self._restart_marked = True
+        snap = failure_state_snapshot()
+        if not snap.get("restart_reconcile_complete"):
+            self.startup_reconcile = reconcile_on_startup()
+            logger.info(
+                "startup reconcile complete balances_ok=%s live_auto_enable=%s",
+                (self.startup_reconcile.get("reconcile") or {}).get("balances_ok"),
+                False,
+            )
+        return self.startup_reconcile or {"ok": True, "restart_reconcile_complete": True}
 
     def maybe_backtest(self, candles: list[dict[str, float]]) -> None:
         ctrl = load_controls()
@@ -178,6 +199,7 @@ class SpotTABot:
         self.cycle += 1
         ctrl = load_controls()
         sec = security_state()
+        self.ensure_security_startup()
         self.backend.ensure_ws(self.cfg.symbol)
 
         result = self.workflow.run(
@@ -432,7 +454,12 @@ class SpotTABot:
                 "live_trading_enabled_flag": sec.live_trading_enabled_flag,
                 "api_key_present": sec.api_key_present,
                 "withdraw_permission_forbidden": sec.withdraw_permission_forbidden,
+                "security_is_mandatory": True,
+                "never_auto_enable_live_after_restart": True,
             },
+            "security_failure": result.get("security_failure"),
+            "failure_gates": result.get("failure_gates"),
+            "startup_reconcile": self.startup_reconcile,
             "strategy_controls": ctrl.as_dict(),
             "spot_only": True,
             "simulation_capital_usdt": self.cfg.starting_capital_usdt,
@@ -463,6 +490,7 @@ class SpotTABot:
     def run_forever(self) -> None:
         self.running = True
         self.db_startup = self.db.startup()
+        self.ensure_security_startup()
         logger.info(
             "starting %s mode=%s workflow_stages=%d backend_engines=%d db_pg=%s db_redis=%s live_allowed=%s",
             self.cfg.project_name,
