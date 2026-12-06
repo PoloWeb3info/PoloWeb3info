@@ -68,8 +68,8 @@ class HotScannerConfig:
     # User upgrade: vol ≥1.5× on 30m or 1h (required)
     min_vol_ratio_30m: float = 1.50
     min_vol_ratio_1h: float = 1.50
-    # User upgrade: 15m gain ≥2% (200bps)
-    min_gain_bps: float = 200.0
+    # Live: 15m gain ≥1% (100bps); raise via HOT_MIN_GAIN_BPS when quieter
+    min_gain_bps: float = 100.0
     min_hot_score: float = 1.10
     min_prev_quote_vol_5m: float = 1_000.0
     min_now_quote_vol_5m: float = 2_000.0
@@ -290,7 +290,7 @@ def score_pair_from_klines(
         return None
 
     if getattr(cfg, "strict_vol_gain", True):
-        # Upgrade rule: vol ≥1.5× (30m or 1h) AND 15m gain ≥ floor (2%)
+        # Upgrade rule: vol ≥1.5× (30m or 1h) AND 15m gain ≥ floor (1% default)
         vol_ok = r30 >= cfg.min_vol_ratio_30m or r1h >= cfg.min_vol_ratio_1h
         gain_ok = chg_15 >= cfg.min_gain_bps
         if not (vol_ok and gain_ok):
@@ -470,7 +470,7 @@ def _scan_candidates(
 
 
 def scan_hot_pairs(cfg: HotScannerConfig) -> list[HotPair]:
-    """Strict auto-find: vol≥1.5× (30m/1h) + 15m gain≥2%, spread cap."""
+    """Strict auto-find: vol≥1.5× (30m/1h) + 15m gain≥floor, spread cap."""
     tickers = fetch_all_usdt_tickers()
     trading = fetch_trading_usdt_symbols()
     # Count full USDT TRADING universe before liquidity cut
@@ -650,7 +650,7 @@ def hot_status(state: HotScannerState, cfg: HotScannerConfig) -> dict[str, Any]:
         ],
         "note": (
             "All USDT spot screened via 24h ticker; top liquid pool deep-scanned. "
-            "Strict: vol≥1.5× (30m/1h) AND 15m gain≥2%; skip spread>max / coarse tick. "
+            "Strict: vol≥1.5× (30m/1h) AND 15m gain≥floor; skip spread>max / coarse tick. "
             "Max 2 concurrent ~$25 grids."
         ),
     }

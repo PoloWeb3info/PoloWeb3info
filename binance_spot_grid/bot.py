@@ -191,7 +191,7 @@ class GridBot:
             min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.02),
             min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
             min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
-            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 200),  # ≥2% / 15m
+            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),  # ≥1% / 15m (live: catch pumps)
             # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.25 → 0.25% = 25bps); else BPS.
             max_spread_bps=(
                 float(os.getenv("HOT_MAX_SPREAD_PCT")) * 100.0
