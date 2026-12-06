@@ -770,7 +770,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§16 Trade Management</div>
         <h1>Trade Management</h1>
-        <div class="sub">Status shows TP Done / SL Done / Open · SL+TP armed — so you can see how each trade settled</div>
+        <div class="sub">One buy = one history row · Status: TP Hit / SL Hit (or Open · SL+TP armed)</div>
       </div>
       <div class="meta" id="tm-meta"></div>
     </div>

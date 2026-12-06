@@ -90,10 +90,10 @@ def test_open_positions_lists_all_pairs(eng: TradeManagementEngine) -> None:
 
 def test_settle_counts_tp_sl() -> None:
     rows = [
-        {"settle": "tp", "status": "TP Done", "net_pnl": 0.3},
-        {"settle": "tp", "status": "TP Done", "net_pnl": 0.2},
-        {"settle": "sl", "status": "SL Done", "net_pnl": -0.1},
-        {"settle": "partial_tp", "status": "Partial TP Done", "net_pnl": 0.05},
+        {"settle": "tp", "status": "TP Hit", "net_pnl": 0.3},
+        {"settle": "tp", "status": "TP Hit", "net_pnl": 0.2},
+        {"settle": "sl", "status": "SL Hit", "net_pnl": -0.1},
+        {"settle": "partial_tp", "status": "Partial TP Hit", "net_pnl": 0.05},
     ]
     s = TradeManagementEngine._settle_counts(rows)
     assert s["tp_hits"] == 2
@@ -134,6 +134,12 @@ def test_sane_close_filters_contaminated(eng: TradeManagementEngine) -> None:
         "position_quantity": 26.0,
         "net_pnl": 37000.0,
     }
+    wild_move = {
+        "entry_price": 0.2888,
+        "current_price": 0.2171,
+        "position_quantity": 91.3,
+        "net_pnl": -6.56,
+    }
     good = {
         "entry_price": 0.00873,
         "current_price": 0.00886,
@@ -141,34 +147,67 @@ def test_sane_close_filters_contaminated(eng: TradeManagementEngine) -> None:
         "net_pnl": 0.29,
     }
     assert eng._sane_close_row(bad) is False
+    assert eng._sane_close_row(wild_move) is False
     assert eng._sane_close_row(good) is True
 
 
-def test_classify_tp_sl_done_labels() -> None:
+def test_one_buy_one_history_row() -> None:
+    """Same pair + same entry buy collapses to one TP Hit / SL Hit row."""
+    eng = TradeManagementEngine()
+    rows = [
+        {
+            "symbol": "BTC/USDT",
+            "position_quantity": 0.0004,
+            "entry_price": 95000.0,
+            "current_price": 95900.0,
+            "net_pnl": 0.36,
+            "closed_at": 1000.0,
+            "source": "trade_completions",
+            "settle": "tp",
+            "status": "TP Hit",
+        },
+        {
+            "symbol": "BTC/USDT",
+            "position_quantity": 0.0004,
+            "entry_price": 95010.0,  # ~same buy
+            "current_price": 95920.0,
+            "net_pnl": 0.36,
+            "closed_at": 1080.0,
+            "source": "binance_mytrades",
+            "settle": "tp",
+            "status": "TP Hit",
+        },
+    ]
+    out = eng._dedupe_completed_rows(rows)
+    assert len(out) == 1
+    assert out[0]["source"] == "trade_completions"
+
+
+def test_classify_tp_sl_hit_labels() -> None:
     tp = TradeManagementEngine.classify_settle_status(
         exit_reason="take_profit", entry_price=0.00873, exit_price=0.00886
     )
-    assert tp["status"] == "TP Done"
-    assert tp["exit_reason"] == "TP Done"
+    assert tp["status"] == "TP Hit"
+    assert tp["exit_reason"] == "TP Hit"
     assert tp["settle"] == "tp"
     sl = TradeManagementEngine.classify_settle_status(
         exit_reason="stop_loss", entry_price=0.00876, exit_price=0.00867
     )
-    assert sl["status"] == "SL Done"
-    assert sl["exit_reason"] == "SL Done"
+    assert sl["status"] == "SL Hit"
+    assert sl["exit_reason"] == "SL Hit"
     inferred_tp = TradeManagementEngine.classify_settle_status(
         exit_reason="exchange_fill", entry_price=0.00873, exit_price=0.00886, net_pnl=0.29
     )
-    assert inferred_tp["status"] == "TP Done"
-    assert inferred_tp["exit_reason"] == "TP Done"
+    assert inferred_tp["status"] == "TP Hit"
+    assert inferred_tp["exit_reason"] == "TP Hit"
     inferred_sl = TradeManagementEngine.classify_settle_status(
         exit_reason="exchange_fill", entry_price=0.00876, exit_price=0.00867, net_pnl=-0.2
     )
-    assert inferred_sl["status"] == "SL Done"
+    assert inferred_sl["status"] == "SL Hit"
     partial = TradeManagementEngine.classify_settle_status(
         exit_reason="partial_take_profit", entry_price=0.37, exit_price=0.376, partial=True
     )
-    assert partial["status"] == "Partial TP Done"
+    assert partial["status"] == "Partial TP Hit"
 
 
 def test_humanize_entry_and_apply_settle() -> None:
@@ -186,8 +225,8 @@ def test_humanize_entry_and_apply_settle() -> None:
         }
     )
     assert row["entry_reason"] == "Live buy (Binance)"
-    assert row["exit_reason"] == "TP Done"
-    assert row["status"] == "TP Done"
+    assert row["exit_reason"] == "TP Hit"
+    assert row["status"] == "TP Hit"
 
 
 def test_aggregate_fifo_and_dedupe_same_pair() -> None:
@@ -253,10 +292,10 @@ def test_session_rows_drop_old_and_dedupe_same_order(monkeypatch: pytest.MonkeyP
             "net_pnl": 2.0,
             "closed_at": now - 10 * 86400.0,
             "settle": "tp",
-            "status": "TP Done",
+            "status": "TP Hit",
             "source": "binance_mytrades",
         },
-        # Same WOO settle twice (completion + binance fragment).
+        # Same WOO buy twice (completion + binance fragment) → 1 history.
         {
             "symbol": "WOO/USDT",
             "position_quantity": 2243.0,
@@ -265,7 +304,7 @@ def test_session_rows_drop_old_and_dedupe_same_order(monkeypatch: pytest.MonkeyP
             "net_pnl": 0.29,
             "closed_at": now - 600.0,
             "settle": "tp",
-            "status": "TP Done",
+            "status": "TP Hit",
             "source": "trade_completions",
         },
         {
@@ -276,10 +315,10 @@ def test_session_rows_drop_old_and_dedupe_same_order(monkeypatch: pytest.MonkeyP
             "net_pnl": 0.30,
             "closed_at": now - 590.0,
             "settle": "tp",
-            "status": "TP Done",
+            "status": "TP Hit",
             "source": "binance_mytrades",
         },
-        # Later distinct SL — keep.
+        # Later distinct buy/SL — keep as second history.
         {
             "symbol": "WOO/USDT",
             "position_quantity": 2177.0,
@@ -288,7 +327,7 @@ def test_session_rows_drop_old_and_dedupe_same_order(monkeypatch: pytest.MonkeyP
             "net_pnl": -0.22,
             "closed_at": now - 60.0,
             "settle": "sl",
-            "status": "SL Done",
+            "status": "SL Hit",
             "source": "binance_mytrades",
         },
     ]

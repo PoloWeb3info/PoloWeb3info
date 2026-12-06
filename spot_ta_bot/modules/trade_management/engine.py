@@ -176,13 +176,13 @@ class TradeManagementEngine:
                 net = float(r.get("net_pnl") or 0)
             except (TypeError, ValueError):
                 net = 0.0
-            if settle == "tp" or status == "tp done":
+            if settle == "tp" or status in {"tp hit", "tp done"}:
                 tp += 1
                 tp_pnl += net
             elif settle == "partial_tp" or "partial tp" in status:
                 partial += 1
                 tp_pnl += net
-            elif settle == "sl" or status == "sl done":
+            elif settle == "sl" or status in {"sl hit", "sl done"}:
                 sl += 1
                 sl_pnl += net
             else:
@@ -219,7 +219,7 @@ class TradeManagementEngine:
         net_pnl: float | None = None,
         partial: bool = False,
     ) -> dict[str, str]:
-        """Human settle labels: TP Done / SL Done / Partial TP / etc."""
+        """Human settle labels: TP Hit / SL Hit (one buy → one status)."""
         reason = str(exit_reason or "").lower()
         try:
             entry = float(entry_price or 0)
@@ -237,33 +237,39 @@ class TradeManagementEngine:
 
         # Explicit engine / fill reasons win. exit_reason is always a human label.
         if "partial" in reason and ("take" in reason or "tp" in reason):
-            return {"status": "Partial TP Done", "settle": "partial_tp", "exit_reason": "Partial TP Done"}
-        if any(k in reason for k in ("take_profit", "take-profit", "tp_hit", "tp_done", "profit_exit")):
-            return {"status": "TP Done", "settle": "tp", "exit_reason": "TP Done"}
-        if any(k in reason for k in ("stop_loss", "stop-loss", "sl_hit", "sl_done", "stop_loss_limit", "loss_exit")):
-            return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
+            return {"status": "Partial TP Hit", "settle": "partial_tp", "exit_reason": "Partial TP Hit"}
+        if any(
+            k in reason
+            for k in ("take_profit", "take-profit", "tp_hit", "tp_done", "tp hit", "profit_exit")
+        ):
+            return {"status": "TP Hit", "settle": "tp", "exit_reason": "TP Hit"}
+        if any(
+            k in reason
+            for k in ("stop_loss", "stop-loss", "sl_hit", "sl_done", "sl hit", "stop_loss_limit", "loss_exit")
+        ):
+            return {"status": "SL Hit", "settle": "sl", "exit_reason": "SL Hit"}
         if "signal_sell" in reason:
             return {"status": "Manual Exit", "settle": "manual", "exit_reason": "Manual Exit"}
 
         # Match against known protective levels.
         if exit_px > 0 and tp > 0 and _near(exit_px, tp):
-            label = "Partial TP Done" if partial else "TP Done"
+            label = "Partial TP Hit" if partial else "TP Hit"
             return {"status": label, "settle": "partial_tp" if partial else "tp", "exit_reason": label}
         if exit_px > 0 and sl > 0 and _near(exit_px, sl):
-            return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
+            return {"status": "SL Hit", "settle": "sl", "exit_reason": "SL Hit"}
 
         # Infer from ~bot defaults (±1% SL / +1.5% TP) when reason is generic exchange_fill.
         if entry > 0 and exit_px > 0:
             ret = (exit_px - entry) / entry
             if ret >= 0.008:  # ~ +0.8% or better → treat as TP path
-                label = "Partial TP Done" if partial else "TP Done"
+                label = "Partial TP Hit" if partial else "TP Hit"
                 return {"status": label, "settle": "partial_tp" if partial else "tp", "exit_reason": label}
             if ret <= -0.005:  # ~ -0.5% or worse → SL path
-                return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
+                return {"status": "SL Hit", "settle": "sl", "exit_reason": "SL Hit"}
             if net > 0:
-                return {"status": "TP Done", "settle": "tp", "exit_reason": "TP Done"}
+                return {"status": "TP Hit", "settle": "tp", "exit_reason": "TP Hit"}
             if net < 0:
-                return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
+                return {"status": "SL Hit", "settle": "sl", "exit_reason": "SL Hit"}
 
         return {"status": "Closed", "settle": "closed", "exit_reason": "Closed"}
 
@@ -310,7 +316,7 @@ class TradeManagementEngine:
         out = dict(row)
         out["status"] = info["status"]
         out["settle"] = info["settle"]
-        out["exit_reason"] = info["exit_reason"]  # human: TP Done / SL Done
+        out["exit_reason"] = info["exit_reason"]  # human: TP Hit / SL Hit
         out["settle_label"] = info["status"]
         out["entry_reason"] = self.humanize_entry_reason(out.get("entry_reason"))
         return out
@@ -327,10 +333,14 @@ class TradeManagementEngine:
             return False
         if entry <= 0 or exit_px <= 0 or qty <= 0:
             return False
-        if exit_px > entry * 5.0 or exit_px < entry * 0.2:
+        # Bot uses ~1% SL / 1.5% TP — reject wild FIFO mismatches.
+        if exit_px > entry * 1.08 or exit_px < entry * 0.92:
             return False
-        # Absurd absolute PnL for spot bot size (~$100 book) → junk.
-        if abs(net) > 500:
+        notional = qty * entry
+        if notional < 2.0 or notional > 80.0:
+            return False
+        # Absurd absolute PnL for spot bot size (~$20–25/trade) → junk.
+        if abs(net) > 40:
             return False
         return True
 
@@ -633,15 +643,16 @@ class TradeManagementEngine:
         return out
 
     def _dedupe_completed_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Keep one row per logical close. Prefer fuller qty / bot completion."""
+        """One buy = one history row. Prefer fuller qty / bot completion."""
         ranked = sorted(
             rows,
             key=lambda r: (
-                float(r.get("closed_at") or 0),
-                float(r.get("position_quantity") or 0),
+                # Prefer bot completion over Binance copy of the same buy.
                 2 if str(r.get("source") or "") == "trade_completions" else (
                     1 if str(r.get("source") or "") == "binance_mytrades" else 0
                 ),
+                float(r.get("position_quantity") or 0),
+                float(r.get("closed_at") or 0),
             ),
             reverse=True,
         )
@@ -661,6 +672,7 @@ class TradeManagementEngine:
                     continue
                 pts = float(prev.get("closed_at") or 0)
                 pqty = float(prev.get("position_quantity") or 0)
+                pentry = float(prev.get("entry_price") or prev.get("average_entry_price") or 0)
                 pexit = float(prev.get("current_price") or prev.get("exit_price") or 0)
                 dt = abs(ts - pts)
                 size_ratio = (
@@ -668,17 +680,26 @@ class TradeManagementEngine:
                     if qty > 0 and pqty > 0
                     else 0.0
                 )
+                same_entry = (
+                    entry > 0
+                    and pentry > 0
+                    and abs(entry - pentry) / max(entry, pentry) <= 0.002
+                )
                 exit_close = (
                     exit_px > 0
                     and pexit > 0
                     and abs(exit_px - pexit) / max(exit_px, pexit) <= 0.005
                 )
-                # Tight window: completion + Binance copy of the same fill.
-                if dt <= 120.0 and (size_ratio >= 0.15 or exit_close or qty <= 0 or pqty <= 0):
+                # Same buy fingerprint (symbol + entry) within 45 min → one history.
+                if same_entry and dt <= 2700.0:
                     dup = True
                     break
-                # Wider window: only collapse when size and exit both match (same order).
-                if dt <= 900.0 and size_ratio >= 0.7 and exit_close:
+                # Tight window: completion + Binance copy of the same fill.
+                if dt <= 180.0 and (size_ratio >= 0.15 or exit_close or qty <= 0 or pqty <= 0):
+                    dup = True
+                    break
+                # Wider window: size + exit match (same order, slightly different clocks).
+                if dt <= 900.0 and size_ratio >= 0.55 and (exit_close or same_entry):
                     dup = True
                     break
             if not dup:
