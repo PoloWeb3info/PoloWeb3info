@@ -128,7 +128,10 @@ def save_regression_settings(cfg: RegressionConfig) -> RegressionConfig:
 
 
 def apply_regression_settings_to_bot(cfg: RegressionConfig) -> None:
-    """Hot-apply admin settings onto the running bot config when available."""
+    """Hot-apply admin settings onto the running bot config when available.
+
+    SystemConfig may be frozen — mutate the nested RegressionConfig in place.
+    """
     try:
         from spot_ta_bot.runtime_registry import get_bot
     except Exception:  # noqa: BLE001
@@ -136,11 +139,25 @@ def apply_regression_settings_to_bot(cfg: RegressionConfig) -> None:
     bot = get_bot()
     if bot is None:
         return
-    bot.cfg.regression = cfg.normalized()
+    c = cfg.normalized()
+    target = getattr(getattr(bot, "cfg", None), "regression", None)
+    if target is None:
+        return
+    target.source = c.source
+    target.lookback = c.lookback
+    target.upper_deviation = c.upper_deviation
+    target.lower_deviation = c.lower_deviation
+    target.channel_std = c.channel_std
+    target.timeframes = c.timeframes
+    target.channel_enabled = c.channel_enabled
+    target.show_regression_line = c.show_regression_line
+    target.show_channel = c.show_channel
+    target.signals_enabled = c.signals_enabled
+    target.active_timeframe = c.active_timeframe
     if hasattr(bot, "backend") and hasattr(bot.backend, "regression"):
-        bot.backend.regression.config = bot.cfg.regression
+        bot.backend.regression.config = target
     if hasattr(bot, "analysis"):
-        bot.analysis.regression_cfg = bot.cfg.regression
+        bot.analysis.regression_cfg = target
 
 
 def _source_series(candles: list[dict[str, float]], source: str) -> list[float]:
