@@ -202,7 +202,7 @@ def test_atr_block_on_extreme_volatility() -> None:
 
 def test_admin_signals_api(env: Path) -> None:
     client = TestClient(app)
-    r = client.get("/api/admin/signals/", headers={"X-Admin-Password": "change-me"})
+    r = client.get("/api/admin/signals/?live=false", headers={"X-Admin-Password": "change-me"})
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
@@ -213,6 +213,7 @@ def test_admin_signals_api(env: Path) -> None:
     assert "liquidity" in ids
     assert "spread" in ids
     assert "centralized_signal_engine" in body["features"]
+    assert "live_preview" in body["features"]
 
     r2 = client.get("/api/admin/signals/inputs", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200
