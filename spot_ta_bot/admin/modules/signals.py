@@ -15,6 +15,12 @@ from spot_ta_bot.modules.market.engine import MarketEngine
 from spot_ta_bot.engines.signal_scoring_engine import SignalScoringEngine
 from spot_ta_bot.modules.signals.engine import FACTOR_PURPOSE, SIGNAL_INPUT_FACTORS
 from spot_ta_bot.modules.signals.regression_channel import detect_regression_channel_signals
+from spot_ta_bot.modules.signals.mandatory_conditions import (
+    MANDATORY_CONDITIONS,
+    MandatoryConditionsConfig,
+    CONDITION_LABELS,
+    load_signal_snapshots,
+)
 from spot_ta_bot.modules.signals.scoring import SignalScoringConfig
 from spot_ta_bot.runtime_registry import get_bot
 
@@ -135,18 +141,20 @@ async def signals(
         "sections": [
             "9_signal_generation_engine",
             "9.1_signal_scoring",
+            "9.2_mandatory_signal_conditions",
             "5.4_regression_channel_trading_signals",
         ],
         "centralized": True,
         "note": (
             "Every strategy sends analysis here. §9.1 score is an engineering filter only — "
-            "it must not independently authorize a trade."
+            "it must not independently authorize a trade. §9.2 mandatory gates required for executable BUY."
         ),
         "symbol": sym,
         "price": st.get("price"),
         "signal": sig,
         "live_preview": live_preview,
         "scoring_config": scoring_cfg,
+        "mandatory_conditions_config": MandatoryConditionsConfig().as_dict(),
         "score_authorizes_trade": False,
         "required_confirmations": (live_preview or sig).get("required_confirmations")
         if isinstance(live_preview, dict)
@@ -164,6 +172,9 @@ async def signals(
             "weighted_score_100",
             "strong_qualified_reject_bands",
             "score_does_not_authorize_trade",
+            "mandatory_signal_conditions_9_2",
+            "unique_signal_ids",
+            "analysis_snapshot_retention",
             "regression_trend",
             "ema",
             "rsi",
@@ -217,4 +228,38 @@ async def signal_scoring_config(_: None = Depends(require_admin)) -> dict:
         "settings": cfg.as_dict(),
         "score_authorizes_trade": False,
         "note": "Initial engineering parameters, not proven probabilities of success.",
+    }
+
+
+@router.get("/mandatory")
+async def mandatory_conditions(_: None = Depends(require_admin)) -> dict:
+    st = current_status()
+    sig = st.get("signal") or {}
+    return {
+        "ok": True,
+        "module": "signals",
+        "section": "9.2_mandatory_signal_conditions",
+        "conditions": [
+            {"id": c, "label": CONDITION_LABELS.get(c, c)} for c in MANDATORY_CONDITIONS
+        ],
+        "config": MandatoryConditionsConfig().as_dict(),
+        "status": sig.get("mandatory_conditions"),
+        "signal_id": sig.get("signal_id"),
+        "executable_buy_candidate": sig.get("executable_buy_candidate"),
+        "analysis_snapshot_meta": sig.get("analysis_snapshot"),
+        "note": "All ten conditions must pass before an executable BUY candidate.",
+    }
+
+
+@router.get("/snapshots")
+async def signal_snapshots(_: None = Depends(require_admin), limit: int = 50) -> dict:
+    data = load_signal_snapshots(limit=max(1, min(int(limit), 500)))
+    return {
+        "ok": True,
+        "module": "signals",
+        "section": "9.2_mandatory_signal_conditions",
+        "count": len(data.get("snapshots") or []),
+        "snapshots": data.get("snapshots") or [],
+        "path": data.get("path"),
+        "note": "Signals have unique IDs and retain a complete analysis snapshot.",
     }

@@ -412,11 +412,48 @@ class SystemWorkflow:
                 from spot_ta_bot.modules.analysis.multi_timeframe import _rebuild_signal
 
                 scored = _rebuild_signal({**scored, **{k: scored[k] for k in ("action", "allow_trade") if k in scored}})
+        # §9.2 Mandatory conditions before executable BUY candidate
+        from spot_ta_bot.modules.signals.mandatory_conditions import (
+            MandatoryConditionsConfig,
+            apply_mandatory_gate_to_scored,
+            evaluate_mandatory_buy_conditions,
+            persist_signal_snapshot,
+        )
+
+        portfolio = self.backend.orders.execution.portfolio
+        sys_cfg = getattr(self.backend, "cfg", None)
+        sl = float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0)
+        tp = float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5)
+        mcfg = MandatoryConditionsConfig(
+            stop_loss_pct=sl,
+            take_profit_pct=tp,
+            min_rr=tp / max(sl, 1e-9),
+        )
+        mandatory = evaluate_mandatory_buy_conditions(
+            symbol=symbol,
+            analysis=analysis,
+            market=market_snap,
+            mtf=mtf,
+            scored=scored,
+            portfolio=portfolio,
+            requested_mode=requested_mode,
+            cfg=mcfg,
+            risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 1.0) or 1.0),
+            max_position_frac=float(getattr(sys_cfg, "max_position_frac", 0.25) or 0.25),
+            price=price,
+        )
+        scored = apply_mandatory_gate_to_scored(scored, mandatory)
+        try:
+            persist_signal_snapshot(mandatory)
+        except Exception:  # noqa: BLE001
+            pass
+
         signal = scored["signal"]
         mark(
             "signal_generation",
             section="9_signal_generation_engine",
             action=signal.action,
+            signal_id=scored.get("signal_id"),
             score=scored.get("score"),
             classification=scored.get("classification"),
             classification_label=scored.get("classification_label"),
@@ -428,19 +465,23 @@ class SystemWorkflow:
             sell_factor_count=scored.get("sell_factor_count"),
             block_factor_count=scored.get("block_factor_count"),
             mtf_applied=scored.get("mtf_applied"),
+            mandatory_all_passed=mandatory.get("all_passed"),
+            executable_buy_candidate=scored.get("executable_buy_candidate"),
             centralized=True,
             spot_only_no_short=True,
         )
-        # Confirmation requires engine allow_trade AND non-reject score — score alone never confirms
+        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 gates
         classification = scored.get("classification")
+        buy_ok = signal.action != "buy" or bool(scored.get("executable_buy_candidate"))
         confirmed = (
             len(signal.confirmations) >= signal.required_confirmations
             and signal.allow_trade
             and classification in {"strong_candidate", "qualified_candidate"}
+            and buy_ok
         )
         mark(
             "signal_confirmation",
-            section="9.1_signal_scoring",
+            section="9.2_mandatory_signal_conditions",
             confirmed=confirmed,
             confirmations=list(signal.confirmations),
             required=signal.required_confirmations,
@@ -449,7 +490,10 @@ class SystemWorkflow:
             classification=classification,
             classification_label=scored.get("classification_label"),
             score_authorizes_trade=False,
-            note="score_is_not_trade_authorization",
+            signal_id=scored.get("signal_id"),
+            mandatory_failed=mandatory.get("failed"),
+            executable_buy_candidate=scored.get("executable_buy_candidate"),
+            note="mandatory_conditions_required_for_executable_buy",
         )
 
         # Strategy emits INTENT only — never exchange orders

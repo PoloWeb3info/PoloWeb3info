@@ -122,6 +122,7 @@ class SignalScoringEngine:
             factor_breakdown=tuple(factors),
             inputs_used=tuple(sig.inputs_used),
             section="9_signal_generation_engine",
+            signal_id=str(getattr(sig, "signal_id", "") or ""),
         )
 
         channel_signals = (analysis.regression or {}).get("channel_signals") or {}

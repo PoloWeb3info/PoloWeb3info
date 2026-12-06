@@ -155,10 +155,12 @@ def test_strategy_refuses_reject_and_score_authorization() -> None:
             "classification": "qualified_candidate",
             "score": 78,
             "score_authorizes_trade": False,
+            "executable_buy_candidate": True,
         }
     )
     assert ok["execute"] is True
     assert ok["score_authorizes_trade"] is False
+    assert ok["executable_buy_candidate"] is True
 
 
 @pytest.fixture()

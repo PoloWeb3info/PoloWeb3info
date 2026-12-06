@@ -64,6 +64,15 @@ class StrategyEngine:
                 "classification": classification,
                 "score": scored_signal.get("score"),
             }
+        # §9.2 — executable BUY requires all mandatory conditions
+        if scored_signal.get("action") == "buy" and not scored_signal.get("executable_buy_candidate"):
+            return {
+                **base,
+                "execute": False,
+                "reason": "mandatory_conditions_not_met",
+                "failed": (scored_signal.get("mandatory_conditions") or {}).get("failed"),
+                "signal_id": scored_signal.get("signal_id"),
+            }
         # Qualified/Strong still require allow_trade from the full engine+controls path above
         return {
             **base,
@@ -73,5 +82,7 @@ class StrategyEngine:
             "classification": classification,
             "score": scored_signal.get("score"),
             "score_authorizes_trade": False,
-            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization",
+            "signal_id": scored_signal.get("signal_id"),
+            "executable_buy_candidate": scored_signal.get("executable_buy_candidate"),
+            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required",
         }

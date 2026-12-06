@@ -44,9 +44,22 @@ def test_strategy_has_no_order_handles() -> None:
     strat = StrategyEngine()
     for attr in StrategyEngine.FORBIDDEN_ATTRS:
         assert not hasattr(strat, attr)
-    decision = strat.decide({"allow_trade": True, "action": "buy"})
+    blocked = strat.decide({"allow_trade": True, "action": "buy"})
+    assert blocked["emits"] == "order_intent_only"
+    assert blocked["execute"] is False
+    assert blocked["reason"] == "mandatory_conditions_not_met"
+    decision = strat.decide(
+        {
+            "allow_trade": True,
+            "action": "buy",
+            "classification": "qualified_candidate",
+            "score_authorizes_trade": False,
+            "executable_buy_candidate": True,
+        }
+    )
     assert decision["emits"] == "order_intent_only"
-    assert "note" in decision or decision["execute"] is True
+    assert decision["execute"] is True
+    assert "note" in decision
 
 
 def test_direct_place_blocked() -> None:

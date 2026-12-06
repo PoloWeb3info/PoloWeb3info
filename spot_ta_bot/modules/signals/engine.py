@@ -65,6 +65,7 @@ class TradeSignal:
     factor_breakdown: tuple[dict[str, Any], ...] = ()
     inputs_used: tuple[str, ...] = ()
     section: str = "9_signal_generation_engine"
+    signal_id: str = ""
 
 
 @dataclass

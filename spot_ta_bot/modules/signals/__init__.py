@@ -9,6 +9,15 @@ from .engine import (
     TradeSignal,
 )
 from .regression_channel import RegressionChannelSignal, detect_regression_channel_signals
+from .mandatory_conditions import (
+    MANDATORY_CONDITIONS,
+    MandatoryConditionsConfig,
+    apply_mandatory_gate_to_scored,
+    evaluate_mandatory_buy_conditions,
+    load_signal_snapshots,
+    new_signal_id,
+    persist_signal_snapshot,
+)
 from .scoring import (
     CLASSIFICATION_QUALIFIED,
     CLASSIFICATION_REJECT,
@@ -37,4 +46,11 @@ __all__ = [
     "CLASSIFICATION_STRONG",
     "CLASSIFICATION_QUALIFIED",
     "CLASSIFICATION_REJECT",
+    "MANDATORY_CONDITIONS",
+    "MandatoryConditionsConfig",
+    "evaluate_mandatory_buy_conditions",
+    "apply_mandatory_gate_to_scored",
+    "new_signal_id",
+    "persist_signal_snapshot",
+    "load_signal_snapshots",
 ]
