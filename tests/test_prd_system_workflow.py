@@ -29,6 +29,7 @@ EXPECTED_STAGES = [
     "signal_creation",
     "risk_validation",
     "position_sizing",
+    "order_placement",
     "signal_confirmation",
     "fee_and_risk_calculation",
     "risk_approval",
@@ -41,7 +42,7 @@ EXPECTED_STAGES = [
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 19
+    assert len(WORKFLOW_STAGES) == 20
 
 
 def test_strategy_has_no_order_handles() -> None:
@@ -66,6 +67,7 @@ def test_strategy_has_no_order_handles() -> None:
             "strategy_id": "strategy_a_ema_rsi_pullback",
             "risk_validation": {"passed": True, "rejected": False, "failed": []},
             "position_sizing": {"ok": True, "quantity": 0.001, "position_size_usdt": 25.0},
+            "order_placement": {"ok": True, "style": "post_only_limit", "chase_price": False},
         }
     )
     assert decision["emits"] == "order_intent_only"

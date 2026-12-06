@@ -186,6 +186,131 @@ class ExecutionEngine:
             "action": signal.action,
         }
 
+    def submit_pending_entry(
+        self,
+        *,
+        symbol: str,
+        qty: float,
+        limit_price: float,
+        style: str = "limit",
+        post_only: bool = False,
+        entry_timeout_sec: float = 60.0,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Park a limit/post-only entry — does not chase; fill only if price trades to limit."""
+        if qty <= 0 or limit_price <= 0:
+            return {"ok": False, "executed": False, "reason": "invalid_pending_entry"}
+        order_id = f"entry_{int(time.time() * 1000)}_{len(self.portfolio.pending_orders)}"
+        order = PendingOrder(
+            order_id=order_id,
+            symbol=symbol,
+            side="buy",
+            order_type="entry",
+            qty=float(qty),
+            price=float(limit_price),
+            status="open",
+            created_at=time.time(),
+            meta={
+                "style": style,
+                "post_only": bool(post_only),
+                "entry_timeout_sec": float(entry_timeout_sec),
+                "chase_price": False,
+                "filled_qty": 0.0,
+                **(meta or {}),
+            },
+        )
+        self.portfolio.pending_orders.append(order)
+        return {
+            "ok": True,
+            "executed": False,
+            "pending": True,
+            "order_id": order_id,
+            "style": style,
+            "post_only": bool(post_only),
+            "limit_price": float(limit_price),
+            "qty": float(qty),
+            "mode": self.trading_mode,
+            "chase_price": False,
+        }
+
+    def process_pending_entries(self, price: float, *, now: float | None = None) -> dict[str, Any]:
+        """Fill resting entries if price reaches limit; timeout → cancel/verify/reconcile (no resubmit)."""
+        from spot_ta_bot.modules.trade_placement.order_placement import handle_unfilled_timeout
+
+        now = float(now if now is not None else time.time())
+        self.mark(price)
+        filled: list[dict[str, Any]] = []
+        timeouts: list[dict[str, Any]] = []
+        still: list[PendingOrder] = []
+
+        for order in self.portfolio.pending_orders:
+            if order.order_type != "entry" or order.status not in {"open", "partial"}:
+                still.append(order)
+                continue
+
+            timeout_sec = float((order.meta or {}).get("entry_timeout_sec") or 60.0)
+            age = now - float(order.created_at or 0)
+            limit_px = float(order.price or 0)
+
+            # Resting buy fills when market trades down to/through limit (never chase up)
+            if limit_px > 0 and price > 0 and price <= limit_px and self.portfolio.position is None:
+                size = min(order.qty * limit_px, self.portfolio.quote_usdt)
+                if size >= 5:
+                    fee = self._fee(size)
+                    qty = (size - fee) / limit_px
+                    self.portfolio.quote_usdt -= size
+                    stop = limit_px * 0.99
+                    take = limit_px * 1.015
+                    self.portfolio.position = OpenPosition(
+                        symbol=order.symbol,
+                        qty=qty,
+                        entry_px=limit_px,
+                        stop_px=stop,
+                        take_px=take,
+                        opened_at=now,
+                        size_usdt=size,
+                    )
+                    self.portfolio.base_qty = qty
+                    self.portfolio.fees_usdt += fee
+                    fill = {
+                        "side": "buy",
+                        "symbol": order.symbol,
+                        "qty": qty,
+                        "price": limit_px,
+                        "fee": fee,
+                        "pnl": 0.0,
+                        "reason": f"pending_entry_fill:{order.meta.get('style') or 'limit'}",
+                        "ts": now,
+                        "mode": self.trading_mode,
+                        "order_id": order.order_id,
+                        "stop_px": stop,
+                        "take_px": take,
+                    }
+                    self.portfolio.fills.append(fill)
+                    order.status = "filled"
+                    order.meta["filled_qty"] = qty
+                    filled.append(fill)
+                    still.append(order)
+                    continue
+
+            if age >= timeout_sec:
+                to = handle_unfilled_timeout(order=order, now=now, timeout_sec=timeout_sec, re_evaluate=True)
+                timeouts.append(to.as_dict())
+                still.append(order)
+                continue
+
+            still.append(order)
+
+        self.portfolio.pending_orders = still
+        return {
+            "ok": True,
+            "filled": filled,
+            "timeouts": timeouts,
+            "open_entries": sum(1 for o in still if o.order_type == "entry" and o.status == "open"),
+            "blindly_resubmitted": False,
+            "mode": self.trading_mode,
+        }
+
     def cancel_pending_orders(self, *, kinds: tuple[str, ...] | None = None) -> dict[str, Any]:
         """Cancel open pending orders. kinds filters by order_type (e.g. entry)."""
         canceled: list[str] = []

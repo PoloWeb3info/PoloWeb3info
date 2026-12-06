@@ -9,9 +9,12 @@ from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.trade_placement import (
+    ORDER_STYLES,
     POSITION_SIZING_INPUTS,
     RISK_VALIDATION_CHECKS,
+    TIMEOUT_ACTIONS,
     TRADE_PLACEMENT_STEPS,
+    OrderPlacementConfig,
     PositionSizingConfig,
     RiskValidationConfig,
     create_buy_candidate,
@@ -19,6 +22,7 @@ from spot_ta_bot.modules.trade_placement import (
     evaluate_position_sizing,
     evaluate_risk_validation,
     load_buy_candidates,
+    plan_order_placement,
 )
 from spot_ta_bot.modules.trade_placement.market_detection import (
     MARKET_DETECTION_CHECKS,
@@ -53,11 +57,14 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "step_4_inputs": [
             {"id": i, "label": SIZING_INPUT_LABELS.get(i, i)} for i in POSITION_SIZING_INPUTS
         ],
+        "step_5_styles": list(ORDER_STYLES),
+        "step_5_timeout_policy": list(TIMEOUT_ACTIONS),
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
         "buy_candidate": st.get("buy_candidate"),
         "risk_validation": st.get("risk_validation"),
         "position_sizing": st.get("position_sizing"),
+        "order_placement": st.get("order_placement"),
         "step_2_example_shape": {
             "Symbol": "BTCUSDT",
             "Direction": "BUY",
@@ -72,6 +79,10 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
             "signal_creation_step_2",
             "risk_validation_step_3",
             "position_sizing_step_4",
+            "order_placement_step_5",
+            "prefer_limit_post_only",
+            "do_not_chase_price",
+            "never_blindly_resubmit",
             "not_stop_loss_pct_alone",
             "reject_if_any_risk_condition_fails",
             "buy_candidate_not_order",
@@ -308,4 +319,60 @@ async def position_sizing_live(_: None = Depends(require_admin)) -> dict:
         ],
         "places_order": False,
         "hard_rule": "not_stop_loss_pct_alone",
+    }
+
+
+@router.get("/order-placement")
+async def order_placement_live(_: None = Depends(require_admin)) -> dict:
+    """Return §11 Step 5 order placement plan (prefer limit/post-only; never chase)."""
+    st = current_status()
+    existing = st.get("order_placement")
+    if existing and existing.get("style"):
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "5_order_placement",
+            "plan": existing,
+            "styles": list(ORDER_STYLES),
+            "timeout_policy": list(TIMEOUT_ACTIONS),
+            "places_order": False,
+            "hard_rule": "do_not_chase_price;never_blindly_resubmit",
+        }
+
+    market = st.get("market") or {}
+    book = market.get("order_book") or {}
+    ps = st.get("position_sizing") or {}
+    price = float(
+        (ps.get("prices") or {}).get("entry_price")
+        or ((st.get("signal") or {}).get("analysis_snapshot") or {}).get("price")
+        or (st.get("price") or 0)
+        or 100.0
+    )
+    qty = float(ps.get("quantity") or 0)
+    size = float(ps.get("position_size_usdt") or 0)
+    if qty <= 0 and size > 0 and price > 0:
+        qty = size / price
+    if size <= 0:
+        size = 25.0
+        qty = size / price if price > 0 else 0.0
+
+    plan = plan_order_placement(
+        entry_price=price,
+        quantity=qty,
+        position_size_usdt=size,
+        order_book=book,
+        cfg=OrderPlacementConfig(),
+        allow_trade=True,
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "5_order_placement",
+        "plan": plan.as_dict(),
+        "styles": list(ORDER_STYLES),
+        "timeout_policy": list(TIMEOUT_ACTIONS),
+        "places_order": False,
+        "hard_rule": "do_not_chase_price;never_blindly_resubmit",
     }

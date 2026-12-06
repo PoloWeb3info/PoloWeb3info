@@ -1,6 +1,6 @@
 """PRD §11 — Ordered trade-placement steps (scaffold).
 
-Steps 1–4 are implemented. Later steps are declared so the
+Steps 1–5 are implemented. Later steps (if any) are declared so the
 pipeline can track progress without short-circuiting to an order.
 """
 
@@ -39,11 +39,11 @@ TRADE_PLACEMENT_STEPS: tuple[dict[str, str], ...] = (
         "note": "Quantity from max permitted risk using entry, estimated exit, stop, commissions, slippage — not SL% alone.",
     },
     {
-        "id": "authorized_execution",
+        "id": "order_placement",
         "step": "5",
-        "title": "Authorized Execution",
-        "status": "pending_prd",
-        "note": "Awaiting next PRD subsection — never fires from a single indicator.",
+        "title": "Order Placement",
+        "status": "implemented",
+        "note": "Prefer limit/post-only; marketable/market only within strategy slippage; never chase; timeout cancel→verify→reconcile→re-evaluate.",
     },
 )
 
@@ -58,11 +58,13 @@ class TradePlacementState:
     buy_candidate: dict[str, Any] | None = None
     risk_validation: dict[str, Any] | None = None
     position_sizing: dict[str, Any] | None = None
+    order_placement: dict[str, Any] | None = None
     opportunity_detected: bool = False
     may_proceed_to_signal: bool = False
     signal_created: bool = False
     risk_validated: bool = False
     position_sized: bool = False
+    order_planned: bool = False
     order_placed: bool = False
     blocked_reason: str = ""
     note: str = (
@@ -79,11 +81,13 @@ class TradePlacementState:
             "buy_candidate": self.buy_candidate,
             "risk_validation": self.risk_validation,
             "position_sizing": self.position_sizing,
+            "order_placement": self.order_placement,
             "opportunity_detected": self.opportunity_detected,
             "may_proceed_to_signal": self.may_proceed_to_signal,
             "signal_created": self.signal_created,
             "risk_validated": self.risk_validated,
             "position_sized": self.position_sized,
+            "order_planned": self.order_planned,
             "order_placed": self.order_placed,
             "blocked_reason": self.blocked_reason,
             "note": self.note,

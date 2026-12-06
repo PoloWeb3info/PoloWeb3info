@@ -24,6 +24,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "signal_creation",  # PRD §11 Step 2 — BUY candidate assembly (not an order)
     "risk_validation",  # PRD §11 Step 3 — reject if any risk condition fails
     "position_sizing",  # PRD §11 Step 4 — qty from max risk (not SL% alone)
+    "order_placement",  # PRD §11 Step 5 — limit/post-only preferred; never chase
     "signal_confirmation",
     "fee_and_risk_calculation",
     "risk_approval",
@@ -754,7 +755,57 @@ class SystemWorkflow:
             hard_rule="not_stop_loss_pct_alone",
         )
 
-        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 + §11.3/4
+        # §11 Step 5 — Order Placement plan (prefer limit/post-only; never chase)
+        from spot_ta_bot.modules.trade_placement import (
+            OrderPlacementConfig,
+            apply_order_placement_to_scored,
+            plan_order_placement,
+        )
+
+        winner = ((scored.get("strategy_evaluation") or {}).get("winner") or {})
+        strat_slip = winner.get("slippage_limit_bps") or winner.get("max_slippage_bps")
+        order_plan = plan_order_placement(
+            entry_price=float(price or position_sizing.entry_price or 0),
+            quantity=float(position_sizing.quantity or 0),
+            position_size_usdt=float(position_sizing.position_size_usdt or 0),
+            order_book=(market_snap.order_book if market_snap is not None else None) or book,
+            cfg=OrderPlacementConfig(),
+            strategy_slippage_limit_bps=float(strat_slip) if strat_slip is not None else None,
+            allow_trade=bool(
+                position_sizing.ok
+                and risk_validation.passed
+                and (scored.get("action") == "buy" or scored.get("executable_buy_candidate"))
+            ),
+        )
+        order_placement_dict = order_plan.as_dict()
+        scored = apply_order_placement_to_scored(scored, order_placement_dict)
+        if (not order_plan.ok or order_plan.style == "hold_no_chase") and getattr(signal, "action", None) == "buy":
+            signal = replace(signal, action="hold", allow_trade=False)
+            scored["signal"] = signal
+            scored["action"] = "hold"
+            scored["allow_trade"] = False
+        trade_placement.order_placement = order_placement_dict
+        trade_placement.order_planned = bool(order_plan.ok)
+        if position_sizing.ok and risk_validation.passed and buy_candidate is not None:
+            trade_placement.current_step = "order_placement"
+            if not order_plan.ok:
+                trade_placement.blocked_reason = "section_11_order_placement:" + ",".join(order_plan.reasons or [])
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "order_placement",
+            section="11_how_the_bot_should_place_a_trade",
+            step="5_order_placement",
+            ok=order_plan.ok,
+            style=order_plan.style,
+            post_only=order_plan.post_only,
+            limit_price=order_plan.limit_price,
+            chase_price=False,
+            timeout_policy=order_placement_dict.get("timeout_policy"),
+            places_order=False,
+            hard_rule="do_not_chase_price;never_blindly_resubmit",
+        )
+
+        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 + §11.3/4/5
         classification = scored.get("classification")
         buy_ok = signal.action != "buy" or bool(scored.get("executable_buy_candidate"))
         confirmed = (
@@ -764,6 +815,7 @@ class SystemWorkflow:
             and buy_ok
             and (signal.action != "buy" or bool(risk_validation.passed))
             and (signal.action != "buy" or bool(position_sizing.ok))
+            and (signal.action != "buy" or bool(order_plan.ok))
         )
         mark(
             "signal_confirmation",
@@ -836,7 +888,15 @@ class SystemWorkflow:
             )
         mark("risk_approval", **approval.as_dict())
 
+        # Process resting entry timeouts / fills before new placement (never blind resubmit)
+        pending_tick = self.backend.orders.execution.process_pending_entries(price)
+        if pending_tick.get("timeouts"):
+            trade_placement.blocked_reason = "section_11_entry_timeout_reevaluate"
+            scored["entry_timeout"] = pending_tick.get("timeouts")
+            scored["trade_placement"] = trade_placement.as_dict()
+
         # 11) Paper Trading / Authorized Execution — ONLY via Order Management Engine
+        # Prefer §11 Step 5 plan: limit/post-only pending; marketable/market only if planned
         if ctrl.kill_switch_active:
             exec_result = {
                 "engine": "order_engine",
@@ -859,6 +919,78 @@ class SystemWorkflow:
                 "reason": f"live_blocked:{sec.reason}",
                 "gate": "legal",
             }
+        elif pending_tick.get("filled"):
+            exec_result = {
+                "engine": "order_engine",
+                "ok": True,
+                "executed": True,
+                "gate": "pending_entry_fill",
+                "fill": (pending_tick.get("filled") or [None])[0],
+                "chase_price": False,
+            }
+            trade_placement.order_placed = True
+        elif order_plan.style in {"limit", "post_only_limit"} and order_plan.ok and approval.allow and intent is not None:
+            # Resting entry — do not chase; wait for price to come to us or timeout
+            open_entries = sum(
+                1
+                for o in self.backend.orders.execution.portfolio.pending_orders
+                if o.order_type == "entry" and o.status == "open"
+            )
+            if open_entries > 0:
+                exec_result = {
+                    "engine": "order_engine",
+                    "ok": True,
+                    "executed": False,
+                    "pending": True,
+                    "reason": "entry_already_resting_no_chase_resubmit",
+                    "gate": "order_placement",
+                    "blindly_resubmitted": False,
+                }
+            else:
+                # Prefer sized qty/US DT from §11.4 when risk size differs
+                qty = float(order_plan.quantity or 0)
+                if qty <= 0 and order_plan.limit_price:
+                    qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price)
+                pending = self.backend.orders.execution.submit_pending_entry(
+                    symbol=symbol,
+                    qty=qty,
+                    limit_price=float(order_plan.limit_price or 0),
+                    style=order_plan.style,
+                    post_only=bool(order_plan.post_only),
+                    entry_timeout_sec=float(order_plan.entry_timeout_sec),
+                    meta={"intent_id": intent.intent_id, "approval_id": approval.approval_id},
+                )
+                exec_result = {
+                    "engine": "order_engine",
+                    "gate": "order_placement_pending",
+                    "approval_id": approval.approval_id,
+                    "intent_id": intent.intent_id,
+                    "chase_price": False,
+                    **pending,
+                }
+                trade_placement.order_placed = bool(pending.get("ok"))
+        elif order_plan.style in {"marketable_limit", "market"} and order_plan.ok:
+            exec_result = self.backend.orders.place_from_approval(
+                signal=signal,
+                risk=risk,
+                intent=intent,
+                approval=approval,
+                price=float(order_plan.limit_price or price),
+                sl_tp_enabled=ctrl.sl_tp_enabled and not ctrl.kill_switch_active,
+            )
+            exec_result = {**exec_result, "style": order_plan.style, "chase_price": False}
+            if exec_result.get("executed"):
+                trade_placement.order_placed = True
+        elif order_plan.style == "hold_no_chase":
+            exec_result = {
+                "engine": "order_engine",
+                "ok": True,
+                "executed": False,
+                "reason": "hold_no_chase",
+                "gate": "order_placement",
+                "chase_price": False,
+                "blindly_resubmitted": False,
+            }
         else:
             exec_result = self.backend.orders.place_from_approval(
                 signal=signal,
@@ -875,7 +1007,29 @@ class SystemWorkflow:
                     record_paper_entry(str(scored.get("strategy_id")))
                 except Exception:  # noqa: BLE001
                     pass
-        mark("paper_or_authorized_execution", result=exec_result, mode=requested_mode)
+            if exec_result.get("executed"):
+                trade_placement.order_placed = True
+        if exec_result.get("executed") and scored.get("strategy_id") and order_plan.style in {
+            "marketable_limit",
+            "market",
+            "limit",
+            "post_only_limit",
+        }:
+            try:
+                from spot_ta_bot.modules.strategy_management import record_paper_entry
+
+                record_paper_entry(str(scored.get("strategy_id")))
+            except Exception:  # noqa: BLE001
+                pass
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "paper_or_authorized_execution",
+            result=exec_result,
+            mode=requested_mode,
+            order_style=order_plan.style,
+            pending_tick=pending_tick,
+            chase_price=False,
+        )
 
         # 12) Trade Monitoring
         trade_mon = self.backend.trade_monitor.monitor(price)
@@ -913,6 +1067,7 @@ class SystemWorkflow:
             "buy_candidate": buy_candidate_dict,
             "risk_validation": risk_validation_dict,
             "position_sizing": position_sizing_dict,
+            "order_placement": order_placement_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,

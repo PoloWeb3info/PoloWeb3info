@@ -1,4 +1,4 @@
-"""PRD §11 — How the Bot Should Place a Trade (Steps 1–4)."""
+"""PRD §11 — How the Bot Should Place a Trade (Steps 1–5)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,12 @@ from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
 from spot_ta_bot.modules.trade_placement import (
+    ORDER_STYLES,
     POSITION_SIZING_INPUTS,
     RISK_VALIDATION_CHECKS,
+    TIMEOUT_ACTIONS,
     TRADE_PLACEMENT_STEPS,
+    OrderPlacementConfig,
     PositionSizingConfig,
     RiskValidationConfig,
     apply_risk_validation_to_scored,
@@ -24,6 +27,8 @@ from spot_ta_bot.modules.trade_placement import (
     create_buy_candidate,
     evaluate_market_detection,
     evaluate_risk_validation,
+    handle_unfilled_timeout,
+    plan_order_placement,
 )
 from spot_ta_bot.modules.trade_placement.market_detection import MARKET_DETECTION_CHECKS
 from spot_ta_bot.workflow import WORKFLOW_STAGES
@@ -39,7 +44,9 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert WORKFLOW_STAGES.index("risk_validation") > WORKFLOW_STAGES.index("signal_creation")
     assert "position_sizing" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("position_sizing") > WORKFLOW_STAGES.index("risk_validation")
-    assert WORKFLOW_STAGES.index("position_sizing") < WORKFLOW_STAGES.index("signal_confirmation")
+    assert "order_placement" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("order_placement") > WORKFLOW_STAGES.index("position_sizing")
+    assert WORKFLOW_STAGES.index("order_placement") < WORKFLOW_STAGES.index("signal_confirmation")
 
 
 def test_trade_placement_steps_scaffold() -> None:
@@ -53,9 +60,14 @@ def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[3]["id"] == "position_sizing"
     assert TRADE_PLACEMENT_STEPS[3]["status"] == "implemented"
     assert TRADE_PLACEMENT_STEPS[3]["step"] == "4"
+    assert TRADE_PLACEMENT_STEPS[4]["id"] == "order_placement"
+    assert TRADE_PLACEMENT_STEPS[4]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[4]["step"] == "5"
     assert len(MARKET_DETECTION_CHECKS) == 6
     assert len(RISK_VALIDATION_CHECKS) == 10
     assert len(POSITION_SIZING_INPUTS) == 6
+    assert "post_only_limit" in ORDER_STYLES
+    assert "never_blindly_resubmit" in TIMEOUT_ACTIONS
 
 
 def _full_opportunity_analysis() -> AnalysisSnapshot:
@@ -353,6 +365,85 @@ def test_strategy_blocks_buy_without_position_sizing() -> None:
     assert blocked["reason"] == "section_11_position_sizing_failed"
 
 
+def test_order_placement_prefers_post_only_limit() -> None:
+    plan = plan_order_placement(
+        entry_price=100.0,
+        quantity=0.25,
+        position_size_usdt=25.0,
+        order_book={"best_bid": 99.98, "best_ask": 100.02, "spread_bps": 4.0, "depth_quote": 5000},
+        cfg=OrderPlacementConfig(prefer_post_only=True),
+        allow_trade=True,
+    )
+    assert plan.ok is True
+    assert plan.style in {"post_only_limit", "limit"}
+    assert plan.chase_price is False
+    assert plan.post_only is True or plan.style == "limit"
+    assert plan.limit_price is not None and plan.limit_price <= 99.98
+    d = plan.as_dict()
+    assert d["hard_rule"] == "do_not_chase_price;never_blindly_resubmit"
+    assert d["places_order"] is False
+    assert "cancel_order" in d["timeout_policy"]
+
+
+def test_order_placement_does_not_chase_when_slippage_exceeded() -> None:
+    plan = plan_order_placement(
+        entry_price=100.0,
+        quantity=0.25,
+        position_size_usdt=25.0,
+        order_book={"best_bid": 99.0, "best_ask": 101.0, "spread_bps": 200.0, "depth_quote": 10},
+        cfg=OrderPlacementConfig(
+            max_spread_bps_for_limit=15.0,
+            strategy_slippage_limit_bps=10.0,
+            allow_marketable_within_slippage=True,
+            allow_market_within_slippage=False,
+        ),
+        allow_trade=True,
+    )
+    assert plan.ok is False
+    assert plan.style == "hold_no_chase"
+    assert "do_not_chase_price" in plan.reasons
+
+
+def test_unfilled_timeout_never_blindly_resubmits() -> None:
+    order = {
+        "order_id": "entry_demo",
+        "status": "open",
+        "created_at": 0.0,
+        "qty": 1.0,
+        "meta": {"filled_qty": 0.2},
+    }
+    result = handle_unfilled_timeout(order=order, now=120.0, timeout_sec=60.0, re_evaluate=True)
+    assert result.timed_out is True
+    assert result.canceled is True
+    assert result.cancellation_verified is True
+    assert result.partial_fills_reconciled is True
+    assert result.signal_reevaluated is True
+    assert result.blindly_resubmitted is False
+    assert order["status"] == "canceled"
+    assert result.filled_qty == 0.2
+    assert "never_blindly_resubmit" in result.actions
+
+
+def test_strategy_blocks_buy_without_order_placement() -> None:
+    strat = StrategyEngine()
+    blocked = strat.decide(
+        {
+            "allow_trade": True,
+            "action": "buy",
+            "classification": "qualified_candidate",
+            "score_authorizes_trade": False,
+            "executable_buy_candidate": True,
+            "market_detection": {"opportunity_detected": True},
+            "strategy_id": "strategy_b_regression_channel_reclaim",
+            "risk_validation": {"passed": True, "rejected": False, "failed": []},
+            "position_sizing": {"ok": True, "quantity": 0.01, "position_size_usdt": 25.0},
+            "order_placement": {"ok": False, "style": "hold_no_chase", "reasons": ["do_not_chase_price"]},
+        }
+    )
+    assert blocked["execute"] is False
+    assert blocked["reason"] == "section_11_order_placement_blocked"
+
+
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
@@ -402,10 +493,16 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["steps"][1]["id"] == "signal_creation"
     assert body["steps"][2]["id"] == "risk_validation"
     assert body["steps"][3]["id"] == "position_sizing"
+    assert body["steps"][4]["id"] == "order_placement"
     assert "risk_validation_step_3" in body["features"]
     assert "position_sizing_step_4" in body["features"]
+    assert "order_placement_step_5" in body["features"]
+    assert "do_not_chase_price" in body["features"]
+    assert "never_blindly_resubmit" in body["features"]
     assert "not_stop_loss_pct_alone" in body["features"]
     assert body["step_2_example_shape"]["Signal Score"] == "86/100"
+    assert "post_only_limit" in body["step_5_styles"]
+    assert "cancel_order" in body["step_5_timeout_policy"]
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200
@@ -433,3 +530,13 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body5["hard_rule"] == "not_stop_loss_pct_alone"
     assert "sizing" in body5
     assert body5["sizing"]["comparison"]["uses_stop_loss_pct_alone"] is False
+
+    r6 = client.get("/api/admin/trade-placement/order-placement", headers={"X-Admin-Password": "change-me"})
+    assert r6.status_code == 200
+    body6 = r6.json()
+    assert body6["step"] == "5_order_placement"
+    assert body6["places_order"] is False
+    assert body6["hard_rule"] == "do_not_chase_price;never_blindly_resubmit"
+    assert "plan" in body6
+    assert body6["plan"]["chase_price"] is False
+    assert "never_blindly_resubmit" in body6["timeout_policy"]

@@ -113,6 +113,18 @@ class StrategyEngine:
                     "position_sizing": ps,
                     "note": "not_stop_loss_pct_alone",
                 }
+        # §11 Step 5 — Order placement plan must be ok (no chase / hold_no_chase blocks)
+        if scored_signal.get("action") == "buy":
+            op = scored_signal.get("order_placement") or {}
+            if not op.get("ok") or op.get("style") == "hold_no_chase":
+                return {
+                    **base,
+                    "execute": False,
+                    "reason": "section_11_order_placement_blocked",
+                    "failed": op.get("reasons"),
+                    "order_placement": op,
+                    "note": "do_not_chase_price;never_blindly_resubmit",
+                }
         # Qualified/Strong still require allow_trade from the full engine+controls path above
         return {
             **base,
@@ -126,8 +138,9 @@ class StrategyEngine:
             "executable_buy_candidate": scored_signal.get("executable_buy_candidate"),
             "risk_validated": True,
             "position_sized": True,
+            "order_style": (scored_signal.get("order_placement") or {}).get("style"),
             "quantity": (scored_signal.get("position_sizing") or {}).get("quantity"),
             "position_size_usdt": (scored_signal.get("position_sizing") or {}).get("position_size_usdt")
             or scored_signal.get("position_size_usdt"),
-            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required;risk_validated;position_sized",
+            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required;risk_validated;position_sized;order_planned",
         }

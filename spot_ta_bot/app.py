@@ -309,10 +309,11 @@ class SpotTABot:
             "buy_candidate": result.get("buy_candidate") or scored.get("buy_candidate"),
             "risk_validation": result.get("risk_validation") or scored.get("risk_validation"),
             "position_sizing": result.get("position_sizing") or scored.get("position_sizing"),
+            "order_placement": result.get("order_placement") or scored.get("order_placement"),
             "trade_placement": result.get("trade_placement")
             or {
                 "section": "11_how_the_bot_should_place_a_trade",
-                "current_step": "position_sizing",
+                "current_step": "order_placement",
                 "hard_rule": "no_immediate_buy_on_single_indicator",
             },
             "signal": {

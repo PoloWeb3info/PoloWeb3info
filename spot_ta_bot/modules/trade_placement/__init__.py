@@ -10,6 +10,14 @@ from .market_detection import (
     evaluate_market_detection,
     persist_market_detection,
 )
+from .order_placement import (
+    ORDER_STYLES,
+    TIMEOUT_ACTIONS,
+    OrderPlacementConfig,
+    apply_order_placement_to_scored,
+    handle_unfilled_timeout,
+    plan_order_placement,
+)
 from .position_sizing import (
     POSITION_SIZING_INPUTS,
     PositionSizingConfig,
@@ -51,4 +59,10 @@ __all__ = [
     "calculate_position_size",
     "evaluate_position_sizing",
     "apply_position_sizing_to_scored",
+    "ORDER_STYLES",
+    "TIMEOUT_ACTIONS",
+    "OrderPlacementConfig",
+    "plan_order_placement",
+    "handle_unfilled_timeout",
+    "apply_order_placement_to_scored",
 ]

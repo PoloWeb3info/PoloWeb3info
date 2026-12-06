@@ -299,6 +299,7 @@ def test_strategy_requires_executable_buy_candidate() -> None:
             "strategy_id": "strategy_a_ema_rsi_pullback",
             "risk_validation": {"passed": True, "rejected": False, "failed": []},
             "position_sizing": {"ok": True, "quantity": 0.01, "position_size_usdt": 25.0},
+            "order_placement": {"ok": True, "style": "limit", "chase_price": False},
         }
     )
     assert ok["execute"] is True
