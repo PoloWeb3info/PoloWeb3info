@@ -314,6 +314,7 @@ class SpotTABot:
             "fill_confirmation": result.get("fill_confirmation") or scored.get("fill_confirmation"),
             "protection_and_exit": result.get("protection_and_exit") or scored.get("protection_and_exit"),
             "stop_take_engine": result.get("stop_take_engine") or scored.get("stop_take_engine"),
+            "fee_net_profit": result.get("fee_net_profit") or scored.get("fee_net_profit"),
             "trade_completion": result.get("trade_completion") or scored.get("trade_completion"),
             "trade_placement": result.get("trade_placement")
             or {

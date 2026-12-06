@@ -49,6 +49,9 @@ class SystemConfig:
     max_consecutive_losses: int = 3
     paper_limits_validated_for_live: bool = False
     max_position_frac: float = 0.25
+    # PRD §13 — expected net must be ≥ 3× total transaction cost
+    min_net_to_cost_ratio: float = 3.0
+    fee_discount_pct: float = 0.0
     run_backtest_on_start: bool = True
     modules: tuple[str, ...] = field(
         default_factory=lambda: (
@@ -166,6 +169,8 @@ def load_config() -> SystemConfig:
         max_consecutive_losses=int(os.getenv("MAX_CONSECUTIVE_LOSSES") or 3),
         paper_limits_validated_for_live=_bool("PAPER_LIMITS_VALIDATED_FOR_LIVE", False),
         max_position_frac=float(os.getenv("MAX_POSITION_FRAC") or 0.25),
+        min_net_to_cost_ratio=float(os.getenv("MIN_NET_TO_COST_RATIO") or 3.0),
+        fee_discount_pct=float(os.getenv("FEE_DISCOUNT_PCT") or 0.0),
         run_backtest_on_start=_bool("RUN_BACKTEST_ON_START", True),
         indicator=ind,
         regression=reg,

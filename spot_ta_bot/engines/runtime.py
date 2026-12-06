@@ -116,11 +116,7 @@ class BackendRuntime:
             "strategy_engine": {"ok": True, "controls": self.strategy.controls().as_dict()},
             "risk_engine": {"ok": True},
             "stop_take_engine": self.stop_take.status(),
-            "fee_engine": {
-                "ok": True,
-                "maker_rate": self.fees.schedule.maker_rate,
-                "taker_rate": self.fees.schedule.taker_rate,
-            },
+            "fee_engine": self.fees.status(),
             "order_engine": self.orders.open_orders_view(),
             "trade_monitor_engine": {"ok": True},
             "portfolio_pnl_engine": {"ok": True},

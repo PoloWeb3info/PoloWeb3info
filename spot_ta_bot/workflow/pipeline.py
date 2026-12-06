@@ -854,26 +854,95 @@ class SystemWorkflow:
         assert not hasattr(self.backend.strategy, "place")
         assert not hasattr(self.backend.strategy, "client")
 
-        # 9) Fee and Risk Calculation
+        # 9) Fee and Risk Calculation — PRD §13 Fee and Net Profit Engine
+        from spot_ta_bot.modules.fee_net_profit import FeeNetProfitConfig
+
         risk_eval = self.backend.risk.evaluate(
             equity_usdt=self.backend.orders.execution.portfolio.equity_usdt, signal=signal
         )
         risk = risk_eval["decision"]
-        fee_preview = self.backend.fees.calc(risk.position_size_usdt, is_maker=False)
+        # Prefer maker when §11 order plan is limit/post-only; market/marketable → taker
+        style_for_fee = str(getattr(order_plan, "style", None) or "")
+        is_maker_fee = style_for_fee not in {"market", "marketable_limit"}
+        fee_preview = self.backend.fees.calc(risk.position_size_usdt, is_maker=bool(is_maker_fee))
+
+        entry_px = float(price or 0)
+        # Estimated exit from stop-take / TP%
+        tp_pct = float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5)
+        sized_exit = float((position_sizing_dict.get("prices") or {}).get("estimated_exit_price") or 0)
+        exit_px = sized_exit if sized_exit > entry_px else entry_px * (1.0 + tp_pct / 100.0)
+        qty = float(position_sizing_dict.get("quantity") or 0)
+        if qty <= 0 and entry_px > 0 and risk.position_size_usdt > 0:
+            qty = float(risk.position_size_usdt) / entry_px
+        book = None
+        if market_snap is not None:
+            book = getattr(market_snap, "order_book", None)
+        if not isinstance(book, dict):
+            book = (order_plan.market_conditions if hasattr(order_plan, "market_conditions") else None) or {}
+
+        fee_net = self.backend.fees.evaluate_entry(
+            entry_price=entry_px,
+            exit_price=exit_px,
+            quantity=qty,
+            position_size_usdt=float(risk.position_size_usdt or position_sizing_dict.get("position_size_usdt") or 0),
+            order_book=book if isinstance(book, dict) else None,
+            is_maker=bool(is_maker_fee),
+            order_style=style_for_fee or "limit",
+            cfg=FeeNetProfitConfig(
+                maker_rate=float(self.backend.fees.schedule.maker_rate),
+                taker_rate=float(self.backend.fees.schedule.taker_rate),
+                discount_pct=float(
+                    getattr(sys_cfg, "fee_discount_pct", None)
+                    or getattr(self.backend.fees.schedule, "discount_pct", 0)
+                    or 0
+                ),
+                prefer_maker=True,
+                min_net_to_cost_ratio=float(
+                    getattr(sys_cfg, "min_net_to_cost_ratio", 3.0) or 3.0
+                ),
+            ),
+        )
+        scored["fee_net_profit"] = fee_net
+        if fee_net.get("rejected"):
+            scored["allow_trade"] = False
+            reasons = list(scored.get("reasons") or [])
+            if "section_13_insufficient_expected_net" not in reasons:
+                reasons.append("section_13_insufficient_expected_net")
+            scored["reasons"] = reasons
+
         mark(
             "fee_and_risk_calculation",
+            section="13_fee_and_net_profit_engine",
             risk_allow=risk.allow,
             risk_reason=risk.reason,
             position_size_usdt=risk.position_size_usdt,
             fee=fee_preview,
+            fee_net_profit=fee_net,
+            allow_entry=fee_net.get("allow_entry"),
+            rejected=fee_net.get("rejected"),
+            net_pnl_usdt=fee_net.get("net_pnl_usdt"),
+            gross_pnl_usdt=fee_net.get("gross_pnl_usdt"),
+            total_transaction_cost_usdt=fee_net.get("total_transaction_cost_usdt"),
+            net_to_cost_ratio=fee_net.get("net_to_cost_ratio"),
+            hard_rule="reject_insufficient_expected_net;not_positive_move_alone",
+            places_order=False,
         )
 
-        # 10) Risk Approval (mandatory gate)
+        # 10) Risk Approval (mandatory gate) — also requires §13 net profitability
+        fee_ok = bool(fee_net.get("allow_entry"))
         approval = RiskApproval(
             approval_id=str(uuid.uuid4()),
             intent_id=intent.intent_id if intent else "",
-            allow=bool(risk.allow and intent is not None),
-            reason=risk.reason if intent is not None else "no_strategy_intent",
+            allow=bool(risk.allow and intent is not None and fee_ok),
+            reason=(
+                risk.reason
+                if intent is not None and fee_ok
+                else (
+                    "section_13_insufficient_expected_net"
+                    if intent is not None and not fee_ok
+                    else "no_strategy_intent"
+                )
+            ),
             position_size_usdt=risk.position_size_usdt,
             stop_loss_pct=risk.stop_loss_pct,
             take_profit_pct=risk.take_profit_pct,
@@ -1329,6 +1398,7 @@ class SystemWorkflow:
             "risk_eval": risk_eval,
             "risk": risk,
             "fee_preview": fee_preview,
+            "fee_net_profit": fee_net,
             "approval": approval.as_dict(),
             "execution": exec_result,
             "trade_monitor": trade_mon,
