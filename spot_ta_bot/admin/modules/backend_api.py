@@ -152,7 +152,7 @@ async def bot_resume(
 @router.post("/api/admin/bot/emergency-stop")
 async def bot_emergency_stop(
     body: BotActionBody = BotActionBody(),
-    _: dict = Depends(require_secure("bot.emergency", mutating=True)),
+    _: dict = Depends(require_secure("bot.emergency", mutating=True, high_risk=True)),
 ) -> dict:
     return _bot_action("emergency_kill_switch", body)
 

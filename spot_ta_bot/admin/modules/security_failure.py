@@ -70,8 +70,9 @@ async def security_failure_clock(_: None = Depends(require_admin)) -> dict:
 
 
 @router.post("/backup")
-async def security_failure_backup(_: dict = Depends(require_secure("api.catalog.read", mutating=True))) -> dict:
-    # reuse catalog permission for ops; admin role required via require_secure default
+async def security_failure_backup(
+    _: dict = Depends(require_secure("security.write", mutating=True, high_risk=True)),
+) -> dict:
     return {"ok": True, "section": "20_security_and_failure_management", "backup": create_database_backup()}
 
 
@@ -91,13 +92,15 @@ class TotpVerifyBody(BaseModel):
 @router.post("/totp/enable")
 async def totp_enable(
     body: TotpEnableBody = TotpEnableBody(),
-    _: dict = Depends(require_secure("api.catalog.read", mutating=True)),
+    _: dict = Depends(require_secure("security.write", mutating=True, high_risk=True)),
 ) -> dict:
     return enable_totp(secret=body.secret)
 
 
 @router.post("/totp/disable")
-async def totp_disable(_: dict = Depends(require_secure("api.catalog.read", mutating=True))) -> dict:
+async def totp_disable(
+    _: dict = Depends(require_secure("security.write", mutating=True, high_risk=True)),
+) -> dict:
     return disable_totp()
 
 
@@ -139,7 +142,7 @@ class IpBody(BaseModel):
 @router.put("/ip-allowlist")
 async def put_ip_allowlist(
     body: IpBody,
-    _: dict = Depends(require_secure("api.catalog.read", mutating=True)),
+    _: dict = Depends(require_secure("security.write", mutating=True, high_risk=True)),
 ) -> dict:
     return set_allowed_ips(body.allowed_ips)
 

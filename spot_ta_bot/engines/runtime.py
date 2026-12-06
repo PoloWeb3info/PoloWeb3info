@@ -27,6 +27,7 @@ from spot_ta_bot.modules.database_structure import DatabaseStructureEngine
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
+from spot_ta_bot.modules.admin_permissions import AdminPermissionsEngine
 from spot_ta_bot.modules.security_failure import SecurityFailureEngine
 from spot_ta_bot.modules.stop_take import PaperRiskLimits, StopTakeConfig
 
@@ -82,6 +83,7 @@ class BackendRuntime:
         self.database_structure = DatabaseStructureEngine()
         self.backend_api = BackendApiEngine()
         self.security_failure = SecurityFailureEngine()
+        self.admin_permissions = AdminPermissionsEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -167,6 +169,12 @@ class BackendRuntime:
                 "control_count": 17,
                 "critical_failure_rules": 8,
                 "live_never_auto_enabled": True,
+            },
+            "admin_permissions_engine": {
+                "ok": True,
+                "section": "21_admin_permissions",
+                "roles": 3,
+                "high_risk_requires_super_admin_and_confirmation": True,
             },
         }
 

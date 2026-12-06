@@ -40,6 +40,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "database_structure",  # PRD §18 — PostgreSQL tables + decimal/UTC/immutability rules
     "backend_api",  # PRD §19 — secure internal admin API (auth/RBAC/audit/rate-limit)
     "security_failure",  # PRD §20 — mandatory security + critical failure gates
+    "admin_permissions",  # PRD §21 — Super Admin / Trading Manager / Viewer + high-risk confirm
     "admin_dashboard",
 )
 
@@ -1667,6 +1668,32 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §21 — Admin Permissions (RBAC + high-risk confirmation)
+        admin_permissions_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            admin_permissions_snap = self.backend.admin_permissions.evaluate()
+        except Exception as exc:  # noqa: BLE001
+            admin_permissions_snap = {"ok": False, "error": str(exc)[:200]}
+        mark(
+            "admin_permissions",
+            section="21_admin_permissions",
+            role_count=(
+                admin_permissions_snap.get("role_count") if isinstance(admin_permissions_snap, dict) else 3
+            ),
+            high_risk_action_count=(
+                admin_permissions_snap.get("high_risk_action_count")
+                if isinstance(admin_permissions_snap, dict)
+                else None
+            ),
+            hard_rules={
+                "role_based_access_required": True,
+                "viewer_is_read_only": True,
+                "trading_manager_cannot_change_security_or_risk_or_emergency": True,
+                "high_risk_requires_super_admin": True,
+                "high_risk_requires_additional_confirmation": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1711,6 +1738,7 @@ class SystemWorkflow:
             "database_structure": database_structure_snap,
             "backend_api": backend_api_snap,
             "security_failure": security_failure_snap,
+            "admin_permissions": admin_permissions_snap,
             "failure_gates": failure_gates_dict,
             "signal_management": signal_mgmt,
             "invariant": {

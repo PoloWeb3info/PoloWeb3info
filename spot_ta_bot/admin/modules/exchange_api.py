@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import current_status, require_admin
+from spot_ta_bot.admin.security_deps import require_secure
 from spot_ta_bot.modules import exchange_credentials as creds
 from spot_ta_bot.security import security_state
 
@@ -92,7 +93,10 @@ async def get_exchange_api(_: None = Depends(require_admin)) -> dict:
 
 
 @router.post("/connect")
-async def connect_api(body: ConnectBody, _: None = Depends(require_admin)) -> dict:
+async def connect_api(
+    body: ConnectBody,
+    _: dict = Depends(require_secure("api.credentials.write", mutating=True, high_risk=True)),
+) -> dict:
     try:
         creds.store_credentials(api_name=body.api_name, api_key=body.api_key, api_secret=body.api_secret)
     except ValueError as exc:
@@ -103,25 +107,30 @@ async def connect_api(body: ConnectBody, _: None = Depends(require_admin)) -> di
 
 
 @router.post("/verify")
-async def verify_connection(_: None = Depends(require_admin)) -> dict:
+async def verify_connection(_: dict = Depends(require_secure("api.catalog.read", mutating=True))) -> dict:
     result = creds.verify_connection()
     return _scrub({"ok": bool(result.get("ok")), "action": "verify_connection", **result})
 
 
 @router.post("/test-account")
-async def test_account_access(_: None = Depends(require_admin)) -> dict:
+async def test_account_access(_: dict = Depends(require_secure("api.catalog.read", mutating=True))) -> dict:
     result = creds.test_account_access()
     return _scrub({"ok": bool(result.get("ok")), "action": "test_account_access", **result})
 
 
 @router.post("/disconnect")
-async def disconnect_api(_: None = Depends(require_admin)) -> dict:
+async def disconnect_api(
+    _: dict = Depends(require_secure("api.credentials.write", mutating=True, high_risk=True)),
+) -> dict:
     view = creds.public_view(creds.clear_credentials())
     return _scrub({"ok": True, "action": "disconnect_api", "view": view})
 
 
 @router.post("/rotate")
-async def rotate_credentials(body: RotateBody, _: None = Depends(require_admin)) -> dict:
+async def rotate_credentials(
+    body: RotateBody,
+    _: dict = Depends(require_secure("api.credentials.write", mutating=True, high_risk=True)),
+) -> dict:
     try:
         creds.rotate_credentials(api_key=body.api_key, api_secret=body.api_secret, api_name=body.api_name)
     except ValueError as exc:
@@ -131,15 +140,24 @@ async def rotate_credentials(body: RotateBody, _: None = Depends(require_admin))
 
 
 @router.post("/")
-async def post_action(body: ActionBody, _: None = Depends(require_admin)) -> dict:
+async def post_action(
+    body: ActionBody,
+    _: dict = Depends(require_secure("api.catalog.read", mutating=True)),
+) -> dict:
     """Dispatch by action name (UI convenience). Connect/rotate need dedicated bodies."""
     action = body.action.strip().lower()
     if action == "verify_connection":
-        return await verify_connection()
+        result = creds.verify_connection()
+        return _scrub({"ok": bool(result.get("ok")), "action": "verify_connection", **result})
     if action == "test_account_access":
-        return await test_account_access()
+        result = creds.test_account_access()
+        return _scrub({"ok": bool(result.get("ok")), "action": "test_account_access", **result})
     if action == "disconnect_api":
-        return await disconnect_api()
+        # high-risk path must go through dedicated endpoint with confirmation
+        raise HTTPException(
+            status_code=400,
+            detail="disconnect_api requires POST /disconnect with Super Admin + X-Confirm-High-Risk: CONFIRM",
+        )
     raise HTTPException(
         status_code=400,
         detail="use /connect or /rotate with credentials; or verify_connection|test_account_access|disconnect_api",

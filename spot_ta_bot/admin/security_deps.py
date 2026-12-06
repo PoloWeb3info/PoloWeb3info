@@ -1,4 +1,4 @@
-"""PRD §19/§20 secure deps: auth + 2FA + RBAC + IP + session/CSRF + rate limit + audit."""
+"""PRD §19/§20/§21 secure deps: auth + 2FA + RBAC + high-risk confirm + IP + session/CSRF + rate limit + audit."""
 
 from __future__ import annotations
 
@@ -7,6 +7,11 @@ from typing import Any, Callable
 from fastapi import Header, HTTPException, Request
 
 from spot_ta_bot.admin.deps import PASSWORD
+from spot_ta_bot.modules.admin_permissions.confirmation import (
+    CONFIRM_HEADER,
+    is_high_risk_permission,
+    require_high_risk_authorization,
+)
 from spot_ta_bot.modules.backend_api.audit import record_api_audit
 from spot_ta_bot.modules.backend_api.rate_limit import global_limiter
 from spot_ta_bot.modules.backend_api.rbac import has_permission, resolve_role
@@ -25,8 +30,9 @@ def require_secure(
     permission: str,
     *,
     mutating: bool = False,
+    high_risk: bool = False,
 ) -> Callable[..., dict[str, Any]]:
-    """FastAPI dependency factory enforcing auth, RBAC, rate limit, and audit."""
+    """FastAPI dependency factory enforcing auth, RBAC, high-risk confirm, rate limit, and audit."""
 
     async def _dep(
         request: Request,
@@ -35,6 +41,7 @@ def require_secure(
         x_admin_session: str | None = Header(default=None),
         x_csrf_token: str | None = Header(default=None),
         x_admin_totp: str | None = Header(default=None),
+        x_confirm_high_risk: str | None = Header(default=None, alias=CONFIRM_HEADER),
     ) -> dict[str, Any]:
         path = request.url.path
         method = request.method
@@ -107,6 +114,29 @@ def require_secure(
             )
             raise HTTPException(status_code=403, detail=f"permission_denied:{permission}")
 
+        # §21 high-risk: Super Admin + additional confirmation
+        needs_high_risk = high_risk or is_high_risk_permission(permission)
+        high_risk_gate: dict[str, Any] | None = None
+        if needs_high_risk:
+            high_risk_gate = require_high_risk_authorization(
+                role=role,
+                permission=permission if is_high_risk_permission(permission) else "system.destructive",
+                confirm_header=x_confirm_high_risk,
+            )
+            if not high_risk_gate.get("ok"):
+                record_api_audit(
+                    actor=actor,
+                    method=method,
+                    path=path,
+                    permission=permission,
+                    ok=False,
+                    detail={"error": high_risk_gate.get("error"), "high_risk": high_risk_gate},
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail=high_risk_gate.get("error") or "high_risk_denied",
+                )
+
         gate = global_limiter().allow(key=f"{role}:{actor}", mutating=mutating)
         if not gate.get("allowed"):
             record_api_audit(
@@ -125,7 +155,12 @@ def require_secure(
             path=path,
             permission=permission,
             ok=True,
-            detail={"role": role, "mutating": mutating, "session": bool(session)},
+            detail={
+                "role": role,
+                "mutating": mutating,
+                "session": bool(session),
+                "high_risk": bool(needs_high_risk),
+            },
         )
         return {
             "actor": actor,
@@ -134,6 +169,7 @@ def require_secure(
             "rate_limit": gate,
             "session": bool(session),
             "ip": client_ip,
+            "high_risk": high_risk_gate,
         }
 
     return _dep

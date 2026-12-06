@@ -79,9 +79,14 @@ def test_connect_and_disconnect_endpoints(cred_env: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(creds, "verify_connection", fake_verify)
     client = TestClient(app)
+    headers = {
+        "X-Admin-Password": "change-me",
+        "X-Admin-Role": "super_admin",
+        "X-Confirm-High-Risk": "CONFIRM",
+    }
     r = client.post(
         "/api/admin/exchange-api/connect",
-        headers={"X-Admin-Password": "change-me"},
+        headers=headers,
         json={"api_name": "Bot", "api_key": "ABCDEFGH1234WXYZ", "api_secret": "secret-secret"},
     )
     assert r.status_code == 200
@@ -89,7 +94,7 @@ def test_connect_and_disconnect_endpoints(cred_env: Path, monkeypatch: pytest.Mo
     assert body["ok"] is True
     assert "secret-secret" not in json.dumps(body)
     assert body["view"]["connection_status"] == "connected"
-    d = client.post("/api/admin/exchange-api/disconnect", headers={"X-Admin-Password": "change-me"}).json()
+    d = client.post("/api/admin/exchange-api/disconnect", headers=headers).json()
     assert d["ok"] is True
     assert d["view"]["api_secret_present"] is False
 

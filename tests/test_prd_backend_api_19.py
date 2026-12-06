@@ -39,7 +39,10 @@ def test_rbac_viewer_cannot_mutate() -> None:
     assert not has_permission("bot.emergency", role="operator")
     assert has_permission("bot.control", role="operator")
     assert has_permission("bot.emergency", role="admin")
-    assert resolve_role("nope") == "admin"
+    # §21: unknown roles fail closed to viewer; legacy admin/operator aliases still work
+    assert resolve_role("nope") == "viewer"
+    assert resolve_role("admin") == "super_admin"
+    assert resolve_role("operator") == "trading_manager"
 
 
 def test_rate_limiter_blocks_excess_mutations() -> None:
