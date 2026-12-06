@@ -94,7 +94,7 @@ async def get_market_scanner(_: None = Depends(require_admin)) -> dict:
             "tradable",
             "market_status",
         ],
-        "note": "Liquid USDT universe sync + multi-pair route: best matching pair gets full TA trade pipeline (score≥75 still required)",
+        "note": "Liquid USDT universe sync + multi-pair route: best matching pair gets full TA trade pipeline (score≥70 still required)",
     }
 
 

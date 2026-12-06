@@ -571,7 +571,7 @@ class SystemWorkflow:
             _sid = _winner.get("strategy_id")
             if _sid:
                 _scfg = ((_load_strats().get("strategies") or {}).get(_sid) or {})
-                min_score = float(_scfg.get("min_signal_score") or 75)
+                min_score = float(_scfg.get("min_signal_score") or 70)
                 scored["strategy_id"] = _sid
                 scored["strategy_min_signal_score"] = min_score
                 scored["strategy_timeframe"] = str(

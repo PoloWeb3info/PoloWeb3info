@@ -1355,7 +1355,7 @@ function renderStrategies(j, evaluation) {{
         <label class="toggle"><input type="checkbox" class="st-en" ${{s.enabled?'checked':''}}/> Enabled</label>
       </div>
       <div class="row">
-        <div><label>Min signal score</label><input class="st-min" type="number" min="0" max="100" value="${{s.min_signal_score ?? 75}}"/></div>
+        <div><label>Min signal score</label><input class="st-min" type="number" min="0" max="100" value="${{s.min_signal_score ?? 70}}"/></div>
         <div><label>Min R:R</label><input class="st-minrr" type="number" step="0.1" value="${{rr.min_rr ?? 1.5}}"/></div>
         <div><label>Stop loss %</label><input class="st-sl" type="number" step="0.1" value="${{rr.stop_loss_pct ?? 1}}"/></div>
         <div><label>Take profit %</label><input class="st-tp" type="number" step="0.1" value="${{rr.take_profit_pct ?? 1.5}}"/></div>

@@ -47,7 +47,7 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
             "entry": "5m",
             "execution_optional": "1m",
         },
-        "min_signal_score": 75,
+        "min_signal_score": 70,
         "risk_reward": {
             "stop_loss_pct": 1.0,
             "take_profit_pct": 1.5,
