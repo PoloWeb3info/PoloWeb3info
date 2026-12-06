@@ -304,7 +304,8 @@ class SpotTABot:
                 self._signal_hunt_cooldown = [s for s in self._signal_hunt_cooldown if s != raw_active]
         except Exception:  # noqa: BLE001
             pass
-        self.execution.mark(price)
+        # Only mark/exit-check with this cycle's symbol price (never cross-pair).
+        self.execution.mark(price, symbol=active_symbol)
         overview = account_overview_from_portfolio(self.execution.portfolio)
         live_binance = None
         if credentials_present():

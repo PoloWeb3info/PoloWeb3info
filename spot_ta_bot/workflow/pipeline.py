@@ -1378,7 +1378,7 @@ class SystemWorkflow:
         )
 
         # 12) Trade Monitoring (continuous while protected; may close via SL/TP)
-        trade_mon = self.backend.trade_monitor.monitor(price)
+        trade_mon = self.backend.trade_monitor.monitor(price, symbol=symbol)
         if protection.monitor:
             trade_mon = {**trade_mon, "protection": protection.monitor}
         mark("trade_monitoring", **{k: v for k, v in trade_mon.items() if k != "engine"})
