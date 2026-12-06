@@ -130,6 +130,8 @@ class BinancePublicClient:
         best_ask = asks[0][0] if asks else 0.0
         mid = (best_bid + best_ask) / 2.0 if best_bid and best_ask else 0.0
         spread_bps = ((best_ask - best_bid) / mid * 10_000.0) if mid > 0 else 0.0
+        bid_depth = sum(p * q for p, q in bids[:10])
+        ask_depth = sum(p * q for p, q in asks[:10])
         return {
             "bids": bids[:10],
             "asks": asks[:10],
@@ -137,4 +139,51 @@ class BinancePublicClient:
             "best_ask": best_ask,
             "mid": mid,
             "spread_bps": spread_bps,
+            "bid_depth_quote": bid_depth,
+            "ask_depth_quote": ask_depth,
+            "depth_quote": bid_depth + ask_depth,
         }
+
+    def fetch_exchange_info(self, symbols: list[str] | None = None) -> dict[str, Any]:
+        """Load live Binance spot exchange filters — never assume tradability."""
+        want = {self.to_binance_symbol(s) for s in (symbols or [])} if symbols else None
+        # Prefer filtered request; fall back to full snapshot if host rejects symbols param.
+        raw: dict[str, Any]
+        try:
+            if want:
+                params = {"symbols": json.dumps(sorted(want), separators=(",", ":"))}
+                raw = self._get("/api/v3/exchangeInfo", params)
+            else:
+                raw = self._get("/api/v3/exchangeInfo")
+        except RuntimeError:
+            raw = self._get("/api/v3/exchangeInfo")
+        out: dict[str, Any] = {}
+        for sym in raw.get("symbols") or []:
+            name = str(sym.get("symbol") or "")
+            if want is not None and name not in want:
+                continue
+            filters = {f.get("filterType"): f for f in (sym.get("filters") or []) if f.get("filterType")}
+            lot = filters.get("LOT_SIZE") or {}
+            price_f = filters.get("PRICE_FILTER") or {}
+            notional = filters.get("NOTIONAL") or filters.get("MIN_NOTIONAL") or {}
+            out[name] = {
+                "symbol": name,
+                "status": sym.get("status"),
+                "baseAsset": sym.get("baseAsset"),
+                "quoteAsset": sym.get("quoteAsset"),
+                "isSpotTradingAllowed": bool(sym.get("isSpotTradingAllowed", True)),
+                "permissions": list(sym.get("permissions") or []),
+                "tradable": (
+                    str(sym.get("status") or "") == "TRADING"
+                    and bool(sym.get("isSpotTradingAllowed", True))
+                    and str(sym.get("quoteAsset") or "").upper() == "USDT"
+                ),
+                "filters": {
+                    "min_qty": float(lot.get("minQty") or 0),
+                    "max_qty": float(lot.get("maxQty") or 0),
+                    "step_size": float(lot.get("stepSize") or 0),
+                    "tick_size": float(price_f.get("tickSize") or 0),
+                    "min_notional": float(notional.get("minNotional") or 0),
+                },
+            }
+        return out

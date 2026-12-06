@@ -138,8 +138,13 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner{{display:none}}
 #view-json{{display:block}}
+.scan-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.75rem}}
+.scan-table th,.scan-table td{{border-bottom:1px solid var(--line);padding:.45rem .4rem;text-align:left;white-space:nowrap}}
+.scan-table th{{color:var(--muted);font-weight:500;text-transform:uppercase;letter-spacing:.03em;font-size:.68rem}}
+.scan-table tr.fail{{opacity:.55}}
+.scan-wrap{{overflow:auto;max-height:55vh;border:1px solid var(--line);border-radius:8px;background:var(--panel)}}
 .form-grid{{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.75rem 0}}
 .form-grid label{{display:block;color:var(--muted);font-size:.75rem;margin-bottom:.3rem}}
 .form-grid input{{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit}}
@@ -268,6 +273,27 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     </div>
   </section>
 
+  <section id="view-scanner">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§3.4 Market Scanner</div>
+        <h1>Binance Spot USDT Watchlist</h1>
+        <div class="sub">Continuous scan · live exchangeInfo tradability · admin filters</div>
+      </div>
+      <div class="meta" id="sc-meta"></div>
+    </div>
+    <div class="top">
+      <input id="sc-symbol" placeholder="Add e.g. ADAUSDT" style="min-width:160px"/>
+      <button class="btn" id="sc-add" type="button">Add symbol</button>
+      <button class="btn secondary" id="sc-scan" type="button">Scan now</button>
+    </div>
+    <div class="flags" id="sc-watch"></div>
+    <div class="form-grid" id="sc-filters"></div>
+    <button class="btn secondary" id="sc-save-filters" type="button">Save filters</button>
+    <div class="scan-wrap"><table class="scan-table"><thead id="sc-head"></thead><tbody id="sc-body"></tbody></table></div>
+    <pre id="sc-out" style="margin-top:1rem;max-height:20vh"></pre>
+  </section>
+
   <section id="view-json" class="card">
     <h1 id="title">Module</h1>
     <div class="sub" id="path">/api/admin/…</div>
@@ -309,7 +335,24 @@ const health = document.getElementById('health');
 const viewDash = document.getElementById('view-dashboard');
 const viewCtrl = document.getElementById('view-controls');
 const viewEx = document.getElementById('view-exchange');
+const viewScan = document.getElementById('view-scanner');
 const viewJson = document.getElementById('view-json');
+const SCAN_COLS = [
+  ['symbol','Symbol'],['current_price','Price'],['change_24h_pct','24h Change'],['quote_volume_24h','24h Volume'],
+  ['bid_price','Bid'],['ask_price','Ask'],['spread_pct','Spread %'],['market_trend','Trend'],
+  ['rsi','RSI'],['ema_trend','EMA Trend'],['regression_trend','Reg Trend'],['signal_score','Signal Score'],
+  ['strategy_status','Strategy'],['tradable','Tradable'],['market_status','Market Status']
+];
+const FILTER_FIELDS = [
+  ['min_quote_volume_24h','24h Quote Volume min'],
+  ['min_trading_volume','Trading Volume min'],
+  ['max_spread_pct','Maximum Spread %'],
+  ['min_volatility_pct','Volatility min %'],
+  ['max_volatility_pct','Volatility max %'],
+  ['min_atr','ATR min'],
+  ['min_order_book_depth_quote','Order Book Depth min'],
+  ['min_liquidity_quote','Minimum Liquidity'],
+];
 const EX_ACTIONS = [
   {{id:'connect', title:'Connect API', detail:'Save encrypted + verify', path:'/api/admin/exchange-api/connect', needsCreds:true}},
   {{id:'verify', title:'Verify Connection', detail:'Signed ping + permissions', path:'/api/admin/exchange-api/verify'}},
@@ -422,8 +465,84 @@ function showView(which) {{
   viewDash.style.display = which === 'dash' ? 'block' : 'none';
   viewCtrl.style.display = which === 'ctrl' ? 'block' : 'none';
   viewEx.style.display = which === 'ex' ? 'block' : 'none';
+  viewScan.style.display = which === 'scan' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function fmtScan(v, key) {{
+  if (v === null || v === undefined) return '—';
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (typeof v === 'number') {{
+    if (key.includes('pct') || key === 'spread_pct' || key === 'change_24h_pct') return v.toFixed(3);
+    if (key.includes('volume') || key.includes('depth') || key.includes('liquidity')) return v.toLocaleString(undefined,{{maximumFractionDigits:0}});
+    if (key.includes('price') || key === 'rsi' || key === 'signal_score') return v.toLocaleString(undefined,{{maximumFractionDigits:4}});
+    return String(v);
+  }}
+  return String(v);
+}}
+function renderScanner(j) {{
+  const rows = j.rows || (j.results || {{}}).rows || [];
+  const wl = j.watchlist || (j.config || {{}}).watchlist || [];
+  const filters = j.filters || (j.config || {{}}).filters || {{}};
+  document.getElementById('sc-meta').innerHTML =
+    `<span class="pill ${{j.scanner_enabled?'ok':'bad'}}">scanner ${{j.scanner_enabled?'on':'off'}}</span>` +
+    `<span class="pill">rows ${{rows.length}}</span>` +
+    `<span class="pill">tradable ${{rows.filter(r=>r.tradable).length}}</span>`;
+  document.getElementById('sc-watch').innerHTML = wl.map(s =>
+    `<span class="pill ok">${{s}} <button type="button" data-rm="${{s}}" style="margin-left:.35rem;background:transparent;border:0;color:var(--bad);cursor:pointer">×</button></span>`
+  ).join('');
+  document.getElementById('sc-filters').innerHTML = FILTER_FIELDS.map(([k,label]) =>
+    `<div><label>${{label}}</label><input data-fk="${{k}}" value="${{filters[k] ?? ''}}" /></div>`
+  ).join('') + `<div><label>Price Change min |abs| %</label><input data-fk="min_price_change_pct" value="${{filters.min_price_change_pct ?? ''}}" /></div>
+    <div><label>Price Change max |abs| %</label><input data-fk="max_price_change_pct" value="${{filters.max_price_change_pct ?? ''}}" /></div>
+    <div><label>Market Status = TRADING</label><input data-fk="require_market_status_trading" value="${{filters.require_market_status_trading}}" /></div>
+    <div><label>Require Tradable</label><input data-fk="require_tradable" value="${{filters.require_tradable}}" /></div>`;
+  document.getElementById('sc-head').innerHTML = '<tr>' + SCAN_COLS.map(c=>`<th>${{c[1]}}</th>`).join('') + '</tr>';
+  document.getElementById('sc-body').innerHTML = rows.map(r =>
+    `<tr class="${{r.passed_filters===false?'fail':''}}">` + SCAN_COLS.map(([k]) => `<td>${{fmtScan(r[k], k)}}</td>`).join('') + '</tr>'
+  ).join('') || '<tr><td colspan="15">No scan results yet — click Scan now</td></tr>';
+}}
+async function scannerPost(path, body) {{
+  const r = await fetch(path, {{
+    method:'POST',
+    headers:{{'X-Admin-Password': pwd.value, 'Content-Type':'application/json'}},
+    body: body ? JSON.stringify(body) : undefined,
+  }});
+  const j = await r.json();
+  document.getElementById('sc-out').textContent = JSON.stringify(j, null, 2);
+  return j;
+}}
+document.getElementById('sc-add').onclick = async () => {{
+  const symbol = document.getElementById('sc-symbol').value.trim();
+  if (!symbol) return;
+  await scannerPost('/api/admin/market-scanner/watchlist/add', {{symbol}});
+  document.getElementById('sc-symbol').value = '';
+  load('/api/admin/market-scanner/');
+}};
+document.getElementById('sc-watch').addEventListener('click', async (e) => {{
+  const btn = e.target.closest('button[data-rm]');
+  if (!btn) return;
+  await scannerPost('/api/admin/market-scanner/watchlist/remove', {{symbol: btn.dataset.rm}});
+  load('/api/admin/market-scanner/');
+}});
+document.getElementById('sc-scan').onclick = async () => {{
+  document.getElementById('sc-out').textContent = 'Scanning…';
+  const j = await scannerPost('/api/admin/market-scanner/scan');
+  if (j.rows) renderScanner(j);
+  else load('/api/admin/market-scanner/');
+}};
+document.getElementById('sc-save-filters').onclick = async () => {{
+  const body = {{}};
+  document.querySelectorAll('#sc-filters [data-fk]').forEach(el => {{
+    const k = el.dataset.fk;
+    let v = el.value.trim();
+    if (v === '') return;
+    if (v === 'true' || v === 'false') v = (v === 'true');
+    else if (!Number.isNaN(Number(v))) v = Number(v);
+    body[k] = v;
+  }});
+  await scannerPost('/api/admin/market-scanner/filters', body);
+  load('/api/admin/market-scanner/');
+}};
 function renderExchange(j) {{
   const s = j.settings || j.view || j;
   const rows = [
@@ -538,9 +657,11 @@ async function load(path) {{
   const isDash = path.includes('/dashboard');
   const isCtrl = path.includes('/trading-control');
   const isEx = path.includes('/exchange-api');
+  const isScan = path.includes('/market-scanner');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
+  else if (isScan) showView('scan');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
@@ -554,7 +675,10 @@ async function load(path) {{
   }} else if (isEx && j && j.ok) {{
     renderExchange(j);
     document.getElementById('ex-out').textContent = JSON.stringify(j, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx) {{
+  }} else if (isScan && j && j.ok) {{
+    renderScanner(j);
+    document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
+  }} else if (!isDash && !isCtrl && !isEx && !isScan) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');

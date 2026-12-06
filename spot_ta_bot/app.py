@@ -13,6 +13,7 @@ from spot_ta_bot.engines.runtime import BackendRuntime
 from spot_ta_bot.modules.account_overview import account_overview_from_portfolio
 from spot_ta_bot.modules.backtest import run_backtest
 from spot_ta_bot.modules.execution import ExecutionEngine
+from spot_ta_bot.modules import market_scanner as market_scanner_mod
 from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
@@ -136,6 +137,16 @@ class SpotTABot:
         candles = result["candles"]
         self.maybe_backtest(candles)
 
+        scanner_snapshot: dict = {"ok": True, "skipped": True}
+        if ctrl.scanner_enabled and (self.cycle == 1 or self.cycle % 2 == 0):
+            try:
+                scanner_snapshot = market_scanner_mod.scan_markets(self.backend.market_data.client)
+            except Exception as exc:  # noqa: BLE001
+                scanner_snapshot = {"ok": False, "error": str(exc)[:300], "rows": market_scanner_mod.load_results().get("rows") or []}
+        else:
+            scanner_snapshot = market_scanner_mod.load_results()
+            scanner_snapshot["skipped"] = not ctrl.scanner_enabled
+
         analysis = result["analysis"]
         market = result["market"]
         structure_raw = result["structure_raw"]
@@ -168,6 +179,16 @@ class SpotTABot:
             "primary_objective": self.cfg.primary_objective,
             "account_overview": overview,
             "performance": performance,
+            "market_scanner": {
+                "ok": scanner_snapshot.get("ok"),
+                "scanned_at": scanner_snapshot.get("scanned_at"),
+                "watchlist": scanner_snapshot.get("watchlist") or market_scanner_mod.load_config().watchlist,
+                "tradable_count": scanner_snapshot.get("tradable_count"),
+                "passed_filter_count": scanner_snapshot.get("passed_filter_count"),
+                "row_count": len(scanner_snapshot.get("rows") or []),
+                "skipped": scanner_snapshot.get("skipped"),
+                "error": scanner_snapshot.get("error"),
+            },
             "system_status": None,  # filled below after full status fields assembled
             "capital": {
                 "starting_usdt": overview["initial_capital_usdt"],
