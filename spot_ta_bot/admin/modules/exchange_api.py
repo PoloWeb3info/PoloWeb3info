@@ -1,29 +1,146 @@
+"""Admin Panel §3.3 — Exchange API Management (Binance)."""
+
 from __future__ import annotations
 
-import os
-
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import current_status, require_admin
+from spot_ta_bot.modules import exchange_credentials as creds
 from spot_ta_bot.security import security_state
 
 router = APIRouter(prefix="/api/admin/exchange-api", tags=["Admin: Exchange API"])
 
 
+class ConnectBody(BaseModel):
+    api_name: str = Field(default="Binance Spot")
+    api_key: str
+    api_secret: str
+
+
+class RotateBody(BaseModel):
+    api_key: str
+    api_secret: str
+    api_name: str | None = None
+
+
+class ActionBody(BaseModel):
+    action: str
+
+
+def _scrub(obj: dict) -> dict:
+    """Ensure no credential material leaks into responses."""
+    banned = {
+        "api_key",
+        "api_secret",
+        "apiKey",
+        "apiSecret",
+        "secret",
+        "api_key_encrypted",
+        "api_secret_encrypted",
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
+    }
+
+    def walk(v):
+        if isinstance(v, dict):
+            return {k: walk(val) for k, val in v.items() if k not in banned}
+        if isinstance(v, list):
+            return [walk(i) for i in v]
+        return v
+
+    return walk(obj)
+
+
 @router.get("/")
-async def exchange_api(_: None = Depends(require_admin)) -> dict:
+async def get_exchange_api(_: None = Depends(require_admin)) -> dict:
     st = current_status()
     sec = security_state()
-    return {
-        "module": "exchange_api",
-        "ok": True,
-        "exchange": st.get("exchange") or "binance",
-        "market_type": "spot",
-        "api_monitor": st.get("api_monitor"),
-        "api_key_present": sec.api_key_present,
-        "api_secret_present": sec.api_secret_present,
-        "key_hint": ("****" + (os.getenv("BINANCE_API_KEY") or "")[-4:]) if sec.api_key_present else None,
-        "withdraw_permission_forbidden": True,
-        "live_orders_allowed": sec.live_orders_allowed,
-        "note": "Secrets never returned. Live trading gated by legal/security settings.",
-    }
+    view = creds.public_view()
+    return _scrub(
+        {
+            "module": "exchange_api",
+            "ok": True,
+            "section": "3.3_exchange_api_management",
+            "title": "Exchange API Management",
+            "exchange": st.get("exchange") or "binance",
+            "market_type": "spot",
+            "settings": view,
+            # flat fields for UI
+            "api_name": view.get("api_name"),
+            "api_key_hint": view.get("api_key_hint"),
+            "connection_status": view.get("connection_status"),
+            "last_successful_connection": view.get("last_successful_connection"),
+            "permission_status": view.get("permission_status"),
+            "ip_restriction_status": view.get("ip_restriction_status"),
+            "last_api_error": view.get("last_api_error"),
+            "api_monitor": st.get("api_monitor"),
+            "withdraw_permission_forbidden": True,
+            "live_orders_allowed": sec.live_orders_allowed,
+            "live_block_reason": sec.reason,
+            "public_market_data_without_credentials": True,
+            "actions": [
+                "connect_api",
+                "verify_connection",
+                "test_account_access",
+                "disconnect_api",
+                "rotate_credentials",
+            ],
+            "note": "Secrets never returned. Live trading gated by legal/security settings.",
+        }
+    )
+
+
+@router.post("/connect")
+async def connect_api(body: ConnectBody, _: None = Depends(require_admin)) -> dict:
+    try:
+        creds.store_credentials(api_name=body.api_name, api_key=body.api_key, api_secret=body.api_secret)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # auto-verify after connect
+    result = creds.verify_connection()
+    return _scrub({"ok": True, "action": "connect_api", **result})
+
+
+@router.post("/verify")
+async def verify_connection(_: None = Depends(require_admin)) -> dict:
+    result = creds.verify_connection()
+    return _scrub({"ok": bool(result.get("ok")), "action": "verify_connection", **result})
+
+
+@router.post("/test-account")
+async def test_account_access(_: None = Depends(require_admin)) -> dict:
+    result = creds.test_account_access()
+    return _scrub({"ok": bool(result.get("ok")), "action": "test_account_access", **result})
+
+
+@router.post("/disconnect")
+async def disconnect_api(_: None = Depends(require_admin)) -> dict:
+    view = creds.public_view(creds.clear_credentials())
+    return _scrub({"ok": True, "action": "disconnect_api", "view": view})
+
+
+@router.post("/rotate")
+async def rotate_credentials(body: RotateBody, _: None = Depends(require_admin)) -> dict:
+    try:
+        creds.rotate_credentials(api_key=body.api_key, api_secret=body.api_secret, api_name=body.api_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result = creds.verify_connection()
+    return _scrub({"ok": True, "action": "rotate_credentials", **result})
+
+
+@router.post("/")
+async def post_action(body: ActionBody, _: None = Depends(require_admin)) -> dict:
+    """Dispatch by action name (UI convenience). Connect/rotate need dedicated bodies."""
+    action = body.action.strip().lower()
+    if action == "verify_connection":
+        return await verify_connection()
+    if action == "test_account_access":
+        return await test_account_access()
+    if action == "disconnect_api":
+        return await disconnect_api()
+    raise HTTPException(
+        status_code=400,
+        detail="use /connect or /rotate with credentials; or verify_connection|test_account_access|disconnect_api",
+    )

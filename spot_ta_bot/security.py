@@ -32,8 +32,17 @@ def security_state() -> SecurityState:
     """
     live_flag = _bool("LIVE_TRADING_ENABLED", False)
     legal = _bool("LEGAL_REQUIREMENTS_VERIFIED", False)
-    key = bool((os.getenv("BINANCE_API_KEY") or "").strip())
-    secret = bool((os.getenv("BINANCE_API_SECRET") or "").strip())
+    env_key = bool((os.getenv("BINANCE_API_KEY") or "").strip())
+    env_secret = bool((os.getenv("BINANCE_API_SECRET") or "").strip())
+    try:
+        from spot_ta_bot.modules.exchange_credentials import credentials_present, load_record
+
+        stored = credentials_present()
+        rec = load_record()
+        key = env_key or rec.has_key()
+        secret = env_secret or rec.has_secret()
+    except Exception:  # noqa: BLE001
+        key, secret = env_key, env_secret
     # §2 hard rule: even if flags flip, refuse live orders in this product stage
     # until a later PRD step explicitly authorizes unlocking.
     stage_lock = _bool("PRD2_ALLOW_LIVE_UNLOCK", False)

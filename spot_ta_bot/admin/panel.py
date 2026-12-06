@@ -138,8 +138,13 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls{{display:none}}
+#view-dashboard,#view-controls,#view-exchange{{display:none}}
 #view-json{{display:block}}
+.form-grid{{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.75rem 0}}
+.form-grid label{{display:block;color:var(--muted);font-size:.75rem;margin-bottom:.3rem}}
+.form-grid input{{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit}}
+.form-grid .full{{grid-column:1/-1}}
+@media (max-width:700px){{.form-grid{{grid-template-columns:1fr}}}}
 .ctrl-grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;margin-top:.75rem}}
 .ctrl-btn{{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:.85rem .7rem;cursor:pointer;font:inherit;text-align:left}}
 .ctrl-btn:hover{{border-color:#3a5168}}
@@ -240,6 +245,29 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="ctrl-out" style="margin-top:1rem;max-height:28vh"></pre>
   </section>
 
+  <section id="view-exchange">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§3.3 Exchange API Management</div>
+        <h1>Binance API Settings</h1>
+        <div class="sub">Encrypted at rest · secret never re-displayed · withdraw forbidden · live gated</div>
+      </div>
+      <div class="meta" id="ex-meta"></div>
+    </div>
+    <div class="status-grid" id="ex-status"></div>
+    <div class="card" style="margin-top:1rem">
+      <div class="section-title">Credentials</div>
+      <div class="form-grid">
+        <div class="full"><label>API Name</label><input id="ex-name" placeholder="Binance Spot" autocomplete="off"/></div>
+        <div><label>API Key</label><input id="ex-key" placeholder="Paste key" autocomplete="off"/></div>
+        <div><label>API Secret</label><input id="ex-secret" type="password" placeholder="Paste secret (cleared after save)" autocomplete="new-password"/></div>
+      </div>
+      <div class="ctrl-grid" id="ex-actions"></div>
+      <div class="sub" style="margin-top:.8rem">Public market data works without private credentials. Live execution stays disabled until legal authorization is verified.</div>
+      <pre id="ex-out" style="margin-top:1rem;max-height:28vh"></pre>
+    </div>
+  </section>
+
   <section id="view-json" class="card">
     <h1 id="title">Module</h1>
     <div class="sub" id="path">/api/admin/…</div>
@@ -280,7 +308,15 @@ const pathEl = document.getElementById('path');
 const health = document.getElementById('health');
 const viewDash = document.getElementById('view-dashboard');
 const viewCtrl = document.getElementById('view-controls');
+const viewEx = document.getElementById('view-exchange');
 const viewJson = document.getElementById('view-json');
+const EX_ACTIONS = [
+  {{id:'connect', title:'Connect API', detail:'Save encrypted + verify', path:'/api/admin/exchange-api/connect', needsCreds:true}},
+  {{id:'verify', title:'Verify Connection', detail:'Signed ping + permissions', path:'/api/admin/exchange-api/verify'}},
+  {{id:'test', title:'Test Account Access', detail:'Spot account check', path:'/api/admin/exchange-api/test-account'}},
+  {{id:'disconnect', title:'Disconnect API', detail:'Wipe stored credentials', path:'/api/admin/exchange-api/disconnect', warn:true}},
+  {{id:'rotate', title:'Rotate Credentials', detail:'Replace key/secret', path:'/api/admin/exchange-api/rotate', needsCreds:true, warn:true}},
+];
 const metricsEl = document.getElementById('metrics');
 const perfEl = document.getElementById('perf-metrics');
 const sysEl = document.getElementById('sys-status');
@@ -385,8 +421,67 @@ async function refreshHealth() {{
 function showView(which) {{
   viewDash.style.display = which === 'dash' ? 'block' : 'none';
   viewCtrl.style.display = which === 'ctrl' ? 'block' : 'none';
+  viewEx.style.display = which === 'ex' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function renderExchange(j) {{
+  const s = j.settings || j.view || j;
+  const rows = [
+    ['API Name', s.api_name || j.api_name || '—'],
+    ['API Key', s.api_key_hint || j.api_key_hint || (s.api_key_present ? '****' : 'not set')],
+    ['API Secret', s.api_secret_present ? '•••••••• (hidden)' : 'not set'],
+    ['Connection Status', s.connection_status || j.connection_status || '—'],
+    ['Last Successful Connection', s.last_successful_connection ? new Date(Number(s.last_successful_connection)*1000).toLocaleString() : '—'],
+    ['Permission Status', s.permission_status || j.permission_status || '—'],
+    ['IP Restriction Status', s.ip_restriction_status || j.ip_restriction_status || '—'],
+    ['Last API Error', s.last_api_error || j.last_api_error || 'none'],
+  ];
+  document.getElementById('ex-status').innerHTML = rows.map(([label, val]) =>
+    `<div class="status-row"><div><div class="name">${{label}}</div><div class="detail">${{val}}</div></div><span class="badge ${{String(val).includes('connected')||String(val).includes('ok')?'ok':(String(val).includes('error')?'error':'info')}}">status</span></div>`
+  ).join('');
+  document.getElementById('ex-meta').innerHTML =
+    `<span class="pill">withdraw forbidden</span><span class="pill ${{j.live_orders_allowed?'bad':'ok'}}">live ${{j.live_orders_allowed?'ON':'gated'}}</span>`;
+  if (s.api_name) document.getElementById('ex-name').value = s.api_name;
+  // never populate secret from server
+  document.getElementById('ex-secret').value = '';
+  document.getElementById('ex-key').placeholder = s.api_key_hint ? ('Stored ' + s.api_key_hint + ' — paste to replace') : 'Paste key';
+  document.getElementById('ex-actions').innerHTML = EX_ACTIONS.map(a =>
+    `<button type="button" class="ctrl-btn ${{a.warn?'warn':''}}" data-ex="${{a.id}}"><span class="t">${{a.title}}</span><span class="d">${{a.detail}}</span></button>`
+  ).join('');
+}}
+async function postExchange(actionId) {{
+  const a = EX_ACTIONS.find(x => x.id === actionId);
+  if (!a) return;
+  let body = null;
+  let method = 'POST';
+  if (a.needsCreds) {{
+    const api_key = document.getElementById('ex-key').value.trim();
+    const api_secret = document.getElementById('ex-secret').value;
+    const api_name = document.getElementById('ex-name').value.trim() || 'Binance Spot';
+    if (!api_key || !api_secret) {{ alert('API Key and API Secret are required for this action'); return; }}
+    body = JSON.stringify({{ api_name, api_key, api_secret }});
+  }}
+  const r = await fetch(a.path, {{
+    method,
+    headers: {{ 'X-Admin-Password': pwd.value, ...(body ? {{'Content-Type':'application/json'}} : {{}}) }},
+    body,
+  }});
+  const j = await r.json();
+  // clear secret from DOM immediately
+  document.getElementById('ex-secret').value = '';
+  document.getElementById('ex-key').value = '';
+  document.getElementById('ex-out').textContent = JSON.stringify(j, null, 2);
+  if (j.view || j.settings) renderExchange(j.view ? {{...j, settings:j.view}} : j);
+  else load('/api/admin/exchange-api/');
+}}
+document.getElementById('ex-actions').addEventListener('click', (e) => {{
+  const btn = e.target.closest('button[data-ex]');
+  if (!btn) return;
+  const id = btn.dataset.ex;
+  if (id === 'disconnect' && !confirm('Disconnect and wipe stored API credentials?')) return;
+  if (id === 'rotate' && !confirm('Rotate credentials? Old secret will be replaced.')) return;
+  postExchange(id);
+}});
 function renderControls(j) {{
   const c = (j.controls || {{}});
   const flags = [
@@ -442,8 +537,10 @@ async function load(path) {{
   pathEl.textContent = path;
   const isDash = path.includes('/dashboard');
   const isCtrl = path.includes('/trading-control');
+  const isEx = path.includes('/exchange-api');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
+  else if (isEx) showView('ex');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
@@ -454,7 +551,10 @@ async function load(path) {{
   }} else if (isCtrl && j && j.ok) {{
     renderControls(j);
     document.getElementById('ctrl-out').textContent = JSON.stringify(j, null, 2);
-  }} else if (!isDash && !isCtrl) {{
+  }} else if (isEx && j && j.ok) {{
+    renderExchange(j);
+    document.getElementById('ex-out').textContent = JSON.stringify(j, null, 2);
+  }} else if (!isDash && !isCtrl && !isEx) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');
