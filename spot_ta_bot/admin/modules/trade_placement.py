@@ -9,6 +9,7 @@ from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.trade_placement import (
+    COMPLETION_ACTIONS,
     FAILURE_ACTIONS,
     FILL_RECORD_FIELDS,
     ORDER_STYLES,
@@ -27,11 +28,14 @@ from spot_ta_bot.modules.trade_placement import (
     evaluate_position_sizing,
     evaluate_protection_and_exit,
     evaluate_risk_validation,
+    evaluate_trade_completion,
     load_buy_candidates,
     load_fill_confirmations,
+    load_trade_completions,
     plan_order_placement,
 )
 from spot_ta_bot.modules.trade_placement.fill_confirmation import FIELD_LABELS as FILL_FIELD_LABELS
+from spot_ta_bot.modules.trade_placement.trade_completion import ACTION_LABELS as COMPLETION_ACTION_LABELS
 from spot_ta_bot.runtime_registry import get_bot
 from spot_ta_bot.modules.trade_placement.market_detection import (
     MARKET_DETECTION_CHECKS,
@@ -73,6 +77,9 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         ],
         "step_7_actions": list(PROTECTION_ACTIONS),
         "step_7_failure_actions": list(FAILURE_ACTIONS),
+        "step_8_actions": [
+            {"id": a, "label": COMPLETION_ACTION_LABELS.get(a, a)} for a in COMPLETION_ACTIONS
+        ],
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
         "buy_candidate": st.get("buy_candidate"),
@@ -81,6 +88,7 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "order_placement": st.get("order_placement"),
         "fill_confirmation": st.get("fill_confirmation"),
         "protection_and_exit": st.get("protection_and_exit"),
+        "trade_completion": st.get("trade_completion"),
         "step_2_example_shape": {
             "Symbol": "BTCUSDT",
             "Direction": "BUY",
@@ -98,8 +106,10 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
             "order_placement_step_5",
             "fill_confirmation_step_6",
             "protection_and_exit_step_7",
+            "trade_completion_step_8",
             "submitted_order_is_not_completed_trade",
             "protection_required_after_fill",
+            "close_records_realized_net_not_gross_alone",
             "prefer_limit_post_only",
             "do_not_chase_price",
             "never_blindly_resubmit",
@@ -511,4 +521,60 @@ async def protection_and_exit_live(_: None = Depends(require_admin)) -> dict:
         "failure_actions": list(FAILURE_ACTIONS),
         "places_order": False,
         "hard_rule": "protection_required_after_fill;fail_stops_new_entries",
+    }
+
+
+@router.get("/trade-completion")
+async def trade_completion_live(_: None = Depends(require_admin)) -> dict:
+    """§11 Step 8 — latest / evaluate trade completion from closed fills."""
+    st = current_status()
+    existing = st.get("trade_completion")
+    if existing and ("completed" in existing or "realized_net_pnl_usdt" in existing):
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "8_trade_completion",
+            "completion": existing,
+            "required_actions": list(COMPLETION_ACTIONS),
+            "places_order": False,
+            "hard_rule": "close_records_realized_net_not_gross_alone",
+        }
+
+    bot = get_bot()
+    result = evaluate_trade_completion(
+        execution=None if bot is None else bot.execution,
+        fill_confirmation=st.get("fill_confirmation") or {},
+        position_sizing=st.get("position_sizing") or {},
+        scored=st.get("signal") or {},
+        buy_candidate=st.get("buy_candidate"),
+        market_detection=st.get("market_detection"),
+        risk_validation=st.get("risk_validation"),
+        order_placement=st.get("order_placement"),
+        protection_and_exit=st.get("protection_and_exit"),
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "8_trade_completion",
+        "completion": result.as_dict(),
+        "required_actions": list(COMPLETION_ACTIONS),
+        "places_order": False,
+        "hard_rule": "close_records_realized_net_not_gross_alone",
+    }
+
+
+@router.get("/trade-completions")
+async def trade_completion_history(_: None = Depends(require_admin), limit: int = 50) -> dict:
+    data = load_trade_completions(limit=max(1, min(int(limit), 500)))
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "8_trade_completion",
+        "count": len(data.get("completions") or []),
+        "completions": data.get("completions") or [],
+        "path": data.get("path"),
+        "hard_rule": "close_records_realized_net_not_gross_alone",
     }

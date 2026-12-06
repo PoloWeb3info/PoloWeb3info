@@ -23,6 +23,14 @@ from .protection_exit import (
     ProtectionExitConfig,
     evaluate_protection_and_exit,
 )
+from .trade_completion import (
+    COMPLETION_ACTIONS,
+    apply_trade_completion_to_scored,
+    evaluate_trade_completion,
+    last_completion_ts,
+    load_trade_completions,
+    persist_trade_completion,
+)
 from .order_placement import (
     ORDER_STYLES,
     TIMEOUT_ACTIONS,
@@ -87,4 +95,10 @@ __all__ = [
     "FAILURE_ACTIONS",
     "ProtectionExitConfig",
     "evaluate_protection_and_exit",
+    "COMPLETION_ACTIONS",
+    "evaluate_trade_completion",
+    "apply_trade_completion_to_scored",
+    "persist_trade_completion",
+    "load_trade_completions",
+    "last_completion_ts",
 ]

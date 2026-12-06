@@ -16,8 +16,25 @@ class TradeMonitoringEngine:
         self.execution = execution
 
     def monitor(self, price: float) -> dict[str, Any]:
-        pos = self.execution.portfolio.position
         self.execution.mark(price)
+        # Trigger SL/TP exits while monitoring so §11 Step 8 can complete the cycle
+        exit_event = self.execution.manage_exits(price)
+        if exit_event and exit_event.get("executed"):
+            # Cancel resting protective orders after close
+            self.execution.cancel_pending_orders(kinds=("stop_loss", "take_profit"))
+            fill = exit_event.get("fill") or {}
+            return {
+                "engine": self.engine_id,
+                "ok": True,
+                "has_position": False,
+                "closed": True,
+                "price": price,
+                "exit_fill": fill,
+                "exit_event": exit_event,
+                "alerts": ["position_closed"],
+            }
+
+        pos = self.execution.portfolio.position
         if not pos:
             return {
                 "engine": self.engine_id,

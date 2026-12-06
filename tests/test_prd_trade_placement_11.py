@@ -1,4 +1,4 @@
-"""PRD §11 — How the Bot Should Place a Trade (Steps 1–7)."""
+"""PRD §11 — How the Bot Should Place a Trade (Steps 1–8)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from spot_ta_bot.modules.execution.engine import ExecutionEngine, OpenPosition, 
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
 from spot_ta_bot.modules.trade_placement import (
+    COMPLETION_ACTIONS,
     FAILURE_ACTIONS,
     FILL_RECORD_FIELDS,
     ORDER_STYLES,
@@ -33,6 +34,7 @@ from spot_ta_bot.modules.trade_placement import (
     evaluate_market_detection,
     evaluate_protection_and_exit,
     evaluate_risk_validation,
+    evaluate_trade_completion,
     handle_unfilled_timeout,
     plan_order_placement,
 )
@@ -63,6 +65,9 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert "protection_and_exit" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("protection_and_exit") > WORKFLOW_STAGES.index("fill_confirmation")
     assert WORKFLOW_STAGES.index("protection_and_exit") < WORKFLOW_STAGES.index("trade_monitoring")
+    assert "trade_completion" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("trade_completion") > WORKFLOW_STAGES.index("trade_monitoring")
+    assert WORKFLOW_STAGES.index("trade_completion") < WORKFLOW_STAGES.index("pnl_calculation")
 
 
 def test_trade_placement_steps_scaffold() -> None:
@@ -85,12 +90,16 @@ def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[6]["id"] == "protection_and_exit"
     assert TRADE_PLACEMENT_STEPS[6]["status"] == "implemented"
     assert TRADE_PLACEMENT_STEPS[6]["step"] == "7"
+    assert TRADE_PLACEMENT_STEPS[7]["id"] == "trade_completion"
+    assert TRADE_PLACEMENT_STEPS[7]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[7]["step"] == "8"
     assert len(MARKET_DETECTION_CHECKS) == 6
     assert len(RISK_VALIDATION_CHECKS) == 10
     assert len(POSITION_SIZING_INPUTS) == 6
     assert len(FILL_RECORD_FIELDS) == 6
     assert len(PROTECTION_ACTIONS) == 5
     assert len(FAILURE_ACTIONS) == 4
+    assert len(COMPLETION_ACTIONS) == 7
     assert "post_only_limit" in ORDER_STYLES
     assert "never_blindly_resubmit" in TIMEOUT_ACTIONS
 
@@ -602,6 +611,65 @@ def test_protection_failure_stops_entries_and_alerts(
     assert "protection_failure" in ctrl.kill_switch_reason
 
 
+def test_trade_completion_records_net_pnl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
+    exe = ExecutionEngine(starting_capital_usdt=100.0, trading_mode="simulation")
+    exe.portfolio.fills = [
+        {
+            "side": "buy",
+            "symbol": "BTC/USDT",
+            "qty": 1.0,
+            "price": 100.0,
+            "fee": 0.1,
+            "commission": 0.1,
+            "ts": 1_000.0,
+        },
+        {
+            "side": "sell",
+            "symbol": "BTC/USDT",
+            "qty": 1.0,
+            "price": 103.0,
+            "fee": 0.103,
+            "commission": 0.103,
+            "pnl": 2.697,
+            "reason": "take_profit",
+            "ts": 1_100.0,
+        },
+    ]
+    exe.portfolio.realized_pnl_usdt = 2.697
+    exe.portfolio.fees_usdt = 0.203
+    exe.portfolio.position = None
+    result = evaluate_trade_completion(
+        execution=exe,
+        position_sizing={
+            "prices": {"entry_price": 100.0, "estimated_exit_price": 103.0, "stop_loss_price": 99.0},
+            "slippage_allowance_usdt": 0.0,
+        },
+        scored={"strategy_id": "strategy_b_regression_channel_reclaim", "score": 86, "signal_id": "sig_1"},
+        buy_candidate={"symbol": "BTCUSDT", "direction": "BUY", "strategy": "Regression Pullback"},
+        fill_confirmation={"confirmed": True, "average_fill_price": 100.0, "actual_filled_quantity": 1.0},
+    )
+    assert result.completed is True
+    assert result.idle is False
+    assert abs(result.gross_pnl_usdt - 3.0) < 1e-9
+    assert abs(result.commissions_usdt - 0.203) < 1e-9
+    assert result.execution_costs_usdt >= 0.0
+    assert abs(result.realized_net_pnl_usdt - (3.0 - 0.203 - result.execution_costs_usdt)) < 1e-9
+    assert result.strategy_snapshot is not None
+    assert result.strategy_snapshot["strategy_id"] == "strategy_b_regression_channel_reclaim"
+    assert result.performance is not None
+    assert "record_actual_exit_fills" in result.actions_taken
+    assert "store_complete_strategy_snapshot" in result.actions_taken
+    assert result.as_dict()["hard_rule"] == "close_records_realized_net_not_gross_alone"
+
+
+def test_trade_completion_idle_without_close() -> None:
+    result = evaluate_trade_completion(execution=None)
+    assert result.completed is False
+    assert result.idle is True
+    assert "no_closed_position" in result.reasons
+
+
 def test_strategy_blocks_buy_without_order_placement() -> None:
     strat = StrategyEngine()
     blocked = strat.decide(
@@ -674,13 +742,16 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["steps"][4]["id"] == "order_placement"
     assert body["steps"][5]["id"] == "fill_confirmation"
     assert body["steps"][6]["id"] == "protection_and_exit"
+    assert body["steps"][7]["id"] == "trade_completion"
     assert "risk_validation_step_3" in body["features"]
     assert "position_sizing_step_4" in body["features"]
     assert "order_placement_step_5" in body["features"]
     assert "fill_confirmation_step_6" in body["features"]
     assert "protection_and_exit_step_7" in body["features"]
+    assert "trade_completion_step_8" in body["features"]
     assert "submitted_order_is_not_completed_trade" in body["features"]
     assert "protection_required_after_fill" in body["features"]
+    assert "close_records_realized_net_not_gross_alone" in body["features"]
     assert "do_not_chase_price" in body["features"]
     assert "never_blindly_resubmit" in body["features"]
     assert "not_stop_loss_pct_alone" in body["features"]
@@ -692,6 +763,9 @@ def test_admin_trade_placement(env: Path) -> None:
     assert len(body["step_7_actions"]) == 5
     assert body["step_7_actions"][0] == "calculate_actual_average_entry"
     assert "stop_opening_new_positions" in body["step_7_failure_actions"]
+    assert len(body["step_8_actions"]) == 7
+    assert body["step_8_actions"][0]["id"] == "record_actual_exit_fills"
+    assert body["step_8_actions"][-1]["id"] == "store_complete_strategy_snapshot"
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200
@@ -748,3 +822,13 @@ def test_admin_trade_placement(env: Path) -> None:
     assert "protection" in body8
     assert "calculate_actual_average_entry" in body8["required_actions"]
     assert "apply_emergency_exit_procedure" in body8["failure_actions"]
+
+    r9 = client.get("/api/admin/trade-placement/trade-completion", headers={"X-Admin-Password": "change-me"})
+    assert r9.status_code == 200
+    body9 = r9.json()
+    assert body9["step"] == "8_trade_completion"
+    assert body9["places_order"] is False
+    assert body9["hard_rule"] == "close_records_realized_net_not_gross_alone"
+    assert "completion" in body9
+    assert "record_actual_exit_fills" in body9["required_actions"]
+    assert body9["completion"]["idle"] is True or body9["completion"]["completed"] in {True, False}

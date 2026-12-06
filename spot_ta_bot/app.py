@@ -312,10 +312,11 @@ class SpotTABot:
             "order_placement": result.get("order_placement") or scored.get("order_placement"),
             "fill_confirmation": result.get("fill_confirmation") or scored.get("fill_confirmation"),
             "protection_and_exit": result.get("protection_and_exit") or scored.get("protection_and_exit"),
+            "trade_completion": result.get("trade_completion") or scored.get("trade_completion"),
             "trade_placement": result.get("trade_placement")
             or {
                 "section": "11_how_the_bot_should_place_a_trade",
-                "current_step": "protection_and_exit",
+                "current_step": "trade_completion",
                 "hard_rule": "no_immediate_buy_on_single_indicator",
             },
             "signal": {

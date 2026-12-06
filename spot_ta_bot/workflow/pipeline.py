@@ -32,6 +32,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "fill_confirmation",  # PRD §11 Step 6 — wait for execution events; submitted ≠ completed
     "protection_and_exit",  # PRD §11 Step 7 — SL/TP from actual fills; fail → emergency
     "trade_monitoring",
+    "trade_completion",  # PRD §11 Step 8 — exit fills → net PnL → performance + strategy snapshot
     "pnl_calculation",
     "admin_dashboard",
 )
@@ -1124,14 +1125,80 @@ class SystemWorkflow:
             hard_rule="protection_required_after_fill;fail_stops_new_entries",
         )
 
-        # 12) Trade Monitoring (continuous while protected)
+        # 12) Trade Monitoring (continuous while protected; may close via SL/TP)
         trade_mon = self.backend.trade_monitor.monitor(price)
         if protection.monitor:
             trade_mon = {**trade_mon, "protection": protection.monitor}
         mark("trade_monitoring", **{k: v for k, v in trade_mon.items() if k != "engine"})
 
+        # §11 Step 8 — Trade Completion (when position closes this cycle)
+        from spot_ta_bot.modules.trade_placement import (
+            apply_trade_completion_to_scored,
+            evaluate_trade_completion,
+            last_completion_ts,
+            persist_trade_completion,
+        )
+
+        exit_event = None
+        if trade_mon.get("closed") and trade_mon.get("exit_event"):
+            exit_event = trade_mon.get("exit_event")
+        elif isinstance(exec_result, dict) and exec_result.get("executed"):
+            fill = exec_result.get("fill")
+            if isinstance(fill, dict) and str(fill.get("side") or "").lower() == "sell":
+                exit_event = exec_result
+
+        completion = evaluate_trade_completion(
+            execution=self.backend.orders.execution,
+            exit_event=exit_event,
+            fill_confirmation=fill_confirmation_dict,
+            position_sizing=position_sizing_dict,
+            scored=scored,
+            buy_candidate=buy_candidate_dict,
+            market_detection=market_detection.as_dict(),
+            risk_validation=risk_validation_dict,
+            order_placement=order_placement_dict,
+            protection_and_exit=protection_dict,
+            last_completed_ts=last_completion_ts(),
+        )
+        completion_dict = completion.as_dict()
+        scored = apply_trade_completion_to_scored(scored, completion_dict)
+        trade_placement.trade_completion = completion_dict
+        trade_placement.cycle_completed = bool(completion.completed)
+        if completion.completed:
+            trade_placement.current_step = "trade_completion"
+            trade_placement.trade_completed = True
+            try:
+                persist_trade_completion(completion)
+            except Exception:  # noqa: BLE001
+                pass
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "trade_completion",
+            section="11_how_the_bot_should_place_a_trade",
+            step="8_trade_completion",
+            completed=completion.completed,
+            idle=completion.idle,
+            gross_pnl_usdt=completion.gross_pnl_usdt,
+            commissions_usdt=completion.commissions_usdt,
+            execution_costs_usdt=completion.execution_costs_usdt,
+            realized_net_pnl_usdt=completion.realized_net_pnl_usdt,
+            exit_reason=completion.exit_reason,
+            places_order=False,
+            hard_rule="close_records_realized_net_not_gross_alone",
+        )
+
         # 13) PnL Calculation
         pnl = self.backend.portfolio_pnl.snapshot()
+        if completion.completed and completion.performance:
+            pnl = {
+                **pnl,
+                "trade_completion": {
+                    "gross_pnl_usdt": completion.gross_pnl_usdt,
+                    "commissions_usdt": completion.commissions_usdt,
+                    "execution_costs_usdt": completion.execution_costs_usdt,
+                    "realized_net_pnl_usdt": completion.realized_net_pnl_usdt,
+                },
+            }
         mark(
             "pnl_calculation",
             equity_usdt=(pnl.get("portfolio") or {}).get("equity_usdt"),
@@ -1165,6 +1232,7 @@ class SystemWorkflow:
             "order_placement": order_placement_dict,
             "fill_confirmation": fill_confirmation_dict,
             "protection_and_exit": protection_dict,
+            "trade_completion": completion_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,

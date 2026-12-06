@@ -1,6 +1,6 @@
 """PRD §11 — Ordered trade-placement steps (scaffold).
 
-Steps 1–7 are implemented. Later steps (if any) are declared so the
+Steps 1–8 are implemented. Later steps (if any) are declared so the
 pipeline can track progress without short-circuiting to an order.
 """
 
@@ -59,6 +59,13 @@ TRADE_PLACEMENT_STEPS: tuple[dict[str, str], ...] = (
         "status": "implemented",
         "note": "Avg entry → recalc SL/TP → place protection → verify → monitor; on fail stop entries + critical alert + emergency.",
     },
+    {
+        "id": "trade_completion",
+        "step": "8",
+        "title": "Trade Completion",
+        "status": "implemented",
+        "note": "On close: exit fills → gross PnL → commissions → execution costs → realized net → performance → strategy snapshot.",
+    },
 )
 
 
@@ -75,6 +82,7 @@ class TradePlacementState:
     order_placement: dict[str, Any] | None = None
     fill_confirmation: dict[str, Any] | None = None
     protection_and_exit: dict[str, Any] | None = None
+    trade_completion: dict[str, Any] | None = None
     opportunity_detected: bool = False
     may_proceed_to_signal: bool = False
     signal_created: bool = False
@@ -85,6 +93,7 @@ class TradePlacementState:
     fill_confirmed: bool = False
     trade_completed: bool = False
     protection_active: bool = False
+    cycle_completed: bool = False
     blocked_reason: str = ""
     note: str = (
         "Bot must not place a BUY immediately when RSI crosses 30 or when a "
@@ -103,6 +112,7 @@ class TradePlacementState:
             "order_placement": self.order_placement,
             "fill_confirmation": self.fill_confirmation,
             "protection_and_exit": self.protection_and_exit,
+            "trade_completion": self.trade_completion,
             "opportunity_detected": self.opportunity_detected,
             "may_proceed_to_signal": self.may_proceed_to_signal,
             "signal_created": self.signal_created,
@@ -113,6 +123,7 @@ class TradePlacementState:
             "fill_confirmed": self.fill_confirmed,
             "trade_completed": self.trade_completed,
             "protection_active": self.protection_active,
+            "cycle_completed": self.cycle_completed,
             "blocked_reason": self.blocked_reason,
             "note": self.note,
             "hard_rule": "no_immediate_buy_on_single_indicator",
