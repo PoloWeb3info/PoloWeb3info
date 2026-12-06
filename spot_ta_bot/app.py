@@ -13,6 +13,7 @@ from spot_ta_bot.engines.runtime import BackendRuntime
 from spot_ta_bot.modules.account_overview import account_overview_from_portfolio
 from spot_ta_bot.modules.backtest import run_backtest
 from spot_ta_bot.modules.execution import ExecutionEngine
+from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
 from spot_ta_bot.security import security_state
@@ -148,6 +149,7 @@ class SpotTABot:
         price = float(result["price"])
         self.execution.mark(price)
         overview = account_overview_from_portfolio(self.execution.portfolio)
+        performance = performance_from_portfolio(self.execution.portfolio)
         ind_vals = (analysis.indicators or {}).get("values") or {}
 
         status = {
@@ -164,6 +166,7 @@ class SpotTABot:
             "modules": list(self.cfg.modules),
             "primary_objective": self.cfg.primary_objective,
             "account_overview": overview,
+            "performance": performance,
             "capital": {
                 "starting_usdt": overview["initial_capital_usdt"],
                 "equity_usdt": overview["current_simulated_equity_usdt"],

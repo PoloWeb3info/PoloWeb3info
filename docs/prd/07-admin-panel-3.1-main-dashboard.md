@@ -18,4 +18,16 @@ Displayed on the Main Dashboard (`/` · `/api/admin/dashboard`):
 | Total Buy Orders | Buy fill count |
 | Total Sell Orders | Sell fill count |
 
+## Performance
+
+| Field | Definition |
+|---|---|
+| Total Realized Net PnL | Sum of closed-trade net PnL |
+| Unrealized PnL | Open position mark-to-market vs entry |
+| Daily / Weekly / Monthly PnL | Realized PnL of closes in last 24h / 7d / 30d |
+| Total Trading Fees | Cumulative fees paid |
+| Win Rate | Winning closes / closed trades |
+| Profit Factor | Gross wins / \|gross losses\| |
+| Maximum Drawdown | Peak-to-trough equity drawdown % |
+
 Live trading remains gated; values reflect simulation / paper ledger until legal unlock.

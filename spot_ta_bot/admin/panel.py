@@ -144,6 +144,7 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .metric{{background:linear-gradient(180deg,var(--panel) 0%,var(--panel2) 100%);border:1px solid var(--line);border-radius:10px;padding:1rem 1.05rem;min-height:108px;display:flex;flex-direction:column;justify-content:space-between}}
 .metric .label{{color:var(--muted);font-size:.78rem;letter-spacing:.04em;text-transform:uppercase;font-weight:500}}
 .metric .value{{font-family:"IBM Plex Mono",monospace;font-size:1.45rem;font-weight:500;margin-top:.55rem;letter-spacing:-.02em}}
+.metric .value.ok{{color:var(--ok)}} .metric .value.bad{{color:var(--bad)}}
 .metric .hint{{color:var(--muted);font-size:.75rem;margin-top:.35rem}}
 .metric.accent{{border-color:#245747}}
 .section-title{{font-size:1rem;font-weight:600;margin:0 0 .75rem}}
@@ -186,6 +187,9 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
       </div>
     </div>
     <div class="grid" id="metrics"></div>
+    <h1 class="section-title" style="margin-top:1.4rem">Performance</h1>
+    <div class="sub" style="margin-top:-.35rem">Realized / unrealized PnL · fees · risk stats</div>
+    <div class="grid" id="perf-metrics"></div>
   </section>
 
   <section id="view-json" class="card">
@@ -205,6 +209,17 @@ const METRICS = [
   {{key:'total_buy_orders', label:'Total Buy Orders', hint:'Buy fills', money:false}},
   {{key:'total_sell_orders', label:'Total Sell Orders', hint:'Sell fills', money:false}},
 ];
+const PERF = [
+  {{key:'total_realized_net_pnl', label:'Total Realized Net PnL', hint:'Closed trades net', money:true, signed:true, accent:true}},
+  {{key:'unrealized_pnl', label:'Unrealized PnL', hint:'Open position MTM', money:true, signed:true}},
+  {{key:'daily_pnl', label:'Daily PnL', hint:'Realized last 24h', money:true, signed:true}},
+  {{key:'weekly_pnl', label:'Weekly PnL', hint:'Realized last 7d', money:true, signed:true}},
+  {{key:'monthly_pnl', label:'Monthly PnL', hint:'Realized last 30d', money:true, signed:true}},
+  {{key:'total_trading_fees', label:'Total Trading Fees', hint:'Fees paid', money:true}},
+  {{key:'win_rate_pct', label:'Win Rate', hint:'Winning closes', pct:true}},
+  {{key:'profit_factor_display', label:'Profit Factor', hint:'Gross win / |loss|', raw:true}},
+  {{key:'maximum_drawdown', label:'Maximum Drawdown', hint:'Peak to trough', pct:true}},
+];
 const pwd = document.getElementById('pwd');
 const out = document.getElementById('out');
 const title = document.getElementById('title');
@@ -213,27 +228,64 @@ const health = document.getElementById('health');
 const viewDash = document.getElementById('view-dashboard');
 const viewJson = document.getElementById('view-json');
 const metricsEl = document.getElementById('metrics');
+const perfEl = document.getElementById('perf-metrics');
 let active = '/api/admin/dashboard/';
 let autoOn = true;
 let timer = null;
 pwd.value = localStorage.getItem('admin_pwd') || '';
 pwd.addEventListener('change', () => localStorage.setItem('admin_pwd', pwd.value));
 
-function fmtMoney(v) {{
+function fmtMoney(v, signed=false) {{
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
-  return n.toLocaleString(undefined, {{minimumFractionDigits:2, maximumFractionDigits:2}}) + ' USDT';
+  const sign = signed && n > 0 ? '+' : '';
+  return sign + n.toLocaleString(undefined, {{minimumFractionDigits:2, maximumFractionDigits:2}}) + ' USDT';
 }}
 function fmtNum(v) {{
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
   return String(Math.trunc(n));
 }}
+function fmtPct(v) {{
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return n.toLocaleString(undefined, {{minimumFractionDigits:2, maximumFractionDigits:2}}) + '%';
+}}
+function toneClass(v, {{pct=false}}={{}}) {{
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) return '';
+  if (pct) return n > 0 ? ' bad' : ''; // drawdown positive is bad; win rate positive ok
+  return n > 0 ? ' ok' : ' bad';
+}}
+function cardHtml(m, raw) {{
+  let value;
+  if (m.raw) value = (raw === null || raw === undefined || raw === '') ? '—' : String(raw);
+  else if (m.pct) value = fmtPct(raw);
+  else if (m.money) value = fmtMoney(raw, !!m.signed);
+  else value = fmtNum(raw);
+  let tone = '';
+  if (m.money) tone = toneClass(raw);
+  if (m.key === 'win_rate_pct') tone = Number(raw) > 0 ? ' ok' : '';
+  if (m.key === 'maximum_drawdown') tone = Number(raw) > 0 ? ' bad' : ' ok';
+  return `<article class="metric${{m.accent ? ' accent' : ''}}"><div class="label">${{m.label}}</div><div class="value${{tone}}">${{value}}</div><div class="hint">${{m.hint}}</div></article>`;
+}}
 function renderOverview(j) {{
   metricsEl.innerHTML = METRICS.map(m => {{
     const raw = j[m.key] ?? (j.account_overview || {{}})[m.key + (m.money ? '_usdt' : '')] ?? (j.account_overview || {{}})[m.key];
-    const value = m.money ? fmtMoney(raw) : fmtNum(raw);
-    return `<article class="metric${{m.accent ? ' accent' : ''}}"><div class="label">${{m.label}}</div><div class="value">${{value}}</div><div class="hint">${{m.hint}}</div></article>`;
+    return cardHtml(m, raw);
+  }}).join('');
+  perfEl.innerHTML = PERF.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && j.performance) {{
+      raw = j.performance[m.key]
+        ?? j.performance[m.key + '_usdt']
+        ?? j.performance[m.key + '_pct']
+        ?? j.performance.profit_factor_display;
+    }}
+    if (m.key === 'profit_factor_display') raw = j.profit_factor_display ?? (j.performance || {{}}).profit_factor_display;
+    if (m.key === 'maximum_drawdown') raw = j.maximum_drawdown ?? (j.performance || {{}}).maximum_drawdown_pct;
+    if (m.key === 'win_rate_pct') raw = j.win_rate_pct ?? (j.performance || {{}}).win_rate_pct;
+    return cardHtml(m, raw);
   }}).join('');
   document.getElementById('m-mode').textContent = j.trading_mode || '—';
   document.getElementById('m-symbol').textContent = j.symbol || '—';
