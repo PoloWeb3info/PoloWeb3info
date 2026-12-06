@@ -845,8 +845,39 @@ class SystemWorkflow:
                 and (scored.get("action") == "buy" or scored.get("executable_buy_candidate"))
             ),
         )
+        # Permanent safety net: if §9.2 already authorized a buy but the planner
+        # returned hold_no_chase (spread/depth edge), fall back to a marketable
+        # limit at ask/mid so a qualified live signal still places an order.
+        if (
+            (not order_plan.ok or order_plan.style == "hold_no_chase")
+            and bool(scored.get("executable_buy_candidate"))
+            and bool(risk_validation.passed)
+            and bool(position_sizing.ok)
+            and float(position_sizing.quantity or 0) > 0
+            and float(price or 0) > 0
+        ):
+            book_lv = (market_snap.order_book if market_snap is not None else None) or book or {}
+            ask = float(book_lv.get("best_ask") or book_lv.get("askPrice") or book_lv.get("ask") or 0)
+            mid_px = float(price or position_sizing.entry_price or 0)
+            fallback_px = ask if ask > 0 else mid_px
+            from spot_ta_bot.modules.trade_placement.order_placement import OrderPlacementPlan
+
+            order_plan = OrderPlacementPlan(
+                ok=True,
+                style="marketable_limit",
+                limit_price=round(fallback_px, 8),
+                quantity=float(position_sizing.quantity or 0),
+                position_size_usdt=float(position_sizing.position_size_usdt or 0),
+                post_only=False,
+                chase_price=False,
+                slippage_limit_bps=float(order_plan.slippage_limit_bps or 40.0),
+                entry_timeout_sec=float(order_plan.entry_timeout_sec or 180.0),
+                reasons=list(order_plan.reasons or []) + ["fallback_marketable_after_hold_no_chase"],
+                market_conditions=dict(order_plan.market_conditions or {}),
+            )
         order_placement_dict = order_plan.as_dict()
         scored = apply_order_placement_to_scored(scored, order_placement_dict)
+        # Only demote the signal when placement truly cannot proceed.
         if (not order_plan.ok or order_plan.style == "hold_no_chase") and getattr(signal, "action", None) == "buy":
             signal = replace(signal, action="hold", allow_trade=False)
             scored["signal"] = signal

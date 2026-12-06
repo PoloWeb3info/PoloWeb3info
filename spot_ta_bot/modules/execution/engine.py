@@ -99,10 +99,16 @@ class Portfolio:
         pos_val = 0.0
         for key, pos in self.positions.items():
             px = float(self.mark_prices.get(key) or 0.0)
+            entry = float(pos.entry_px or 0.0)
+            # Ignore cross-pair contaminated marks (e.g. ETH stamped on JUP).
+            if entry > 0 and px > 0 and (px > entry * 5.0 or px < entry * 0.2):
+                px = entry
             if px <= 0 and self._key(self._context_symbol) == key:
-                px = float(self.mark_px or 0.0)
+                cand = float(self.mark_px or 0.0)
+                if entry <= 0 or not (cand > entry * 5.0 or cand < entry * 0.2):
+                    px = cand
             if px <= 0:
-                px = float(pos.entry_px or 0.0)
+                px = entry
             pos_val += float(pos.qty) * px
         if not self.positions and self.base_qty and self.mark_px > 0:
             pos_val = self.base_qty * self.mark_px
@@ -217,16 +223,20 @@ class ExecutionEngine:
         return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
 
     def mark(self, price: float, *, symbol: str | None = None) -> None:
-        """Update mark price for the given symbol (multi-position book)."""
+        """Update mark price for the given symbol (multi-position book).
+
+        Hard rule: never stamp a cycle price onto a *different* pair.
+        Without symbol: only the sole open position may inherit mark_px (sim/compat).
+        """
         px = float(price)
         self.portfolio.mark_px = px
         if symbol:
             key = self._norm_sym(symbol)
             self.portfolio.mark_prices[key] = px
             self.portfolio._context_symbol = symbol
-        elif self.portfolio._context_symbol:
-            self.portfolio.mark_prices[self._norm_sym(self.portfolio._context_symbol)] = px
-        elif len(self.portfolio.positions) == 1:
+            return
+        # Multi-pair live: refuse ambiguous mark updates.
+        if len(self.portfolio.positions) == 1:
             only_key = next(iter(self.portfolio.positions))
             self.portfolio.mark_prices[only_key] = px
 
@@ -611,7 +621,7 @@ class ExecutionEngine:
         from spot_ta_bot.modules.trade_placement.order_placement import handle_unfilled_timeout
 
         now = float(now if now is not None else time.time())
-        self.mark(price)
+        # Do not call mark(price) here — cycle price belongs to the active symbol only.
         filled: list[dict[str, Any]] = []
         timeouts: list[dict[str, Any]] = []
         still: list[PendingOrder] = []

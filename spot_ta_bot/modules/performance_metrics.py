@@ -162,8 +162,8 @@ def _mid_price(client: Any, symbol: str) -> float:
     try:
         tick = client.best_bid_ask(symbol, force=True)
         bt = tick.get("book_ticker") if isinstance(tick.get("book_ticker"), dict) else tick
-        bid = float(bt.get("bidPrice") or bt.get("bid") or 0)
-        ask = float(bt.get("askPrice") or bt.get("ask") or 0)
+        bid = float(bt.get("bidPrice") or bt.get("best_bid") or bt.get("bid") or 0)
+        ask = float(bt.get("askPrice") or bt.get("best_ask") or bt.get("ask") or 0)
         if bid > 0 and ask > 0:
             return (bid + ask) / 2.0
         return ask or bid

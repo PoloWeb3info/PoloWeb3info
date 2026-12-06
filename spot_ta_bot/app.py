@@ -399,31 +399,209 @@ class SpotTABot:
         return hydrated
 
     def _drop_dust_live_positions(self, *, min_notional_usdt: float = 5.0) -> list[str]:
-        """Remove junk leftover bases that should not occupy live capacity."""
+        """Remove junk leftover bases; repair cross-pair contaminated stops/marks."""
         dropped: list[str] = []
         positions = dict(getattr(self.execution.portfolio, "positions", {}) or {})
         marks = getattr(self.execution.portfolio, "mark_prices", {}) or {}
-        for key, pos in positions.items():
+        for key, pos in list(positions.items()):
+            entry = float(getattr(pos, "entry_px", 0.0) or 0.0)
             mid = float(marks.get(key) or 0.0)
+            # Contaminated mark (e.g. ETH price stamped on JUP) — repair, don't value with it.
+            if entry > 0 and mid > 0 and (mid > entry * 5.0 or mid < entry * 0.2):
+                mid = entry
+                marks[key] = entry
             if mid <= 0:
-                mid = float(getattr(pos, "entry_px", 0.0) or 0.0)
-            notional = float(getattr(pos, "qty", 0.0) or 0.0) * mid
+                mid = entry
+            stop = float(getattr(pos, "stop_px", 0.0) or 0.0)
+            take = float(getattr(pos, "take_px", 0.0) or 0.0)
+            if entry > 0 and stop > 0 and (stop > entry * 5.0 or stop < entry * 0.2):
+                pos.stop_px = entry * 0.99
+            if entry > 0 and take > 0 and (take < entry or take > entry * 5.0):
+                pos.take_px = entry * 1.015
+            notional = float(getattr(pos, "qty", 0.0) or 0.0) * (mid or entry or 0.0)
             if notional >= float(min_notional_usdt):
                 continue
             self.execution.portfolio._context_symbol = getattr(pos, "symbol", None)
             self.execution.portfolio.position = None
             dropped.append(str(getattr(pos, "symbol", key)))
-        # Also drop absurd protective levels left by cross-pair contamination.
-        for key, pos in list((getattr(self.execution.portfolio, "positions", {}) or {}).items()):
-            entry = float(getattr(pos, "entry_px", 0.0) or 0.0)
-            stop = float(getattr(pos, "stop_px", 0.0) or 0.0)
-            if entry > 0 and stop > 0 and (stop > entry * 5.0 or stop < entry * 0.2):
-                self.execution.portfolio._context_symbol = getattr(pos, "symbol", None)
-                self.execution.portfolio.position = None
-                sym = str(getattr(pos, "symbol", key))
-                if sym not in dropped:
-                    dropped.append(sym)
         return dropped
+
+    def _resync_live_positions_from_exchange(self) -> list[str]:
+        """Every live cycle: sync qty/marks/protection from Binance so fills are never lost."""
+        from spot_ta_bot.modules.api_integration.client import SpotApiClient
+        from spot_ta_bot.modules.exchange_credentials import fetch_live_spot_balances
+        from spot_ta_bot.modules.execution.engine import OpenPosition, PendingOrder
+
+        client = SpotApiClient()
+        bal = fetch_live_spot_balances(force=True, quote_asset="USDT", base_asset=None) or {}
+        if not bal.get("ok"):
+            return []
+        # Keep free quote aligned so buys do not look like losses.
+        free = float(bal.get("usdt_free") or bal.get("quote_free") or 0.0)
+        if free >= 0:
+            self.execution.portfolio.quote_usdt = free
+
+        assets = {
+            str(a.get("asset") or "").upper(): a
+            for a in (bal.get("assets") or [])
+            if isinstance(a, dict) and a.get("asset")
+        }
+        oo = client.open_orders(force=True)
+        sell_legs: dict[str, list[dict[str, Any]]] = {}
+        for o in list(oo.get("orders") or []) if oo.get("ok") else []:
+            if str(o.get("side") or "").upper() != "SELL":
+                continue
+            sym = str(o.get("symbol") or "").upper()
+            if sym:
+                sell_legs.setdefault(sym, []).append(o)
+
+        skip = {"USDT", "USD", "BUSD", "FDUSD", "BFUSD", "USDC", "BNB", "TUSD", "DAI"}
+        synced: list[str] = []
+        now = time.time()
+        for base, info in assets.items():
+            if base in skip:
+                continue
+            qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
+            if qty <= 0:
+                continue
+            sym = f"{base}USDT"
+            display = f"{base}/USDT"
+            # Mid for this symbol only.
+            mark = 0.0
+            try:
+                tick = client.best_bid_ask(sym, force=True)
+                bt = tick.get("book_ticker") if isinstance(tick, dict) and isinstance(tick.get("book_ticker"), dict) else tick
+                bid = float((bt or {}).get("bidPrice") or (bt or {}).get("best_bid") or (bt or {}).get("bid") or 0)
+                ask = float((bt or {}).get("askPrice") or (bt or {}).get("best_ask") or (bt or {}).get("ask") or 0)
+                mark = ((bid + ask) / 2.0) if bid > 0 and ask > 0 else (ask or bid)
+            except Exception:  # noqa: BLE001
+                mark = 0.0
+            if mark <= 0 or qty * mark < 5.0:
+                continue
+            self.execution.mark(mark, symbol=display)
+
+            legs = sell_legs.get(sym) or []
+            stop_px = 0.0
+            take_px = 0.0
+            for leg in legs:
+                typ = str(leg.get("type") or "").upper()
+                try:
+                    px = float(leg.get("price") or 0)
+                    sp = float(leg.get("stopPrice") or 0)
+                except (TypeError, ValueError):
+                    px, sp = 0.0, 0.0
+                if "STOP" in typ:
+                    stop_px = sp or px or stop_px
+                elif typ in {"LIMIT_MAKER", "LIMIT", "TAKE_PROFIT_LIMIT", "TAKE_PROFIT"}:
+                    take_px = px or take_px
+
+            pos = self.execution.portfolio.position_for(display)
+            entry = float(getattr(pos, "entry_px", 0.0) or 0.0) if pos else 0.0
+            if entry <= 0 or (mark > 0 and (entry > mark * 5 or entry < mark * 0.2)):
+                # Prefer latest buy covering qty.
+                try:
+                    tr = client.query_trades(sym, limit=30, force=True)
+                    trades = list(tr.get("trades") or []) if tr.get("ok") else []
+                    left = qty
+                    cost = 0.0
+                    got = 0.0
+                    for t in sorted(trades, key=lambda x: int(x.get("time") or 0), reverse=True):
+                        if not bool(t.get("isBuyer")):
+                            continue
+                        q = float(t.get("qty") or 0)
+                        p = float(t.get("price") or 0)
+                        if q <= 0 or p <= 0:
+                            continue
+                        take = min(q, left)
+                        cost += take * p
+                        got += take
+                        left -= take
+                        if left <= 1e-12:
+                            break
+                    if got > 0:
+                        entry = cost / got
+                except Exception:  # noqa: BLE001
+                    entry = mark
+            if entry <= 0:
+                entry = mark
+            if stop_px <= 0 or stop_px >= entry:
+                stop_px = entry * 0.99
+            if take_px <= 0 or take_px <= entry:
+                take_px = entry * 1.015
+
+            if pos is None:
+                pos = OpenPosition(
+                    symbol=display,
+                    qty=float(qty),
+                    entry_px=float(entry),
+                    stop_px=float(stop_px),
+                    take_px=float(take_px),
+                    opened_at=now,
+                    size_usdt=float(qty) * float(entry),
+                    protection_meta={"resynced_from_exchange": True},
+                )
+                self.execution.portfolio.position = pos
+            else:
+                pos.qty = float(qty)
+                pos.entry_px = float(entry)
+                pos.stop_px = float(stop_px)
+                pos.take_px = float(take_px)
+                pos.size_usdt = float(qty) * float(entry)
+
+            # Mirror protective legs locally.
+            self.execution.portfolio.pending_orders = [
+                o
+                for o in self.execution.portfolio.pending_orders
+                if not (
+                    self.execution.portfolio._key(o.symbol) == self.execution.portfolio._key(display)
+                    and o.order_type in {"stop_loss", "take_profit"}
+                    and bool((o.meta or {}).get("hydrated") or (o.meta or {}).get("resynced"))
+                )
+            ]
+            for leg in legs:
+                typ = str(leg.get("type") or "").upper()
+                oid = str(leg.get("orderId") or f"ex_{sym}_{typ}")
+                try:
+                    px = float(leg.get("price") or leg.get("stopPrice") or 0)
+                    q = float(leg.get("origQty") or qty)
+                except (TypeError, ValueError):
+                    px, q = 0.0, float(qty)
+                order_type = "stop_loss" if "STOP" in typ else "take_profit"
+                self.execution.portfolio.pending_orders.append(
+                    PendingOrder(
+                        order_id=oid,
+                        symbol=display,
+                        side="sell",
+                        order_type=order_type,
+                        qty=q,
+                        price=px or (stop_px if order_type == "stop_loss" else take_px),
+                        status="open",
+                        created_at=now,
+                        meta={"protective": True, "resynced": True, "exchange_type": typ},
+                    )
+                )
+            if not legs:
+                try:
+                    self.execution.place_protective_exits(
+                        symbol=display,
+                        stop_px=float(stop_px),
+                        take_px=float(take_px),
+                        qty=float(qty),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("resync protection failed symbol=%s err=%s", display, exc)
+            synced.append(display)
+
+        # Drop local positions that no longer exist on the exchange (except dust already filtered).
+        local = list(self.execution.portfolio.open_symbols())
+        for display in local:
+            base = str(display).split("/")[0].upper()
+            info = assets.get(base) or {}
+            qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
+            if qty <= 0:
+                self.execution.portfolio._context_symbol = display
+                self.execution.portfolio.position = None
+        return synced
 
     def ensure_security_startup(self) -> dict[str, Any]:
         """PRD §20 rules 7–8: mark restart, reconcile orders/balances, never auto-enable live."""
@@ -537,12 +715,15 @@ class SpotTABot:
             scanner_snapshot = market_scanner_mod.load_results()
             scanner_snapshot["skipped"] = not ctrl.scanner_enabled
 
-        # Don't let junk leftovers steal capacity / force manage ticks.
+        # Live: resync book from Binance every cycle so fills/protection never drift.
         try:
             if self.execution.trading_mode == "live":
+                synced = self._resync_live_positions_from_exchange()
+                if synced:
+                    logger.debug("live positions resynced symbols=%s", synced)
                 self._drop_dust_live_positions(min_notional_usdt=5.0)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("live position resync failed: %s", exc)
         open_syms = []
         try:
             open_syms = list(self.execution.portfolio.open_symbols())
