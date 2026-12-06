@@ -355,8 +355,29 @@ class SpotTABot:
         # Place missing protective exits for free bases recovered without open sells.
         for display in need_protection:
             try:
-                placed = self.execution.place_protective_exits(symbol=display)
-                logger.info("hydrate protection placed symbol=%s ok=%s", display, placed.get("ok"))
+                pos = self.execution.portfolio.position_for(display)
+                if pos is None:
+                    continue
+                notional = float(pos.qty) * float(pos.entry_px or 0)
+                if notional < 5.0:
+                    logger.info(
+                        "hydrate skip tiny unprotected base symbol=%s notional=%.4f",
+                        display,
+                        notional,
+                    )
+                    continue
+                placed = self.execution.place_protective_exits(
+                    symbol=display,
+                    stop_px=float(pos.stop_px),
+                    take_px=float(pos.take_px),
+                    qty=float(pos.qty),
+                )
+                logger.info(
+                    "hydrate protection placed symbol=%s ok=%s reason=%s",
+                    display,
+                    placed.get("ok"),
+                    placed.get("reason"),
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("hydrate protection failed symbol=%s err=%s", display, exc)
         # Raise risk/start baseline to include open notionals so DD is not fake.
