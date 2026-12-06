@@ -145,11 +145,28 @@ def _attach_live_balances(data: dict[str, Any]) -> None:
         data["live_balances"] = {"error": str(exc), "from_api": True}
         data["api_balance_available"] = False
     try:
-        orders = account_api.fetch_open_orders(key, secret, symbol)
+        # Multi-pair smart grid: pull open orders for every active slot
+        symbols: list[str] = []
+        sg = data.get("smart_grid") or {}
+        for row in sg.get("pairs") or []:
+            sym = str((row or {}).get("symbol") or "").strip()
+            if sym and sym not in symbols:
+                symbols.append(sym)
+        if symbol and symbol not in symbols:
+            symbols.insert(0, symbol)
+        if not symbols:
+            symbols = [symbol]
+        orders: list[dict[str, Any]] = []
+        for sym in symbols[:8]:
+            try:
+                orders.extend(account_api.fetch_open_orders(key, secret, sym))
+            except (ValueError, RuntimeError):
+                continue
+        orders.sort(key=lambda o: o.get("ts") or 0, reverse=True)
         data["exchange_open_orders"] = orders
         data["exchange_open_orders_count"] = len(orders)
+        data["exchange_open_orders_symbols"] = symbols
         data["exchange_open_orders_error"] = None
-        # Prefer live exchange count over stale status.json count
         if not data.get("is_paper"):
             data["open_orders"] = len(orders)
     except (ValueError, RuntimeError) as exc:
@@ -192,15 +209,27 @@ def _read_status() -> dict[str, Any]:
         else None
     )
     _attach_live_balances(data)
-    # Enrich last trade from ledger if status file is stale
-    if not data.get("last_trade"):
-        try:
-            ledger = trade_ledger.list_trades(docker_ops.trades_path(), limit=5)
-            data["last_trade"] = (ledger.get("summary") or {}).get("last_trade")
-            data.setdefault("trade_summary", ledger.get("summary"))
-            data.setdefault("recent_trades", ledger.get("trades") or [])
-        except OSError:
-            pass
+    # Enrich last trade / fees from ledger if status file is stale
+    try:
+        ledger = trade_ledger.list_trades(docker_ops.trades_path(), limit=50)
+        summary = ledger.get("summary") or {}
+        if not data.get("last_trade"):
+            data["last_trade"] = summary.get("last_trade")
+        data.setdefault("trade_summary", summary)
+        data.setdefault("recent_trades", ledger.get("trades") or [])
+        data.setdefault("fees_usdt", float(summary.get("fees_total") or 0.0))
+        data.setdefault("trade_count", int(summary.get("count") or 0))
+    except OSError:
+        pass
+    # Session PnL = equity − start (panel was stuck at 0 from unused risk.realized)
+    start = float(data.get("starting_equity_usdt") or 0.0)
+    equity = float(data.get("equity_usdt") or data.get("equity") or 0.0)
+    if start > 0:
+        data["session_pnl_usdt"] = equity - start
+    mom = data.get("momentum") or {}
+    if mom.get("realized_pnl") is not None:
+        data["realized_pnl_usdt"] = float(mom.get("realized_pnl") or 0.0)
+    data.setdefault("equity_label", "Equity" if not is_paper else "Paper equity (simulated)")
     return data
 
 
@@ -312,12 +341,35 @@ async def api_trades(
     """
     path = docker_ops.env_path()
     full = env_file.read_env(path)
-    symbol = str(full.get("SYMBOL") or "BTC/USDT")
+    # Prefer live bot primary symbol from status (hot multi may differ from .env SYMBOL)
     paper = (full.get("PAPER") or "true").lower() in {"true", "1", "yes", "on"}
     key, secret = _api_keys()
     keys_ready = bool(key and secret)
     src = (source or "auto").strip().lower()
     lim = max(1, min(int(limit), 200))
+
+    # Resolve multi-pair symbols from status.json
+    trade_symbols: list[str] = []
+    try:
+        st_path = docker_ops.status_path()
+        if st_path.exists():
+            st = json.loads(st_path.read_text(encoding="utf-8"))
+            primary = str(st.get("symbol") or "").strip()
+            if primary:
+                trade_symbols.append(primary)
+            for row in (st.get("smart_grid") or {}).get("pairs") or []:
+                sym = str((row or {}).get("symbol") or "").strip()
+                if sym and sym not in trade_symbols:
+                    trade_symbols.append(sym)
+    except (OSError, json.JSONDecodeError, TypeError):
+        pass
+    symbol = trade_symbols[0] if trade_symbols else str(full.get("SYMBOL") or "BTC/USDT")
+    if symbol not in trade_symbols:
+        trade_symbols.insert(0, symbol)
+    # Always include env SYMBOL so older XPL fills still show when requested
+    env_sym = str(full.get("SYMBOL") or "").strip()
+    if env_sym and env_sym not in trade_symbols:
+        trade_symbols.append(env_sym)
 
     local = trade_ledger.list_trades(docker_ops.trades_path(), limit=lim)
     binance_trades: list[dict[str, Any]] = []
@@ -326,7 +378,17 @@ async def api_trades(
 
     if want_binance_peek:
         try:
-            binance_trades = account_api.fetch_my_trades(key, secret, symbol, limit=lim)
+            per = max(20, lim // max(1, len(trade_symbols[:5])))
+            merged: list[dict[str, Any]] = []
+            for sym in trade_symbols[:5]:
+                try:
+                    merged.extend(
+                        account_api.fetch_my_trades(key, secret, sym, limit=per)
+                    )
+                except (ValueError, RuntimeError):
+                    continue
+            merged.sort(key=lambda t: float(t.get("ts") or 0), reverse=True)
+            binance_trades = merged[:lim]
         except (ValueError, RuntimeError) as exc:
             binance_error = str(exc)
 
@@ -356,6 +418,7 @@ async def api_trades(
         "ok": True,
         "primary": primary,
         "symbol": symbol,
+        "symbols": trade_symbols[:8],
         "is_paper": paper,
         "keys_ready": keys_ready,
         "count": len(trades),

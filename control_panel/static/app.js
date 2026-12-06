@@ -233,8 +233,9 @@
       hint.textContent =
         "PAPER: showing bot ledger (simulated). API tab loads Binance myTrades when keys are saved — separate from paper fills.";
     } else {
+      const syms = Array.isArray(data.symbols) ? data.symbols.join(", ") : data.symbol;
       hint.textContent =
-        "LIVE: Auto prefers Binance myTrades when keys work; bot ledger still available.";
+        `LIVE Auto: Binance myTrades for hot pairs (${syms || "—"}). Old XPL rows = past fills; new pairs appear after grid fills. Bot ledger tab = all strategies.`;
     }
     if (data.api_error && tradeSource === "binance") {
       toast(data.api_error, true);
@@ -321,17 +322,127 @@
   function renderStrategyStatus(s) {
     const mm = s.market_maker;
     const vg = s.volume_gen;
+    const mom = s.momentum;
     const strat =
-      s.strategy || (mm ? "market_maker" : vg ? "volume_gen" : "grid");
+      s.strategy ||
+      (mom ? "momentum" : mm ? "market_maker" : vg ? "volume_gen" : "grid");
     $("m-strategy").textContent = strat;
     const pill = $("strategy-pill");
     pill.textContent =
-      strat === "market_maker"
-        ? "market maker"
-        : strat === "volume_gen"
-          ? "volume gen"
-          : "grid";
+      strat === "smart_grid"
+        ? "smart grid"
+        : strat === "momentum"
+          ? "momentum IOC"
+          : strat === "market_maker"
+            ? "market maker"
+            : strat === "volume_gen"
+              ? "volume gen"
+              : "grid";
     pill.className = "status-chip strategy";
+
+    const title = $("strategy-panel-title");
+    const blurb = $("strategy-panel-blurb");
+    if (title) {
+      title.textContent =
+        strat === "smart_grid"
+          ? "Smart grid"
+          : strat === "momentum"
+            ? "Momentum"
+            : strat === "market_maker"
+              ? "Market maker"
+              : "Strategy";
+    }
+    if (blurb && strat === "smart_grid") {
+      blurb.innerHTML =
+        "Multi-pair hot grids + 0.25% trailing SL only (no maker TP). SL ratchets up with pump; IOC on hit.";
+    } else if (blurb && strat === "momentum") {
+      blurb.innerHTML =
+        "Multi-venue IOC (local pump off by default). Session PnL = equity − start; realized nets fees.";
+    }
+    const sg = s.smart_grid;
+    const mmBoxEarly = $("mm-status");
+    if (mmBoxEarly && strat === "smart_grid" && sg) {
+      if (sg.multi && Array.isArray(sg.pairs) && sg.pairs.length) {
+        const rows = sg.pairs
+          .map((p) => {
+            const tag = p.cold ? "cold" : `R${p.rank || "?"}`;
+            return `<div class="mm-line"><strong>${p.symbol || "—"}</strong> · ${tag} · $${fmtNum(
+              p.budget_usdt,
+              0
+            )} · ${p.levels || "?"} lvl · placed ${p.placed || 0} · ${p.last_reason || ""}</div>`;
+          })
+          .join("");
+        mmBoxEarly.innerHTML = `<strong>Multi smart grid</strong> · ${sg.last_reason || "—"} ${rows}`;
+      } else {
+        mmBoxEarly.innerHTML = `
+          <strong>Smart grid</strong> · ${sg.last_reason || "—"} ·
+          step ${fmtNum(sg.step_bps, 0)} bps · tick ${fmtNum(sg.tick_bps, 1)} bps ·
+          range ${fmtNum(sg.lower, priceDigits(sg.lower))} → ${fmtNum(sg.upper, priceDigits(sg.upper))} ·
+          inv ${fmtNum(sg.inventory, 4)}
+        `;
+      }
+    }
+
+    const momBox = $("mom-status");
+    if (momBox) {
+      if (strat === "momentum" && mom) {
+        momBox.classList.remove("hidden");
+        const u = Number(mom.unrealized_bps ?? s.unrealized_bps ?? 0);
+        const uCls = u > 0 ? "pos" : u < 0 ? "neg" : "";
+        const hot = s.hot_scanner;
+        let hotHtml = "";
+        if (hot && hot.enabled) {
+          const top = Array.isArray(hot.top) ? hot.top.slice(0, 5) : [];
+          const tops = top
+            .map(
+              (p) =>
+                `${p.symbol} (30m×${fmtNum(p.vol_ratio_30m ?? p.vol_ratio_5m, 2)}·${fmtNum(
+                  (p.change_15m_bps ?? p.change_5m_bps ?? 0) / 100,
+                  1
+                )}%)`
+            )
+            .join(" · ");
+          hotHtml = `<div style="margin-top:0.35rem"><strong>Hot auto-pair</strong> · ${
+            hot.last_reason || "—"
+          }${tops ? ` · top: ${tops}` : ""}</div>`;
+        }
+        momBox.innerHTML = `
+          <strong>Momentum</strong> · ${mom.last_reason || "—"} ·
+          score ${fmtNum(mom.score, 2)} ·
+          venues buy ${mom.venue_votes_buy ?? 0}/sell ${mom.venue_votes_sell ?? 0}
+          (${mom.venues_ok ?? 0} ok) ·
+          entry ${mom.entry_px ? fmtNum(mom.entry_px, priceDigits(mom.entry_px)) : "—"} ·
+          uPnL <span class="${uCls}">${fmtNum(u, 1)} bps</span> ·
+          trades ${mom.trades ?? 0} · wins ${mom.wins ?? 0} ·
+          realized ${fmtNum(mom.realized_pnl, 4)} USDT
+          ${hotHtml}
+        `;
+      } else if (strat === "smart_grid") {
+        const hot = s.hot_scanner;
+        if (hot && hot.enabled) {
+          momBox.classList.remove("hidden");
+          const top = Array.isArray(hot.top) ? hot.top.slice(0, 5) : [];
+          const tops = top
+            .map(
+              (p) =>
+                `${p.symbol} (30m×${fmtNum(p.vol_ratio_30m ?? p.vol_ratio_5m, 2)}·${fmtNum(
+                  (p.change_15m_bps ?? p.change_5m_bps ?? 0) / 100,
+                  1
+                )}%)`
+            )
+            .join(" · ");
+          momBox.innerHTML = `<strong>Hot multi-pair</strong> · ${
+            hot.last_reason || "—"
+          }${tops ? ` · ${tops}` : ""}`;
+        } else {
+          momBox.classList.add("hidden");
+          momBox.innerHTML = "";
+        }
+      } else {
+        momBox.classList.add("hidden");
+        momBox.innerHTML = "";
+      }
+    }
 
     const mmBox = $("mm-status");
     if (mmBox) {
@@ -385,14 +496,19 @@
       body.innerHTML = `<tr class="empty-row"><td colspan="7">No exchange open orders in paper mode</td></tr>`;
       return;
     }
-    meta.textContent = `${orders.length} open · ${s.symbol || ""}`;
+    const multiSyms = Array.isArray(s.exchange_open_orders_symbols)
+      ? s.exchange_open_orders_symbols
+      : [];
+    meta.textContent = multiSyms.length
+      ? `${orders.length} open · ${multiSyms.join(" · ")}`
+      : `${orders.length} open · ${s.symbol || ""}`;
     if (hint) {
       hint.textContent = orders.length
-        ? "Live Binance open orders for the active symbol (refreshes with status)."
-        : "No resting orders on the exchange for this symbol.";
+        ? "Live Binance open orders across hot multi-pair slots (refreshes with status)."
+        : "No resting orders on the exchange for active hot pairs.";
     }
     if (!orders.length) {
-      body.innerHTML = `<tr class="empty-row"><td colspan="7">No open orders</td></tr>`;
+      body.innerHTML = `<tr class="empty-row"><td colspan="8">No open orders</td></tr>`;
       return;
     }
     body.innerHTML = orders
@@ -400,6 +516,7 @@
         const side = (o.side || "").toLowerCase();
         const sideCls = side === "buy" ? "side-buy" : side === "sell" ? "side-sell" : "";
         return `<tr>
+          <td>${o.symbol || "—"}</td>
           <td class="${sideCls}">${side || "—"}</td>
           <td>${fmtNum(o.price, priceDigits(o.price))}</td>
           <td>${fmtNum(o.amount, 4)}</td>
@@ -452,10 +569,31 @@
       (liveOrderCount ?? "—") + (isPaper ? " · simulated" : " · exchange");
     renderOpenOrders(s);
 
-    const pnl = Number(s.realized_pnl_usdt ?? 0);
+    const sessionPnl = Number(
+      s.session_pnl_usdt ??
+        (s.starting_equity_usdt
+          ? Number(s.equity_usdt ?? 0) - Number(s.starting_equity_usdt)
+          : s.realized_pnl_usdt ?? 0)
+    );
+    const realized = Number(
+      s.momentum?.realized_pnl ?? s.realized_pnl_usdt ?? 0
+    );
+    const fees = Number(s.fees_usdt ?? s.trade_summary?.fees_total ?? 0);
     const pnlEl = $("m-pnl");
-    pnlEl.textContent = fmtNum(pnl, 4) + " USDT" + (isPaper ? " · sim" : "");
-    pnlEl.className = "value " + (pnl > 0 ? "pos" : pnl < 0 ? "neg" : "");
+    pnlEl.textContent = fmtNum(sessionPnl, 4) + " USDT" + (isPaper ? " · sim" : "");
+    pnlEl.className = "value " + (sessionPnl > 0 ? "pos" : sessionPnl < 0 ? "neg" : "");
+    const realizedEl = $("m-realized");
+    if (realizedEl) {
+      realizedEl.textContent =
+        fmtNum(realized, 4) + " USDT" + (isPaper ? " · sim" : "");
+      realizedEl.className =
+        "value " + (realized > 0 ? "pos" : realized < 0 ? "neg" : "");
+    }
+    const feesEl = $("m-fees");
+    if (feesEl) {
+      feesEl.textContent = fmtNum(fees, 4) + " USDT";
+      feesEl.className = "value " + (fees > 0 ? "neg" : "");
+    }
 
     const availEl = $("m-avail");
     const lblAvail = $("lbl-avail");
@@ -474,14 +612,34 @@
       lblAvail.textContent = "Sim quote bal";
       availEl.textContent = fmtNum(s.quote, 2) + " USDT · sim";
     } else {
-      lblAvail.textContent = "Available";
-      availEl.textContent = "—";
+      // Live bot status often has base/quote even without separate API block
+      lblAvail.textContent = "Balance";
+      const q = Number(s.quote ?? 0);
+      const b = Number(s.base ?? 0);
+      availEl.textContent =
+        fmtNum(q, 2) +
+        " USDT" +
+        (b > 0 ? ` · ${fmtNum(b, 2)} base` : "");
     }
 
-    $("m-range").textContent = `${fmtNum(s.lower, priceDigits(s.lower))} → ${fmtNum(
-      s.upper,
-      priceDigits(s.upper)
-    )}`;
+    const strat =
+      s.strategy ||
+      (s.momentum ? "momentum" : s.market_maker ? "market_maker" : "grid");
+    const lblRange = $("lbl-range");
+    if (strat === "momentum") {
+      if (lblRange) lblRange.textContent = "Entry / uPnL";
+      const entry = s.entry_px ?? s.momentum?.entry_px;
+      const ubps = s.unrealized_bps ?? s.momentum?.unrealized_bps;
+      $("m-range").textContent = entry
+        ? `${fmtNum(entry, priceDigits(entry))} · ${fmtNum(ubps, 1)} bps`
+        : "flat · live mid";
+    } else {
+      if (lblRange) lblRange.textContent = "Grid range";
+      $("m-range").textContent = `${fmtNum(s.lower, priceDigits(s.lower))} → ${fmtNum(
+        s.upper,
+        priceDigits(s.upper)
+      )}`;
+    }
     $("updated-meta").textContent =
       s.available === false
         ? s.error || "status unavailable"
@@ -512,10 +670,17 @@
 
     renderStrategyStatus(s);
 
-    if (s.symbol && (!watchSymbol || watchSymbol === s.symbol)) {
+    // Hot multi-grid: always follow bot primary pair (don't stick on old XPL)
+    if (s.symbol) {
       const src = s.market_source || watchSource || "spot";
-      if (watchSymbol !== s.symbol || watchSource !== src) {
-        if (!$("pair-input").value) $("pair-input").value = s.symbol;
+      const followBot =
+        s.strategy === "smart_grid" ||
+        s.strategy === "momentum" ||
+        !watchSymbol ||
+        watchSymbol === s.symbol;
+      if (followBot && (watchSymbol !== s.symbol || watchSource !== src)) {
+        const inp = $("pair-input");
+        if (inp) inp.value = s.symbol;
         setWatch(s.symbol, src);
       }
     }

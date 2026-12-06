@@ -268,6 +268,47 @@ class BinanceExchange(Exchange):
         ticker = self._exchange.fetch_ticker(symbol)
         return float(ticker["last"])
 
+    def fetch_tick_size(self, symbol: str) -> float:
+        """PRICE_FILTER tickSize (0.0 if unknown)."""
+        try:
+            self._exchange.load_markets(False)
+            market = self._exchange.market(symbol)
+            for f in (market.get("info") or {}).get("filters") or []:
+                if f.get("filterType") == "PRICE_FILTER":
+                    return float(f.get("tickSize") or 0.0)
+        except Exception:
+            logger.debug("tick size lookup failed", exc_info=True)
+        return 0.0
+
+    def is_market_trading(self, symbol: str) -> bool:
+        """True only when Binance spot status is TRADING (not BREAK)."""
+        try:
+            self._exchange.load_markets(False)
+            market = self._exchange.market(symbol)
+            if market.get("active") is False:
+                return False
+            status = str((market.get("info") or {}).get("status") or "").upper()
+            return status in {"", "TRADING"} and bool(market.get("spot", True))
+        except Exception:
+            logger.debug("market status lookup failed", exc_info=True)
+            return False
+
+    def fetch_min_notional(self, symbol: str) -> float:
+        """MIN_NOTIONAL / NOTIONAL filter floor (USDT), default 5."""
+        try:
+            self._exchange.load_markets(False)
+            market = self._exchange.market(symbol)
+            limits = (market.get("limits") or {}).get("cost") or {}
+            mn = float(limits.get("min") or 0.0)
+            if mn > 0:
+                return mn
+            for f in (market.get("info") or {}).get("filters") or []:
+                if f.get("filterType") in {"NOTIONAL", "MIN_NOTIONAL"}:
+                    return float(f.get("minNotional") or f.get("notional") or 5.0)
+        except Exception:
+            logger.debug("min notional lookup failed", exc_info=True)
+        return 5.0
+
     def fetch_balance(self) -> dict[str, float]:
         bal = self._exchange.fetch_balance()
         free = bal.get("free") or {}
@@ -279,6 +320,57 @@ class BinanceExchange(Exchange):
             "base_free": float(free.get(self.base_asset, 0.0) or 0.0),
             "quote_free": float(free.get(self.quote_asset, 0.0) or 0.0),
         }
+
+    def fetch_balance_for_symbol(self, symbol: str) -> dict[str, float]:
+        """Balance for an arbitrary BASE/QUOTE spot symbol (multi-pair grids)."""
+        base, quote = symbol.split("/")
+        bal = self._exchange.fetch_balance()
+        free = bal.get("free") or {}
+        total = bal.get("total") or {}
+        return {
+            "base": float(total.get(base, free.get(base, 0.0)) or 0.0),
+            "quote": float(total.get(quote, free.get(quote, 0.0)) or 0.0),
+            "base_free": float(free.get(base, 0.0) or 0.0),
+            "quote_free": float(free.get(quote, 0.0) or 0.0),
+        }
+
+    def list_spot_base_holdings(
+        self, *, quote: str = "USDT", min_notional: float = 5.0
+    ) -> list[tuple[str, float, float]]:
+        """Return [(BASE/QUOTE, base_qty, mid)] for non-dust spot bags."""
+        bal = self._exchange.fetch_balance()
+        total = bal.get("total") or {}
+        out: list[tuple[str, float, float]] = []
+        skip = {
+            quote.upper(),
+            "BNB",
+            "USD",
+            "EUR",
+            "BFUSD",
+            "FDUSD",
+            "USDC",
+            "TUSD",
+            "DAI",
+        }
+        for asset, qty in total.items():
+            try:
+                q = float(qty or 0)
+            except (TypeError, ValueError):
+                continue
+            a = str(asset).upper()
+            if q <= 0 or a in skip or a.startswith("LD"):  # earn/flexible
+                continue
+            sym = f"{a}/{quote.upper()}"
+            try:
+                if not self.is_market_trading(sym):
+                    continue
+                mid = float(self.fetch_ticker_price(sym))
+            except Exception:
+                continue
+            if mid * q >= min_notional:
+                out.append((sym, q, mid))
+        out.sort(key=lambda x: x[1] * x[2], reverse=True)
+        return out
 
     def create_limit_order(
         self,
