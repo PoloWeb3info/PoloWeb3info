@@ -1,9 +1,12 @@
-"""System configuration — PRD §1 defaults (spot-only, $100 simulation)."""
+"""System configuration — PRD §1/§2 defaults (spot-only, $100 simulation)."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+
+from spot_ta_bot.modules.analysis.indicators import IndicatorConfig
+from spot_ta_bot.modules.analysis.regression import RegressionConfig
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -15,12 +18,10 @@ def _bool(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class SystemConfig:
-    """Top-level product config. Later PRD sections extend module configs."""
-
     project_name: str = "Professional Binance Spot Trading Bot"
     exchange: str = "binance"
-    market_type: str = "spot"  # PRD: Spot Only — never futures/margin
-    trading_mode: str = "simulation"  # simulation | live
+    market_type: str = "spot"
+    trading_mode: str = "simulation"  # simulation|paper|backtest|live(blocked)
     starting_capital_usdt: float = 100.0
     primary_objective: str = "capital_protection_positive_expectancy"
     trading_style: str = "intraday_hf_signal_scan"
@@ -32,7 +33,14 @@ class SystemConfig:
     status_path: str = "/opt/spot-ta-bot/data/status.json"
     poll_interval_sec: float = 5.0
     symbol: str = "BTC/USDT"
-    # Module enable flags (all on; implementations filled by later PRD steps)
+    kline_interval: str = "5m"
+    kline_limit: int = 200
+    min_confirmations: int = 3
+    stop_loss_pct: float = 1.0
+    take_profit_pct: float = 1.5
+    risk_per_trade_pct: float = 1.0
+    max_position_frac: float = 0.25
+    run_backtest_on_start: bool = True
     modules: tuple[str, ...] = field(
         default_factory=lambda: (
             "analysis",
@@ -42,8 +50,12 @@ class SystemConfig:
             "risk",
             "analytics",
             "admin",
+            "backtest",
+            "security",
         )
     )
+    indicator: IndicatorConfig = field(default_factory=IndicatorConfig)
+    regression: RegressionConfig = field(default_factory=RegressionConfig)
 
     def validate(self) -> None:
         if self.market_type.lower() != "spot":
@@ -52,17 +64,37 @@ class SystemConfig:
             raise ValueError("PRD §1 requires Binance Spot API")
         if self.starting_capital_usdt <= 0:
             raise ValueError("starting_capital_usdt must be positive")
-        if self.trading_mode not in {"simulation", "live"}:
-            raise ValueError("trading_mode must be simulation|live")
+        if self.trading_mode not in {"simulation", "paper", "live", "backtest"}:
+            raise ValueError("trading_mode must be simulation|paper|live|backtest")
 
 
 def load_config() -> SystemConfig:
     mode = (os.getenv("TRADING_MODE") or os.getenv("MODE") or "simulation").strip().lower()
     if mode in {"sim", "paper", "simulation"}:
-        mode = "simulation"
+        mode = "paper" if mode == "paper" else "simulation"
     elif mode in {"live", "real"}:
         mode = "live"
+    elif mode == "backtest":
+        mode = "backtest"
     capital = float(os.getenv("STARTING_CAPITAL_USDT") or os.getenv("PAPER_QUOTE_BALANCE") or 100)
+    ind = IndicatorConfig(
+        ema_fast=int(os.getenv("IND_EMA_FAST") or 9),
+        ema_slow=int(os.getenv("IND_EMA_SLOW") or 21),
+        rsi_period=int(os.getenv("IND_RSI_PERIOD") or 14),
+        rsi_buy_below=float(os.getenv("IND_RSI_BUY_BELOW") or 35),
+        rsi_sell_above=float(os.getenv("IND_RSI_SELL_ABOVE") or 65),
+        macd_fast=int(os.getenv("IND_MACD_FAST") or 12),
+        macd_slow=int(os.getenv("IND_MACD_SLOW") or 26),
+        macd_signal=int(os.getenv("IND_MACD_SIGNAL") or 9),
+        bb_period=int(os.getenv("IND_BB_PERIOD") or 20),
+        bb_std=float(os.getenv("IND_BB_STD") or 2),
+        atr_period=int(os.getenv("IND_ATR_PERIOD") or 14),
+        volume_ma=int(os.getenv("IND_VOLUME_MA") or 20),
+    )
+    reg = RegressionConfig(
+        lookback=int(os.getenv("REG_LOOKBACK") or 50),
+        channel_std=float(os.getenv("REG_CHANNEL_STD") or 2),
+    )
     cfg = SystemConfig(
         market_type=(os.getenv("MARKET_TYPE") or "spot").strip().lower(),
         trading_mode=mode,
@@ -73,6 +105,16 @@ def load_config() -> SystemConfig:
         status_path=os.getenv("STATUS_PATH") or "/opt/spot-ta-bot/data/status.json",
         poll_interval_sec=float(os.getenv("POLL_INTERVAL_SEC") or 5),
         symbol=(os.getenv("SYMBOL") or "BTC/USDT").strip().upper(),
+        kline_interval=os.getenv("KLINE_INTERVAL") or "5m",
+        kline_limit=int(os.getenv("KLINE_LIMIT") or 200),
+        min_confirmations=int(os.getenv("MIN_CONFIRMATIONS") or 3),
+        stop_loss_pct=float(os.getenv("STOP_LOSS_PCT") or 1.0),
+        take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT") or 1.5),
+        risk_per_trade_pct=float(os.getenv("RISK_PER_TRADE_PCT") or 1.0),
+        max_position_frac=float(os.getenv("MAX_POSITION_FRAC") or 0.25),
+        run_backtest_on_start=_bool("RUN_BACKTEST_ON_START", True),
+        indicator=ind,
+        regression=reg,
     )
     cfg.validate()
     return cfg

@@ -18,5 +18,13 @@ services:
       ADMIN_PORT: "8080"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-change-me}"
       POLL_INTERVAL_SEC: "${POLL_INTERVAL_SEC:-5}"
+      LIVE_TRADING_ENABLED: "false"
+      LEGAL_REQUIREMENTS_VERIFIED: "false"
+      PRD2_ALLOW_LIVE_UNLOCK: "false"
+      RUN_BACKTEST_ON_START: "true"
+      MIN_CONFIRMATIONS: "${MIN_CONFIRMATIONS:-3}"
+      STOP_LOSS_PCT: "${STOP_LOSS_PCT:-1.0}"
+      TAKE_PROFIT_PCT: "${TAKE_PROFIT_PCT:-1.5}"
+      KLINE_INTERVAL: "${KLINE_INTERVAL:-5m}"
     volumes:
       - ./data/spot_ta:/opt/spot-ta-bot/data
