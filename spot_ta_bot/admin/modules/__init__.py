@@ -1,0 +1,23 @@
+"""Independent Admin Panel modules (PRD Architecture A)."""
+
+from __future__ import annotations
+
+ADMIN_MODULES: tuple[dict[str, str], ...] = (
+    {"id": "dashboard", "title": "Dashboard", "path": "/api/admin/dashboard/"},
+    {"id": "exchange_api", "title": "Exchange API Management", "path": "/api/admin/exchange-api/"},
+    {"id": "market_scanner", "title": "Market Scanner", "path": "/api/admin/market-scanner/"},
+    {"id": "chart_analysis", "title": "Chart Analysis", "path": "/api/admin/chart-analysis/"},
+    {"id": "indicators", "title": "Indicator Management", "path": "/api/admin/indicators/"},
+    {"id": "regression", "title": "Regression Trend Engine", "path": "/api/admin/regression/"},
+    {"id": "strategy", "title": "Strategy Management", "path": "/api/admin/strategy/"},
+    {"id": "signals", "title": "Signal Management", "path": "/api/admin/signals/"},
+    {"id": "trades", "title": "Trade Management", "path": "/api/admin/trades/"},
+    {"id": "risk", "title": "Risk Management", "path": "/api/admin/risk/"},
+    {"id": "backtesting", "title": "Backtesting", "path": "/api/admin/backtesting/"},
+    {"id": "paper_trading", "title": "Paper Trading", "path": "/api/admin/paper-trading/"},
+    {"id": "portfolio", "title": "Portfolio Management", "path": "/api/admin/portfolio/"},
+    {"id": "performance", "title": "Performance Analytics", "path": "/api/admin/performance/"},
+    {"id": "notifications", "title": "Notifications", "path": "/api/admin/notifications/"},
+    {"id": "logs", "title": "System Logs", "path": "/api/admin/logs/"},
+    {"id": "security", "title": "Security Settings", "path": "/api/admin/security/"},
+)

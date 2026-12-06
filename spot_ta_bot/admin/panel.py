@@ -1,74 +1,75 @@
-"""Admin Panel — health, status, strategy controls, security (PRD §2 #10 #13 #14)."""
+"""Centralized Admin Panel — mounts all independent Admin modules (PRD Architecture A)."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
 
-from spot_ta_bot.modules.strategy_controls import StrategyControls, load_controls, save_controls
+from spot_ta_bot.admin.deps import require_admin
+from spot_ta_bot.admin.modules import ADMIN_MODULES
+from spot_ta_bot.admin.modules import (
+    backtesting,
+    chart_analysis,
+    dashboard,
+    exchange_api,
+    indicators,
+    logs,
+    market_scanner,
+    notifications,
+    paper_trading,
+    performance,
+    portfolio,
+    regression,
+    risk,
+    security,
+    signals,
+    strategy,
+    trades,
+)
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import read_status
+from spot_ta_bot.admin.deps import STATUS_PATH
 
-STATUS_PATH = os.getenv("STATUS_PATH") or "/opt/spot-ta-bot/data/status.json"
-PASSWORD = os.getenv("ADMIN_PASSWORD") or os.getenv("CONTROL_PANEL_PASSWORD") or "change-me"
+app = FastAPI(title="Spot TA Bot Admin", version="0.3.0-arch-admin")
 
-app = FastAPI(title="Spot TA Bot Admin", version="0.2.0-prd2")
-
-
-def _auth(password: str | None) -> None:
-    if not password or password != PASSWORD:
-        raise HTTPException(status_code=401, detail="Authentication required")
-
-
-class ControlsUpdate(BaseModel):
-    master_enabled: bool | None = None
-    signal_strategy_enabled: bool | None = None
-    auto_execute_enabled: bool | None = None
-    sl_tp_enabled: bool | None = None
-    backtest_enabled: bool | None = None
-    paper_trading_enabled: bool | None = None
-    live_strategy_enabled: bool | None = Field(
-        default=None,
-        description="Cannot enable live orders without legal verification gate",
-    )
-
-
-@app.get("/", response_class=HTMLResponse)
-async def home() -> str:
-    return """<!doctype html>
-<html><head><meta charset="utf-8"><title>Spot TA Bot Admin</title>
-<style>
- body{font-family:ui-sans-serif,system-ui;background:#0b1220;color:#e8eefc;margin:0;padding:2rem}
- .card{max-width:860px;margin:auto;padding:1.5rem;border:1px solid #243047;border-radius:12px;background:#121a2b}
- h1{margin:0 0 .5rem;font-size:1.4rem} p,li{opacity:.9;line-height:1.5}
- code{background:#1a2438;padding:.1rem .35rem;border-radius:4px}
- a{color:#8ec5ff}
-</style></head>
-<body><div class="card">
-<h1>Professional Binance Spot Trading Bot — Admin</h1>
-<p>PRD §2 control plane. Live trading remains legally gated.</p>
-<ul>
-<li><a href="/api/health">/api/health</a> — public</li>
-<li><code>GET /api/status</code> — header <code>X-Admin-Password</code></li>
-<li><code>GET/POST /api/strategy-controls</code> — manual strategy switches</li>
-<li><code>GET /api/security</code> — API/live gates</li>
-<li><code>GET /api/requirements</code> — §2 checklist</li>
-</ul>
-</div></body></html>"""
+for mod in (
+    dashboard,
+    exchange_api,
+    market_scanner,
+    chart_analysis,
+    indicators,
+    regression,
+    strategy,
+    signals,
+    trades,
+    risk,
+    backtesting,
+    paper_trading,
+    portfolio,
+    performance,
+    notifications,
+    logs,
+    security,
+):
+    app.include_router(mod.router)
 
 
+@app.get("/api/admin/modules")
+async def list_modules(_: None = Depends(require_admin)) -> dict[str, Any]:
+    return {"ok": True, "count": len(ADMIN_MODULES), "modules": list(ADMIN_MODULES)}
+
+
+# ---- legacy compatibility routes from §1/§2 ----
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     st = read_status(STATUS_PATH)
     sec = security_state()
     return {
         "ok": True,
-        "prd_section": 2,
+        "prd_section": "architecture_admin",
         "running": bool(st.get("running")),
         "trading_mode": st.get("trading_mode") or "unknown",
         "market_type": st.get("market_type") or "spot",
@@ -77,89 +78,106 @@ async def health() -> dict[str, Any]:
         "live_orders_allowed": sec.live_orders_allowed,
         "live_block_reason": sec.reason,
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
+        "admin_modules": len(ADMIN_MODULES),
         "status_present": Path(STATUS_PATH).is_file(),
     }
 
 
 @app.get("/api/status")
-async def status(x_admin_password: str | None = Header(default=None)) -> dict[str, Any]:
-    _auth(x_admin_password)
+async def status(_: None = Depends(require_admin)) -> dict[str, Any]:
     st = read_status(STATUS_PATH)
     if not st:
-        return {"ok": False, "detail": "status_not_ready", "prd_section": 2}
-    return {"ok": True, "prd_section": 2, "status": st}
+        return {"ok": False, "detail": "status_not_ready"}
+    return {"ok": True, "status": st}
 
 
-@app.get("/api/security")
-async def security(x_admin_password: str | None = Header(default=None)) -> dict[str, Any]:
-    _auth(x_admin_password)
-    sec = security_state()
-    return {
-        "ok": True,
-        "live_orders_allowed": sec.live_orders_allowed,
-        "reason": sec.reason,
-        "legal_requirements_verified": sec.legal_requirements_verified,
-        "live_trading_enabled_flag": sec.live_trading_enabled_flag,
-        "api_key_present": sec.api_key_present,
-        "api_secret_present": sec.api_secret_present,
-        "withdraw_permission_forbidden": sec.withdraw_permission_forbidden,
-        "note": "PRD §2 #15 — live trading disabled until legal requirements verified",
-    }
-
-
-@app.get("/api/strategy-controls")
-async def get_controls(x_admin_password: str | None = Header(default=None)) -> dict[str, Any]:
-    _auth(x_admin_password)
-    return {"ok": True, "controls": load_controls().as_dict()}
-
-
-@app.post("/api/strategy-controls")
-async def set_controls(
-    body: ControlsUpdate,
-    x_admin_password: str | None = Header(default=None),
-) -> dict[str, Any]:
-    _auth(x_admin_password)
-    ctrl = load_controls()
-    data = body.model_dump(exclude_none=True)
-    # Never allow live via admin alone without security gate
-    if data.get("live_strategy_enabled") is True and not security_state().live_orders_allowed:
-        raise HTTPException(
-            status_code=403,
-            detail="Live strategy cannot be enabled: legal/security gate closed (PRD §2 #15)",
-        )
-    for k, v in data.items():
-        setattr(ctrl, k, v)
-    save_controls(ctrl)
-    return {"ok": True, "controls": ctrl.as_dict()}
-
-
-@app.get("/api/requirements")
-async def requirements(x_admin_password: str | None = Header(default=None)) -> dict[str, Any]:
-    _auth(x_admin_password)
-    st = read_status(STATUS_PATH)
-    sec = security_state()
-    checklist = {
-        1: bool((st.get("api_monitor") or {}).get("ok")),
-        2: bool((st.get("analysis") or {}).get("ready")),
-        3: bool(((st.get("analysis") or {}).get("regression") or {}).get("trend")),
-        4: bool(((st.get("analysis") or {}).get("indicator_config"))),
-        5: (st.get("signal") or {}).get("action") in {"hold", "buy", "sell"},
-        6: "required_confirmations" in (st.get("signal") or {}),
-        7: "position_size_usdt" in (st.get("risk") or {}),
-        8: True,  # path exists; live blocked
-        9: "stop_loss_pct" in (st.get("risk") or {}),
-        10: True,  # this admin panel
-        11: st.get("backtest") is not None,
-        12: "realized_net_profit_usdt" in (st.get("analytics") or {}),
-        13: st.get("api_monitor") is not None and st.get("security") is not None,
-        14: st.get("strategy_controls") is not None,
-        15: sec.live_orders_allowed is False or sec.legal_requirements_verified,
-    }
-    return {
-        "ok": True,
-        "prd_section": 2,
-        "checklist": checklist,
-        "all_pass": all(checklist.values()),
-        "live_orders_allowed": sec.live_orders_allowed,
-        "live_reason": sec.reason,
-    }
+@app.get("/", response_class=HTMLResponse)
+async def home() -> str:
+    # Independent-module admin shell
+    nav = "".join(
+        f'<button type="button" data-path="{m["path"]}" data-id="{m["id"]}">{m["title"]}</button>'
+        for m in ADMIN_MODULES
+    )
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Spot TA Bot — Admin Panel</title>
+<style>
+:root {{ --bg:#0b1220; --panel:#121a2b; --line:#243047; --text:#e8eefc; --muted:#9db0d0; --accent:#6ea8fe; --ok:#3ddc97; --bad:#ff6b6b; }}
+*{{box-sizing:border-box}} body{{margin:0;font-family:ui-sans-serif,system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--text);display:grid;grid-template-columns:280px 1fr;min-height:100vh}}
+aside{{border-right:1px solid var(--line);background:#0e1626;padding:1rem;overflow:auto}}
+main{{padding:1.25rem 1.5rem;overflow:auto}}
+h1{{font-size:1.15rem;margin:0 0 .25rem}} .sub{{color:var(--muted);font-size:.85rem;margin-bottom:1rem}}
+nav{{display:flex;flex-direction:column;gap:.35rem}}
+nav button{{text-align:left;background:transparent;border:1px solid transparent;color:var(--text);padding:.55rem .7rem;border-radius:8px;cursor:pointer}}
+nav button:hover,nav button.active{{background:#18233a;border-color:var(--line)}}
+.top{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem}}
+input{{background:#0b1220;border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:8px;min-width:220px}}
+.btn{{background:var(--accent);color:#081018;border:0;border-radius:8px;padding:.55rem .9rem;font-weight:600;cursor:pointer}}
+.card{{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem}}
+pre{{white-space:pre-wrap;word-break:break-word;background:#0b1220;border:1px solid var(--line);border-radius:8px;padding:1rem;max-height:70vh;overflow:auto;font-size:.82rem}}
+.pill{{display:inline-block;padding:.15rem .5rem;border-radius:999px;background:#1a2438;color:var(--muted);font-size:.75rem}}
+.pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
+@media (max-width:860px){{body{{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}}}}
+</style></head>
+<body>
+<aside>
+  <h1>Admin Panel</h1>
+  <div class="sub">Independent modules · Spot only · Live gated</div>
+  <nav id="nav">{nav}</nav>
+</aside>
+<main>
+  <div class="top">
+    <div>
+      <div class="sub">Admin password</div>
+      <input id="pwd" type="password" placeholder="X-Admin-Password" />
+    </div>
+    <button class="btn" id="load">Load module</button>
+    <span id="health" class="pill">health…</span>
+  </div>
+  <div class="card">
+    <h1 id="title">Dashboard</h1>
+    <div class="sub" id="path">/api/admin/dashboard</div>
+    <pre id="out">Select a module and click Load.</pre>
+  </div>
+</main>
+<script>
+const pwd = document.getElementById('pwd');
+const out = document.getElementById('out');
+const title = document.getElementById('title');
+const pathEl = document.getElementById('path');
+const health = document.getElementById('health');
+let active = '/api/admin/dashboard';
+pwd.value = localStorage.getItem('admin_pwd') || '';
+pwd.addEventListener('change', () => localStorage.setItem('admin_pwd', pwd.value));
+async function refreshHealth() {{
+  try {{
+    const r = await fetch('/api/health');
+    const j = await r.json();
+    health.textContent = `modules=${{j.admin_modules}} live=${{j.live_orders_allowed}} api=${{j.api_ok}} equity=${{j.equity_usdt}}`;
+    health.className = 'pill ' + (j.ok && j.live_orders_allowed === false ? 'ok' : 'bad');
+  }} catch (e) {{ health.textContent = 'health error'; health.className = 'pill bad'; }}
+}}
+async function load(path) {{
+  active = path;
+  pathEl.textContent = path;
+  out.textContent = 'Loading…';
+  const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const text = await r.text();
+  try {{ out.textContent = JSON.stringify(JSON.parse(text), null, 2); }}
+  catch {{ out.textContent = text; }}
+}}
+document.getElementById('nav').addEventListener('click', (e) => {{
+  const btn = e.target.closest('button[data-path]');
+  if (!btn) return;
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  title.textContent = btn.textContent;
+  load(btn.dataset.path);
+}});
+document.getElementById('load').onclick = () => load(active);
+refreshHealth();
+setInterval(refreshHealth, 10000);
+document.querySelector('nav button')?.classList.add('active');
+</script>
+</body></html>"""

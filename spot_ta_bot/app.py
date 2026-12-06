@@ -159,6 +159,7 @@ class SpotTABot:
 
         self.execution.mark(price)
         perf = self.analytics.snapshot(self.execution.portfolio)
+        perf["recent_fills"] = list(self.execution.portfolio.fills)[-20:]
         ind_vals = (analysis.indicators or {}).get("values") or {}
         status = {
             "project": self.cfg.project_name,

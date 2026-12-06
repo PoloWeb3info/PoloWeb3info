@@ -1,0 +1,82 @@
+"""PRD Architecture A — Admin Panel independent modules."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi import HTTPException
+
+from spot_ta_bot.admin.deps import require_admin
+from spot_ta_bot.admin.modules import ADMIN_MODULES
+from spot_ta_bot.admin.panel import app
+
+
+EXPECTED_TITLES = [
+    "Dashboard",
+    "Exchange API Management",
+    "Market Scanner",
+    "Chart Analysis",
+    "Indicator Management",
+    "Regression Trend Engine",
+    "Strategy Management",
+    "Signal Management",
+    "Trade Management",
+    "Risk Management",
+    "Backtesting",
+    "Paper Trading",
+    "Portfolio Management",
+    "Performance Analytics",
+    "Notifications",
+    "System Logs",
+    "Security Settings",
+]
+
+
+def test_admin_module_registry_has_exactly_17_named_modules() -> None:
+    assert len(ADMIN_MODULES) == 17
+    titles = [m["title"] for m in ADMIN_MODULES]
+    assert titles == EXPECTED_TITLES
+
+
+def test_all_admin_module_routes_are_registered() -> None:
+    registered = []
+    for route in app.routes:
+        path = getattr(route, "path", None)
+        if path:
+            registered.append(path)
+    for mod in ADMIN_MODULES:
+        assert mod["path"] in registered, f"missing route {mod['path']}"
+    assert "/api/admin/modules" in registered
+    assert "/api/health" in registered
+
+
+def test_admin_modules_via_testclient() -> None:
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    assert client.get("/api/health").json()["admin_modules"] == 17
+    for mod in ADMIN_MODULES:
+        assert client.get(mod["path"]).status_code == 401
+        r = client.get(mod["path"], headers={"X-Admin-Password": "change-me"})
+        assert r.status_code == 200, mod["path"]
+        assert r.json().get("ok") is True
+
+
+def test_admin_auth_rejects_missing_password() -> None:
+    import asyncio
+
+    async def _run() -> None:
+        with pytest.raises(HTTPException) as ei:
+            await require_admin(None)
+        assert ei.value.status_code == 401
+
+    asyncio.run(_run())
+
+
+def test_health_handler_reports_module_count() -> None:
+    import asyncio
+    from spot_ta_bot.admin.panel import health
+
+    data = asyncio.run(health())
+    assert data["ok"] is True
+    assert data["admin_modules"] == 17
+    assert data["spot_only"] is True
