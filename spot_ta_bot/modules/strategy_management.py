@@ -121,10 +121,11 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
         common["enabled"] = True
         common["min_signal_score"] = 85
         common["indicator_parameters"] = {
-            "min_volume_ratio": 1.0,  # must exceed 20-candle average
+            "min_volume_ratio": 1.5,  # match indicator breakout (≥1.5× MA20)
             "volume_ma_bars": 20,
             "max_extension_atr": 2.5,
             "retest_lookback_bars": 12,
+            "max_soft_retest_pct": 0.008,  # 0.8% — soft near-level only with structure
             "max_spread_bps": 25.0,
             "max_entry_change_24h_pct": 12.0,
         }
@@ -515,8 +516,8 @@ def evaluate_strategy_c(
     )
 
     vol_ratio = float(v.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
-    min_vol = float(params.get("min_volume_ratio", 1.0))
-    vol_ok = vol_ratio > min_vol or bool(v.get("volume_breakout"))
+    min_vol = float(params.get("min_volume_ratio", 1.5))
+    vol_ok = vol_ratio >= min_vol or bool(v.get("volume_breakout"))
     checks.append(
         ConditionCheck(
             "volume_exceeds_average",
@@ -547,21 +548,22 @@ def evaluate_strategy_c(
     retest = retest or any(
         (r or {}).get("code") == "retest_resistance_as_support" for r in (br.get("retests") or [])
     )
-    # Soft: near prior resistance after breakout (holds as support)
-    if not retest and resistance > 0 and close > 0:
-        retest = above and abs(close - resistance) / max(resistance, 1e-9) <= 0.012
+    # Soft near-level only with structure evidence + non-collapsing volume (not "still near breakout").
+    if not retest and resistance > 0 and close > 0 and above:
+        soft_pct = float(params.get("max_soft_retest_pct", 0.008))
+        near = abs(close - resistance) / max(resistance, 1e-9) <= soft_pct
+        structure_break = bool(bos_up or breakout_code or struct_break)
+        vol_hold = vol_ratio >= max(1.0, min_vol * 0.75)
+        retest = near and structure_break and vol_hold
     checks.append(ConditionCheck("retest_confirms_support", retest, f"retest={retest}"))
 
-    five_m = (
-        execution.get("bias") == "bullish"
-        or bool(v.get("bullish_candle"))
-        or (v.get("macd_hist") is not None and float(v.get("macd_hist") or 0) > 0)
-    )
+    # 5m bias or bullish candle required — MACD hist alone is insufficient (false confirms).
+    five_m = execution.get("bias") == "bullish" or bool(v.get("bullish_candle"))
     checks.append(
         ConditionCheck(
             "five_m_bullish_confirm",
             five_m,
-            f"exec={execution.get('bias')} candle={v.get('bullish_candle')} macd_hist={v.get('macd_hist')}",
+            f"exec={execution.get('bias')} candle={v.get('bullish_candle')}",
         )
     )
 
@@ -713,12 +715,17 @@ def evaluate_all_strategies(
         valid.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
         winner = valid[0]
     else:
-        # Live soft path: allow a near-complete setup (≥ hint floor) so qualified
-        # markets are not stuck waiting for every micro-trigger (e.g. exact 5m pullback).
-        soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "1").strip().lower() in {"1", "true", "yes"}
+        # Live soft path (OFF by default for VBR — soft winners were a false-entry vector).
+        soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "0").strip().lower() in {"1", "true", "yes", "on"}
         live_mode = (os.getenv("TRADING_MODE") or "").strip().lower() == "live"
-        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 75)
-        if soft_on and live_mode:
+        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 85)
+        vbr_strict = (os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        if soft_on and live_mode and not vbr_strict:
             soft = [r for r in results if r.enabled and float(r.score_hint or 0) >= soft_floor]
             if soft:
                 soft.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))

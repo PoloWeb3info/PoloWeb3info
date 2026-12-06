@@ -36,9 +36,10 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
             "buy": {"rule": "ema_crossover_bullish"},
             "sell": {"rule": "ema_crossover_bearish"},
         },
-        "default_weight": 1.0,
+        "default_weight": 0.9,
         "uses": ["trend_direction", "pullback_confirmation", "moving_average_crossover", "dynamic_support_resistance"],
         "score_family": "trend",
+        "note": "Buy/sell vote only on true EMA9/20 cross event; alignment is context",
     },
     {
         "id": "rsi",
@@ -49,11 +50,12 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "param_keys": ("rsi_period", "rsi_buy_below", "rsi_sell_above"),
         "default_params": {"rsi_period": 14, "rsi_buy_below": 30.0, "rsi_sell_above": 70.0},
         "default_signal": {
-            "buy": {"rule": "rsi_lte", "threshold_key": "rsi_buy_below"},
+            "buy": {"rule": "rsi_bullish_recovery"},
             "sell": {"rule": "rsi_gte", "threshold_key": "rsi_sell_above"},
         },
-        "default_weight": 1.0,
+        "default_weight": 0.7,
         "uses": ["momentum_confirmation", "bullish_recovery", "bearish_weakening", "divergence_detection"],
+        "note": "Raw RSI≤30 is context only — never a standalone buy",
     },
     {
         "id": "macd",
@@ -64,13 +66,13 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "param_keys": ("macd_fast", "macd_slow", "macd_signal"),
         "default_params": {"macd_fast": 12, "macd_slow": 26, "macd_signal": 9},
         "default_signal": {
-            "buy": {"rule": "macd_hist_pos"},
-            "sell": {"rule": "macd_hist_neg"},
+            "buy": {"rule": "macd_hist_cross_up"},
+            "sell": {"rule": "macd_hist_cross_down"},
         },
-        "default_weight": 1.0,
+        "default_weight": 0.85,
         "uses": ["momentum_crossover", "histogram_strength", "trend_confirmation"],
         "score_family": "trend",
-        "note": "Correlated with EMA/Supertrend — scoring applies anti-redundancy",
+        "note": "Vote on histogram flip; correlated with EMA — anti-redundancy applies",
     },
     {
         "id": "bollinger",
@@ -81,11 +83,12 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "param_keys": ("bb_period", "bb_std"),
         "default_params": {"bb_period": 20, "bb_std": 2.0},
         "default_signal": {
-            "buy": {"rule": "close_lte_bb_lower"},
+            "buy": {"rule": "close_lte_bb_lower_sideways"},
             "sell": {"rule": "close_gte_bb_upper"},
         },
-        "default_weight": 0.8,
+        "default_weight": 0.5,
         "uses": ["volatility_analysis", "band_breakout", "mean_reversion", "price_extension"],
+        "note": "Mean-reversion buys only in sideways ADX — avoid fighting trends",
     },
     {
         "id": "atr",
@@ -107,13 +110,14 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "required": True,
         "value_keys": ("adx", "plus_di", "minus_di", "adx_regime"),
         "param_keys": ("adx_period", "adx_trend_threshold"),
-        "default_params": {"adx_period": 14, "adx_trend_threshold": 20.0},
+        "default_params": {"adx_period": 14, "adx_trend_threshold": 25.0},
         "default_signal": {
             "buy": {"rule": "adx_trending_plus_di"},
             "sell": {"rule": "adx_trending_minus_di"},
         },
-        "default_weight": 0.8,
+        "default_weight": 1.0,
         "uses": ["trend_strength", "trend_vs_sideways_classification"],
+        "note": "Threshold 25 reduces chop false trends vs classic 20",
     },
     {
         "id": "volume",
@@ -122,13 +126,14 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "required": True,
         "value_keys": ("volume", "volume_ma", "volume_ratio", "volume_breakout", "volume_unusual"),
         "param_keys": ("volume_ma", "volume_breakout_ratio", "volume_unusual_ratio"),
-        "default_params": {"volume_ma": 20, "volume_breakout_ratio": 1.5, "volume_unusual_ratio": 2.0},
+        "default_params": {"volume_ma": 20, "volume_breakout_ratio": 1.5, "volume_unusual_ratio": 2.5},
         "default_signal": {
             "buy": {"rule": "volume_breakout"},
             "sell": {"rule": "volume_breakout"},
         },
-        "default_weight": 0.7,
+        "default_weight": 1.0,
         "uses": ["current_volume", "average_volume_20", "volume_ratio", "volume_breakout", "unusual_volume"],
+        "note": "Primary VBR filter — breakout requires ≥1.5× MA20",
     },
     {
         "id": "vwap",
@@ -139,11 +144,12 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "param_keys": (),
         "default_params": {},
         "default_signal": {
-            "buy": {"rule": "price_above_vwap"},
-            "sell": {"rule": "price_below_vwap"},
+            "buy": {"rule": "price_above_vwap_trend_confirm"},
+            "sell": {"rule": "price_below_vwap_trend_confirm"},
         },
-        "default_weight": 0.8,
+        "default_weight": 0.6,
         "uses": ["price_vs_vwap", "intraday_trend_confirmation", "pullback_confirmation"],
+        "note": "Session VWAP confirm only with ADX trend — not a standalone buy",
     },
     # Optional modules (§6.1) — default disabled
     {
@@ -210,8 +216,9 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
         "param_keys": ("sr_lookback",),
         "default_params": {"sr_lookback": 20},
         "default_signal": {"buy": {"rule": "none"}, "sell": {"rule": "none"}},
-        "default_weight": 0.4,
-        "default_enabled": False,
+        "default_weight": 0.7,
+        "default_enabled": True,
+        "note": "Enabled for VBR break+retest level quality",
     },
 )
 
@@ -339,6 +346,102 @@ def entries_to_config(entries: dict[str, dict[str, Any]], base: IndicatorConfig 
     ).normalized()
 
 
+def apply_professional_indicator_upgrade(cfg: IndicatorConfig, *, force: bool = False) -> IndicatorConfig:
+    """One-shot professional defaults that cut false persistent-state signals.
+
+    Safe to call on boot: skips if settings already carry professional_upgrade_v1
+    unless force=True. Does not erase admin custom EMA/RSI periods.
+    """
+    import os
+
+    enabled = (os.getenv("IND_PROFESSIONAL_UPGRADE") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not enabled and not force:
+        return cfg
+
+    path = _settings_path()
+    raw: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw = loaded
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            raw = {}
+    if raw.get("professional_upgrade_v1") and not force:
+        return cfg
+
+    c = cfg.normalized()
+    if not c.indicators:
+        c.indicators = default_indicator_entries()
+    had_prior_settings = bool(raw.get("indicators") or raw.get("weights") or raw.get("rsi_period"))
+    # Harden thresholds without wiping custom periods / admin weights
+    c.adx_trend_threshold = max(float(c.adx_trend_threshold or 0), 25.0)
+    c.volume_breakout_ratio = max(float(c.volume_breakout_ratio or 0), 1.5)
+    c.volume_unusual_ratio = max(float(c.volume_unusual_ratio or 0), 2.5)
+    c.vwap_session_reset = True
+    c.anti_redundancy = True
+    c.trend_family_secondary_weight_scale = min(
+        float(c.trend_family_secondary_weight_scale or 0.25), 0.25
+    )
+
+    weight_targets = {
+        "ema": 0.9,
+        "rsi": 0.7,
+        "macd": 0.85,
+        "bollinger": 0.5,
+        "atr": 0.5,
+        "adx": 1.0,
+        "volume": 1.0,
+        "vwap": 0.6,
+        "support_resistance": 0.7,
+    }
+    # Apply professional weights only on fresh installs (or force) — respect admin weights.
+    if force or not had_prior_settings:
+        for iid, w in weight_targets.items():
+            c.weights[iid] = float(w)
+            if iid in c.indicators:
+                c.indicators[iid]["weight"] = float(w)
+    # Enable S/R for VBR; keep noisy optionals off on first upgrade only
+    if "support_resistance" in c.indicators:
+        c.indicators["support_resistance"]["enabled"] = True
+        c.enabled["support_resistance"] = True
+    if force or not had_prior_settings:
+        for noisy in ("stoch_rsi", "supertrend", "obv", "pivots"):
+            if noisy in c.indicators:
+                c.indicators[noisy]["enabled"] = False
+                c.enabled[noisy] = False
+    if "adx" in c.indicators:
+        c.indicators["adx"].setdefault("params", {})["adx_trend_threshold"] = c.adx_trend_threshold
+    if "volume" in c.indicators:
+        c.indicators["volume"].setdefault("params", {})["volume_breakout_ratio"] = c.volume_breakout_ratio
+        c.indicators["volume"].setdefault("params", {})["volume_unusual_ratio"] = c.volume_unusual_ratio
+
+    # Refresh signal rules from catalog (event-based) once
+    defaults = default_indicator_entries()
+    for iid, entry in c.indicators.items():
+        if iid in defaults:
+            entry["signal_conditions"] = deepcopy(defaults[iid]["signal_conditions"])
+
+    saved = save_indicator_settings(c)
+    # Stamp upgrade marker
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            payload["professional_upgrade_v1"] = True
+            payload["professional_upgrade_note"] = (
+                "Eventized EMA/MACD; ADX≥25; volume≥1.5x; session VWAP; S/R on; optionals off"
+            )
+            path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return saved
+
+
 def load_indicator_settings(base: IndicatorConfig | None = None) -> IndicatorConfig:
     cfg = (base or IndicatorConfig()).normalized()
     path = _settings_path()
@@ -348,11 +451,11 @@ def load_indicator_settings(base: IndicatorConfig | None = None) -> IndicatorCon
             cfg.indicators = default_indicator_entries()
             cfg.enabled = {k: bool(v.get("enabled", True)) for k, v in cfg.indicators.items()}
             cfg.weights = {k: float(v.get("weight", 1.0)) for k, v in cfg.indicators.items()}
-        return cfg
+        return apply_professional_indicator_upgrade(cfg)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        return cfg
+        return apply_professional_indicator_upgrade(cfg)
     entries = _merge_entries(raw)
     # Flat param overrides (legacy admin save)
     flat_keys = (
@@ -404,7 +507,7 @@ def load_indicator_settings(base: IndicatorConfig | None = None) -> IndicatorCon
         merged.source = str(raw["source"]).lower()
     if raw.get("active_timeframe"):
         merged.active_timeframe = str(raw["active_timeframe"])
-    return merged.normalized()
+    return apply_professional_indicator_upgrade(merged.normalized())
 
 
 def save_indicator_settings(cfg: IndicatorConfig) -> IndicatorConfig:
@@ -415,6 +518,16 @@ def save_indicator_settings(cfg: IndicatorConfig) -> IndicatorConfig:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = c.as_dict()
     payload["updated_at"] = time.time()
+    # Preserve professional upgrade marker across admin saves
+    if path.is_file():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(old, dict) and old.get("professional_upgrade_v1"):
+                payload["professional_upgrade_v1"] = True
+                if old.get("professional_upgrade_note"):
+                    payload["professional_upgrade_note"] = old["professional_upgrade_note"]
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     return c
 
@@ -510,40 +623,53 @@ def detect_indicator_signals(
             }
         )
 
-    # EMA 9/20 crossover + trend
+    # EMA — true cross = buy/sell; persistent alignment = context only
     ema_f, ema_s = values.get("ema_9", values.get("ema_fast")), values.get("ema_20", values.get("ema_slow"))
-    if ema_f is not None and ema_s is not None:
-        if ema_f > ema_s:
-            _add("ema", "buy", "ema_crossover_bullish", f"EMA9>EMA20 ({ema_f:.4f}>{ema_s:.4f})")
-        elif ema_f < ema_s:
-            _add("ema", "sell", "ema_crossover_bearish", f"EMA9<EMA20 ({ema_f:.4f}<{ema_s:.4f})")
+    if values.get("ema_crossover_bullish"):
+        _add("ema", "buy", "ema_crossover_bullish", f"EMA9 crossed above EMA20 ({ema_f}>{ema_s})")
+    elif values.get("ema_crossover_bearish"):
+        _add("ema", "sell", "ema_crossover_bearish", f"EMA9 crossed below EMA20 ({ema_f}<{ema_s})")
+    elif values.get("ema_aligned_bullish") or (ema_f is not None and ema_s is not None and ema_f > ema_s):
+        _add("ema", "context", "ema_aligned_bullish", f"EMA9>EMA20 aligned ({ema_f:.4f}>{ema_s:.4f})")
+    elif values.get("ema_aligned_bearish") or (ema_f is not None and ema_s is not None and ema_f < ema_s):
+        _add("ema", "context", "ema_aligned_bearish", f"EMA9<EMA20 aligned ({ema_f:.4f}<{ema_s:.4f})")
     if values.get("ema_pullback_near_20") and values.get("ema_trend") == "bullish":
         _add("ema", "buy", "ema_pullback_support", "pullback near EMA20 in bullish stack")
 
-    # RSI
+    # RSI — oversold is context (never a buy alone); overbought can warn sell
     rsi = values.get("rsi")
     if rsi is not None:
         if rsi <= cfg.rsi_buy_below:
-            _add("rsi", "buy", "rsi_oversold", f"RSI {rsi:.2f} <= {cfg.rsi_buy_below}")
+            _add("rsi", "context", "rsi_oversold_context_only", f"RSI {rsi:.2f} <= {cfg.rsi_buy_below}")
         elif rsi >= cfg.rsi_sell_above:
             _add("rsi", "sell", "rsi_overbought", f"RSI {rsi:.2f} >= {cfg.rsi_sell_above}")
+        elif 30 < float(rsi) <= 55 and float(values.get("macd_hist") or 0) >= 0:
+            _add("rsi", "buy", "rsi_bullish_recovery", f"RSI recovery {rsi:.2f} with MACD≥0")
     if values.get("rsi_divergence") == "bullish":
         _add("rsi", "buy", "rsi_bullish_divergence", "bullish RSI divergence")
     elif values.get("rsi_divergence") == "bearish":
         _add("rsi", "sell", "rsi_bearish_divergence", "bearish RSI divergence")
 
-    # MACD
+    # MACD — flip events are buy/sell; sign alone is context
     hist = values.get("macd_hist")
-    if hist is not None:
+    if values.get("macd_hist_cross_up"):
+        _add("macd", "buy", "macd_hist_cross_up", f"MACD hist flipped + ({hist})")
+    elif values.get("macd_hist_cross_down"):
+        _add("macd", "sell", "macd_hist_cross_down", f"MACD hist flipped − ({hist})")
+    elif hist is not None:
         if hist > 0:
-            _add("macd", "buy", "macd_hist_pos", f"MACD hist {hist:.6f} > 0")
+            _add("macd", "context", "macd_hist_pos", f"MACD hist {hist:.6f} > 0")
         elif hist < 0:
-            _add("macd", "sell", "macd_hist_neg", f"MACD hist {hist:.6f} < 0")
+            _add("macd", "context", "macd_hist_neg", f"MACD hist {hist:.6f} < 0")
 
-    # Bollinger
+    # Bollinger — lower-band buy only in sideways regime
     bb_u, bb_l = values.get("bb_upper"), values.get("bb_lower")
+    regime = values.get("adx_regime")
     if close is not None and bb_l is not None and close <= bb_l:
-        _add("bollinger", "buy", "close_lte_bb_lower", f"close {close:.4f} <= lower {bb_l:.4f}")
+        if regime == "sideways":
+            _add("bollinger", "buy", "close_lte_bb_lower_sideways", f"close {close:.4f} <= lower {bb_l:.4f} (sideways)")
+        else:
+            _add("bollinger", "context", "close_lte_bb_lower", f"close at lower band (trend={regime})")
     if close is not None and bb_u is not None and close >= bb_u:
         _add("bollinger", "sell", "close_gte_bb_upper", f"close {close:.4f} >= upper {bb_u:.4f}")
 
@@ -569,11 +695,19 @@ def detect_indicator_signals(
             elif (values.get("minus_di") or 0) > (values.get("plus_di") or 0):
                 _add("adx", "sell", "adx_trending_minus_di", "ADX trending -DI > +DI")
 
-    # VWAP
+    # VWAP — trend confirmation only (not a standalone buy in chop)
+    plus_di = float(values.get("plus_di") or 0)
+    minus_di = float(values.get("minus_di") or 0)
     if values.get("price_vs_vwap") == "above":
-        _add("vwap", "buy", "price_above_vwap", f"price above VWAP {values.get('vwap')}")
+        if regime == "trending" and plus_di > minus_di:
+            _add("vwap", "buy", "price_above_vwap_trend_confirm", f"above session VWAP + ADX trend {values.get('vwap')}")
+        else:
+            _add("vwap", "context", "price_above_vwap", f"price above VWAP {values.get('vwap')}")
     elif values.get("price_vs_vwap") == "below":
-        _add("vwap", "sell", "price_below_vwap", f"price below VWAP {values.get('vwap')}")
+        if regime == "trending" and minus_di > plus_di:
+            _add("vwap", "sell", "price_below_vwap_trend_confirm", f"below session VWAP + ADX trend {values.get('vwap')}")
+        else:
+            _add("vwap", "context", "price_below_vwap", f"price below VWAP {values.get('vwap')}")
 
     # Optional Supertrend
     if values.get("supertrend_direction") == 1:

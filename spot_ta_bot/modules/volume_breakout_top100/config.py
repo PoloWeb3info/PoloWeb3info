@@ -35,7 +35,7 @@ class VolumeBreakoutTop100Config:
     min_strong_signal_score: float = 85.0
     min_route_score: float = 80.0
     volume_ma_bars: int = 20
-    min_volume_ratio: float = 1.0  # > 20-candle average
+    min_volume_ratio: float = 1.5  # ≥ indicator breakout (1.5× MA20)
     max_spread_bps: float = 25.0
     max_entry_change_24h_pct: float = 12.0  # late / parabolic pump reject
     require_btc_not_weak: bool = True
@@ -85,6 +85,7 @@ def load_vbr_config() -> VolumeBreakoutTop100Config:
         or base.max_position_usdt
     )
     base.min_strong_signal_score = float(os.getenv("VBR_STRONG_SIGNAL_MIN") or base.min_strong_signal_score)
+    base.min_volume_ratio = float(os.getenv("VBR_MIN_VOLUME_RATIO") or base.min_volume_ratio)
     base.paper_trading_required = (os.getenv("VBR_PAPER_FIRST") or "1").strip().lower() in {
         "1",
         "true",

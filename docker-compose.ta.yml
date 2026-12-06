@@ -105,6 +105,14 @@ services:
       ENTRY_STALE_MAKER_SEC: "${ENTRY_STALE_MAKER_SEC:-60}"
       # Every BUY must include a Regression Trend Engine buy/setup signal (not just ready).
       REQUIRE_REGRESSION_TREND_SIGNAL: "${REQUIRE_REGRESSION_TREND_SIGNAL:-1}"
+      # Professional indicator upgrade — event crosses, ADX≥25, vol≥1.5×, no soft strategy.
+      IND_PROFESSIONAL_UPGRADE: "${IND_PROFESSIONAL_UPGRADE:-1}"
+      IND_ADX_THRESHOLD: "${IND_ADX_THRESHOLD:-25}"
+      IND_VOLUME_BREAKOUT: "${IND_VOLUME_BREAKOUT:-1.5}"
+      IND_VOLUME_UNUSUAL: "${IND_VOLUME_UNUSUAL:-2.5}"
+      LIVE_SOFT_STRATEGY: "${LIVE_SOFT_STRATEGY:-0}"
+      VBR_STRICT_STRATEGY: "${VBR_STRICT_STRATEGY:-1}"
+      VBR_MIN_VOLUME_RATIO: "${VBR_MIN_VOLUME_RATIO:-1.5}"
       POSTGRES_USER: "${POSTGRES_USER:-spotta}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-spotta_change_me}"
       POSTGRES_DB: "${POSTGRES_DB:-spot_ta}"

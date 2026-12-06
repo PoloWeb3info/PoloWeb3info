@@ -39,10 +39,10 @@ class IndicatorConfig:
     # Volume
     volume_ma: int = 20
     volume_breakout_ratio: float = 1.5
-    volume_unusual_ratio: float = 2.0
-    # ADX
+    volume_unusual_ratio: float = 2.5
+    # ADX — 25+ filters chop better than classic 20 on crypto 15m
     adx_period: int = 14
-    adx_trend_threshold: float = 20.0
+    adx_trend_threshold: float = 25.0
     # Optional Supertrend
     supertrend_atr_mult: float = 3.0
     # Optional Stochastic RSI
@@ -51,6 +51,8 @@ class IndicatorConfig:
     stoch_rsi_d: int = 3
     # Optional pivot lookback for S/R
     sr_lookback: int = 20
+    # Session VWAP (UTC day reset) — cumulative series bias false intraday signals
+    vwap_session_reset: bool = True
     # §6 management
     source: str = "close"
     active_timeframe: str = "5m"
@@ -103,6 +105,7 @@ class IndicatorConfig:
             stoch_rsi_k=max(1, int(self.stoch_rsi_k)),
             stoch_rsi_d=max(1, int(self.stoch_rsi_d)),
             sr_lookback=max(5, int(self.sr_lookback)),
+            vwap_session_reset=bool(getattr(self, "vwap_session_reset", True)),
             source=src,
             active_timeframe=tf,
             timeframes=tfs,
@@ -143,6 +146,7 @@ class IndicatorConfig:
             "stoch_rsi_k": c.stoch_rsi_k,
             "stoch_rsi_d": c.stoch_rsi_d,
             "sr_lookback": c.sr_lookback,
+            "vwap_session_reset": bool(getattr(c, "vwap_session_reset", True)),
             "source": c.source,
             "active_timeframe": c.active_timeframe,
             "timeframes": list(c.timeframes),
@@ -154,6 +158,12 @@ class IndicatorConfig:
             "trend_score_family": list(TREND_SCORE_FAMILY),
             "method": "automatic_multi_indicator",
             "section": "6.1_required_indicators",
+            "professional_notes": [
+                "ema_crossover_* = true cross event only; ema_aligned_* = state",
+                "macd_hist_cross_* = histogram flip; macd_hist_pos/neg = state",
+                "adx_trend_threshold default 25; volume_breakout 1.5x",
+                "vwap uses UTC session reset when vwap_session_reset=true",
+            ],
         }
 
     def is_enabled(self, indicator_id: str) -> bool:
@@ -298,11 +308,36 @@ def _adx(
     return adx, plus_di, minus_di
 
 
-def _vwap(highs: list[float], lows: list[float], closes: list[float], vols: list[float]) -> list[float | None]:
+def _utc_day_key(ts: float) -> int:
+    """Bucket candle timestamp into a UTC calendar day (seconds since epoch / 86400)."""
+    t = float(ts or 0)
+    if t > 1e12:
+        t = t / 1000.0
+    if t <= 0:
+        return 0
+    return int(t // 86400)
+
+
+def _vwap(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    vols: list[float],
+    timestamps: list[float] | None = None,
+    *,
+    session_reset: bool = True,
+) -> list[float | None]:
     out: list[float | None] = [None] * len(closes)
     cum_pv = 0.0
     cum_v = 0.0
+    last_day = None
     for i in range(len(closes)):
+        if session_reset and timestamps is not None and i < len(timestamps):
+            day = _utc_day_key(timestamps[i])
+            if day and day != last_day:
+                cum_pv = 0.0
+                cum_v = 0.0
+                last_day = day
         tp = (highs[i] + lows[i] + closes[i]) / 3.0
         v = max(0.0, vols[i])
         cum_pv += tp * v
@@ -485,7 +520,19 @@ def compute_indicators(candles: list[dict[str, float]], cfg: IndicatorConfig) ->
         adx = plus_di = minus_di = none_series
 
     vol_ma = _sma(vols, cfg.volume_ma) if cfg.is_enabled("volume") else none_series
-    vwap = _vwap(highs, lows, closes, vols) if cfg.is_enabled("vwap") else none_series
+    timestamps = [float(c.get("ts") or c.get("open_time") or c.get("time") or 0) for c in candles]
+    vwap = (
+        _vwap(
+            highs,
+            lows,
+            closes,
+            vols,
+            timestamps,
+            session_reset=bool(getattr(cfg, "vwap_session_reset", True)),
+        )
+        if cfg.is_enabled("vwap")
+        else none_series
+    )
 
     # Optional modules
     if cfg.is_enabled("stoch_rsi"):
@@ -515,6 +562,8 @@ def compute_indicators(candles: list[dict[str, float]], cfg: IndicatorConfig) ->
 
     # EMA uses / analysis helpers
     e9, e20, e50, e200 = ema_fast[i], ema_slow[i], ema_50[i], ema_200[i]
+    prev_e9 = ema_fast[i - 1] if i >= 1 else None
+    prev_e20 = ema_slow[i - 1] if i >= 1 else None
     ema_trend = None
     if None not in (e9, e20, e50):
         if e9 > e20 > e50:
@@ -526,6 +575,33 @@ def compute_indicators(candles: list[dict[str, float]], cfg: IndicatorConfig) ->
     pullback_near_ema20 = None
     if e20 is not None and closes[i]:
         pullback_near_ema20 = abs(closes[i] - e20) / closes[i] <= 0.004  # ~40 bps
+    # True crossover events (prev bar opposite side) — not persistent alignment.
+    ema_aligned_bullish = e9 is not None and e20 is not None and e9 > e20
+    ema_aligned_bearish = e9 is not None and e20 is not None and e9 < e20
+    ema_crossover_bullish = bool(
+        ema_aligned_bullish
+        and prev_e9 is not None
+        and prev_e20 is not None
+        and prev_e9 <= prev_e20
+    )
+    ema_crossover_bearish = bool(
+        ema_aligned_bearish
+        and prev_e9 is not None
+        and prev_e20 is not None
+        and prev_e9 >= prev_e20
+    )
+
+    # MACD histogram flip events vs persistent sign
+    hist_now = hist[i]
+    hist_prev = hist[i - 1] if i >= 1 else None
+    macd_hist_pos = hist_now is not None and hist_now > 0
+    macd_hist_neg = hist_now is not None and hist_now < 0
+    macd_hist_cross_up = bool(
+        macd_hist_pos and hist_prev is not None and hist_prev <= 0
+    )
+    macd_hist_cross_down = bool(
+        macd_hist_neg and hist_prev is not None and hist_prev >= 0
+    )
 
     adx_val = adx[i]
     market_regime = None
@@ -547,7 +623,10 @@ def compute_indicators(candles: list[dict[str, float]], cfg: IndicatorConfig) ->
         "ema_50": e50,
         "ema_200": e200,
         "ema_trend": ema_trend,
-        "ema_crossover_bullish": (e9 is not None and e20 is not None and e9 > e20),
+        "ema_aligned_bullish": ema_aligned_bullish,
+        "ema_aligned_bearish": ema_aligned_bearish,
+        "ema_crossover_bullish": ema_crossover_bullish,
+        "ema_crossover_bearish": ema_crossover_bearish,
         "ema_pullback_near_20": pullback_near_ema20,
         "ema_dynamic_support": e20 if ema_trend == "bullish" else e50,
         "ema_dynamic_resistance": e20 if ema_trend == "bearish" else e50,
@@ -560,6 +639,10 @@ def compute_indicators(candles: list[dict[str, float]], cfg: IndicatorConfig) ->
         "macd_signal": macd_signal[i],
         "macd_hist": hist[i],
         "macd_hist_strength": abs(hist[i]) if hist[i] is not None else None,
+        "macd_hist_pos": macd_hist_pos,
+        "macd_hist_neg": macd_hist_neg,
+        "macd_hist_cross_up": macd_hist_cross_up,
+        "macd_hist_cross_down": macd_hist_cross_down,
         # Bollinger
         "bb_mid": mid[i],
         "bb_upper": bb_upper[i],

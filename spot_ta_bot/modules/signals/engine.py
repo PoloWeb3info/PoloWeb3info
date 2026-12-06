@@ -225,13 +225,18 @@ class SignalEngine:
                 add("regression_trend", "sell", f"reg5_4_{code}", 1.0)
 
         # ── EMA ────────────────────────────────────────────────────────
+        # Full buy/sell only on true cross events; alignment is context (cuts false stacks).
         ema_f = vals.get("ema_9", vals.get("ema_fast"))
         ema_s = vals.get("ema_20", vals.get("ema_slow"))
         if self._enabled("ema") and ema_f is not None and ema_s is not None:
-            if ema_f > ema_s:
+            if vals.get("ema_crossover_bullish"):
                 add("ema", "buy", "ema_crossover_bullish", iid="ema", detail=f"ema9={ema_f:.6g}>ema20={ema_s:.6g}")
-            elif ema_f < ema_s:
+            elif vals.get("ema_crossover_bearish"):
                 add("ema", "sell", "ema_crossover_bearish", iid="ema", detail=f"ema9={ema_f:.6g}<ema20={ema_s:.6g}")
+            elif vals.get("ema_aligned_bullish") or ema_f > ema_s:
+                add("ema", "neutral", "ema_aligned_bullish", 0.35, iid="ema", detail=f"aligned ema9>ema20")
+            elif vals.get("ema_aligned_bearish") or ema_f < ema_s:
+                add("ema", "neutral", "ema_aligned_bearish", 0.35, iid="ema", detail=f"aligned ema9<ema20")
             if vals.get("ema_pullback_near_20") and vals.get("ema_trend") == "bullish":
                 add("ema", "buy", "ema_pullback_support", 0.8, iid="ema")
 
@@ -260,10 +265,14 @@ class SignalEngine:
         # ── MACD ───────────────────────────────────────────────────────
         hist = vals.get("macd_hist")
         if self._enabled("macd") and hist is not None:
-            if hist > 0:
-                add("macd", "buy", "macd_hist_pos", iid="macd", detail=f"hist={hist:.6g}")
+            if vals.get("macd_hist_cross_up"):
+                add("macd", "buy", "macd_hist_cross_up", iid="macd", detail=f"hist_flip+={hist:.6g}")
+            elif vals.get("macd_hist_cross_down"):
+                add("macd", "sell", "macd_hist_cross_down", iid="macd", detail=f"hist_flip-={hist:.6g}")
+            elif hist > 0:
+                add("macd", "neutral", "macd_hist_pos", 0.35, iid="macd", detail=f"hist={hist:.6g}")
             elif hist < 0:
-                add("macd", "sell", "macd_hist_neg", iid="macd", detail=f"hist={hist:.6g}")
+                add("macd", "neutral", "macd_hist_neg", 0.35, iid="macd", detail=f"hist={hist:.6g}")
 
         # Optional Supertrend (trend family; not a §9 listed factor but kept for anti-redundancy stack)
         if self._enabled("supertrend"):
@@ -276,25 +285,28 @@ class SignalEngine:
         # ── Bollinger Bands ────────────────────────────────────────────
         close = vals.get("close")
         bb_u, bb_l = vals.get("bb_upper"), vals.get("bb_lower")
+        regime = vals.get("adx_regime")
         if self._enabled("bollinger") and close is not None:
             if bb_l is not None and close <= bb_l:
-                add("bollinger_bands", "buy", "close_lte_bb_lower", iid="bollinger")
+                if regime == "sideways":
+                    add("bollinger_bands", "buy", "close_lte_bb_lower_sideways", iid="bollinger")
+                else:
+                    add("bollinger_bands", "neutral", "close_lte_bb_lower_trend_context", 0.2, iid="bollinger")
             if bb_u is not None and close >= bb_u:
                 add("bollinger_bands", "sell", "close_gte_bb_upper", iid="bollinger")
 
         # ── Volume ─────────────────────────────────────────────────────
+        # Only breakout-grade volume (≥ indicator breakout ratio, default 1.5×) votes.
         vol_ratio = vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0
-        if self._enabled("volume") and float(vol_ratio or 0) >= 1.2:
-            # Direction later refined after tally; tag as neutral confirmation first
+        breakout_thr = float(getattr(cfg, "volume_breakout_ratio", None) or 1.5)
+        if self._enabled("volume") and (
+            bool(vals.get("volume_breakout")) or float(vol_ratio or 0) >= breakout_thr
+        ):
             side_hint = "buy" if float(vals.get("macd_hist") or 0) >= 0 else "sell"
-            if vals.get("volume_breakout"):
-                add("volume", side_hint, "volume_breakout", detail=f"ratio={float(vol_ratio):.2f}")
-            else:
-                add("volume", side_hint, "volume_expansion", 0.9, detail=f"ratio={float(vol_ratio):.2f}")
+            add("volume", side_hint, "volume_breakout", detail=f"ratio={float(vol_ratio):.2f}")
 
         # ── ADX ────────────────────────────────────────────────────────
         if self._enabled("adx"):
-            regime = vals.get("adx_regime")
             if regime == "trending":
                 if (vals.get("plus_di") or 0) > (vals.get("minus_di") or 0):
                     add("adx", "buy", "adx_trending_plus_di", detail=f"adx={vals.get('adx')}")
@@ -318,11 +330,20 @@ class SignalEngine:
                 add("atr", "neutral", "atr_stop_distance_ok", 0.25, detail=f"atr_pct={atr_pct:.3f}")
 
         # ── VWAP ───────────────────────────────────────────────────────
+        # Confirm with ADX trend only — bare above/below VWAP flooded false buys.
         if self._enabled("vwap"):
+            plus_di = float(vals.get("plus_di") or 0)
+            minus_di = float(vals.get("minus_di") or 0)
             if vals.get("price_vs_vwap") == "above":
-                add("vwap", "buy", "price_above_vwap")
+                if regime == "trending" and plus_di > minus_di:
+                    add("vwap", "buy", "price_above_vwap_trend_confirm", 0.7)
+                else:
+                    add("vwap", "neutral", "price_above_vwap", 0.25)
             elif vals.get("price_vs_vwap") == "below":
-                add("vwap", "sell", "price_below_vwap")
+                if regime == "trending" and minus_di > plus_di:
+                    add("vwap", "sell", "price_below_vwap_trend_confirm", 0.7)
+                else:
+                    add("vwap", "neutral", "price_below_vwap", 0.25)
 
         # ── Market Structure ───────────────────────────────────────────
         structure = (market.structure or {}).get("trend")
