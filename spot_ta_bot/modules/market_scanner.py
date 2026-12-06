@@ -42,6 +42,13 @@ class ScannerConfig:
     filters: ScannerFilters = field(default_factory=ScannerFilters)
     interval: str = "5m"
     kline_limit: int = 120
+    # Multi-pair universe: sync top liquid Binance USDT pairs into the watchlist.
+    universe_sync_enabled: bool = True
+    max_universe_pairs: int = 30
+    min_universe_quote_volume: float = 5_000_000.0
+    pin_default_watchlist: bool = True
+    multi_pair_enabled: bool = True
+    min_scanner_score_for_route: float = 55.0
     updated_at: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -50,6 +57,12 @@ class ScannerConfig:
             "filters": self.filters.as_dict(),
             "interval": self.interval,
             "kline_limit": self.kline_limit,
+            "universe_sync_enabled": self.universe_sync_enabled,
+            "max_universe_pairs": self.max_universe_pairs,
+            "min_universe_quote_volume": self.min_universe_quote_volume,
+            "pin_default_watchlist": self.pin_default_watchlist,
+            "multi_pair_enabled": self.multi_pair_enabled,
+            "min_scanner_score_for_route": self.min_scanner_score_for_route,
             "updated_at": self.updated_at,
             "default_watchlist": list(DEFAULT_WATCHLIST),
         }
@@ -99,10 +112,79 @@ def load_config() -> ScannerConfig:
             filters=filters,
             interval=str(raw.get("interval") or "5m"),
             kline_limit=int(raw.get("kline_limit") or 120),
+            universe_sync_enabled=bool(raw.get("universe_sync_enabled", True)),
+            max_universe_pairs=int(raw.get("max_universe_pairs") or 30),
+            min_universe_quote_volume=float(raw.get("min_universe_quote_volume") or 5_000_000.0),
+            pin_default_watchlist=bool(raw.get("pin_default_watchlist", True)),
+            multi_pair_enabled=bool(raw.get("multi_pair_enabled", True)),
+            min_scanner_score_for_route=float(raw.get("min_scanner_score_for_route") or 55.0),
             updated_at=raw.get("updated_at"),
         )
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return ScannerConfig()
+
+
+def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
+    cfg = load_config()
+    if "universe_sync_enabled" in updates and updates["universe_sync_enabled"] is not None:
+        cfg.universe_sync_enabled = bool(updates["universe_sync_enabled"])
+    if "max_universe_pairs" in updates and updates["max_universe_pairs"] is not None:
+        cfg.max_universe_pairs = max(5, min(80, int(updates["max_universe_pairs"])))
+    if "min_universe_quote_volume" in updates and updates["min_universe_quote_volume"] is not None:
+        cfg.min_universe_quote_volume = max(0.0, float(updates["min_universe_quote_volume"]))
+    if "pin_default_watchlist" in updates and updates["pin_default_watchlist"] is not None:
+        cfg.pin_default_watchlist = bool(updates["pin_default_watchlist"])
+    if "multi_pair_enabled" in updates and updates["multi_pair_enabled"] is not None:
+        cfg.multi_pair_enabled = bool(updates["multi_pair_enabled"])
+    if "min_scanner_score_for_route" in updates and updates["min_scanner_score_for_route"] is not None:
+        cfg.min_scanner_score_for_route = max(0.0, min(100.0, float(updates["min_scanner_score_for_route"])))
+    save_config(cfg)
+    return cfg
+
+
+def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str, Any]:
+    """Replace/extend watchlist with top liquid Binance spot USDT pairs (filtered, not dust)."""
+    cfg = load_config()
+    if not cfg.universe_sync_enabled:
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "universe_sync_disabled",
+            "watchlist": list(cfg.watchlist),
+        }
+    client = client or BinancePublicClient()
+    tickers = client.fetch_all_usdt_tickers_24h()
+    liquid = [
+        t["symbol"]
+        for t in tickers
+        if float(t.get("quote_volume") or 0) >= float(cfg.min_universe_quote_volume)
+    ][: max(5, int(cfg.max_universe_pairs))]
+    if cfg.pin_default_watchlist:
+        pinned = [normalize_symbol(s) for s in DEFAULT_WATCHLIST]
+        merged: list[str] = []
+        for s in pinned + liquid:
+            if s not in merged:
+                merged.append(s)
+        # Keep pin + liquid, but cap total to max_universe_pairs (pins always kept)
+        overflow = max(0, len(merged) - max(int(cfg.max_universe_pairs), len(pinned)))
+        if overflow:
+            # Drop lowest-priority liquid entries (end of list after pins)
+            keep_pins = pinned
+            rest = [s for s in merged if s not in keep_pins]
+            merged = keep_pins + rest[: max(0, int(cfg.max_universe_pairs) - len(keep_pins))]
+        cfg.watchlist = merged
+    else:
+        cfg.watchlist = liquid or list(DEFAULT_WATCHLIST)
+    save_config(cfg)
+    return {
+        "ok": True,
+        "skipped": False,
+        "watchlist": list(cfg.watchlist),
+        "universe_size": len(cfg.watchlist),
+        "min_universe_quote_volume": cfg.min_universe_quote_volume,
+        "max_universe_pairs": cfg.max_universe_pairs,
+        "source_tickers": len(tickers),
+    }
 
 
 def save_config(cfg: ScannerConfig) -> None:
@@ -214,10 +296,20 @@ def _strategy_status() -> str:
     return "active"
 
 
-def scan_markets(client: BinancePublicClient | None = None) -> dict[str, Any]:
+def scan_markets(
+    client: BinancePublicClient | None = None,
+    *,
+    sync_universe: bool = False,
+) -> dict[str, Any]:
     """Scan watchlist using live exchangeInfo — never assume tradable."""
-    cfg = load_config()
     client = client or BinancePublicClient()
+    universe_sync: dict[str, Any] = {"ok": True, "skipped": True}
+    if sync_universe:
+        try:
+            universe_sync = sync_liquid_universe(client)
+        except Exception as exc:  # noqa: BLE001
+            universe_sync = {"ok": False, "skipped": False, "error": str(exc)[:240]}
+    cfg = load_config()
     exchange = client.fetch_exchange_info(cfg.watchlist)
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -329,12 +421,15 @@ def scan_markets(client: BinancePublicClient | None = None) -> dict[str, Any]:
         "scanned_at": time.time(),
         "watchlist": list(cfg.watchlist),
         "filters": cfg.filters.as_dict(),
+        "config": cfg.as_dict(),
+        "universe_sync": universe_sync,
+        "multi_pair_enabled": cfg.multi_pair_enabled,
         "rows": rows,
         "tradable_count": sum(1 for r in rows if r.get("tradable")),
         "passed_filter_count": sum(1 for r in rows if r.get("passed_filters")),
         "errors": errors,
         "api_monitor": client.monitor.as_dict(),
-        "note": "tradability sourced from live Binance exchangeInfo — never assumed",
+        "note": "tradability sourced from live Binance exchangeInfo — never assumed; multi-pair routes best match to trade pipeline",
     }
     save_results(payload)
     return payload

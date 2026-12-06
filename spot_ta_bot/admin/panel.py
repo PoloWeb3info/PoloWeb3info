@@ -728,7 +728,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§3.4 Market Scanner</div>
         <h1>Binance Spot USDT Watchlist</h1>
-        <div class="sub">Continuous scan · live exchangeInfo tradability · admin filters</div>
+        <div class="sub">Liquid universe sync · multi-pair route · live exchangeInfo · admin filters</div>
       </div>
       <div class="meta" id="sc-meta"></div>
     </div>
@@ -736,10 +736,14 @@ body.gated{{display:block;min-height:100vh}}
       <input id="sc-symbol" placeholder="Add e.g. ADAUSDT" style="min-width:160px"/>
       <button class="btn" id="sc-add" type="button">Add symbol</button>
       <button class="btn secondary" id="sc-scan" type="button">Scan now</button>
+      <button class="btn secondary" id="sc-universe" type="button">Sync liquid universe</button>
     </div>
+    <div class="sub" id="sc-multipair" style="margin:.55rem 0 .35rem">Multi-pair route…</div>
     <div class="flags" id="sc-watch"></div>
     <div class="form-grid" id="sc-filters"></div>
+    <div class="form-grid" id="sc-universe-fields" style="margin-top:.5rem"></div>
     <button class="btn secondary" id="sc-save-filters" type="button">Save filters</button>
+    <button class="btn secondary" id="sc-save-universe" type="button">Save multi-pair / universe</button>
     <div class="scan-wrap"><table class="scan-table"><thead id="sc-head"></thead><tbody id="sc-body"></tbody></table></div>
     <pre id="sc-out" style="margin-top:1rem;max-height:20vh"></pre>
   </section>
@@ -1014,10 +1018,22 @@ function renderOverview(j) {{
   }}
   balPill.className = 'pill ' + (liveBal ? 'ok' : '');
   balPill.textContent = liveBal ? 'balance: Binance live' : 'balance: simulation';
+  const mp = j.multi_pair || {{}};
+  let mpPill = document.getElementById('m-multipair');
+  if (!mpPill) {{
+    mpPill = document.createElement('span');
+    mpPill.id = 'm-multipair';
+    document.getElementById('m-api').parentElement.appendChild(mpPill);
+  }}
+  mpPill.className = 'pill ' + (mp.enabled ? 'ok' : '');
+  mpPill.textContent = mp.enabled
+    ? `multi ${{mp.active_symbol || j.symbol || '—'}} (${{mp.reason || 'route'}})`
+    : 'multi off';
   const liveErr = (j.live_binance && j.live_binance.error) || (j.account_overview || {{}}).live_binance_error;
+  const scoreBit = (j.signal_score != null) ? ` · score ${{j.signal_score}}` : '';
   document.getElementById('dash-sub').textContent = liveBal
-    ? `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Binance live balances · Orders ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}`
-    : `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Sim balances · Orders ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}${{liveErr ? ' · live bal err' : ''}}`;
+    ? `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}}${{scoreBit}} · Binance live balances · Orders ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}`
+    : `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}}${{scoreBit}} · Sim balances · Orders ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}${{liveErr ? ' · live bal err' : ''}}`;
   const services = (j.system_status && j.system_status.services) || j.system_status_services || [];
   sysEl.innerHTML = services.map(s => {{
     const state = s.state || 'unknown';
@@ -2023,10 +2039,16 @@ function renderScanner(j) {{
   const rows = j.rows || (j.results || {{}}).rows || [];
   const wl = j.watchlist || (j.config || {{}}).watchlist || [];
   const filters = j.filters || (j.config || {{}}).filters || {{}};
+  const cfg = j.config || {{}};
+  const mp = j.multi_pair || {{}};
+  const cands = (mp.candidates || []).slice(0, 8).map(c => `${{c.symbol}} (${{c.signal_score}})`).join(' · ') || '—';
   document.getElementById('sc-meta').innerHTML =
     `<span class="pill ${{j.scanner_enabled?'ok':'bad'}}">scanner ${{j.scanner_enabled?'on':'off'}}</span>` +
+    `<span class="pill ${{(j.multi_pair_enabled ?? cfg.multi_pair_enabled)?'ok':'bad'}}">multi-pair ${{(j.multi_pair_enabled ?? cfg.multi_pair_enabled)?'on':'off'}}</span>` +
     `<span class="pill">rows ${{rows.length}}</span>` +
     `<span class="pill">tradable ${{rows.filter(r=>r.tradable).length}}</span>`;
+  document.getElementById('sc-multipair').textContent =
+    `Active route: ${{mp.active_symbol || '—'}} · reason: ${{mp.reason || '—'}} · candidates: ${{cands}}`;
   document.getElementById('sc-watch').innerHTML = wl.map(s =>
     `<span class="pill ok">${{s}} <button type="button" data-rm="${{s}}" style="margin-left:.35rem;background:transparent;border:0;color:var(--bad);cursor:pointer">×</button></span>`
   ).join('');
@@ -2036,6 +2058,13 @@ function renderScanner(j) {{
     <div><label>Price Change max |abs| %</label><input data-fk="max_price_change_pct" value="${{filters.max_price_change_pct ?? ''}}" /></div>
     <div><label>Market Status = TRADING</label><input data-fk="require_market_status_trading" value="${{filters.require_market_status_trading}}" /></div>
     <div><label>Require Tradable</label><input data-fk="require_tradable" value="${{filters.require_tradable}}" /></div>`;
+  document.getElementById('sc-universe-fields').innerHTML =
+    `<div><label>Multi-pair enabled</label><input data-uk="multi_pair_enabled" value="${{cfg.multi_pair_enabled ?? true}}" /></div>` +
+    `<div><label>Universe sync enabled</label><input data-uk="universe_sync_enabled" value="${{cfg.universe_sync_enabled ?? true}}" /></div>` +
+    `<div><label>Max universe pairs</label><input data-uk="max_universe_pairs" value="${{cfg.max_universe_pairs ?? 30}}" /></div>` +
+    `<div><label>Min universe quote vol</label><input data-uk="min_universe_quote_volume" value="${{cfg.min_universe_quote_volume ?? 5000000}}" /></div>` +
+    `<div><label>Pin default majors</label><input data-uk="pin_default_watchlist" value="${{cfg.pin_default_watchlist ?? true}}" /></div>` +
+    `<div><label>Min scanner score to route</label><input data-uk="min_scanner_score_for_route" value="${{cfg.min_scanner_score_for_route ?? 55}}" /></div>`;
   document.getElementById('sc-head').innerHTML = '<tr>' + SCAN_COLS.map(c=>`<th>${{c[1]}}</th>`).join('') + '</tr>';
   document.getElementById('sc-body').innerHTML = rows.map(r =>
     `<tr class="${{r.passed_filters===false?'fail':''}}">` + SCAN_COLS.map(([k]) => `<td>${{fmtScan(r[k], k)}}</td>`).join('') + '</tr>'
@@ -2070,6 +2099,11 @@ document.getElementById('sc-scan').onclick = async () => {{
   if (j.rows) renderScanner(j);
   else load('/api/admin/market-scanner/');
 }};
+document.getElementById('sc-universe').onclick = async () => {{
+  document.getElementById('sc-out').textContent = 'Syncing liquid USDT universe…';
+  await scannerPost('/api/admin/market-scanner/universe/sync');
+  load('/api/admin/market-scanner/');
+}};
 document.getElementById('sc-save-filters').onclick = async () => {{
   const body = {{}};
   document.querySelectorAll('#sc-filters [data-fk]').forEach(el => {{
@@ -2081,6 +2115,19 @@ document.getElementById('sc-save-filters').onclick = async () => {{
     body[k] = v;
   }});
   await scannerPost('/api/admin/market-scanner/filters', body);
+  load('/api/admin/market-scanner/');
+}};
+document.getElementById('sc-save-universe').onclick = async () => {{
+  const body = {{}};
+  document.querySelectorAll('#sc-universe-fields [data-uk]').forEach(el => {{
+    const k = el.dataset.uk;
+    let v = el.value.trim();
+    if (v === '') return;
+    if (v === 'true' || v === 'false') v = (v === 'true');
+    else if (!Number.isNaN(Number(v))) v = Number(v);
+    body[k] = v;
+  }});
+  await scannerPost('/api/admin/market-scanner/universe', body);
   load('/api/admin/market-scanner/');
 }};
 function exchangeCredInputsBusy() {{

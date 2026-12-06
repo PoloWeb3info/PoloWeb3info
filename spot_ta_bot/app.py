@@ -18,6 +18,7 @@ from spot_ta_bot.modules.backtest import run_backtest
 from spot_ta_bot.modules.execution import ExecutionEngine
 from spot_ta_bot.modules import market_scanner as market_scanner_mod
 from spot_ta_bot.modules.exchange_credentials import credentials_present, fetch_live_spot_balances
+from spot_ta_bot.modules.multi_pair import select_cycle_symbol
 from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
@@ -204,36 +205,71 @@ class SpotTABot:
         ctrl = load_controls()
         sec = security_state()
         self.ensure_security_startup()
-        self.backend.ensure_ws(self.cfg.symbol)
+
+        # 1) Scan liquid universe / watchlist first so we can route the best matching pair.
+        scanner_snapshot: dict = {"ok": True, "skipped": True}
+        scan_cfg = market_scanner_mod.load_config()
+        if ctrl.scanner_enabled and (self.cycle == 1 or self.cycle % 2 == 0):
+            try:
+                # Universe sync on first cycle and every ~10 scans (~20 cycles).
+                sync_universe = self.cycle == 1 or self.cycle % 20 == 0
+                scanner_snapshot = market_scanner_mod.scan_markets(
+                    self.backend.market_data.client,
+                    sync_universe=sync_universe,
+                )
+                scan_cfg = market_scanner_mod.load_config()
+            except Exception as exc:  # noqa: BLE001
+                scanner_snapshot = {
+                    "ok": False,
+                    "error": str(exc)[:300],
+                    "rows": market_scanner_mod.load_results().get("rows") or [],
+                }
+        else:
+            scanner_snapshot = market_scanner_mod.load_results()
+            scanner_snapshot["skipped"] = not ctrl.scanner_enabled
+
+        open_pos = getattr(self.execution.portfolio, "position", None)
+        open_sym = getattr(open_pos, "symbol", None) if open_pos is not None else None
+        multi_pair = select_cycle_symbol(
+            primary_symbol=self.cfg.symbol,
+            scanner_rows=scanner_snapshot.get("rows") or [],
+            open_position_symbol=open_sym,
+            multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
+            min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
+            max_candidates=min(20, max(5, int(scan_cfg.max_universe_pairs))),
+        )
+        active_symbol = str(multi_pair.get("active_symbol") or self.cfg.symbol)
+
+        self.backend.ensure_ws(active_symbol)
 
         result = self.workflow.run(
-            symbol=self.cfg.symbol,
+            symbol=active_symbol,
             interval=self.cfg.kline_interval,
             limit=self.cfg.kline_limit,
             requested_mode=self._requested_mode,
         )
         if not result.get("ok"):
             self.last_error = str(result.get("error") or "workflow_failed")
-            return self._error_status(
+            err = self._error_status(
                 error=self.last_error,
                 ctrl=ctrl,
                 sec=sec,
                 stages=result.get("stages") or {},
             )
+            err["symbol"] = active_symbol
+            err["primary_symbol"] = self.cfg.symbol
+            err["multi_pair"] = multi_pair
+            err["market_scanner"] = {
+                "ok": scanner_snapshot.get("ok"),
+                "scanned_at": scanner_snapshot.get("scanned_at"),
+                "watchlist": scanner_snapshot.get("watchlist") or scan_cfg.watchlist,
+                "error": scanner_snapshot.get("error"),
+            }
+            return err
 
         self.last_error = ""
         candles = result["candles"]
         self.maybe_backtest(candles)
-
-        scanner_snapshot: dict = {"ok": True, "skipped": True}
-        if ctrl.scanner_enabled and (self.cycle == 1 or self.cycle % 2 == 0):
-            try:
-                scanner_snapshot = market_scanner_mod.scan_markets(self.backend.market_data.client)
-            except Exception as exc:  # noqa: BLE001
-                scanner_snapshot = {"ok": False, "error": str(exc)[:300], "rows": market_scanner_mod.load_results().get("rows") or []}
-        else:
-            scanner_snapshot = market_scanner_mod.load_results()
-            scanner_snapshot["skipped"] = not ctrl.scanner_enabled
 
         analysis = result["analysis"]
         market = result["market"]
@@ -251,7 +287,7 @@ class SpotTABot:
         overview = account_overview_from_portfolio(self.execution.portfolio)
         live_binance = None
         if credentials_present():
-            base = self.cfg.symbol.split("/")[0] if "/" in self.cfg.symbol else None
+            base = active_symbol.split("/")[0] if "/" in active_symbol else None
             live_binance = fetch_live_spot_balances(
                 force=False,
                 quote_asset="USDT",
@@ -261,7 +297,7 @@ class SpotTABot:
                 overview,
                 live_binance,
                 price=price,
-                symbol=self.cfg.symbol,
+                symbol=active_symbol,
             )
         performance = performance_from_portfolio(self.execution.portfolio)
         ind_vals = (analysis.indicators or {}).get("values") or {}
@@ -274,7 +310,8 @@ class SpotTABot:
             "market_type": self.cfg.market_type,
             "trading_mode": self._requested_mode,
             "effective_execution_mode": self.execution.trading_mode,
-            "symbol": self.cfg.symbol,
+            "symbol": active_symbol,
+            "primary_symbol": self.cfg.symbol,
             "cycle": self.cycle,
             "price": price,
             "modules": list(self.cfg.modules),
@@ -283,15 +320,23 @@ class SpotTABot:
             "live_binance": live_binance,
             "balance_source": overview.get("balance_source") or "simulation",
             "performance": performance,
+            "multi_pair": {
+                **multi_pair,
+                "max_simultaneous_positions": self.cfg.max_simultaneous_positions,
+                "universe_sync": scanner_snapshot.get("universe_sync"),
+                "watchlist_size": len(scanner_snapshot.get("watchlist") or scan_cfg.watchlist or []),
+            },
             "market_scanner": {
                 "ok": scanner_snapshot.get("ok"),
                 "scanned_at": scanner_snapshot.get("scanned_at"),
-                "watchlist": scanner_snapshot.get("watchlist") or market_scanner_mod.load_config().watchlist,
+                "watchlist": scanner_snapshot.get("watchlist") or scan_cfg.watchlist,
                 "tradable_count": scanner_snapshot.get("tradable_count"),
                 "passed_filter_count": scanner_snapshot.get("passed_filter_count"),
                 "row_count": len(scanner_snapshot.get("rows") or []),
                 "skipped": scanner_snapshot.get("skipped"),
                 "error": scanner_snapshot.get("error"),
+                "multi_pair_enabled": scan_cfg.multi_pair_enabled,
+                "universe_sync_enabled": scan_cfg.universe_sync_enabled,
             },
             "system_status": None,  # filled below after full status fields assembled
             "capital": {
@@ -525,12 +570,14 @@ class SpotTABot:
             while self.running:
                 status = self.tick()
                 logger.info(
-                    "cycle=%s px=%s equity=%.2f signal=%s score=%s stages_ok=%s api_ok=%s",
+                    "cycle=%s symbol=%s px=%s equity=%.2f signal=%s score=%s route=%s stages_ok=%s api_ok=%s",
                     status.get("cycle"),
+                    status.get("symbol"),
                     status.get("price"),
                     (status.get("capital") or {}).get("equity_usdt") or 0,
                     (status.get("signal") or {}).get("action"),
                     (status.get("signal") or {}).get("score"),
+                    (status.get("multi_pair") or {}).get("reason"),
                     sum(
                         1
                         for s in (status.get("workflow_stages") or {}).values()

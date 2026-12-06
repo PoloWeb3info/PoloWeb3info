@@ -1,0 +1,75 @@
+"""Multi-pair router — select matching USDT pair for the trade pipeline."""
+
+from __future__ import annotations
+
+from spot_ta_bot.modules.multi_pair import rank_scanner_candidates, select_cycle_symbol
+
+
+def _row(sym: str, score: float, *, passed: bool = True, tradable: bool = True, qv: float = 1e7):
+    return {
+        "symbol": sym.replace("USDT", "/USDT") if "/" not in sym else sym,
+        "symbol_raw": sym.replace("/", ""),
+        "signal_score": score,
+        "passed_filters": passed,
+        "tradable": tradable,
+        "quote_volume_24h": qv,
+        "market_trend": "bullish",
+    }
+
+
+def test_rank_prefers_higher_score() -> None:
+    ranked = rank_scanner_candidates(
+        [_row("ETHUSDT", 60), _row("BTCUSDT", 80), _row("SOLUSDT", 70)],
+        min_scanner_score=55,
+    )
+    assert [r["symbol_raw"] for r in ranked] == ["BTCUSDT", "SOLUSDT", "ETHUSDT"]
+
+
+def test_rank_skips_failed_filters_and_low_score() -> None:
+    ranked = rank_scanner_candidates(
+        [
+            _row("ETHUSDT", 90, passed=False),
+            _row("BTCUSDT", 40),
+            _row("SOLUSDT", 70, tradable=False),
+            _row("XRPUSDT", 66),
+        ],
+        min_scanner_score=55,
+    )
+    assert [r["symbol_raw"] for r in ranked] == ["XRPUSDT"]
+
+
+def test_open_position_wins() -> None:
+    out = select_cycle_symbol(
+        primary_symbol="BTC/USDT",
+        scanner_rows=[_row("ETHUSDT", 95), _row("BTCUSDT", 60)],
+        open_position_symbol="SOL/USDT",
+        multi_pair_enabled=True,
+    )
+    assert out["active_symbol"] == "SOL/USDT"
+    assert out["reason"] == "open_position_management"
+    assert out["selected_from"] == "open_position"
+
+
+def test_best_scanner_match_routes_trade_pair() -> None:
+    out = select_cycle_symbol(
+        primary_symbol="BTC/USDT",
+        scanner_rows=[_row("ETHUSDT", 88), _row("BTCUSDT", 61), _row("ADAUSDT", 50)],
+        open_position_symbol=None,
+        multi_pair_enabled=True,
+        min_scanner_score=55,
+    )
+    assert out["active_symbol"] == "ETH/USDT"
+    assert out["reason"] == "best_scanner_match"
+    assert out["selected_score"] == 88
+
+
+def test_disabled_stays_on_primary() -> None:
+    out = select_cycle_symbol(
+        primary_symbol="BTC/USDT",
+        scanner_rows=[_row("ETHUSDT", 99)],
+        open_position_symbol=None,
+        multi_pair_enabled=False,
+    )
+    assert out["active_symbol"] == "BTC/USDT"
+    assert out["enabled"] is False
+    assert out["reason"] == "multi_pair_disabled"

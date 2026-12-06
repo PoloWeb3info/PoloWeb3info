@@ -128,6 +128,33 @@ class BinancePublicClient:
             "price_change_pct": float(raw.get("priceChangePercent") or 0),
         }
 
+    def fetch_all_usdt_tickers_24h(self) -> list[dict[str, Any]]:
+        """GET /api/v3/ticker/24hr (all) — filter to spot USDT quote pairs for universe sync."""
+        raw = self._get("/api/v3/ticker/24hr")
+        rows: list[dict[str, Any]] = []
+        for item in raw or []:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("symbol") or "").upper()
+            if not sym.endswith("USDT"):
+                continue
+            # Skip leveraged tokens / weird suffixes commonly listed as *UPUSDT/*DOWNUSDT
+            base = sym[:-4]
+            if base.endswith(("UP", "DOWN", "BULL", "BEAR")) and len(base) > 3:
+                continue
+            rows.append(
+                {
+                    "symbol": sym,
+                    "last": float(item.get("lastPrice") or 0),
+                    "quote_volume": float(item.get("quoteVolume") or 0),
+                    "price_change_pct": float(item.get("priceChangePercent") or 0),
+                    "bid": float(item.get("bidPrice") or 0),
+                    "ask": float(item.get("askPrice") or 0),
+                }
+            )
+        rows.sort(key=lambda r: -float(r["quote_volume"]))
+        return rows
+
     def fetch_order_book(self, symbol: str, limit: int = 20) -> dict[str, Any]:
         raw = self._get(
             "/api/v3/depth",

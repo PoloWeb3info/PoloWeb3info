@@ -31,11 +31,36 @@ class FiltersBody(BaseModel):
     require_market_status_trading: bool | None = None
 
 
+class UniverseBody(BaseModel):
+    universe_sync_enabled: bool | None = None
+    max_universe_pairs: int | None = None
+    min_universe_quote_volume: float | None = None
+    pin_default_watchlist: bool | None = None
+    multi_pair_enabled: bool | None = None
+    min_scanner_score_for_route: float | None = None
+
+
 @router.get("/")
 async def get_market_scanner(_: None = Depends(require_admin)) -> dict:
+    import os
+
+    from spot_ta_bot.modules.multi_pair import select_cycle_symbol
+    from spot_ta_bot.status_io import read_status
+
     cfg = scanner.load_config()
     results = scanner.load_results()
     ctrl = load_controls()
+    path = os.getenv("STATUS_PATH") or "/opt/spot-ta-bot/data/status.json"
+    st = read_status(path)
+    multi = st.get("multi_pair") if isinstance(st.get("multi_pair"), dict) else None
+    if not isinstance(multi, dict):
+        multi = select_cycle_symbol(
+            primary_symbol=str(st.get("primary_symbol") or st.get("symbol") or "BTC/USDT"),
+            scanner_rows=results.get("rows") or [],
+            open_position_symbol=None,
+            multi_pair_enabled=cfg.multi_pair_enabled,
+            min_scanner_score=cfg.min_scanner_score_for_route,
+        )
     return {
         "module": "market_scanner",
         "ok": True,
@@ -48,6 +73,9 @@ async def get_market_scanner(_: None = Depends(require_admin)) -> dict:
         "results": results,
         "rows": results.get("rows") or [],
         "scanned_at": results.get("scanned_at"),
+        "multi_pair": multi,
+        "multi_pair_enabled": cfg.multi_pair_enabled,
+        "universe_sync_enabled": cfg.universe_sync_enabled,
         "display_columns": [
             "symbol",
             "current_price",
@@ -65,17 +93,32 @@ async def get_market_scanner(_: None = Depends(require_admin)) -> dict:
             "tradable",
             "market_status",
         ],
-        "note": "exchange filters loaded dynamically from Binance exchangeInfo",
+        "note": "Liquid USDT universe sync + multi-pair route: best matching pair gets full TA trade pipeline (score≥75 still required)",
     }
 
 
 @router.post("/scan")
 async def run_scan(_: None = Depends(require_admin)) -> dict:
     try:
-        payload = scanner.scan_markets()
+        payload = scanner.scan_markets(sync_universe=True)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
     return {"module": "market_scanner", "ok": True, "action": "scan", **payload}
+
+
+@router.post("/universe/sync")
+async def sync_universe(_: None = Depends(require_admin)) -> dict:
+    try:
+        payload = scanner.sync_liquid_universe()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+    return {"module": "market_scanner", "ok": True, "action": "universe_sync", **payload}
+
+
+@router.post("/universe")
+async def set_universe(body: UniverseBody, _: None = Depends(require_admin)) -> dict:
+    cfg = scanner.update_universe_settings(body.model_dump(exclude_none=True))
+    return {"ok": True, "action": "set_universe", "config": cfg.as_dict()}
 
 
 @router.post("/watchlist/add")
