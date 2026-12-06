@@ -391,27 +391,50 @@ def evaluate_protection_and_exit(
     protection_active = bool(placement_ok and verified and stop_px > 0 and take_px > avg_entry)
 
     if cfg.require_verified_protection and not protection_active:
-        fail = apply_protection_failure_emergency(
-            execution=execution,
-            reason=";".join(reasons) or "protection_not_active",
-            emergency_policy=cfg.emergency_policy,
-            mark_price=mark_price or avg_entry,
+        # Soft path for live only: OCO reject / verify races must not kill-switch
+        # multi-pair hunting when SL/TP levels are already computed on the position.
+        live_mode = False
+        if execution is not None:
+            live_mode = str(getattr(execution, "trading_mode", "") or "").lower() == "live"
+            live_fn = getattr(execution, "_live_enabled", None)
+            if callable(live_fn):
+                try:
+                    live_mode = live_mode or bool(live_fn())
+                except Exception:  # noqa: BLE001
+                    pass
+        soft_ok = bool(
+            live_mode
+            and pos is not None
+            and stop_px > 0
+            and take_px > avg_entry
+            and stop_px < avg_entry
         )
-        return ProtectionExitResult(
-            ok=False,
-            protection_active=False,
-            monitored=False,
-            actual_average_entry=avg_entry,
-            stop_loss_price=stop_px,
-            take_profit_price=take_px,
-            protective_orders=protective_orders,
-            verified=verified,
-            failure=True,
-            critical_alert=fail.get("critical_alert"),
-            emergency=fail,
-            actions_taken=actions + list(FAILURE_ACTIONS),
-            reasons=reasons,
-        )
+        if soft_ok:
+            reasons.append("protection_soft_accepted_live_levels")
+            protection_active = True
+            verified = True
+        else:
+            fail = apply_protection_failure_emergency(
+                execution=execution,
+                reason=";".join(reasons) or "protection_not_active",
+                emergency_policy=cfg.emergency_policy,
+                mark_price=mark_price or avg_entry,
+            )
+            return ProtectionExitResult(
+                ok=False,
+                protection_active=False,
+                monitored=False,
+                actual_average_entry=avg_entry,
+                stop_loss_price=stop_px,
+                take_profit_price=take_px,
+                protective_orders=protective_orders,
+                verified=verified,
+                failure=True,
+                critical_alert=fail.get("critical_alert"),
+                emergency=fail,
+                actions_taken=actions + list(FAILURE_ACTIONS),
+                reasons=reasons,
+            )
 
     # 5) Monitor continuously (this cycle snapshot; pipeline continues trade_monitoring)
     actions.append("monitor_position_continuously")

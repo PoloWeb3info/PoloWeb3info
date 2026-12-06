@@ -259,24 +259,21 @@ def test_risk_validation_rejects_insufficient_equity() -> None:
 
 
 def test_risk_validation_rejects_existing_position() -> None:
-    portfolio = Portfolio(
-        quote_usdt=50.0,
-        starting_capital_usdt=100.0,
-        position=OpenPosition(
-            symbol="BTC/USDT",
-            qty=0.001,
-            entry_px=100.0,
-            stop_px=99.0,
-            take_px=101.5,
-            opened_at=0.0,
-            size_usdt=10.0,
-        ),
+    portfolio = Portfolio(quote_usdt=50.0, starting_capital_usdt=100.0)
+    portfolio.position = OpenPosition(
+        symbol="BTC/USDT",
+        qty=0.001,
+        entry_px=100.0,
+        stop_px=99.0,
+        take_px=101.5,
+        opened_at=0.0,
+        size_usdt=10.0,
     )
     result = evaluate_risk_validation(
         portfolio=portfolio,
         cfg=RiskValidationConfig(allow_existing_position=False),
-        buy_candidate={"direction": "BUY"},
-        scored={"action": "buy"},
+        buy_candidate={"direction": "BUY", "symbol": "BTC/USDT"},
+        scored={"action": "buy", "symbol": "BTC/USDT"},
     )
     assert result.rejected is True
     assert "existing_positions" in result.failed

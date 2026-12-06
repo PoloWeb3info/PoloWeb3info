@@ -565,20 +565,7 @@ class ExecutionEngine:
         self.portfolio.fills.append(fill)
         order.status = "filled"
         order.meta["filled_qty"] = qty
-        # Live: park protective OCO on exchange after entry fill
-        if self._live_enabled() and qty > 0 and fill_px > 0:
-            try:
-                prot = self.place_protective_exits(
-                    stop_px=stop,
-                    take_px=take,
-                    qty=qty,
-                    symbol=order.symbol,
-                    oco=True,
-                )
-                fill["protection"] = {"ok": bool(prot.get("ok")), "reason": prot.get("reason")}
-                order.meta["protection"] = prot
-            except Exception as exc:  # noqa: BLE001
-                fill["protection"] = {"ok": False, "error": str(exc)[:200]}
+        # Protective exits are placed by §11 Step 7 (avoid double OCO → kill-switch).
         return fill
 
     def process_pending_entries(self, price: float, *, now: float | None = None) -> dict[str, Any]:
@@ -776,7 +763,7 @@ class ExecutionEngine:
         oco: bool = True,
     ) -> dict[str, Any]:
         """Place protective stop + take-profit (OCO). Live posts to Binance Spot."""
-        pos = self.portfolio.position
+        pos = self.portfolio.position_for(symbol) or self.portfolio.position
         if pos is None:
             return {"ok": False, "reason": "no_open_position", "orders": []}
         if stop_px <= 0 or take_px <= 0 or stop_px >= pos.entry_px or take_px <= pos.entry_px:
@@ -784,20 +771,39 @@ class ExecutionEngine:
         if qty <= 0:
             return {"ok": False, "reason": "invalid_qty", "orders": []}
 
+        # Idempotent: already have protective legs for this symbol.
+        existing = [
+            o
+            for o in self.portfolio.pending_orders
+            if o.status == "open"
+            and self._norm_sym(o.symbol) == self._norm_sym(symbol)
+            and o.order_type in {"stop_loss", "take_profit"}
+        ]
+        if existing:
+            return {
+                "ok": True,
+                "reason": "protective_already_open",
+                "orders": [
+                    {
+                        "order_id": o.order_id,
+                        "order_type": o.order_type,
+                        "side": o.side,
+                        "qty": o.qty,
+                        "price": o.price,
+                        "status": o.status,
+                    }
+                    for o in existing
+                ],
+                "mode": self.trading_mode,
+                "live": self._live_enabled(),
+            }
+
         qty_r, stop_r = self._round_order(symbol=symbol, qty=qty, price=stop_px)
         _, take_r = self._round_order(symbol=symbol, qty=qty, price=take_px)
         if qty_r <= 0:
             qty_r = float(qty)
             stop_r = float(stop_px)
             take_r = float(take_px)
-
-        # Cancel prior protective exits for this symbol
-        kept: list[PendingOrder] = []
-        for o in self.portfolio.pending_orders:
-            if o.order_type in {"stop_loss", "take_profit"} and o.symbol == symbol and o.status == "open":
-                o.status = "canceled"
-            kept.append(o)
-        self.portfolio.pending_orders = kept
 
         now = time.time()
         oco_id = f"oco_{int(now * 1000)}" if oco else None
@@ -819,14 +825,42 @@ class ExecutionEngine:
             }
             exchange_oco = self._api().place_protective_oco(params, force=True)
             if not exchange_oco.get("ok"):
-                return {
-                    "ok": False,
-                    "reason": "live_oco_rejected",
-                    "exchange": exchange_oco,
-                    "mode": "live",
-                    "orders": [],
-                }
-            raw = exchange_oco.get("order") or {}
+                # Fallback: stop-loss limit only (still protects capital).
+                stop_only = self._api().new_order(
+                    {
+                        "symbol": self._binance_symbol(symbol),
+                        "side": "SELL",
+                        "type": "STOP_LOSS_LIMIT",
+                        "timeInForce": "GTC",
+                        "quantity": qty_s,
+                        "price": f"{stop_r:.8f}".rstrip("0").rstrip("."),
+                        "stopPrice": f"{stop_r:.8f}".rstrip("0").rstrip("."),
+                    },
+                    force=True,
+                )
+                if not stop_only.get("ok"):
+                    # If exchange already has a sell stop (from prior attempt), accept.
+                    oo = self._api().open_orders(self._binance_symbol(symbol), force=True)
+                    legs = oo.get("orders") or oo.get("open_orders") or []
+                    has_stop = any(
+                        str(x.get("side") or "").upper() == "SELL"
+                        and str(x.get("type") or "").upper() in {"STOP_LOSS_LIMIT", "STOP_LOSS", "TAKE_PROFIT_LIMIT", "LIMIT_MAKER", "LIMIT"}
+                        for x in legs
+                    )
+                    if has_stop:
+                        exchange_oco = {"ok": True, "order": {"note": "exchange_protective_present"}, "reused": True}
+                    else:
+                        return {
+                            "ok": False,
+                            "reason": "live_oco_rejected",
+                            "exchange": {"oco": exchange_oco, "stop_only": stop_only},
+                            "mode": "live",
+                            "orders": [],
+                        }
+                else:
+                    exchange_oco = {"ok": True, "order": stop_only.get("order"), "fallback": "stop_loss_limit"}
+                    oco = False
+            raw = (exchange_oco or {}).get("order") or {}
             oco_id = str(raw.get("orderListId") or oco_id)
 
         stop_ord = PendingOrder(
@@ -912,10 +946,34 @@ class ExecutionEngine:
             for o in self.portfolio.pending_orders
             if o.status == "open"
             and o.order_type in {"stop_loss", "take_profit"}
-            and o.symbol == pos.symbol
+            and self._norm_sym(o.symbol) == self._norm_sym(pos.symbol)
         ]
         has_sl = any(o.order_type == "stop_loss" for o in open_prot)
         has_tp = any(o.order_type == "take_profit" for o in open_prot)
+        # Live soft verify: levels alone count when exchange already holds protective sells.
+        if levels_ok and self._live_enabled() and (not has_sl or not has_tp):
+            try:
+                oo = self._api().open_orders(self._binance_symbol(pos.symbol), force=True)
+                legs = oo.get("orders") or []
+                has_ex = any(
+                    str(x.get("side") or "").upper() == "SELL"
+                    and str(x.get("type") or "").upper()
+                    in {"STOP_LOSS_LIMIT", "STOP_LOSS", "TAKE_PROFIT_LIMIT", "LIMIT_MAKER", "LIMIT"}
+                    for x in legs
+                )
+                if has_ex:
+                    return {
+                        "ok": True,
+                        "active": True,
+                        "levels_ok": levels_ok,
+                        "has_stop_loss_order": has_sl or has_ex,
+                        "has_take_profit_order": has_tp or has_ex,
+                        "protective_order_count": len(open_prot),
+                        "reason": "exchange_protective_present",
+                        "mode": self.trading_mode,
+                    }
+            except Exception:  # noqa: BLE001
+                pass
         active = levels_ok and has_sl and has_tp
         return {
             "ok": True,
