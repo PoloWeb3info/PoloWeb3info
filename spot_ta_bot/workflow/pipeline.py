@@ -132,6 +132,21 @@ class SystemWorkflow:
             note_protection_verification,
         )
 
+        def _risk_ok_for_gates(risk_decision: Any) -> bool | None:
+            """Map RiskDecision → §20 risk_ok.
+
+            ``no_trade_signal`` is not a risk-engine failure — it must not trip
+            ``risk_calculation_failed`` and block future entries.
+            """
+            if risk_decision is None:
+                return None
+            if bool(getattr(risk_decision, "allow", False)):
+                return True
+            reason = str(getattr(risk_decision, "reason", "") or "")
+            if reason in {"no_trade_signal"}:
+                return None
+            return False
+
         api_monitor = md.get("api_monitor") if isinstance(md.get("api_monitor"), dict) else {}
         ws_status = self.backend.websocket.status()
         last_price_ts = float(api_monitor.get("last_ok_ts") or time.time())
@@ -571,7 +586,7 @@ class SystemWorkflow:
             _sid = _winner.get("strategy_id")
             if _sid:
                 _scfg = ((_load_strats().get("strategies") or {}).get(_sid) or {})
-                min_score = float(_scfg.get("min_signal_score") or 75)
+                min_score = float(_scfg.get("min_signal_score") or 70)
                 scored["strategy_id"] = _sid
                 scored["strategy_min_signal_score"] = min_score
                 scored["strategy_timeframe"] = str(
@@ -1013,7 +1028,7 @@ class SystemWorkflow:
             api_monitor=api_monitor,
             websocket=ws_status,
             last_price_ts=last_price_ts,
-            risk_ok=bool(risk.allow) if risk is not None else None,
+            risk_ok=_risk_ok_for_gates(risk),
             protection_verified=None,
         )
         failure_gates_dict = failure_gates.as_dict()
@@ -1291,7 +1306,7 @@ class SystemWorkflow:
                     api_monitor=api_monitor,
                     websocket=ws_status,
                     last_price_ts=last_price_ts,
-                    risk_ok=bool(risk.allow) if risk is not None else None,
+                    risk_ok=_risk_ok_for_gates(risk),
                     protection_verified=False,
                 )
                 failure_gates_dict = failure_gates.as_dict()
@@ -1378,7 +1393,7 @@ class SystemWorkflow:
         )
 
         # 12) Trade Monitoring (continuous while protected; may close via SL/TP)
-        trade_mon = self.backend.trade_monitor.monitor(price)
+        trade_mon = self.backend.trade_monitor.monitor(price, symbol=symbol)
         if protection.monitor:
             trade_mon = {**trade_mon, "protection": protection.monitor}
         mark("trade_monitoring", **{k: v for k, v in trade_mon.items() if k != "engine"})
@@ -1639,7 +1654,7 @@ class SystemWorkflow:
                 api_monitor=api_monitor,
                 websocket=ws_status,
                 last_price_ts=last_price_ts,
-                risk_ok=bool(risk.allow) if risk is not None else None,
+                risk_ok=_risk_ok_for_gates(risk),
                 protection_verified=(
                     None
                     if not (fill_confirmation.confirmed or protection.protection_active or protection.failure)

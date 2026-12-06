@@ -75,19 +75,42 @@ class ExecutionEngine:
     def _fee(self, notional: float) -> float:
         return abs(notional) * self.FEE_RATE
 
-    def mark(self, price: float) -> None:
+    @staticmethod
+    def _norm_sym(symbol: str | None) -> str:
+        return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
+
+    def mark(self, price: float, *, symbol: str | None = None) -> None:
+        """Update mark price only when it belongs to the open position's symbol (multi-pair safe)."""
+        pos = self.portfolio.position
+        if pos is not None and symbol is not None:
+            if self._norm_sym(symbol) != self._norm_sym(pos.symbol):
+                return
         self.portfolio.mark_px = float(price)
 
-    def manage_exits(self, price: float) -> dict[str, Any] | None:
-        """Automatic SL/TP management (PRD §2 #9)."""
+    def manage_exits(self, price: float, *, symbol: str | None = None) -> dict[str, Any] | None:
+        """Automatic SL/TP management (PRD §2 #9).
+
+        Multi-pair hard rule: never evaluate exits with another symbol's price.
+        That previously false-triggered stops (e.g. RAY SL hit by a ~$0.09 alt print).
+        """
         pos = self.portfolio.position
         if not pos or price <= 0:
             return None
+        if symbol is not None and self._norm_sym(symbol) != self._norm_sym(pos.symbol):
+            return None
+        # Extra sanity: ignore absurd marks far beyond configured stop/take band.
+        if pos.entry_px > 0:
+            move_pct = abs(price / pos.entry_px - 1.0) * 100.0
+            band = max(abs(pos.entry_px - pos.stop_px), abs(pos.take_px - pos.entry_px)) / pos.entry_px * 100.0
+            if move_pct > max(25.0, band * 5.0):
+                return None
         hit_sl = price <= pos.stop_px
         hit_tp = price >= pos.take_px
         if not (hit_sl or hit_tp):
             return None
-        return self._close(price, reason="stop_loss" if hit_sl else "take_profit")
+        # Fill at the stop/take level, not a crossed garbage print from another book.
+        fill_px = float(pos.stop_px if hit_sl else pos.take_px) or float(price)
+        return self._close(fill_px, reason="stop_loss" if hit_sl else "take_profit")
 
     def _close(self, price: float, reason: str) -> dict[str, Any]:
         pos = self.portfolio.position
@@ -163,8 +186,8 @@ class ExecutionEngine:
         return {"executed": True, "fill": fill, "remaining_qty": remain, "spot_only": True}
 
     def execute(self, signal: TradeSignal, risk: RiskDecision, *, price: float) -> dict[str, Any]:
-        self.mark(price)
-        exit_fill = self.manage_exits(price)
+        self.mark(price, symbol=getattr(signal, "symbol", None))
+        exit_fill = self.manage_exits(price, symbol=getattr(signal, "symbol", None))
         if exit_fill:
             return exit_fill
 

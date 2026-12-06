@@ -89,8 +89,11 @@ async def dashboard(_: None = Depends(require_admin)) -> dict:
         "last_successful_data_update_ts": system_status.get("last_successful_data_update_ts"),
         "trading_mode": st.get("trading_mode"),
         "symbol": st.get("symbol"),
+        "primary_symbol": st.get("primary_symbol") or st.get("symbol"),
+        "multi_pair": st.get("multi_pair"),
         "price": st.get("price"),
         "signal": (st.get("signal") or {}).get("action"),
+        "signal_score": (st.get("signal") or {}).get("score"),
         "running": st.get("running"),
         "live_orders_allowed": sec.live_orders_allowed,
         "live_block_reason": sec.reason,
@@ -99,6 +102,7 @@ async def dashboard(_: None = Depends(require_admin)) -> dict:
         "spot_only": True,
         "note": (
             "When API credentials are connected, Available/Locked/Equity show Binance spot balances. "
-            "Live order placement remains legally gated."
+            "Live order placement remains legally gated. "
+            "Multi-pair mode routes the best matching liquid USDT pair into the same TA gates."
         ),
     }

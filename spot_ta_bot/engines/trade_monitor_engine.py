@@ -15,10 +15,11 @@ class TradeMonitoringEngine:
     def __init__(self, execution: ExecutionEngine) -> None:
         self.execution = execution
 
-    def monitor(self, price: float) -> dict[str, Any]:
-        self.execution.mark(price)
-        # Trigger SL/TP exits while monitoring so §11 Step 8 can complete the cycle
-        exit_event = self.execution.manage_exits(price)
+    def monitor(self, price: float, *, symbol: str | None = None) -> dict[str, Any]:
+        self.execution.mark(price, symbol=symbol)
+        # Trigger SL/TP exits while monitoring so §11 Step 8 can complete the cycle.
+        # Symbol is required for multi-pair — never apply another pair's mark to this position.
+        exit_event = self.execution.manage_exits(price, symbol=symbol)
         if exit_event and exit_event.get("executed"):
             # Cancel resting protective orders after close
             self.execution.cancel_pending_orders(kinds=("stop_loss", "take_profit"))

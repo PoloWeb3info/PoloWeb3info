@@ -6,6 +6,7 @@ A score must not independently authorize a trade.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,9 +40,9 @@ SCORE_CONDITION_LABELS: dict[str, str] = {
     "risk_reward": "Risk/Reward",
 }
 
-# Classification bands
-STRONG_MIN = 85
-QUALIFIED_MIN = 75
+# Classification bands (env-overridable). 70+ = qualified.
+STRONG_MIN = int(os.getenv("SIGNAL_STRONG_MIN") or 85)
+QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 70)
 # Below QUALIFIED_MIN → Reject
 
 CLASSIFICATION_STRONG = "strong_candidate"
@@ -217,12 +218,27 @@ def score_signal(
 
     # ── Regression Channel Setup (10) ──────────────────────────────────
     channel = reg.get("channel_signals") or {}
+    h1_strong_bull = bool(
+        isinstance(direction, dict)
+        and (
+            direction.get("strong_bullish")
+            or (direction.get("bias") == "bullish" and direction.get("strength") in {"strong", "moderate"})
+        )
+    )
     if side == "buy":
         buys = list(channel.get("buy_candidates") or [])
         if "lower_channel_reclaim" in buys or reg.get("near_lower"):
             add("regression_channel_setup", cfg.weights["regression_channel_setup"], "lower_reclaim_or_near_lower")
         elif buys:
             add("regression_channel_setup", cfg.weights["regression_channel_setup"] * 0.7, ",".join(buys))
+        elif (classification == "bullish" or legacy == "up") and not reg.get("near_upper"):
+            # Strong bull trends often sit mid-channel — award partial continuation credit.
+            frac = 0.55 if h1_strong_bull else 0.4
+            add(
+                "regression_channel_setup",
+                cfg.weights["regression_channel_setup"] * frac,
+                "bullish_mid_channel_continuation",
+            )
         else:
             add("regression_channel_setup", 0.0, "no_channel_buy_setup")
     else:
@@ -252,6 +268,8 @@ def score_signal(
         add("ema_confirmation", 0.0, f"ema_trend={ema_trend}")
 
     # ── RSI Confirmation (10) ──────────────────────────────────────────
+    # Pullback RSI scores highest; strong-bull continuation still gets partial credit
+    # so extended bull markets are not zeroed solely for high RSI.
     rsi = vals.get("rsi")
     if rsi is not None:
         rsi_f = float(rsi)
@@ -262,6 +280,18 @@ def score_signal(
                 add("rsi_confirmation", cfg.weights["rsi_confirmation"] * 0.9, f"bullish_recovery rsi={rsi_f:.1f}")
             elif vals.get("rsi_divergence") == "bullish":
                 add("rsi_confirmation", cfg.weights["rsi_confirmation"] * 0.85, "bullish_divergence")
+            elif h1_strong_bull and 55 < rsi_f <= 72 and float(vals.get("macd_hist") or 0) >= 0:
+                add(
+                    "rsi_confirmation",
+                    cfg.weights["rsi_confirmation"] * 0.55,
+                    f"bull_continuation rsi={rsi_f:.1f}",
+                )
+            elif h1_strong_bull and 72 < rsi_f < 80:
+                add(
+                    "rsi_confirmation",
+                    cfg.weights["rsi_confirmation"] * 0.25,
+                    f"extended_bull rsi={rsi_f:.1f}",
+                )
             else:
                 add("rsi_confirmation", 0.0, f"rsi={rsi_f:.1f}")
         else:
@@ -282,6 +312,9 @@ def score_signal(
         add("volume_confirmation", cfg.weights["volume_confirmation"] * 0.7, f"ratio={vol_ratio:.2f}")
     elif vol_ratio >= 1.0:
         add("volume_confirmation", cfg.weights["volume_confirmation"] * 0.35, f"ratio={vol_ratio:.2f}")
+    elif h1_strong_bull and vol_ratio >= 0.7:
+        # In strong trends quiet candles still carry prior expansion — partial credit.
+        add("volume_confirmation", cfg.weights["volume_confirmation"] * 0.25, f"trend_quiet ratio={vol_ratio:.2f}")
     else:
         add("volume_confirmation", 0.0, f"ratio={vol_ratio:.2f}")
 

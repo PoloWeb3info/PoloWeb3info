@@ -46,7 +46,13 @@ class OrderManagementEngine:
                 "gate": "legal",
             }
         if sl_tp_enabled:
-            exited = self.execution.manage_exits(price)
+            pos = self.execution.portfolio.position
+            exit_symbol = None
+            if pos is not None:
+                exit_symbol = pos.symbol
+            elif intent is not None:
+                exit_symbol = getattr(intent, "symbol", None)
+            exited = self.execution.manage_exits(price, symbol=exit_symbol)
             if exited:
                 return {"engine": self.engine_id, "ok": True, "gate": "sl_tp", **exited}
 
