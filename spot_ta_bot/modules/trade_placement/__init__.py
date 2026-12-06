@@ -10,6 +10,13 @@ from .market_detection import (
     evaluate_market_detection,
     persist_market_detection,
 )
+from .fill_confirmation import (
+    FILL_RECORD_FIELDS,
+    apply_fill_confirmation_to_scored,
+    confirm_fill_from_execution,
+    load_fill_confirmations,
+    persist_fill_confirmation,
+)
 from .order_placement import (
     ORDER_STYLES,
     TIMEOUT_ACTIONS,
@@ -65,4 +72,9 @@ __all__ = [
     "plan_order_placement",
     "handle_unfilled_timeout",
     "apply_order_placement_to_scored",
+    "FILL_RECORD_FIELDS",
+    "confirm_fill_from_execution",
+    "apply_fill_confirmation_to_scored",
+    "persist_fill_confirmation",
+    "load_fill_confirmations",
 ]

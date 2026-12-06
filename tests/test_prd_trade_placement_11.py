@@ -1,4 +1,4 @@
-"""PRD §11 — How the Bot Should Place a Trade (Steps 1–5)."""
+"""PRD §11 — How the Bot Should Place a Trade (Steps 1–6)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
 from spot_ta_bot.modules.trade_placement import (
+    FILL_RECORD_FIELDS,
     ORDER_STYLES,
     POSITION_SIZING_INPUTS,
     RISK_VALIDATION_CHECKS,
@@ -24,6 +25,7 @@ from spot_ta_bot.modules.trade_placement import (
     RiskValidationConfig,
     apply_risk_validation_to_scored,
     calculate_position_size,
+    confirm_fill_from_execution,
     create_buy_candidate,
     evaluate_market_detection,
     evaluate_risk_validation,
@@ -47,6 +49,9 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert "order_placement" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("order_placement") > WORKFLOW_STAGES.index("position_sizing")
     assert WORKFLOW_STAGES.index("order_placement") < WORKFLOW_STAGES.index("signal_confirmation")
+    assert "fill_confirmation" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("fill_confirmation") > WORKFLOW_STAGES.index("paper_or_authorized_execution")
+    assert WORKFLOW_STAGES.index("fill_confirmation") < WORKFLOW_STAGES.index("trade_monitoring")
 
 
 def test_trade_placement_steps_scaffold() -> None:
@@ -63,9 +68,13 @@ def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[4]["id"] == "order_placement"
     assert TRADE_PLACEMENT_STEPS[4]["status"] == "implemented"
     assert TRADE_PLACEMENT_STEPS[4]["step"] == "5"
+    assert TRADE_PLACEMENT_STEPS[5]["id"] == "fill_confirmation"
+    assert TRADE_PLACEMENT_STEPS[5]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[5]["step"] == "6"
     assert len(MARKET_DETECTION_CHECKS) == 6
     assert len(RISK_VALIDATION_CHECKS) == 10
     assert len(POSITION_SIZING_INPUTS) == 6
+    assert len(FILL_RECORD_FIELDS) == 6
     assert "post_only_limit" in ORDER_STYLES
     assert "never_blindly_resubmit" in TIMEOUT_ACTIONS
 
@@ -424,6 +433,54 @@ def test_unfilled_timeout_never_blindly_resubmits() -> None:
     assert "never_blindly_resubmit" in result.actions
 
 
+def test_fill_confirmation_records_execution_event() -> None:
+    conf = confirm_fill_from_execution(
+        exec_result={
+            "executed": True,
+            "fill": {
+                "qty": 0.001,
+                "price": 44000.0,
+                "fee": 0.044,
+                "commission_asset": "USDT",
+                "ts": 1_700_000_000.0,
+                "side": "buy",
+                "symbol": "BTC/USDT",
+                "order_id": "ord_1",
+            },
+            "order_id": "ord_1",
+        }
+    )
+    assert conf.confirmed is True
+    assert conf.trade_completed is True
+    assert conf.submitted_only is False
+    assert conf.actual_filled_quantity == 0.001
+    assert conf.average_fill_price == 44000.0
+    assert conf.commission == 0.044
+    assert conf.commission_asset == "USDT"
+    assert conf.execution_time == 1_700_000_000.0
+    assert conf.order_status == "FILLED"
+    d = conf.as_dict()
+    assert d["hard_rule"] == "submitted_order_is_not_completed_trade"
+    assert [f["id"] for f in d["recorded_fields"]] == list(FILL_RECORD_FIELDS)
+
+
+def test_submitted_order_is_not_completed_trade() -> None:
+    conf = confirm_fill_from_execution(
+        exec_result={
+            "ok": True,
+            "pending": True,
+            "executed": False,
+            "order_id": "entry_resting",
+            "gate": "order_placement_pending",
+        }
+    )
+    assert conf.confirmed is False
+    assert conf.trade_completed is False
+    assert conf.submitted_only is True
+    assert conf.order_status == "NEW"
+    assert "submitted_order_is_not_completed_trade" in conf.notes
+
+
 def test_strategy_blocks_buy_without_order_placement() -> None:
     strat = StrategyEngine()
     blocked = strat.decide(
@@ -494,15 +551,20 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["steps"][2]["id"] == "risk_validation"
     assert body["steps"][3]["id"] == "position_sizing"
     assert body["steps"][4]["id"] == "order_placement"
+    assert body["steps"][5]["id"] == "fill_confirmation"
     assert "risk_validation_step_3" in body["features"]
     assert "position_sizing_step_4" in body["features"]
     assert "order_placement_step_5" in body["features"]
+    assert "fill_confirmation_step_6" in body["features"]
+    assert "submitted_order_is_not_completed_trade" in body["features"]
     assert "do_not_chase_price" in body["features"]
     assert "never_blindly_resubmit" in body["features"]
     assert "not_stop_loss_pct_alone" in body["features"]
     assert body["step_2_example_shape"]["Signal Score"] == "86/100"
     assert "post_only_limit" in body["step_5_styles"]
     assert "cancel_order" in body["step_5_timeout_policy"]
+    assert len(body["step_6_fields"]) == 6
+    assert body["step_6_fields"][0]["id"] == "actual_filled_quantity"
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200
@@ -540,3 +602,12 @@ def test_admin_trade_placement(env: Path) -> None:
     assert "plan" in body6
     assert body6["plan"]["chase_price"] is False
     assert "never_blindly_resubmit" in body6["timeout_policy"]
+
+    r7 = client.get("/api/admin/trade-placement/fill-confirmation", headers={"X-Admin-Password": "change-me"})
+    assert r7.status_code == 200
+    body7 = r7.json()
+    assert body7["step"] == "6_fill_confirmation"
+    assert body7["places_order"] is False
+    assert body7["hard_rule"] == "submitted_order_is_not_completed_trade"
+    assert "confirmation" in body7
+    assert len(body7["recorded_fields"]) == 6

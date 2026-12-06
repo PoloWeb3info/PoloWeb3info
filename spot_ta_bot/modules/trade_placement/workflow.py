@@ -1,6 +1,6 @@
 """PRD §11 — Ordered trade-placement steps (scaffold).
 
-Steps 1–5 are implemented. Later steps (if any) are declared so the
+Steps 1–6 are implemented. Later steps (if any) are declared so the
 pipeline can track progress without short-circuiting to an order.
 """
 
@@ -45,6 +45,13 @@ TRADE_PLACEMENT_STEPS: tuple[dict[str, str], ...] = (
         "status": "implemented",
         "note": "Prefer limit/post-only; marketable/market only within strategy slippage; never chase; timeout cancel→verify→reconcile→re-evaluate.",
     },
+    {
+        "id": "fill_confirmation",
+        "step": "6",
+        "title": "Fill Confirmation",
+        "status": "implemented",
+        "note": "Wait for execution events; record qty, avg price, commission, asset, time, status — submitted ≠ completed trade.",
+    },
 )
 
 
@@ -59,6 +66,7 @@ class TradePlacementState:
     risk_validation: dict[str, Any] | None = None
     position_sizing: dict[str, Any] | None = None
     order_placement: dict[str, Any] | None = None
+    fill_confirmation: dict[str, Any] | None = None
     opportunity_detected: bool = False
     may_proceed_to_signal: bool = False
     signal_created: bool = False
@@ -66,6 +74,8 @@ class TradePlacementState:
     position_sized: bool = False
     order_planned: bool = False
     order_placed: bool = False
+    fill_confirmed: bool = False
+    trade_completed: bool = False
     blocked_reason: str = ""
     note: str = (
         "Bot must not place a BUY immediately when RSI crosses 30 or when a "
@@ -82,6 +92,7 @@ class TradePlacementState:
             "risk_validation": self.risk_validation,
             "position_sizing": self.position_sizing,
             "order_placement": self.order_placement,
+            "fill_confirmation": self.fill_confirmation,
             "opportunity_detected": self.opportunity_detected,
             "may_proceed_to_signal": self.may_proceed_to_signal,
             "signal_created": self.signal_created,
@@ -89,6 +100,8 @@ class TradePlacementState:
             "position_sized": self.position_sized,
             "order_planned": self.order_planned,
             "order_placed": self.order_placed,
+            "fill_confirmed": self.fill_confirmed,
+            "trade_completed": self.trade_completed,
             "blocked_reason": self.blocked_reason,
             "note": self.note,
             "hard_rule": "no_immediate_buy_on_single_indicator",

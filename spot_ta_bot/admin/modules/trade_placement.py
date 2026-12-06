@@ -9,6 +9,7 @@ from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.trade_placement import (
+    FILL_RECORD_FIELDS,
     ORDER_STYLES,
     POSITION_SIZING_INPUTS,
     RISK_VALIDATION_CHECKS,
@@ -17,13 +18,16 @@ from spot_ta_bot.modules.trade_placement import (
     OrderPlacementConfig,
     PositionSizingConfig,
     RiskValidationConfig,
+    confirm_fill_from_execution,
     create_buy_candidate,
     evaluate_market_detection,
     evaluate_position_sizing,
     evaluate_risk_validation,
     load_buy_candidates,
+    load_fill_confirmations,
     plan_order_placement,
 )
+from spot_ta_bot.modules.trade_placement.fill_confirmation import FIELD_LABELS as FILL_FIELD_LABELS
 from spot_ta_bot.modules.trade_placement.market_detection import (
     MARKET_DETECTION_CHECKS,
     CHECK_LABELS,
@@ -59,12 +63,16 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         ],
         "step_5_styles": list(ORDER_STYLES),
         "step_5_timeout_policy": list(TIMEOUT_ACTIONS),
+        "step_6_fields": [
+            {"id": f, "label": FILL_FIELD_LABELS.get(f, f)} for f in FILL_RECORD_FIELDS
+        ],
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
         "buy_candidate": st.get("buy_candidate"),
         "risk_validation": st.get("risk_validation"),
         "position_sizing": st.get("position_sizing"),
         "order_placement": st.get("order_placement"),
+        "fill_confirmation": st.get("fill_confirmation"),
         "step_2_example_shape": {
             "Symbol": "BTCUSDT",
             "Direction": "BUY",
@@ -80,6 +88,8 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
             "risk_validation_step_3",
             "position_sizing_step_4",
             "order_placement_step_5",
+            "fill_confirmation_step_6",
+            "submitted_order_is_not_completed_trade",
             "prefer_limit_post_only",
             "do_not_chase_price",
             "never_blindly_resubmit",
@@ -375,4 +385,60 @@ async def order_placement_live(_: None = Depends(require_admin)) -> dict:
         "timeout_policy": list(TIMEOUT_ACTIONS),
         "places_order": False,
         "hard_rule": "do_not_chase_price;never_blindly_resubmit",
+    }
+
+
+@router.get("/fill-confirmation")
+async def fill_confirmation_live(_: None = Depends(require_admin)) -> dict:
+    """§11 Step 6 — latest fill confirmation (submitted ≠ completed trade)."""
+    st = current_status()
+    existing = st.get("fill_confirmation")
+    if existing and ("order_status" in existing or "confirmed" in existing):
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "6_fill_confirmation",
+            "confirmation": existing,
+            "recorded_fields": [
+                {"id": f, "label": FILL_FIELD_LABELS.get(f, f)} for f in FILL_RECORD_FIELDS
+            ],
+            "places_order": False,
+            "hard_rule": "submitted_order_is_not_completed_trade",
+        }
+
+    # Rebuild from status execution / capital fills if present
+    exec_block = st.get("execution") or {}
+    confirmation = confirm_fill_from_execution(
+        exec_result=exec_block if isinstance(exec_block, dict) else {},
+        pending_tick={},
+        portfolio_fills=[],
+        order_placement=st.get("order_placement") or {},
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "6_fill_confirmation",
+        "confirmation": confirmation.as_dict(),
+        "recorded_fields": [
+            {"id": f, "label": FILL_FIELD_LABELS.get(f, f)} for f in FILL_RECORD_FIELDS
+        ],
+        "places_order": False,
+        "hard_rule": "submitted_order_is_not_completed_trade",
+    }
+
+
+@router.get("/fill-confirmations")
+async def fill_confirmation_history(_: None = Depends(require_admin), limit: int = 50) -> dict:
+    data = load_fill_confirmations(limit=max(1, min(int(limit), 500)))
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "6_fill_confirmation",
+        "count": len(data.get("confirmations") or []),
+        "confirmations": data.get("confirmations") or [],
+        "path": data.get("path"),
+        "hard_rule": "submitted_order_is_not_completed_trade",
     }

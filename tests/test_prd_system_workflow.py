@@ -34,6 +34,7 @@ EXPECTED_STAGES = [
     "fee_and_risk_calculation",
     "risk_approval",
     "paper_or_authorized_execution",
+    "fill_confirmation",
     "trade_monitoring",
     "pnl_calculation",
     "admin_dashboard",
@@ -42,7 +43,7 @@ EXPECTED_STAGES = [
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 20
+    assert len(WORKFLOW_STAGES) == 21
 
 
 def test_strategy_has_no_order_handles() -> None:

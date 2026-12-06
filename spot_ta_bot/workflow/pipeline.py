@@ -29,6 +29,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "fee_and_risk_calculation",
     "risk_approval",
     "paper_or_authorized_execution",
+    "fill_confirmation",  # PRD §11 Step 6 — wait for execution events; submitted ≠ completed
     "trade_monitoring",
     "pnl_calculation",
     "admin_dashboard",
@@ -1031,6 +1032,50 @@ class SystemWorkflow:
             chase_price=False,
         )
 
+        # §11 Step 6 — Fill Confirmation (submitted ≠ completed trade)
+        from spot_ta_bot.modules.trade_placement import (
+            apply_fill_confirmation_to_scored,
+            confirm_fill_from_execution,
+            persist_fill_confirmation,
+        )
+
+        fill_confirmation = confirm_fill_from_execution(
+            exec_result=exec_result if isinstance(exec_result, dict) else {},
+            pending_tick=pending_tick if isinstance(pending_tick, dict) else {},
+            portfolio_fills=list(self.backend.orders.execution.portfolio.fills or []),
+            order_placement=order_placement_dict,
+            commission_asset="USDT",
+        )
+        fill_confirmation_dict = fill_confirmation.as_dict()
+        scored = apply_fill_confirmation_to_scored(scored, fill_confirmation_dict)
+        trade_placement.fill_confirmation = fill_confirmation_dict
+        trade_placement.fill_confirmed = bool(fill_confirmation.confirmed)
+        trade_placement.trade_completed = bool(fill_confirmation.trade_completed)
+        if trade_placement.order_placed or fill_confirmation.submitted_only or fill_confirmation.confirmed:
+            trade_placement.current_step = "fill_confirmation"
+        if fill_confirmation.confirmed:
+            try:
+                persist_fill_confirmation(fill_confirmation)
+            except Exception:  # noqa: BLE001
+                pass
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "fill_confirmation",
+            section="11_how_the_bot_should_place_a_trade",
+            step="6_fill_confirmation",
+            confirmed=fill_confirmation.confirmed,
+            trade_completed=fill_confirmation.trade_completed,
+            submitted_only=fill_confirmation.submitted_only,
+            actual_filled_quantity=fill_confirmation.actual_filled_quantity,
+            average_fill_price=fill_confirmation.average_fill_price,
+            commission=fill_confirmation.commission,
+            commission_asset=fill_confirmation.commission_asset,
+            execution_time=fill_confirmation.execution_time,
+            order_status=fill_confirmation.order_status,
+            places_order=False,
+            hard_rule="submitted_order_is_not_completed_trade",
+        )
+
         # 12) Trade Monitoring
         trade_mon = self.backend.trade_monitor.monitor(price)
         mark("trade_monitoring", **{k: v for k, v in trade_mon.items() if k != "engine"})
@@ -1068,6 +1113,7 @@ class SystemWorkflow:
             "risk_validation": risk_validation_dict,
             "position_sizing": position_sizing_dict,
             "order_placement": order_placement_dict,
+            "fill_confirmation": fill_confirmation_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,
