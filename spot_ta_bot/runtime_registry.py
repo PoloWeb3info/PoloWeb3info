@@ -14,3 +14,8 @@ def register_bot(bot: Any) -> None:
 
 def get_bot() -> Any | None:
     return _BOT
+
+
+def clear_bot() -> None:
+    global _BOT
+    _BOT = None

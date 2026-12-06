@@ -24,7 +24,17 @@ async def chart_analysis(
     if interval not in SUPPORTED_TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"unsupported_timeframe:{interval}")
     bot = get_bot()
-    client = bot.backend.market_data.client if bot is not None else None
+    client = None
+    indicator_cfg = None
+    regression_cfg = None
+    if bot is not None:
+        backend = getattr(bot, "backend", None)
+        if backend is not None and getattr(backend, "market_data", None) is not None:
+            client = backend.market_data.client
+        cfg = getattr(bot, "cfg", None)
+        if cfg is not None:
+            indicator_cfg = getattr(cfg, "indicator", None)
+            regression_cfg = getattr(cfg, "regression", None)
     try:
         payload = build_chart(
             symbol=sym,
@@ -32,8 +42,8 @@ async def chart_analysis(
             limit=limit,
             chart_type=chart_type,
             client=client,
-            indicator_cfg=bot.cfg.indicator if bot is not None else None,
-            regression_cfg=bot.cfg.regression if bot is not None else None,
+            indicator_cfg=indicator_cfg,
+            regression_cfg=regression_cfg,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

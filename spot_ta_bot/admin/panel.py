@@ -153,7 +153,7 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt,#view-trades{{display:none}}
 #view-json{{display:block}}
 .sig-table-wrap{{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}}
 .sig-table{{width:100%;border-collapse:collapse;font-size:.78rem;font-family:"IBM Plex Mono",monospace}}
@@ -165,6 +165,9 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .sig-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
 .sig-card h2{{font-size:.95rem;margin:0 0 .55rem;font-weight:600}}
 .sig-actions{{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}}
+.tm-tabs{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.55rem 0 .75rem}}
+.tm-tabs button{{background:var(--chip);border:1px solid var(--line);color:var(--muted);padding:.4rem .7rem;border-radius:6px;cursor:pointer;font:inherit;font-size:.8rem}}
+.tm-tabs button.active{{color:var(--text);border-color:var(--accent);background:rgba(47,158,123,.12)}}
 @media (max-width:1100px){{.sig-detail{{grid-template-columns:1fr}}}}
 .strat-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;margin:.75rem 0}}
 .strat-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
@@ -596,6 +599,51 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="sc-out" style="margin-top:1rem;max-height:20vh"></pre>
   </section>
 
+  <section id="view-trades">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§16 Trade Management</div>
+        <h1>Trade Management</h1>
+        <div class="sub">Open · pending · completed · cancelled · rejected · partial · audited admin actions</div>
+      </div>
+      <div class="meta" id="tm-meta"></div>
+    </div>
+    <div class="tm-tabs" id="tm-tabs">
+      <button type="button" data-bucket="open_positions" class="active">Open Positions</button>
+      <button type="button" data-bucket="pending_orders">Pending Orders</button>
+      <button type="button" data-bucket="completed_trades">Completed Trades</button>
+      <button type="button" data-bucket="cancelled_orders">Cancelled</button>
+      <button type="button" data-bucket="rejected_orders">Rejected</button>
+      <button type="button" data-bucket="partial_fills">Partial Fills</button>
+    </div>
+    <div class="sig-table-wrap" style="max-height:320px">
+      <table class="sig-table">
+        <thead><tr id="tm-head"></tr></thead>
+        <tbody id="tm-body"><tr><td colspan="12">No rows.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="sig-detail">
+      <div class="sig-card">
+        <h2>Trade details</h2>
+        <div class="sub" id="tm-detail-summary">Select a row for details.</div>
+        <pre id="tm-detail-out" style="margin:0;white-space:pre-wrap;font-size:.78rem;color:var(--muted)">—</pre>
+        <div class="sig-actions">
+          <button class="btn secondary" type="button" id="tm-cancel" disabled>Cancel Pending Entry</button>
+          <button class="btn secondary" type="button" id="tm-pause">Pause New Entries</button>
+          <button class="btn secondary" type="button" id="tm-exit">Request Simulated Exit</button>
+          <button class="btn secondary" type="button" id="tm-chart">View Chart</button>
+          <button class="btn secondary" type="button" id="tm-signal">View Signal Snapshot</button>
+          <button class="btn secondary" type="button" id="tm-export">Export History</button>
+        </div>
+        <div class="sub" style="margin-top:.65rem">Safety: administrative actions require permissions and produce audit records.</div>
+      </div>
+      <div class="sig-card">
+        <h2>Action result / audit</h2>
+        <pre id="tm-action-out" style="margin:0;white-space:pre-wrap;font-size:.78rem;color:var(--muted)">—</pre>
+      </div>
+    </div>
+  </section>
+
   <section id="view-json" class="card">
     <h1 id="title">Module</h1>
     <div class="sub" id="path">/api/admin/…</div>
@@ -644,8 +692,17 @@ const viewReg = document.getElementById('view-regression');
 const viewMtf = document.getElementById('view-mtf');
 const viewStrat = document.getElementById('view-strategy');
 const viewSig = document.getElementById('view-signal-mgmt');
+const viewTrades = document.getElementById('view-trades');
 const viewJson = document.getElementById('view-json');
 let sigState = {{ signals: [], selected: null }};
+let tmState = {{ snap: null, bucket: 'open_positions', selected: null }};
+const TM_COLS = [
+  ['status','Status'],['trade_id','Trade/Order ID'],['symbol','Symbol'],['strategy_name','Strategy'],
+  ['entry_price','Entry'],['average_entry_price','Avg Entry'],['current_price','Current'],
+  ['position_quantity','Qty'],['stop_loss','SL'],['take_profit','TP'],
+  ['gross_pnl','Gross PnL'],['net_pnl','Net PnL'],['total_commission','Commission'],
+  ['entry_reason','Entry Reason'],['exit_reason','Exit Reason']
+];
 const SIG_COLS = [
   ['signal_status','Status'],['signal_id','Signal ID'],['symbol','Symbol'],['strategy','Strategy'],
   ['direction','Direction'],['timeframe','TF'],['signal_score','Score'],
@@ -803,6 +860,7 @@ function showView(which) {{
   viewMtf.style.display = which === 'mtf' ? 'block' : 'none';
   viewStrat.style.display = which === 'strat' ? 'block' : 'none';
   viewSig.style.display = which === 'sig' ? 'block' : 'none';
+  viewTrades.style.display = which === 'trades' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
 function fmtSigCell(v) {{
@@ -875,6 +933,85 @@ async function sigChange(action) {{
   if (!j.ok) alert((j.reason || 'change_blocked') + (j.hard_rule ? '\\n' + j.hard_rule : ''));
   await loadSignalMgmt();
   if (sigState.selected) await selectSignal(sigState.selected);
+}}
+function renderTradesBucket() {{
+  const snap = tmState.snap || {{}};
+  const rows = snap[tmState.bucket] || [];
+  const counts = snap.counts || {{}};
+  document.getElementById('tm-meta').innerHTML =
+    `<span class="pill ok">§16</span>` +
+    `<span class="pill">open ${{counts.open_positions||0}}</span>` +
+    `<span class="pill">pending ${{counts.pending_orders||0}}</span>` +
+    `<span class="pill">done ${{counts.completed_trades||0}}</span>` +
+    `<span class="pill">rej ${{counts.rejected_orders||0}}</span>`;
+  document.getElementById('tm-head').innerHTML = TM_COLS.map(c => `<th>${{c[1]}}</th>`).join('');
+  const body = document.getElementById('tm-body');
+  if (!rows.length) {{
+    body.innerHTML = `<tr><td colspan="${{TM_COLS.length}}">No ${{tmState.bucket.replace(/_/g,' ')}}.</td></tr>`;
+    return;
+  }}
+  body.innerHTML = rows.map(r => {{
+    const id = r.trade_id || r.order_id || '';
+    const cells = TM_COLS.map(c => {{
+      const key = c[0] === 'trade_id' ? (r.trade_id || r.order_id) : r[c[0]];
+      return `<td>${{fmtSigCell(key)}}</td>`;
+    }}).join('');
+    const active = tmState.selected === id ? 'active' : '';
+    return `<tr data-tid="${{id}}" class="${{active}}">${{cells}}</tr>`;
+  }}).join('');
+}}
+async function loadTrades() {{
+  const r = await fetch('/api/admin/trades/', {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  tmState.snap = await r.json();
+  document.querySelectorAll('#tm-tabs button').forEach(b => b.classList.toggle('active', b.dataset.bucket === tmState.bucket));
+  renderTradesBucket();
+  document.getElementById('tm-cancel').disabled = tmState.bucket !== 'pending_orders' || !tmState.selected;
+}}
+async function selectTrade(tid) {{
+  tmState.selected = tid;
+  document.querySelectorAll('#tm-body tr').forEach(tr => tr.classList.toggle('active', tr.dataset.tid === tid));
+  document.getElementById('tm-cancel').disabled = tmState.bucket !== 'pending_orders' || !tid;
+  if (!tid) return;
+  const r = await fetch(`/api/admin/trades/details/${{encodeURIComponent(tid)}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const j = await r.json();
+  document.getElementById('tm-detail-summary').textContent = (j.bucket || '') + ' · ' + tid;
+  document.getElementById('tm-detail-out').textContent = JSON.stringify(j.trade || j, null, 2);
+}}
+async function tmAction(action, extra = {{}}) {{
+  const mutating = ['cancel_pending_entry','pause_new_entries','request_simulated_exit'].includes(action);
+  let note = 'read';
+  if (mutating) {{
+    note = prompt(`Audit note required for ${{action}}:`) || '';
+    if (!note.trim()) {{ alert('Note required — admin actions must produce audit records.'); return; }}
+  }}
+  const body = {{
+    action, note, actor: 'admin',
+    order_id: tmState.bucket === 'pending_orders' ? tmState.selected : null,
+    trade_id: tmState.selected,
+    ...extra,
+  }};
+  const r = await fetch('/api/admin/trades/action', {{
+    method: 'POST',
+    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    body: JSON.stringify(body),
+  }});
+  const j = await r.json();
+  document.getElementById('tm-action-out').textContent = JSON.stringify(j, null, 2);
+  if (!j.ok) alert(j.reason || j.error || 'action_failed');
+  if (action === 'view_chart' && j.chart_path) {{
+    // Jump to chart module
+    const btn = document.querySelector('nav button[data-id="chart_analysis"]');
+    if (btn) btn.click();
+    return;
+  }}
+  if (action === 'export_trade_history' && j.content) {{
+    const blob = new Blob([j.content], {{ type: j.format === 'csv' ? 'text/csv' : 'application/json' }});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = j.filename || 'trade_history.json';
+    a.click();
+  }}
+  await loadTrades();
 }}
 function renderStrategies(j, evaluation) {{
   const strategies = j.strategies || (j.catalog && j.catalog.strategies) || [];
@@ -1772,6 +1909,7 @@ async function load(path) {{
   const isMtf = path.includes('/multi-timeframe');
   const isStrat = path.includes('/strategy');
   const isSig = path.includes('/signal-management');
+  const isTrades = path.includes('/trades') && !path.includes('trade-placement');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
@@ -1782,6 +1920,7 @@ async function load(path) {{
   else if (isMtf) showView('mtf');
   else if (isStrat) showView('strat');
   else if (isSig) showView('sig');
+  else if (isTrades) showView('trades');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
@@ -1821,6 +1960,10 @@ async function load(path) {{
     await loadSignalMgmt();
     return;
   }}
+  if (isTrades) {{
+    await loadTrades();
+    return;
+  }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
   let j = null;
@@ -1836,7 +1979,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig && !isTrades) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');
@@ -1857,6 +2000,31 @@ document.getElementById('sig-status-filter').onchange = () => loadSignalMgmt();
 document.getElementById('sig-cancel').onclick = () => sigChange('cancel');
 document.getElementById('sig-expire').onclick = () => sigChange('expire');
 document.getElementById('sig-annotate').onclick = () => sigChange('annotate');
+document.getElementById('tm-tabs').addEventListener('click', (e) => {{
+  const btn = e.target.closest('button[data-bucket]');
+  if (!btn) return;
+  tmState.bucket = btn.dataset.bucket;
+  tmState.selected = null;
+  document.querySelectorAll('#tm-tabs button').forEach(b => b.classList.toggle('active', b === btn));
+  renderTradesBucket();
+  document.getElementById('tm-cancel').disabled = true;
+  document.getElementById('tm-detail-summary').textContent = 'Select a row for details.';
+  document.getElementById('tm-detail-out').textContent = '—';
+}});
+document.getElementById('tm-body').addEventListener('click', (e) => {{
+  const tr = e.target.closest('tr[data-tid]');
+  if (!tr) return;
+  selectTrade(tr.dataset.tid);
+}});
+document.getElementById('tm-cancel').onclick = () => tmAction('cancel_pending_entry');
+document.getElementById('tm-pause').onclick = () => tmAction('pause_new_entries');
+document.getElementById('tm-exit').onclick = () => {{
+  if (!confirm('Request simulated exit for open position? Live mode is refused.')) return;
+  tmAction('request_simulated_exit');
+}};
+document.getElementById('tm-chart').onclick = () => tmAction('view_chart');
+document.getElementById('tm-signal').onclick = () => tmAction('view_signal_snapshot');
+document.getElementById('tm-export').onclick = () => tmAction('export_trade_history', {{ export_format: 'csv' }});
 document.getElementById('nav').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-path]');
   if (!btn) return;

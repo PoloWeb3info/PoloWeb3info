@@ -1365,6 +1365,47 @@ class SystemWorkflow:
             realized=(pnl.get("pnl") or {}).get("realized_net_profit_usdt"),
         )
 
+        # PRD §16 — record rejected / partial outcomes into Trade Management ledger
+        try:
+            from spot_ta_bot.modules.trade_management import TradeManagementEngine
+
+            tm_eng = TradeManagementEngine()
+            if isinstance(exec_result, dict) and not exec_result.get("executed"):
+                reason = str(exec_result.get("reason") or "")
+                if reason and any(
+                    k in reason.lower()
+                    for k in ("reject", "blocked", "refused", "risk", "fee", "kill", "pause")
+                ):
+                    tm_eng.record_rejection(
+                        {
+                            "order_id": exec_result.get("order_id")
+                            or f"reject_{symbol}_{int(time.time())}",
+                            "symbol": symbol,
+                            "status": "Rejected",
+                            "reason": reason,
+                            "gate": exec_result.get("gate"),
+                            "strategy_name": scored.get("strategy_id"),
+                            "entry_reason": reason,
+                            "signal_id": scored.get("signal_id"),
+                        }
+                    )
+            # Partial fills from portfolio
+            for f in list(self.backend.orders.execution.portfolio.fills or [])[-3:]:
+                if f.get("partial") or f.get("order_status") == "PARTIAL":
+                    tm_eng.record_partial(
+                        {
+                            "order_id": f.get("order_id"),
+                            "symbol": f.get("symbol") or symbol,
+                            "status": "Partial",
+                            "entry_price": f.get("price"),
+                            "position_quantity": f.get("qty"),
+                            "total_commission": f.get("fee") or f.get("commission"),
+                            "entry_reason": f.get("reason"),
+                        }
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
         # PRD §15 — Signal Management ledger (admin inspect + immutable after execution)
         signal_mgmt: dict[str, Any] = {"ok": False, "reason": "not_recorded"}
         try:
