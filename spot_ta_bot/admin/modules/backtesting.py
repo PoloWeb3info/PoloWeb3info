@@ -41,11 +41,17 @@ async def run_now(_: None = Depends(require_admin)) -> dict:
     st = current_status()
     symbol = st.get("symbol") or "BTC/USDT"
     client = BinancePublicClient()
-    candles = client.fetch_klines(symbol, interval="5m", limit=1000)
+    # Prefer daily bars for Mode 1 so 6–12 month history is reachable (Binance ~1000/req)
+    candles = client.fetch_klines(symbol, interval="1d", limit=365)
+    interval_minutes = 1440.0
+    if len(candles) < 80:
+        candles = client.fetch_klines(symbol, interval="1h", limit=1000)
+        interval_minutes = 60.0
     result = run_backtest(
         candles,
         symbol=symbol,
         starting_capital=float((st.get("capital") or {}).get("starting_usdt") or 100),
+        interval_minutes=interval_minutes,
     )
     return {
         "module": "backtesting",

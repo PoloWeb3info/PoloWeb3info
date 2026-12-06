@@ -88,8 +88,16 @@ def _run_window(
     regression_cfg: RegressionConfig | None,
     min_confirmations: int,
     label: str,
+    trade_from_index: int | None = None,
 ) -> dict[str, Any]:
-    if len(candles) < 80:
+    """Run a backtest window.
+
+    ``trade_from_index`` — if set, bars before this index are warm-up only
+    (indicators/regression context); no orders until this index. Enables short
+    OOS segments when prepended with in-sample warm-up.
+    """
+    min_bars = 40 if trade_from_index is not None else 80
+    if len(candles) < min_bars:
         return {"ok": False, "reason": "need_at_least_80_candles", "label": label}
 
     analysis = AnalysisEngine(indicator_cfg, regression_cfg)
@@ -100,9 +108,13 @@ def _run_window(
 
     spread_bps = cfg.spread_bps_default
     slip_bps = cfg.slippage_bps
+    start_i = 60 if trade_from_index is None else max(20, min(trade_from_index, len(candles) - 1))
 
-    for i in range(60, len(candles)):
+    for i in range(start_i, len(candles)):
         window = candles[: i + 1]
+        # Warm-up only: compute context but skip execution
+        if trade_from_index is not None and i < trade_from_index:
+            continue
         px = float(window[-1]["close"])
         half = (spread_bps / 10_000.0) / 2.0
         ob = {
@@ -214,10 +226,10 @@ def run_historical_backtest(
     regimes = _detect_regimes(candles)
 
     n = len(candles)
-    oos_n = max(40, int(n * cfg.oos_fraction))
+    oos_n = max(20, int(n * cfg.oos_fraction))
     is_end = n - oos_n
-    if is_end < 80:
-        # Too short for clean OOS — still run full but flag incomplete OOS
+    if is_end < 40:
+        # Too short even with warm-up — run full but do not claim OOS performance
         full = _run_window(
             candles,
             symbol=symbol,
@@ -252,6 +264,10 @@ def run_historical_backtest(
 
     in_sample = candles[:is_end]
     oos = candles[is_end:]
+    # Prepend IS warm-up so OOS can run even when the holdout alone is short
+    warmup_n = min(80, len(in_sample))
+    oos_with_warmup = in_sample[-warmup_n:] + oos
+    oos_trade_from = warmup_n
 
     is_result = _run_window(
         in_sample,
@@ -264,7 +280,7 @@ def run_historical_backtest(
         label="in_sample",
     )
     oos_result = _run_window(
-        oos,
+        oos_with_warmup,
         symbol=symbol,
         starting_capital=starting_capital,
         cfg=cfg,
@@ -272,6 +288,7 @@ def run_historical_backtest(
         regression_cfg=regression_cfg,
         min_confirmations=min_confirmations,
         label="out_of_sample",
+        trade_from_index=oos_trade_from,
     )
 
     # Walk-forward: contiguous folds; report OOS segments only (no param search).
@@ -284,9 +301,12 @@ def run_historical_backtest(
         train_end = start + max(60, int((end - start) * (1.0 - cfg.oos_fraction)))
         if train_end - start < 80 or end - train_end < 40:
             continue
+        train_seg = candles[start:train_end]
         test_seg = candles[train_end:end]
+        wu = min(80, len(train_seg))
+        test_with_wu = train_seg[-wu:] + test_seg
         fr = _run_window(
-            test_seg,
+            test_with_wu,
             symbol=symbol,
             starting_capital=starting_capital,
             cfg=cfg,
@@ -294,6 +314,7 @@ def run_historical_backtest(
             regression_cfg=regression_cfg,
             min_confirmations=min_confirmations,
             label=f"walk_forward_fold_{f + 1}_oos",
+            trade_from_index=wu,
         )
         wf_folds.append(
             {

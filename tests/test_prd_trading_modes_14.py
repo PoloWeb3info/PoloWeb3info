@@ -88,6 +88,17 @@ def test_historical_backtest_oos_and_anti_overfit() -> None:
     assert assumptions["regression_channel_reconstruction"] is True
 
 
+def test_short_history_oos_uses_warmup() -> None:
+    """Even ~140 bars should produce OOS metrics via IS warm-up (not fail OOS)."""
+    candles = _candles(140, crash=True)
+    result = run_historical_backtest(candles, symbol="BTC/USDT", starting_capital=100.0)
+    assert result["ok"] is True
+    assert result["out_of_sample"] is True
+    assert result["oos"] is not None
+    assert result["oos"].get("ok") is True
+    assert result["performance_reported_on"] == "out_of_sample"
+
+
 def test_forbidden_insample_optimization_report() -> None:
     candles = _candles(200)
     bad = run_historical_backtest(

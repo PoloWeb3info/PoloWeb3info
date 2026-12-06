@@ -66,12 +66,17 @@ async def trading_modes_backtest_run(_: None = Depends(require_admin)) -> dict:
     st = current_status()
     symbol = st.get("symbol") or "BTC/USDT"
     client = BinancePublicClient()
-    # Aim for longer history when available (Binance max ~1000/request)
-    candles = client.fetch_klines(symbol, interval="5m", limit=1000)
+    # Daily bars ≈ 12 months in one request; fall back to 1h if unavailable
+    candles = client.fetch_klines(symbol, interval="1d", limit=365)
+    interval_minutes = 1440.0
+    if len(candles) < 80:
+        candles = client.fetch_klines(symbol, interval="1h", limit=1000)
+        interval_minutes = 60.0
     result = run_historical_backtest(
         candles,
         symbol=symbol,
         starting_capital=float((st.get("capital") or {}).get("starting_usdt") or 100),
+        interval_minutes=interval_minutes,
     )
     return {
         "module": "trading_modes",
