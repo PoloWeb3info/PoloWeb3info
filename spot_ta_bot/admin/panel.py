@@ -143,8 +143,23 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy{{display:none}}
 #view-json{{display:block}}
+.strat-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;margin:.75rem 0}}
+.strat-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
+.strat-card.disabled{{opacity:.55}}
+.strat-card .head{{display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem;margin-bottom:.65rem}}
+.strat-card .name{{font-weight:600;font-size:.95rem}}
+.strat-card .conds{{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted);line-height:1.45;margin:.4rem 0}}
+.strat-card .row{{display:grid;grid-template-columns:1fr 1fr;gap:.45rem;margin-top:.35rem}}
+.strat-card label{{display:block;color:var(--muted);font-size:.68rem;margin-bottom:.2rem}}
+.strat-card input,.strat-card select{{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.4rem .5rem;border-radius:6px;font:inherit;font-size:.82rem}}
+.strat-card .toggle{{display:flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--muted)}}
+.strat-card .stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:.35rem;margin-top:.55rem}}
+.strat-card .stat{{background:var(--panel2);border-radius:6px;padding:.4rem .45rem}}
+.strat-card .stat .k{{font-size:.62rem;color:var(--muted);text-transform:uppercase}}
+.strat-card .stat .v{{font-family:"IBM Plex Mono",monospace;font-size:.8rem;margin-top:.15rem}}
+@media (max-width:1000px){{.strat-grid{{grid-template-columns:1fr}}}}
 .mtf-grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin:.75rem 0}}
 .mtf-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem}}
 .mtf-card .tf{{font-weight:600;font-size:1rem}}
@@ -475,6 +490,25 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="mtf-out" style="margin-top:.75rem;max-height:28vh"></pre>
   </section>
 
+  <section id="view-strategy">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§10 Strategy Management</div>
+        <h1>Strategies A–D</h1>
+        <div class="sub">Enable/config per strategy · single-winner dedupe · paper stats · historical performance</div>
+      </div>
+      <div class="meta" id="strat-meta"></div>
+    </div>
+    <div class="top">
+      <button class="btn" id="strat-load" type="button">Refresh</button>
+      <button class="btn secondary" id="strat-eval" type="button">Evaluate live</button>
+      <button class="btn secondary" id="strat-save" type="button">Save all</button>
+    </div>
+    <div class="sub" id="strat-dedupe"></div>
+    <div class="strat-grid" id="strat-cards"></div>
+    <pre id="strat-out" style="margin-top:.75rem;max-height:22vh"></pre>
+  </section>
+
   <section id="view-scanner">
     <div class="dash-head">
       <div>
@@ -542,7 +576,9 @@ const viewChart = document.getElementById('view-chart');
 const viewInd = document.getElementById('view-indicators');
 const viewReg = document.getElementById('view-regression');
 const viewMtf = document.getElementById('view-mtf');
+const viewStrat = document.getElementById('view-strategy');
 const viewJson = document.getElementById('view-json');
+let stratState = {{ strategies: [] }};
 const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
 const REG_TFS = ['5m','15m','1h'];
 let lastIndPayload = null;
@@ -689,8 +725,122 @@ function showView(which) {{
   viewInd.style.display = which === 'ind' ? 'block' : 'none';
   viewReg.style.display = which === 'reg' ? 'block' : 'none';
   viewMtf.style.display = which === 'mtf' ? 'block' : 'none';
+  viewStrat.style.display = which === 'strat' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function renderStrategies(j, evaluation) {{
+  const strategies = j.strategies || (j.catalog && j.catalog.strategies) || [];
+  stratState.strategies = strategies.map(s => JSON.parse(JSON.stringify(s)));
+  const dedupe = j.dedupe || (j.catalog && j.catalog.dedupe) || {{}};
+  const winner = (evaluation && evaluation.winner) || (j.status_evaluation && j.status_evaluation.winner);
+  const evalMap = {{}};
+  ((evaluation && evaluation.evaluations) || (j.status_evaluation && j.status_evaluation.evaluations) || []).forEach(e => {{ evalMap[e.strategy_id] = e; }});
+  document.getElementById('strat-meta').innerHTML =
+    `<span class="pill">${{strategies.length}} strategies</span>` +
+    `<span class="pill ok">${{strategies.filter(s=>s.enabled).length}} enabled</span>` +
+    `<span class="pill">${{winner && winner.strategy_id ? ('winner '+winner.strategy_id.replace('strategy_','').slice(0,12)) : 'no winner'}}</span>`;
+  document.getElementById('strat-dedupe').textContent = dedupe.note || 'Single-winner dedupe: only one BUY strategy per market event.';
+  document.getElementById('strat-cards').innerHTML = strategies.map((s, idx) => {{
+    const ev = evalMap[s.id] || {{}};
+    const rr = s.risk_reward || {{}};
+    const tf = s.timeframes || {{}};
+    const ip = s.indicator_parameters || {{}};
+    const hist = s.historical_performance || {{}};
+    const paper = s.paper_trading_stats || {{}};
+    const exit = s.exit_conditions || {{}};
+    const conds = (s.entry_conditions || []).join(' · ');
+    const paramKeys = Object.keys(ip).slice(0, 6);
+    return `<div class="strat-card ${{s.enabled?'':'disabled'}}" data-idx="${{idx}}">
+      <div class="head">
+        <div>
+          <div class="name">${{s.label || s.id}}</div>
+          <div class="conds">${{conds}}</div>
+        </div>
+        <label class="toggle"><input type="checkbox" class="st-en" ${{s.enabled?'checked':''}}/> Enabled</label>
+      </div>
+      <div class="row">
+        <div><label>Min signal score</label><input class="st-min" type="number" min="0" max="100" value="${{s.min_signal_score ?? 75}}"/></div>
+        <div><label>Min R:R</label><input class="st-minrr" type="number" step="0.1" value="${{rr.min_rr ?? 1.5}}"/></div>
+        <div><label>Stop loss %</label><input class="st-sl" type="number" step="0.1" value="${{rr.stop_loss_pct ?? 1}}"/></div>
+        <div><label>Take profit %</label><input class="st-tp" type="number" step="0.1" value="${{rr.take_profit_pct ?? 1.5}}"/></div>
+        <div><label>Direction TF</label><input class="st-tf-d" value="${{tf.direction || '1h'}}"/></div>
+        <div><label>Entry TF</label><input class="st-tf-e" value="${{tf.entry || '5m'}}"/></div>
+      </div>
+      <div class="row" style="margin-top:.45rem">
+        ${{paramKeys.map(k => `<div><label>${{k}}</label><input class="st-ip" data-k="${{k}}" value="${{ip[k]}}"/></div>`).join('')}}
+      </div>
+      <div class="row" style="margin-top:.45rem">
+        <div><label class="toggle"><input type="checkbox" class="st-ex-tp" ${{exit.take_profit!==false?'checked':''}}/> TP exit</label></div>
+        <div><label class="toggle"><input type="checkbox" class="st-ex-sl" ${{exit.stop_loss!==false?'checked':''}}/> SL exit</label></div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="k">Paper signals</div><div class="v">${{paper.signals||0}}</div></div>
+        <div class="stat"><div class="k">Paper PnL</div><div class="v">${{Number(paper.realized_pnl_usdt||0).toFixed(2)}}</div></div>
+        <div class="stat"><div class="k">Hist win%</div><div class="v">${{((hist.win_rate||0)*100).toFixed(0)}}% (${{hist.trades||0}})</div></div>
+      </div>
+      <div class="conds" style="margin-top:.5rem">Live: ${{ev.valid===true?'VALID':(ev.valid===false?'invalid':'—')}} · hint ${{ev.score_hint ?? '—'}} · ${{ev.passed_count!=null?(ev.passed_count+'/'+ev.total_conditions):''}}</div>
+    </div>`;
+  }}).join('');
+  document.getElementById('strat-out').textContent = JSON.stringify({{evaluation: evaluation || j.status_evaluation, dedupe}}, null, 2);
+}}
+async function loadStrategies() {{
+  const r = await fetch('/api/admin/strategy/', {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const j = await r.json();
+  renderStrategies(j, j.status_evaluation);
+  return j;
+}}
+async function evalStrategies() {{
+  const r = await fetch('/api/admin/strategy/evaluate', {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const j = await r.json();
+  renderStrategies({{ strategies: (j.catalog||{{}}).strategies || stratState.strategies, dedupe: (j.catalog||{{}}).dedupe }}, j.evaluation);
+}}
+async function saveStrategies() {{
+  const cards = [...document.querySelectorAll('#strat-cards .strat-card')];
+  const strategies = {{}};
+  cards.forEach((card, i) => {{
+    const base = stratState.strategies[i];
+    if (!base) return;
+    const ip = {{ ...(base.indicator_parameters||{{}}) }};
+    card.querySelectorAll('.st-ip').forEach(inp => {{
+      const k = inp.dataset.k;
+      const raw = inp.value;
+      ip[k] = raw === '' || isNaN(Number(raw)) ? raw : Number(raw);
+    }});
+    strategies[base.id] = {{
+      enabled: card.querySelector('.st-en').checked,
+      min_signal_score: Number(card.querySelector('.st-min').value),
+      timeframes: {{
+        ...(base.timeframes||{{}}),
+        direction: card.querySelector('.st-tf-d').value,
+        entry: card.querySelector('.st-tf-e').value,
+      }},
+      risk_reward: {{
+        ...(base.risk_reward||{{}}),
+        min_rr: Number(card.querySelector('.st-minrr').value),
+        stop_loss_pct: Number(card.querySelector('.st-sl').value),
+        take_profit_pct: Number(card.querySelector('.st-tp').value),
+      }},
+      exit_conditions: {{
+        ...(base.exit_conditions||{{}}),
+        take_profit: card.querySelector('.st-ex-tp').checked,
+        stop_loss: card.querySelector('.st-ex-sl').checked,
+      }},
+      indicator_parameters: ip,
+      entry_conditions: base.entry_conditions,
+    }};
+  }});
+  const r = await fetch('/api/admin/strategy/catalog', {{
+    method: 'PUT',
+    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ strategies }}),
+  }});
+  const j = await r.json();
+  renderStrategies({{ strategies: (j.catalog||{{}}).strategies, dedupe: (j.catalog||{{}}).dedupe }});
+  document.getElementById('strat-out').textContent = JSON.stringify(j, null, 2);
+}}
+document.getElementById('strat-load').onclick = () => loadStrategies();
+document.getElementById('strat-eval').onclick = () => evalStrategies();
+document.getElementById('strat-save').onclick = () => saveStrategies();
 function biasClass(b) {{
   if (!b) return '';
   if (b === 'bullish' || (b.bias === 'bullish')) return 'ok';
@@ -1472,6 +1622,7 @@ async function load(path) {{
   const isInd = path.includes('/indicators');
   const isReg = path.includes('/regression') && !path.includes('multi-timeframe');
   const isMtf = path.includes('/multi-timeframe');
+  const isStrat = path.includes('/strategy');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
@@ -1480,6 +1631,7 @@ async function load(path) {{
   else if (isInd) showView('ind');
   else if (isReg) showView('reg');
   else if (isMtf) showView('mtf');
+  else if (isStrat) showView('strat');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
@@ -1511,6 +1663,10 @@ async function load(path) {{
     await loadMtf();
     return;
   }}
+  if (isStrat) {{
+    await loadStrategies();
+    return;
+  }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
   let j = null;
@@ -1526,7 +1682,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');

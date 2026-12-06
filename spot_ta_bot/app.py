@@ -57,6 +57,23 @@ def _mtf_status_block(mtf: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _strategies_status_block(
+    evaluation: dict[str, Any] | None,
+    scored: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """PRD §10 Strategy Management status payload."""
+    try:
+        from spot_ta_bot.modules.strategy_management import as_status_block
+
+        block = as_status_block(evaluation if isinstance(evaluation, dict) else None)
+    except Exception:  # noqa: BLE001
+        block = {"section": "10_strategy_management", "strategies": [], "evaluation": None}
+    scored = scored or {}
+    block["active_strategy_id"] = scored.get("strategy_id")
+    block["min_signal_score_applied"] = scored.get("strategy_min_signal_score")
+    return block
+
+
 class SpotTABot:
     def __init__(self, cfg: SystemConfig | None = None) -> None:
         self.cfg = cfg or load_config()
@@ -287,6 +304,7 @@ class SpotTABot:
                 "section": "7_automatic_market_structure_analysis",
             },
             "multi_timeframe": _mtf_status_block(result.get("multi_timeframe")),
+            "strategies": _strategies_status_block(result.get("strategies"), scored),
             "signal": {
                 "section": "9_signal_generation_engine",
                 "sections": [
@@ -295,6 +313,8 @@ class SpotTABot:
                     "9.2_mandatory_signal_conditions",
                 ],
                 "signal_id": scored.get("signal_id") or getattr(signal, "signal_id", ""),
+                "strategy_id": scored.get("strategy_id"),
+                "strategy_min_signal_score": scored.get("strategy_min_signal_score"),
                 "action": signal.action,
                 "allow_trade": signal.allow_trade,
                 "confidence": signal.confidence,

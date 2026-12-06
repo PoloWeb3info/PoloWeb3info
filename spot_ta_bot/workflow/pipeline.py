@@ -311,11 +311,31 @@ class SystemWorkflow:
             and not ctrl.kill_switch_active
             and not ctrl.trading_paused
         )
-        # §9 Central Signal Generation Engine — every strategy submits analysis here
+        # §10 Strategy Management (A–D) → §9 Signal Engine (single-winner dedupe)
+        strategy_eval: dict = {}
         try:
             from spot_ta_bot.modules.signals.engine import FactorContribution, StrategySubmission
+            from spot_ta_bot.modules.strategy_management import (
+                build_strategy_submissions,
+                evaluate_all_strategies,
+                load_strategies,
+                record_paper_signal,
+            )
 
-            # Strategy modules register their packet; core factors still read from snapshots.
+            strat_catalog = load_strategies()
+            strategy_eval = evaluate_all_strategies(
+                analysis=analysis,
+                market=market_snap,
+                mtf=mtf,
+                catalog=strat_catalog,
+                equity_usdt=float(self.backend.orders.execution.portfolio.equity_usdt),
+            )
+            for sub in build_strategy_submissions(
+                symbol=symbol, evaluation=strategy_eval, catalog=strat_catalog
+            ):
+                self.backend.signal_scoring.submit(sub)
+
+            # Supporting context packets (non-primary; no duplicate BUY orders)
             self.backend.signal_scoring.submit(
                 StrategySubmission(
                     strategy_id="regression_channel",
@@ -325,6 +345,7 @@ class SystemWorkflow:
                         "channel_signals": channel_signals.get("active_codes"),
                         "classification": reg.get("classification"),
                     },
+                    priority=0.1,
                 )
             )
             self.backend.signal_scoring.submit(
@@ -333,6 +354,7 @@ class SystemWorkflow:
                     symbol=symbol,
                     contributions=[],
                     meta={"indicator_ready": ind.get("ready"), "values_keys": list((ind.get("values") or {}).keys())[:20]},
+                    priority=0.1,
                 )
             )
             self.backend.signal_scoring.submit(
@@ -341,6 +363,7 @@ class SystemWorkflow:
                     symbol=symbol,
                     contributions=[],
                     meta={"trend": (market_snap.structure or {}).get("trend")},
+                    priority=0.1,
                 )
             )
             self.backend.signal_scoring.submit(
@@ -353,9 +376,9 @@ class SystemWorkflow:
                         "buy_candidate": (mtf.get("confluence") or {}).get("buy_candidate"),
                         "veto": (mtf.get("confluence") or {}).get("veto"),
                     },
+                    priority=0.1,
                 )
             )
-            # Microstructure strategy may add an explicit liquidity soft-boost when deep
             depth = float((market_snap.order_book or {}).get("depth_quote") or 0)
             micro_contribs: list[FactorContribution] = []
             if depth >= 50_000:
@@ -377,10 +400,17 @@ class SystemWorkflow:
                         "spread_bps": (market_snap.order_book or {}).get("spread_bps"),
                         "depth_quote": depth,
                     },
+                    priority=0.1,
                 )
             )
+            winner = strategy_eval.get("winner") or {}
+            if winner.get("strategy_id"):
+                try:
+                    record_paper_signal(str(winner["strategy_id"]))
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception:  # noqa: BLE001
-            pass
+            strategy_eval = {}
 
         scored = self.backend.signal_scoring.score(
             symbol=symbol,
@@ -429,6 +459,28 @@ class SystemWorkflow:
             take_profit_pct=tp,
             min_rr=tp / max(sl, 1e-9),
         )
+        # §10 min signal score from winning strategy
+        try:
+            from spot_ta_bot.modules.strategy_management import load_strategies as _load_strats
+
+            _winner = (strategy_eval or {}).get("winner") or {}
+            _sid = _winner.get("strategy_id")
+            if _sid:
+                _scfg = ((_load_strats().get("strategies") or {}).get(_sid) or {})
+                min_score = float(_scfg.get("min_signal_score") or 75)
+                scored["strategy_id"] = _sid
+                scored["strategy_min_signal_score"] = min_score
+                if float(scored.get("score") or 0) < min_score and scored.get("action") == "buy":
+                    scored["allow_trade"] = False
+                    scored["action"] = "hold"
+                    reasons = list(scored.get("reasons") or [])
+                    reasons.append(f"below_strategy_min_score:{min_score}")
+                    scored["reasons"] = reasons
+                    scored["classification"] = "reject"
+                    scored["classification_label"] = "Reject"
+        except Exception:  # noqa: BLE001
+            pass
+
         mandatory = evaluate_mandatory_buy_conditions(
             symbol=symbol,
             analysis=analysis,
@@ -441,8 +493,14 @@ class SystemWorkflow:
             risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 1.0) or 1.0),
             max_position_frac=float(getattr(sys_cfg, "max_position_frac", 0.25) or 0.25),
             price=price,
+            strategy_eval=strategy_eval,
         )
         scored = apply_mandatory_gate_to_scored(scored, mandatory)
+        scored["strategy_evaluation"] = {
+            "winner": (strategy_eval or {}).get("winner"),
+            "valid_strategy_ids": (strategy_eval or {}).get("valid_strategy_ids"),
+            "dedupe": (strategy_eval or {}).get("dedupe"),
+        }
         try:
             persist_signal_snapshot(mandatory)
         except Exception:  # noqa: BLE001
@@ -582,6 +640,13 @@ class SystemWorkflow:
                 price=price,
                 sl_tp_enabled=ctrl.sl_tp_enabled and not ctrl.kill_switch_active,
             )
+            if exec_result.get("executed") and scored.get("strategy_id"):
+                try:
+                    from spot_ta_bot.modules.strategy_management import record_paper_entry
+
+                    record_paper_entry(str(scored.get("strategy_id")))
+                except Exception:  # noqa: BLE001
+                    pass
         mark("paper_or_authorized_execution", result=exec_result, mode=requested_mode)
 
         # 12) Trade Monitoring
@@ -615,6 +680,7 @@ class SystemWorkflow:
             "signal": signal,
             "multi_timeframe": mtf,
             "strategy_decision": strategy_decision,
+            "strategies": strategy_eval,
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,
             "risk": risk,

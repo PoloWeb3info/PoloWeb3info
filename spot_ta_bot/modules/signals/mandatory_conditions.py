@@ -244,6 +244,7 @@ def evaluate_mandatory_buy_conditions(
     max_position_frac: float = 0.25,
     price: float | None = None,
     signal_id: str | None = None,
+    strategy_eval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate all §9.2 gates for an executable BUY candidate."""
     cfg = (cfg or MandatoryConditionsConfig()).normalized()
@@ -254,6 +255,7 @@ def evaluate_mandatory_buy_conditions(
     channel = reg.get("channel_signals") or {}
     book = market.order_book or {}
     sec = security_state()
+    strategy_eval = strategy_eval or {}
 
     # Portfolio context
     quote = float(getattr(portfolio, "quote_usdt", 0) or 0) if portfolio is not None else 0.0
@@ -294,10 +296,13 @@ def evaluate_mandatory_buy_conditions(
         h1_detail = "mtf_not_ready"
     results.append(ConditionResult("higher_timeframe_confirmation", h1_ok, h1_detail))
 
-    # 2) Primary strategy setup
+    # 2) Primary strategy setup (§10 A–D winner or legacy channel/MTF setup)
     buy_codes = list(channel.get("buy_candidates") or [])
+    winner = strategy_eval.get("winner") if isinstance(strategy_eval, dict) else None
     setup_ok = bool(
-        buy_codes
+        (winner and winner.get("strategy_id"))
+        or strategy_eval.get("any_primary_setup")
+        or buy_codes
         or conf.get("buy_candidate")
         or (reg.get("near_lower") and (reg.get("classification") == "bullish" or reg.get("trend") == "up"))
     )
@@ -305,7 +310,7 @@ def evaluate_mandatory_buy_conditions(
         ConditionResult(
             "primary_strategy_setup",
             setup_ok,
-            f"channel={buy_codes} mtf_buy={bool(conf.get('buy_candidate'))} near_lower={reg.get('near_lower')}",
+            f"winner={(winner or {}).get('strategy_id')} channel={buy_codes} mtf_buy={bool(conf.get('buy_candidate'))} near_lower={reg.get('near_lower')}",
         )
     )
 
