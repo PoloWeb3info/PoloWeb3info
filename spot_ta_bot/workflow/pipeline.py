@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from spot_ta_bot.engines.runtime import BackendRuntime
@@ -22,6 +22,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "market_detection",  # PRD §11 Step 1 — opportunity only, never an order
     "signal_generation",
     "signal_creation",  # PRD §11 Step 2 — BUY candidate assembly (not an order)
+    "risk_validation",  # PRD §11 Step 3 — reject if any risk condition fails
     "signal_confirmation",
     "fee_and_risk_calculation",
     "risk_approval",
@@ -649,7 +650,57 @@ class SystemWorkflow:
             illustrative_note="PRD example scores are illustrative, not live market signals.",
         )
 
-        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 gates
+        # §11 Step 3 — Risk Validation (reject trade if any required condition fails)
+        from spot_ta_bot.modules.trade_placement import (
+            RiskValidationConfig,
+            apply_risk_validation_to_scored,
+            evaluate_risk_validation,
+        )
+
+        risk_cfg = RiskValidationConfig(
+            stop_loss_pct=float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0),
+            take_profit_pct=float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5),
+            risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 1.0) or 1.0),
+            max_position_frac=float(getattr(sys_cfg, "max_position_frac", 0.25) or 0.25),
+        )
+        risk_validation = evaluate_risk_validation(
+            portfolio=self.backend.orders.execution.portfolio,
+            cfg=risk_cfg,
+            buy_candidate=buy_candidate_dict,
+            scored=scored,
+        )
+        risk_validation_dict = risk_validation.as_dict()
+        scored = apply_risk_validation_to_scored(scored, risk_validation_dict)
+        # Keep signal object in sync when risk rejects a BUY path
+        if risk_validation.rejected and getattr(signal, "action", None) == "buy":
+            signal = replace(signal, action="hold", allow_trade=False)
+            scored["signal"] = signal
+            scored["action"] = "hold"
+            scored["allow_trade"] = False
+        trade_placement.risk_validation = risk_validation_dict
+        trade_placement.risk_validated = bool(risk_validation.passed)
+        if buy_candidate is not None:
+            trade_placement.current_step = "risk_validation"
+            if risk_validation.rejected:
+                trade_placement.blocked_reason = "section_11_risk_validation_failed:" + ",".join(
+                    risk_validation.failed or []
+                )
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "risk_validation",
+            section="11_how_the_bot_should_place_a_trade",
+            step="3_risk_validation",
+            passed=risk_validation.passed,
+            rejected=risk_validation.rejected,
+            failed=list(risk_validation.failed),
+            passed_count=sum(1 for c in risk_validation.checks if c.passed),
+            total_checks=len(risk_validation.checks),
+            economics=risk_validation_dict.get("economics"),
+            places_order=False,
+            hard_rule="reject_if_any_risk_condition_fails",
+        )
+
+        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 gates + §11.3 risk
         classification = scored.get("classification")
         buy_ok = signal.action != "buy" or bool(scored.get("executable_buy_candidate"))
         confirmed = (
@@ -657,6 +708,7 @@ class SystemWorkflow:
             and signal.allow_trade
             and classification in {"strong_candidate", "qualified_candidate"}
             and buy_ok
+            and (signal.action != "buy" or bool(risk_validation.passed))
         )
         mark(
             "signal_confirmation",
@@ -804,6 +856,7 @@ class SystemWorkflow:
             "strategies": strategy_eval,
             "market_detection": market_detection.as_dict(),
             "buy_candidate": buy_candidate_dict,
+            "risk_validation": risk_validation_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,

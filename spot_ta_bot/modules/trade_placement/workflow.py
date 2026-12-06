@@ -25,22 +25,15 @@ TRADE_PLACEMENT_STEPS: tuple[dict[str, str], ...] = (
         "note": "Signal Engine creates a BUY candidate (symbol, direction, strategy, score, timeframe, status) — not an order.",
     },
     {
-        "id": "mandatory_gates",
+        "id": "risk_validation",
         "step": "3",
-        "title": "Mandatory Gates",
-        "status": "linked_9_2",
-        "note": "Uses §9.2 mandatory conditions once an opportunity exists.",
-    },
-    {
-        "id": "risk_and_sizing",
-        "step": "4",
-        "title": "Risk and Sizing",
-        "status": "pending_prd",
-        "note": "Awaiting next PRD subsection.",
+        "title": "Risk Validation",
+        "status": "implemented",
+        "note": "Risk Engine checks equity, balance, positions, size, SL, fees, slippage, daily loss, net reward — reject if any fails.",
     },
     {
         "id": "authorized_execution",
-        "step": "5",
+        "step": "4",
         "title": "Authorized Execution",
         "status": "pending_prd",
         "note": "Awaiting next PRD subsection — never fires from a single indicator.",
@@ -56,9 +49,11 @@ class TradePlacementState:
     current_step: str = "market_detection"
     market_detection: dict[str, Any] | None = None
     buy_candidate: dict[str, Any] | None = None
+    risk_validation: dict[str, Any] | None = None
     opportunity_detected: bool = False
     may_proceed_to_signal: bool = False
     signal_created: bool = False
+    risk_validated: bool = False
     order_placed: bool = False
     blocked_reason: str = ""
     note: str = (
@@ -73,9 +68,11 @@ class TradePlacementState:
             "current_step": self.current_step,
             "market_detection": self.market_detection,
             "buy_candidate": self.buy_candidate,
+            "risk_validation": self.risk_validation,
             "opportunity_detected": self.opportunity_detected,
             "may_proceed_to_signal": self.may_proceed_to_signal,
             "signal_created": self.signal_created,
+            "risk_validated": self.risk_validated,
             "order_placed": self.order_placed,
             "blocked_reason": self.blocked_reason,
             "note": self.note,

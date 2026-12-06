@@ -27,6 +27,7 @@ EXPECTED_STAGES = [
     "market_detection",
     "signal_generation",
     "signal_creation",
+    "risk_validation",
     "signal_confirmation",
     "fee_and_risk_calculation",
     "risk_approval",
@@ -39,7 +40,7 @@ EXPECTED_STAGES = [
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 17
+    assert len(WORKFLOW_STAGES) == 18
 
 
 def test_strategy_has_no_order_handles() -> None:
@@ -62,6 +63,7 @@ def test_strategy_has_no_order_handles() -> None:
             "executable_buy_candidate": True,
             "market_detection": {"opportunity_detected": True},
             "strategy_id": "strategy_a_ema_rsi_pullback",
+            "risk_validation": {"passed": True, "rejected": False, "failed": []},
         }
     )
     assert decision["emits"] == "order_intent_only"

@@ -89,6 +89,18 @@ class StrategyEngine:
                 "failed": (scored_signal.get("mandatory_conditions") or {}).get("failed"),
                 "signal_id": scored_signal.get("signal_id"),
             }
+        # §11 Step 3 — Risk Engine must pass all checks before BUY intent
+        if scored_signal.get("action") == "buy":
+            rv = scored_signal.get("risk_validation") or {}
+            if rv.get("rejected") or not rv.get("passed"):
+                return {
+                    **base,
+                    "execute": False,
+                    "reason": "section_11_risk_validation_failed",
+                    "failed": rv.get("failed"),
+                    "risk_validation": rv,
+                    "note": "reject_if_any_risk_condition_fails",
+                }
         # Qualified/Strong still require allow_trade from the full engine+controls path above
         return {
             **base,
@@ -100,5 +112,6 @@ class StrategyEngine:
             "score_authorizes_trade": False,
             "signal_id": scored_signal.get("signal_id"),
             "executable_buy_candidate": scored_signal.get("executable_buy_candidate"),
-            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required",
+            "risk_validated": True,
+            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required;risk_validated",
         }

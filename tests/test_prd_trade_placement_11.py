@@ -1,4 +1,4 @@
-"""PRD §11 — How the Bot Should Place a Trade (Step 1 Market Detection)."""
+"""PRD §11 — How the Bot Should Place a Trade (Steps 1–3)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,17 @@ from fastapi.testclient import TestClient
 from spot_ta_bot.admin.panel import app
 from spot_ta_bot.engines.strategy_engine import StrategyEngine
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
+from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
 from spot_ta_bot.modules.trade_placement import (
+    RISK_VALIDATION_CHECKS,
     TRADE_PLACEMENT_STEPS,
+    RiskValidationConfig,
+    apply_risk_validation_to_scored,
     create_buy_candidate,
     evaluate_market_detection,
+    evaluate_risk_validation,
 )
 from spot_ta_bot.modules.trade_placement.market_detection import MARKET_DETECTION_CHECKS
 from spot_ta_bot.workflow import WORKFLOW_STAGES
@@ -27,7 +32,9 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert WORKFLOW_STAGES.index("market_detection") < WORKFLOW_STAGES.index("signal_generation")
     assert "signal_creation" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("signal_creation") > WORKFLOW_STAGES.index("signal_generation")
-    assert WORKFLOW_STAGES.index("signal_creation") < WORKFLOW_STAGES.index("signal_confirmation")
+    assert "risk_validation" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("risk_validation") > WORKFLOW_STAGES.index("signal_creation")
+    assert WORKFLOW_STAGES.index("risk_validation") < WORKFLOW_STAGES.index("signal_confirmation")
 
 
 def test_trade_placement_steps_scaffold() -> None:
@@ -35,7 +42,11 @@ def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[0]["status"] == "implemented"
     assert TRADE_PLACEMENT_STEPS[1]["id"] == "signal_creation"
     assert TRADE_PLACEMENT_STEPS[1]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[2]["id"] == "risk_validation"
+    assert TRADE_PLACEMENT_STEPS[2]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[2]["step"] == "3"
     assert len(MARKET_DETECTION_CHECKS) == 6
+    assert len(RISK_VALIDATION_CHECKS) == 10
 
 
 def _full_opportunity_analysis() -> AnalysisSnapshot:
@@ -161,6 +172,115 @@ def test_strategy_blocks_buy_without_section_11() -> None:
     assert blocked["reason"] == "section_11_market_detection_required"
 
 
+def test_risk_validation_passes_healthy_portfolio() -> None:
+    portfolio = Portfolio(quote_usdt=100.0, starting_capital_usdt=100.0)
+    result = evaluate_risk_validation(
+        portfolio=portfolio,
+        cfg=RiskValidationConfig(),
+        buy_candidate={"direction": "BUY", "symbol": "BTCUSDT"},
+        scored={"action": "buy", "executable_buy_candidate": True},
+    )
+    assert result.passed is True
+    assert result.rejected is False
+    assert result.failed == []
+    assert len(result.checks) == 10
+    d = result.as_dict()
+    assert d["hard_rule"] == "reject_if_any_risk_condition_fails"
+    assert d["places_order"] is False
+    assert d["economics"]["expected_net_usdt"] > 0
+
+
+def test_risk_validation_rejects_insufficient_equity() -> None:
+    portfolio = Portfolio(quote_usdt=1.0, starting_capital_usdt=1.0)
+    result = evaluate_risk_validation(
+        portfolio=portfolio,
+        cfg=RiskValidationConfig(min_equity_usdt=10.0),
+        buy_candidate={"direction": "BUY"},
+        scored={"action": "buy", "executable_buy_candidate": True},
+    )
+    assert result.rejected is True
+    assert "current_equity" in result.failed
+    assert "available_usdt" in result.failed or "maximum_position_size" in result.failed
+
+
+def test_risk_validation_rejects_existing_position() -> None:
+    from spot_ta_bot.modules.execution.engine import OpenPosition
+
+    portfolio = Portfolio(
+        quote_usdt=50.0,
+        starting_capital_usdt=100.0,
+        position=OpenPosition(
+            symbol="BTC/USDT",
+            qty=0.001,
+            entry_px=100.0,
+            stop_px=99.0,
+            take_px=101.5,
+            opened_at=0.0,
+            size_usdt=10.0,
+        ),
+    )
+    result = evaluate_risk_validation(
+        portfolio=portfolio,
+        cfg=RiskValidationConfig(allow_existing_position=False),
+        buy_candidate={"direction": "BUY"},
+        scored={"action": "buy"},
+    )
+    assert result.rejected is True
+    assert "existing_positions" in result.failed
+
+
+def test_risk_validation_rejects_daily_loss_breach() -> None:
+    import time
+
+    portfolio = Portfolio(quote_usdt=100.0, starting_capital_usdt=100.0)
+    portfolio.fills = [{"ts": time.time(), "pnl": -10.0}]  # 10% of starting on max 5%
+    result = evaluate_risk_validation(
+        portfolio=portfolio,
+        cfg=RiskValidationConfig(max_daily_loss_pct=5.0),
+        buy_candidate={"direction": "BUY"},
+        scored={"action": "buy"},
+    )
+    assert result.rejected is True
+    assert "maximum_daily_loss" in result.failed
+
+
+def test_apply_risk_validation_demotes_buy() -> None:
+    scored = {
+        "action": "buy",
+        "allow_trade": True,
+        "executable_buy_candidate": True,
+        "reasons": [],
+    }
+    validation = {
+        "passed": False,
+        "rejected": True,
+        "failed": ["available_usdt", "minimum_expected_net_reward"],
+    }
+    out = apply_risk_validation_to_scored(scored, validation)
+    assert out["action"] == "hold"
+    assert out["allow_trade"] is False
+    assert out["executable_buy_candidate"] is False
+    assert "section_11_risk_validation_failed" in out["reasons"]
+
+
+def test_strategy_blocks_buy_without_risk_validation() -> None:
+    strat = StrategyEngine()
+    blocked = strat.decide(
+        {
+            "allow_trade": True,
+            "action": "buy",
+            "classification": "qualified_candidate",
+            "score_authorizes_trade": False,
+            "executable_buy_candidate": True,
+            "market_detection": {"opportunity_detected": True},
+            "strategy_id": "strategy_b_regression_channel_reclaim",
+            "risk_validation": {"passed": False, "rejected": True, "failed": ["current_equity"]},
+        }
+    )
+    assert blocked["execute"] is False
+    assert blocked["reason"] == "section_11_risk_validation_failed"
+
+
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
@@ -204,9 +324,11 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["section"] == "11_how_the_bot_should_place_a_trade"
     assert body["hard_rule"] == "no_immediate_buy_on_single_indicator"
     assert len(body["step_1_checks"]) == 6
+    assert len(body["step_3_checks"]) == 10
     assert body["steps"][0]["id"] == "market_detection"
     assert body["steps"][1]["id"] == "signal_creation"
-    assert "signal_creation_step_2" in body["features"]
+    assert body["steps"][2]["id"] == "risk_validation"
+    assert "risk_validation_step_3" in body["features"]
     assert body["step_2_example_shape"]["Signal Score"] == "86/100"
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
@@ -218,3 +340,11 @@ def test_admin_trade_placement(env: Path) -> None:
     assert r3.status_code == 200
     assert r3.json()["step"] == "2_signal_creation"
     assert r3.json()["places_order"] is False
+
+    r4 = client.get("/api/admin/trade-placement/risk-validation", headers={"X-Admin-Password": "change-me"})
+    assert r4.status_code == 200
+    body4 = r4.json()
+    assert body4["step"] == "3_risk_validation"
+    assert body4["places_order"] is False
+    assert body4["hard_rule"] == "reject_if_any_risk_condition_fails"
+    assert "validation" in body4

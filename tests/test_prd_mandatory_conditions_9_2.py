@@ -297,6 +297,7 @@ def test_strategy_requires_executable_buy_candidate() -> None:
             "signal_id": "sig_ok",
             "market_detection": {"opportunity_detected": True},
             "strategy_id": "strategy_a_ema_rsi_pullback",
+            "risk_validation": {"passed": True, "rejected": False, "failed": []},
         }
     )
     assert ok["execute"] is True

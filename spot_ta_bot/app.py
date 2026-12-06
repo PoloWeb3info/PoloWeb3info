@@ -307,10 +307,11 @@ class SpotTABot:
             "strategies": _strategies_status_block(result.get("strategies"), scored),
             "market_detection": result.get("market_detection"),
             "buy_candidate": result.get("buy_candidate") or scored.get("buy_candidate"),
+            "risk_validation": result.get("risk_validation") or scored.get("risk_validation"),
             "trade_placement": result.get("trade_placement")
             or {
                 "section": "11_how_the_bot_should_place_a_trade",
-                "current_step": "signal_creation",
+                "current_step": "risk_validation",
                 "hard_rule": "no_immediate_buy_on_single_indicator",
             },
             "signal": {

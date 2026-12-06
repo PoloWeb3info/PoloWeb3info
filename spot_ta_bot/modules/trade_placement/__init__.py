@@ -10,6 +10,12 @@ from .market_detection import (
     evaluate_market_detection,
     persist_market_detection,
 )
+from .risk_validation import (
+    RISK_VALIDATION_CHECKS,
+    RiskValidationConfig,
+    apply_risk_validation_to_scored,
+    evaluate_risk_validation,
+)
 from .signal_creation import (
     BuyCandidate,
     create_buy_candidate,
@@ -29,4 +35,8 @@ __all__ = [
     "create_buy_candidate",
     "persist_buy_candidate",
     "load_buy_candidates",
+    "RISK_VALIDATION_CHECKS",
+    "RiskValidationConfig",
+    "evaluate_risk_validation",
+    "apply_risk_validation_to_scored",
 ]

@@ -158,6 +158,7 @@ def test_strategy_refuses_reject_and_score_authorization() -> None:
             "executable_buy_candidate": True,
             "market_detection": {"opportunity_detected": True},
             "strategy_id": "strategy_a_ema_rsi_pullback",
+            "risk_validation": {"passed": True, "rejected": False, "failed": []},
         }
     )
     assert ok["execute"] is True

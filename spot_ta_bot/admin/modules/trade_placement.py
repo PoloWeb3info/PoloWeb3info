@@ -6,11 +6,15 @@ from fastapi import APIRouter, Depends
 
 from spot_ta_bot.admin.deps import current_status, require_admin
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
+from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.trade_placement import (
+    RISK_VALIDATION_CHECKS,
     TRADE_PLACEMENT_STEPS,
+    RiskValidationConfig,
     create_buy_candidate,
     evaluate_market_detection,
+    evaluate_risk_validation,
     load_buy_candidates,
 )
 from spot_ta_bot.modules.trade_placement.market_detection import (
@@ -18,6 +22,7 @@ from spot_ta_bot.modules.trade_placement.market_detection import (
     CHECK_LABELS,
     load_market_detections,
 )
+from spot_ta_bot.modules.trade_placement.risk_validation import CHECK_LABELS as RISK_CHECK_LABELS
 
 router = APIRouter(prefix="/api/admin/trade-placement", tags=["Admin: Trade Placement §11"])
 
@@ -38,9 +43,13 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "step_1_checks": [
             {"id": c, "label": CHECK_LABELS.get(c, c)} for c in MARKET_DETECTION_CHECKS
         ],
+        "step_3_checks": [
+            {"id": c, "label": RISK_CHECK_LABELS.get(c, c)} for c in RISK_VALIDATION_CHECKS
+        ],
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
         "buy_candidate": st.get("buy_candidate"),
+        "risk_validation": st.get("risk_validation"),
         "step_2_example_shape": {
             "Symbol": "BTCUSDT",
             "Direction": "BUY",
@@ -53,6 +62,8 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "features": [
             "market_detection_step_1",
             "signal_creation_step_2",
+            "risk_validation_step_3",
+            "reject_if_any_risk_condition_fails",
             "buy_candidate_not_order",
             "opportunity_not_order",
             "rsi_oversold_not_buy_alone",
@@ -171,4 +182,61 @@ async def candidate_history(_: None = Depends(require_admin), limit: int = 50) -
         "count": len(data.get("candidates") or []),
         "candidates": data.get("candidates") or [],
         "path": data.get("path"),
+    }
+
+
+@router.get("/risk-validation")
+async def risk_validation_live(_: None = Depends(require_admin)) -> dict:
+    """Run §11 Step 3 Risk Engine checklist against current portfolio + candidate."""
+    st = current_status()
+    existing = st.get("risk_validation")
+    if existing and existing.get("checks"):
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "3_risk_validation",
+            "validation": existing,
+            "places_order": False,
+            "hard_rule": "reject_if_any_risk_condition_fails",
+        }
+
+    capital = st.get("capital") or {}
+    equity = float(capital.get("equity_usdt") or 100.0)
+    quote = float(capital.get("quote_usdt") or equity)
+    starting = float(capital.get("starting_usdt") or equity)
+    portfolio = Portfolio(
+        quote_usdt=quote,
+        starting_capital_usdt=starting,
+    )
+    # equity is computed from quote; seed quote to match reported equity when flat
+    if abs(portfolio.equity_usdt - equity) > 0.01 and portfolio.position is None:
+        portfolio.quote_usdt = equity
+
+    scored = {
+        "action": (st.get("signal") or {}).get("action"),
+        "executable_buy_candidate": (st.get("signal") or {}).get("executable_buy_candidate"),
+        "strategy_evaluation": ((st.get("strategies") or {}).get("evaluation") or {}),
+        "buy_candidate": st.get("buy_candidate"),
+    }
+    buy_candidate = st.get("buy_candidate") or {}
+    # If we have a candidate, treat as BUY path for checklist evaluation
+    if buy_candidate and not scored.get("action"):
+        scored["action"] = "buy"
+
+    validation = evaluate_risk_validation(
+        portfolio=portfolio,
+        cfg=RiskValidationConfig(),
+        buy_candidate=buy_candidate if isinstance(buy_candidate, dict) else {},
+        scored=scored,
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "3_risk_validation",
+        "validation": validation.as_dict(),
+        "checklist": [{"id": c, "label": RISK_CHECK_LABELS.get(c, c)} for c in RISK_VALIDATION_CHECKS],
+        "places_order": False,
+        "hard_rule": "reject_if_any_risk_condition_fails",
     }
