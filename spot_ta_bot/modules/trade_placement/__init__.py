@@ -58,6 +58,11 @@ from .signal_creation import (
     load_buy_candidates,
     persist_buy_candidate,
 )
+from .signal_freshness import (
+    evaluate_signal_freshness,
+    max_signal_age_sec,
+    reset_signal_freshness_for_tests,
+)
 from .workflow import TRADE_PLACEMENT_STEPS, TradePlacementState
 
 __all__ = [
@@ -71,6 +76,9 @@ __all__ = [
     "create_buy_candidate",
     "persist_buy_candidate",
     "load_buy_candidates",
+    "evaluate_signal_freshness",
+    "max_signal_age_sec",
+    "reset_signal_freshness_for_tests",
     "RISK_VALIDATION_CHECKS",
     "RiskValidationConfig",
     "evaluate_risk_validation",

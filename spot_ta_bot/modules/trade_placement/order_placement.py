@@ -49,7 +49,8 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _default_entry_timeout_sec() -> float:
-    return _env_float("ENTRY_TIMEOUT_SEC", 180.0)
+    # Instant signal entry: cancel/re-evaluate within 60s by default.
+    return _env_float("ENTRY_TIMEOUT_SEC", 60.0)
 
 
 def _default_max_spread_bps_for_limit() -> float:
@@ -75,7 +76,7 @@ class OrderPlacementConfig:
     strategy_slippage_limit_bps: float = 40.0
     allow_marketable_within_slippage: bool = True
     allow_market_within_slippage: bool = False
-    entry_timeout_sec: float = 180.0
+    entry_timeout_sec: float = 60.0
     chase_price: bool = False  # hard off
 
     def normalized(self) -> "OrderPlacementConfig":
@@ -84,6 +85,11 @@ class OrderPlacementConfig:
         raw["entry_timeout_sec"] = _default_entry_timeout_sec()
         raw["max_spread_bps_for_limit"] = _default_max_spread_bps_for_limit()
         raw["strategy_slippage_limit_bps"] = _default_strategy_slippage_limit_bps()
+        # Prefer marketable when INSTANT_SIGNAL_ENTRY is on (default) so fills are immediate.
+        instant = _env_float("INSTANT_SIGNAL_ENTRY", 1.0) >= 1.0
+        if instant:
+            raw["prefer_post_only"] = False
+            raw["allow_marketable_within_slippage"] = True
         return OrderPlacementConfig(**raw)
 
 
@@ -192,7 +198,8 @@ def plan_order_placement(
     ask = levels["best_ask"]
     bid = levels["best_bid"]
 
-    # Preferred: post-only / limit when conditions allow (do not chase ask up)
+    # Preferred: post-only / limit when conditions allow (do not chase ask up).
+    # Instant signal entry skips resting maker and takes ask immediately.
     limit_px = mid * (1.0 - cfg.limit_offset_bps / 10_000.0)
     if bid > 0:
         # Stay at/below bid for post-only buy (maker)
@@ -201,6 +208,24 @@ def plan_order_placement(
         (spread <= 0 or spread <= cfg.max_spread_bps_for_limit)
         and (depth <= 0 or depth >= cfg.min_depth_quote_for_limit)
     )
+    instant = (not cfg.prefer_post_only) and bool(cfg.allow_marketable_within_slippage)
+
+    if instant and (spread <= 0 or spread <= cfg.strategy_slippage_limit_bps):
+        mkt_limit = ask if ask > 0 else mid
+        reasons.append("instant_signal_entry_marketable")
+        return OrderPlacementPlan(
+            ok=True,
+            style="marketable_limit",
+            limit_price=round(mkt_limit, 8),
+            quantity=quantity,
+            position_size_usdt=position_size_usdt,
+            post_only=False,
+            chase_price=False,
+            slippage_limit_bps=cfg.strategy_slippage_limit_bps,
+            entry_timeout_sec=cfg.entry_timeout_sec,
+            reasons=reasons,
+            market_conditions=levels,
+        )
 
     if conditions_ok:
         post_only = bool(cfg.prefer_post_only and bid > 0 and limit_px <= bid + 1e-12)

@@ -200,6 +200,10 @@ class SystemWorkflow:
         )
 
         # 4) Technical Indicator Calculation (§6)
+        candle_close_ts = 0
+        if processed:
+            _ts = float(processed[-1].get("ts") or 0)
+            candle_close_ts = int(_ts // 1000) if _ts > 1e12 else int(_ts)
         ind = self.backend.indicators.compute(processed)
         if not ind.get("ok"):
             return fail("technical_indicator_calculation", "indicators_not_ready")
@@ -209,10 +213,7 @@ class SystemWorkflow:
                 detect_indicator_signals,
             )
 
-            close_ts = 0
-            if processed:
-                ts = float(processed[-1].get("ts") or 0)
-                close_ts = int(ts // 1000) if ts > 1e12 else int(ts)
+            close_ts = candle_close_ts
             ind_cfg = getattr(self.backend.indicators, "config", None)
             if ind_cfg is not None:
                 ind_sigs = detect_indicator_signals(
@@ -592,16 +593,16 @@ class SystemWorkflow:
             _sid = _winner.get("strategy_id")
             if _sid:
                 _scfg = ((_load_strats().get("strategies") or {}).get(_sid) or {})
-                # Hard floor 75: score < 75 never places a trade.
+                # Hard floor 80: score < 80 never places a trade.
                 try:
-                    strat_min = float(_scfg.get("min_signal_score") or 75)
+                    strat_min = float(_scfg.get("min_signal_score") or 80)
                 except (TypeError, ValueError):
-                    strat_min = 75.0
+                    strat_min = 80.0
                 try:
-                    env_q = float(os.getenv("SIGNAL_QUALIFIED_MIN") or 75)
+                    env_q = float(os.getenv("SIGNAL_QUALIFIED_MIN") or 80)
                 except ValueError:
-                    env_q = 75.0
-                min_score = max(75.0, strat_min, env_q)
+                    env_q = 80.0
+                min_score = max(80.0, strat_min, env_q)
                 scored["strategy_id"] = _sid
                 scored["strategy_min_signal_score"] = min_score
                 scored["strategy_timeframe"] = str(
@@ -617,6 +618,7 @@ class SystemWorkflow:
                     scored["classification_label"] = "Reject"
         except Exception:  # noqa: BLE001
             pass
+        scored["candle_close_ts"] = int(candle_close_ts or 0)
 
         mandatory = evaluate_mandatory_buy_conditions(
             symbol=symbol,
@@ -704,6 +706,36 @@ class SystemWorkflow:
         trade_placement.signal_created = buy_candidate is not None
         trade_placement.current_step = "signal_creation" if buy_candidate is not None else "market_detection"
         trade_placement.may_proceed_to_signal = True
+
+        # Instant-or-miss: signals older than SIGNAL_MAX_AGE_SEC (default 60) cannot place.
+        from spot_ta_bot.modules.trade_placement.signal_freshness import evaluate_signal_freshness
+
+        _active_buy = bool(
+            scored.get("action") == "buy" or scored.get("executable_buy_candidate")
+        )
+        freshness = evaluate_signal_freshness(
+            symbol=symbol,
+            strategy_id=str(scored.get("strategy_id") or (buy_candidate_dict or {}).get("strategy_id") or ""),
+            candle_close_ts=int(scored.get("candle_close_ts") or candle_close_ts or 0),
+            is_active_buy=_active_buy and buy_candidate is not None,
+        )
+        scored["signal_freshness"] = freshness
+        if _active_buy and buy_candidate is not None and not freshness.get("allow_place"):
+            scored["allow_trade"] = False
+            scored["executable_buy_candidate"] = False
+            if scored.get("action") == "buy":
+                scored["action"] = "hold"
+            reasons = list(scored.get("reasons") or [])
+            reasons.append(str(freshness.get("reason") or "signal_too_old"))
+            scored["reasons"] = reasons
+            trade_placement.blocked_reason = f"signal_max_age:{freshness.get('age_sec')}"
+            if scored.get("signal") is not None and hasattr(scored["signal"], "action"):
+                try:
+                    signal = replace(signal, action="hold", allow_trade=False)
+                    scored["signal"] = signal
+                except Exception:  # noqa: BLE001
+                    pass
+
         scored["trade_placement"] = trade_placement.as_dict()
         mark(
             "signal_creation",
@@ -719,6 +751,7 @@ class SystemWorkflow:
             timeframe=(buy_candidate_dict or {}).get("timeframe"),
             signal_status=(buy_candidate_dict or {}).get("signal_status"),
             created=buy_candidate is not None,
+            signal_freshness=freshness,
             hard_rule="no_immediate_buy_on_single_indicator",
             illustrative_note="PRD example scores are illustrative, not live market signals.",
         )
@@ -785,7 +818,7 @@ class SystemWorkflow:
         _max_pos_usdt = float(
             _os.getenv("VBR_MAX_POSITION_USDT")
             or _os.getenv("LIVE_MAX_POSITION_USDT")
-            or 50.0
+            or 100.0
         )
         sizing_cfg = PositionSizingConfig(
             risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 1.0) or 1.0),
@@ -896,6 +929,10 @@ class SystemWorkflow:
                 if order_plan.ok and order_plan.style in {"post_only_limit", "limit"}
                 else "fallback_marketable_after_hold_no_chase"
             )
+            try:
+                _max_age = float(_os.getenv("SIGNAL_MAX_AGE_SEC") or 60.0)
+            except ValueError:
+                _max_age = 60.0
             order_plan = OrderPlacementPlan(
                 ok=True,
                 style="marketable_limit",
@@ -905,7 +942,7 @@ class SystemWorkflow:
                 post_only=False,
                 chase_price=False,
                 slippage_limit_bps=float(order_plan.slippage_limit_bps or 40.0),
-                entry_timeout_sec=float(order_plan.entry_timeout_sec or 180.0),
+                entry_timeout_sec=min(float(order_plan.entry_timeout_sec or 60.0), _max_age),
                 reasons=list(order_plan.reasons or []) + [reason_tag],
                 market_conditions=dict(order_plan.market_conditions or {}),
             )
@@ -1198,30 +1235,49 @@ class SystemWorkflow:
                     "blindly_resubmitted": False,
                 }
             else:
-                # Prefer sized qty/US DT from §11.4 when risk size differs
-                qty = float(order_plan.quantity or 0)
-                if qty <= 0 and order_plan.limit_price:
-                    qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price)
-                pending = self.backend.orders.execution.submit_pending_entry(
-                    symbol=symbol,
-                    qty=qty,
-                    limit_price=float(order_plan.limit_price or price or 0),
-                    style=order_plan.style,
-                    post_only=bool(order_plan.post_only) and order_plan.style != "marketable_limit",
-                    entry_timeout_sec=float(order_plan.entry_timeout_sec),
-                    meta={"intent_id": intent.intent_id, "approval_id": approval.approval_id},
-                )
-                exec_result = {
-                    "engine": "order_engine",
-                    "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
-                    "approval_id": approval.approval_id,
-                    "intent_id": intent.intent_id,
-                    "chase_price": False,
-                    **pending,
-                }
-                trade_placement.order_placed = bool(pending.get("ok"))
-                if pending.get("executed"):
-                    trade_placement.order_placed = True
+                # Final freshness check — never place on a signal older than max age.
+                _fresh = scored.get("signal_freshness") or {}
+                if _fresh and not _fresh.get("allow_place", True):
+                    exec_result = {
+                        "engine": "order_engine",
+                        "ok": False,
+                        "executed": False,
+                        "reason": str(_fresh.get("reason") or "signal_too_old"),
+                        "gate": "signal_max_age",
+                        "signal_freshness": _fresh,
+                        "chase_price": False,
+                        "blindly_resubmitted": False,
+                    }
+                else:
+                    # Prefer sized qty/USDT from §11.4 when risk size differs
+                    qty = float(order_plan.quantity or 0)
+                    if qty <= 0 and order_plan.limit_price:
+                        qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price)
+                    pending = self.backend.orders.execution.submit_pending_entry(
+                        symbol=symbol,
+                        qty=qty,
+                        limit_price=float(order_plan.limit_price or price or 0),
+                        style=order_plan.style,
+                        post_only=bool(order_plan.post_only) and order_plan.style != "marketable_limit",
+                        entry_timeout_sec=float(order_plan.entry_timeout_sec),
+                        meta={
+                            "intent_id": intent.intent_id,
+                            "approval_id": approval.approval_id,
+                            "signal_generated_at": _fresh.get("signal_generated_at"),
+                            "signal_age_sec": _fresh.get("age_sec"),
+                        },
+                    )
+                    exec_result = {
+                        "engine": "order_engine",
+                        "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
+                        "approval_id": approval.approval_id,
+                        "intent_id": intent.intent_id,
+                        "chase_price": False,
+                        **pending,
+                    }
+                    trade_placement.order_placed = bool(pending.get("ok"))
+                    if pending.get("executed"):
+                        trade_placement.order_placed = True
         elif order_plan.style == "market" and order_plan.ok and approval.allow and intent is not None:
             # Live market still uses a marketable limit at the planned price (Binance Spot).
             qty = float(order_plan.quantity or 0)

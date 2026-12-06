@@ -37,7 +37,7 @@ def vbr_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("VBR_TOP100_CONFIG_PATH", str(tmp_path / "status.json"))
     monkeypatch.setenv("ADMIN_PASSWORD", "change-me")
     monkeypatch.setenv("VBR_PAPER_FIRST", "1")
-    monkeypatch.setenv("VBR_MAX_POSITION_USDT", "50")
+    monkeypatch.setenv("VBR_MAX_POSITION_USDT", "100")
     monkeypatch.setenv("VBR_MAX_POSITIONS", "2")
     return tmp_path
 
@@ -120,11 +120,11 @@ def test_rank_prefers_strong_non_pump(vbr_env: Path) -> None:
     assert ranked[0]["vbr_readiness_score"] >= 50
 
 
-def test_position_cap_50_usdt(vbr_env: Path) -> None:
+def test_position_cap_100_usdt(vbr_env: Path) -> None:
     cfg = PositionSizingConfig(
         risk_per_trade_pct=5.0,
         max_position_frac=1.0,
-        max_position_usdt=50.0,
+        max_position_usdt=100.0,
         stop_loss_pct=1.0,
         take_profit_pct=1.5,
     )
@@ -137,7 +137,7 @@ def test_position_cap_50_usdt(vbr_env: Path) -> None:
         cfg=cfg,
     )
     assert res.ok is True
-    assert res.position_size_usdt <= 50.0 + 1e-6
+    assert res.position_size_usdt <= 100.0 + 1e-6
 
 
 def test_activate_upgrade_path(vbr_env: Path) -> None:
@@ -145,7 +145,7 @@ def test_activate_upgrade_path(vbr_env: Path) -> None:
     assert out["ok"] is True
     assert out["activated"] is True
     cfg = load_vbr_config()
-    assert cfg.max_position_usdt == 50.0
+    assert cfg.max_position_usdt == 100.0
     assert cfg.max_simultaneous_positions == 2
     assert cfg.universe_size == 100
     cat = load_strategies()

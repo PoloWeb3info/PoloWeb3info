@@ -428,11 +428,11 @@ class SpotTABot:
                     price=px,
                     status="partial" if filled_q > 0 else "open",
                     # Age unknown after restart — treat as already stale so upgrade can run.
-                    created_at=now - float(os.getenv("ENTRY_STALE_MAKER_SEC") or 45),
+                    created_at=now - float(os.getenv("ENTRY_STALE_MAKER_SEC") or 60),
                     meta={
                         "style": "post_only_limit" if typ == "LIMIT_MAKER" else "limit",
                         "post_only": typ == "LIMIT_MAKER",
-                        "entry_timeout_sec": float(os.getenv("ENTRY_TIMEOUT_SEC") or 180),
+                        "entry_timeout_sec": float(os.getenv("ENTRY_TIMEOUT_SEC") or 60),
                         "filled_qty": filled_q,
                         "live": True,
                         "exchange_order_id": int(oid) if oid.isdigit() else oid,

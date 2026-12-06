@@ -417,7 +417,8 @@ def test_strategy_blocks_buy_without_position_sizing() -> None:
     assert blocked["reason"] == "section_11_position_sizing_failed"
 
 
-def test_order_placement_prefers_post_only_limit() -> None:
+def test_order_placement_prefers_post_only_limit(monkeypatch) -> None:
+    monkeypatch.setenv("INSTANT_SIGNAL_ENTRY", "0")
     plan = plan_order_placement(
         entry_price=100.0,
         quantity=0.25,

@@ -31,9 +31,9 @@ class VolumeBreakoutTop100Config:
     force_paper_on_activate: bool = True
     universe_size: int = 100
     max_simultaneous_positions: int = 2
-    max_position_usdt: float = 50.0
+    max_position_usdt: float = 100.0
     min_strong_signal_score: float = 85.0
-    min_route_score: float = 75.0
+    min_route_score: float = 80.0
     volume_ma_bars: int = 20
     min_volume_ratio: float = 1.0  # > 20-candle average
     max_spread_bps: float = 25.0
@@ -119,7 +119,7 @@ def apply_upgrade_path_defaults(*, activate: bool = True) -> dict[str, Any]:
     When activate=True:
     - Top 100 universe
     - VBR primary enabled; secondaries disabled
-    - max 2 positions, $50 cap
+    - max 2 positions, $100 cap
     - Prefer paper controls for this path (live remains gated by security engine)
     """
     from spot_ta_bot.modules import market_scanner as scanner
@@ -132,7 +132,8 @@ def apply_upgrade_path_defaults(*, activate: bool = True) -> dict[str, Any]:
 
     cfg.enabled = True
     cfg.max_simultaneous_positions = 2
-    cfg.max_position_usdt = min(float(cfg.max_position_usdt), 50.0)
+    cfg.max_position_usdt = min(float(cfg.max_position_usdt), 100.0)
+    cfg.min_route_score = max(float(cfg.min_route_score), 80.0)
     cfg.universe_size = 100
     save_vbr_config(cfg)
 
