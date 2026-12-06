@@ -1645,7 +1645,8 @@ function renderIndicators(j) {{
     const optional = !!(c.catalog && (c.catalog.optional || c.catalog.required === false));
     const enabled = c.enabled !== false;
     const pageTf = document.getElementById('ind-tf').value || '15m';
-    const cardTf = c.timeframe || pageTf;
+    // Toolbar analysis TF is source of truth in the UI (Save syncs all cards).
+    const cardTf = pageTf || c.timeframe || '15m';
     const paramInputs = paramKeys.map(pk =>
       `<div><label title="${{pk}}">${{shortIndLabel(pk)}}</label><input data-ind="${{c.id}}" data-param="${{pk}}" type="number" step="any" value="${{params[pk] ?? ''}}"/></div>`
     ).join('');
@@ -1712,7 +1713,26 @@ async function loadIndicatorCompare() {{
   ).join('') || '<tr><td colspan="7">No comparison data.</td></tr>';
   return j;
 }}
-async function loadIndicators() {{
+let indFormDirty = false;
+function markIndDirty() {{
+  indFormDirty = true;
+  const meta = document.getElementById('ind-meta');
+  if (meta && !meta.querySelector('[data-ind-unsaved]')) {{
+    meta.insertAdjacentHTML('beforeend', '<span class="pill bad" data-ind-unsaved>unsaved — auto-refresh paused</span>');
+  }}
+}}
+function clearIndDirty() {{
+  indFormDirty = false;
+  document.querySelectorAll('[data-ind-unsaved]').forEach(el => el.remove());
+}}
+function indicatorsFormBusy() {{
+  if (indFormDirty) return true;
+  const ae = document.activeElement;
+  if (!ae) return false;
+  return !!(ae.closest && ae.closest('#view-indicators .ind-card, #view-indicators .top'));
+}}
+async function loadIndicators({{ force = false }} = {{}}) {{
+  if (!force && indicatorsFormBusy()) return;
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
   const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
@@ -1722,6 +1742,10 @@ async function loadIndicators() {{
   if (!j.ok) {{ showView('json'); out.textContent = JSON.stringify(j, null, 2); return; }}
   showView('ind');
   renderIndicators(j);
+  clearIndDirty();
+  const grid = document.getElementById('ind-grid');
+  grid.onchange = markIndDirty;
+  grid.oninput = markIndDirty;
   await loadIndicatorHistory();
   await loadIndicatorCompare();
 }}
@@ -1784,10 +1808,17 @@ async function saveIndicators() {{
   }});
   const j = await r.json();
   document.getElementById('ind-out').textContent = JSON.stringify(j, null, 2);
-  await loadIndicators();
+  clearIndDirty();
+  await loadIndicators({{ force: true }});
 }}
-document.getElementById('ind-load').onclick = () => loadIndicators();
+document.getElementById('ind-load').onclick = () => loadIndicators({{ force: true }});
 document.getElementById('ind-save').onclick = () => saveIndicators();
+document.getElementById('ind-symbol').addEventListener('input', () => {{
+  document.getElementById('ind-symbol').dataset.userSet = '1';
+  markIndDirty();
+}});
+document.getElementById('ind-tf').addEventListener('change', markIndDirty);
+document.getElementById('ind-source').addEventListener('change', markIndDirty);
 document.getElementById('ind-compare').onclick = async () => {{
   const j = await loadIndicatorCompare();
   document.getElementById('ind-out').textContent = JSON.stringify(j, null, 2);
@@ -2580,10 +2611,11 @@ async function load(path) {{
     return;
   }}
   if (isInd) {{
+    if (indicatorsFormBusy()) return;
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
-    const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
+    const sym = ((st.status||{{}}).primary_symbol) || ((st.status||{{}}).symbol) || 'BTC/USDT';
     const indSym = document.getElementById('ind-symbol');
-    if (!indSym.value.trim()) indSym.value = sym;
+    if (!indSym.dataset.userSet && !indSym.value.trim()) indSym.value = sym;
     await loadIndicators();
     return;
   }}
@@ -2644,6 +2676,8 @@ function schedule() {{
   if (autoOn) timer = setInterval(() => {{
     // Don't interrupt API key/secret paste or Connect on the exchange form.
     if (String(active).includes('/exchange-api') && exchangeCredInputsBusy()) return;
+    // Don't wipe Indicator Management edits mid-type / unsaved.
+    if (String(active).includes('/indicators') && indicatorsFormBusy()) return;
     load(active);
   }}, 5000);
 }}
