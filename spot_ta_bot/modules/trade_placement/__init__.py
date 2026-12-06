@@ -10,6 +10,13 @@ from .market_detection import (
     evaluate_market_detection,
     persist_market_detection,
 )
+from .position_sizing import (
+    POSITION_SIZING_INPUTS,
+    PositionSizingConfig,
+    apply_position_sizing_to_scored,
+    calculate_position_size,
+    evaluate_position_sizing,
+)
 from .risk_validation import (
     RISK_VALIDATION_CHECKS,
     RiskValidationConfig,
@@ -39,4 +46,9 @@ __all__ = [
     "RiskValidationConfig",
     "evaluate_risk_validation",
     "apply_risk_validation_to_scored",
+    "POSITION_SIZING_INPUTS",
+    "PositionSizingConfig",
+    "calculate_position_size",
+    "evaluate_position_sizing",
+    "apply_position_sizing_to_scored",
 ]

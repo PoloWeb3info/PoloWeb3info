@@ -298,6 +298,7 @@ def test_strategy_requires_executable_buy_candidate() -> None:
             "market_detection": {"opportunity_detected": True},
             "strategy_id": "strategy_a_ema_rsi_pullback",
             "risk_validation": {"passed": True, "rejected": False, "failed": []},
+            "position_sizing": {"ok": True, "quantity": 0.01, "position_size_usdt": 25.0},
         }
     )
     assert ok["execute"] is True

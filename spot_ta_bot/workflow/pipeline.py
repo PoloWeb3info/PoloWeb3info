@@ -23,6 +23,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "signal_generation",
     "signal_creation",  # PRD §11 Step 2 — BUY candidate assembly (not an order)
     "risk_validation",  # PRD §11 Step 3 — reject if any risk condition fails
+    "position_sizing",  # PRD §11 Step 4 — qty from max risk (not SL% alone)
     "signal_confirmation",
     "fee_and_risk_calculation",
     "risk_approval",
@@ -700,7 +701,60 @@ class SystemWorkflow:
             hard_rule="reject_if_any_risk_condition_fails",
         )
 
-        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 gates + §11.3 risk
+        # §11 Step 4 — Position Sizing (full economics; not stop-loss % alone)
+        from spot_ta_bot.modules.trade_placement import (
+            PositionSizingConfig,
+            apply_position_sizing_to_scored,
+            evaluate_position_sizing,
+        )
+
+        sizing_cfg = PositionSizingConfig(
+            risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 1.0) or 1.0),
+            max_position_frac=float(getattr(sys_cfg, "max_position_frac", 0.25) or 0.25),
+            stop_loss_pct=float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0),
+            take_profit_pct=float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5),
+        )
+        position_sizing = evaluate_position_sizing(
+            portfolio=self.backend.orders.execution.portfolio,
+            cfg=sizing_cfg,
+            entry_price=float(price or 0),
+            buy_candidate=buy_candidate_dict,
+            scored=scored,
+            risk_validation=risk_validation_dict,
+        )
+        position_sizing_dict = position_sizing.as_dict()
+        scored = apply_position_sizing_to_scored(scored, position_sizing_dict)
+        if (not position_sizing.ok) and getattr(signal, "action", None) == "buy":
+            signal = replace(signal, action="hold", allow_trade=False)
+            scored["signal"] = signal
+            scored["action"] = "hold"
+            scored["allow_trade"] = False
+        trade_placement.position_sizing = position_sizing_dict
+        trade_placement.position_sized = bool(position_sizing.ok)
+        if risk_validation.passed and buy_candidate is not None:
+            trade_placement.current_step = "position_sizing"
+            if not position_sizing.ok:
+                trade_placement.blocked_reason = "section_11_position_sizing_failed:" + ",".join(
+                    position_sizing.reasons or []
+                )
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "position_sizing",
+            section="11_how_the_bot_should_place_a_trade",
+            step="4_position_sizing",
+            ok=position_sizing.ok,
+            quantity=position_sizing.quantity,
+            position_size_usdt=position_sizing.position_size_usdt,
+            risk_budget_usdt=position_sizing.risk_budget_usdt,
+            prices=position_sizing_dict.get("prices"),
+            commissions=position_sizing_dict.get("commissions"),
+            slippage_allowance_usdt=position_sizing.slippage_allowance_usdt,
+            comparison=position_sizing_dict.get("comparison"),
+            places_order=False,
+            hard_rule="not_stop_loss_pct_alone",
+        )
+
+        # Confirmation: engine allow + non-reject score; BUY also needs §9.2 + §11.3/4
         classification = scored.get("classification")
         buy_ok = signal.action != "buy" or bool(scored.get("executable_buy_candidate"))
         confirmed = (
@@ -709,6 +763,7 @@ class SystemWorkflow:
             and classification in {"strong_candidate", "qualified_candidate"}
             and buy_ok
             and (signal.action != "buy" or bool(risk_validation.passed))
+            and (signal.action != "buy" or bool(position_sizing.ok))
         )
         mark(
             "signal_confirmation",
@@ -857,6 +912,7 @@ class SystemWorkflow:
             "market_detection": market_detection.as_dict(),
             "buy_candidate": buy_candidate_dict,
             "risk_validation": risk_validation_dict,
+            "position_sizing": position_sizing_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,

@@ -9,11 +9,14 @@ from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.trade_placement import (
+    POSITION_SIZING_INPUTS,
     RISK_VALIDATION_CHECKS,
     TRADE_PLACEMENT_STEPS,
+    PositionSizingConfig,
     RiskValidationConfig,
     create_buy_candidate,
     evaluate_market_detection,
+    evaluate_position_sizing,
     evaluate_risk_validation,
     load_buy_candidates,
 )
@@ -22,6 +25,7 @@ from spot_ta_bot.modules.trade_placement.market_detection import (
     CHECK_LABELS,
     load_market_detections,
 )
+from spot_ta_bot.modules.trade_placement.position_sizing import INPUT_LABELS as SIZING_INPUT_LABELS
 from spot_ta_bot.modules.trade_placement.risk_validation import CHECK_LABELS as RISK_CHECK_LABELS
 
 router = APIRouter(prefix="/api/admin/trade-placement", tags=["Admin: Trade Placement §11"])
@@ -46,10 +50,14 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "step_3_checks": [
             {"id": c, "label": RISK_CHECK_LABELS.get(c, c)} for c in RISK_VALIDATION_CHECKS
         ],
+        "step_4_inputs": [
+            {"id": i, "label": SIZING_INPUT_LABELS.get(i, i)} for i in POSITION_SIZING_INPUTS
+        ],
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
         "buy_candidate": st.get("buy_candidate"),
         "risk_validation": st.get("risk_validation"),
+        "position_sizing": st.get("position_sizing"),
         "step_2_example_shape": {
             "Symbol": "BTCUSDT",
             "Direction": "BUY",
@@ -63,6 +71,8 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
             "market_detection_step_1",
             "signal_creation_step_2",
             "risk_validation_step_3",
+            "position_sizing_step_4",
+            "not_stop_loss_pct_alone",
             "reject_if_any_risk_condition_fails",
             "buy_candidate_not_order",
             "opportunity_not_order",
@@ -239,4 +249,63 @@ async def risk_validation_live(_: None = Depends(require_admin)) -> dict:
         "checklist": [{"id": c, "label": RISK_CHECK_LABELS.get(c, c)} for c in RISK_VALIDATION_CHECKS],
         "places_order": False,
         "hard_rule": "reject_if_any_risk_condition_fails",
+    }
+
+
+@router.get("/position-sizing")
+async def position_sizing_live(_: None = Depends(require_admin)) -> dict:
+    """Run §11 Step 4 position sizing with full risk economics."""
+    st = current_status()
+    existing = st.get("position_sizing")
+    if existing and existing.get("prices"):
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "4_position_sizing",
+            "sizing": existing,
+            "places_order": False,
+            "hard_rule": "not_stop_loss_pct_alone",
+        }
+
+    capital = st.get("capital") or {}
+    equity = float(capital.get("equity_usdt") or 100.0)
+    quote = float(capital.get("quote_usdt") or equity)
+    starting = float(capital.get("starting_usdt") or equity)
+    portfolio = Portfolio(quote_usdt=quote, starting_capital_usdt=starting)
+    if abs(portfolio.equity_usdt - equity) > 0.01 and portfolio.position is None:
+        portfolio.quote_usdt = equity
+
+    price = float(
+        ((st.get("signal") or {}).get("analysis_snapshot") or {}).get("price")
+        or (st.get("price") or 0)
+        or 0
+    )
+    scored = {
+        "action": (st.get("signal") or {}).get("action") or "buy",
+        "executable_buy_candidate": True,
+        "price": price,
+        "strategy_evaluation": ((st.get("strategies") or {}).get("evaluation") or {}),
+        "risk_validation": st.get("risk_validation") or {},
+        "buy_candidate": st.get("buy_candidate") or {"direction": "BUY"},
+    }
+    sizing = evaluate_position_sizing(
+        portfolio=portfolio,
+        cfg=PositionSizingConfig(),
+        entry_price=price if price > 0 else 100.0,
+        buy_candidate=scored.get("buy_candidate") or {},
+        scored=scored,
+        risk_validation=st.get("risk_validation") or {},
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "4_position_sizing",
+        "sizing": sizing.as_dict(),
+        "required_inputs": [
+            {"id": i, "label": SIZING_INPUT_LABELS.get(i, i)} for i in POSITION_SIZING_INPUTS
+        ],
+        "places_order": False,
+        "hard_rule": "not_stop_loss_pct_alone",
     }

@@ -101,6 +101,18 @@ class StrategyEngine:
                     "risk_validation": rv,
                     "note": "reject_if_any_risk_condition_fails",
                 }
+        # §11 Step 4 — Position sizing must produce a valid qty (not SL% alone)
+        if scored_signal.get("action") == "buy":
+            ps = scored_signal.get("position_sizing") or {}
+            if not ps.get("ok"):
+                return {
+                    **base,
+                    "execute": False,
+                    "reason": "section_11_position_sizing_failed",
+                    "failed": ps.get("reasons"),
+                    "position_sizing": ps,
+                    "note": "not_stop_loss_pct_alone",
+                }
         # Qualified/Strong still require allow_trade from the full engine+controls path above
         return {
             **base,
@@ -113,5 +125,9 @@ class StrategyEngine:
             "signal_id": scored_signal.get("signal_id"),
             "executable_buy_candidate": scored_signal.get("executable_buy_candidate"),
             "risk_validated": True,
-            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required;risk_validated",
+            "position_sized": True,
+            "quantity": (scored_signal.get("position_sizing") or {}).get("quantity"),
+            "position_size_usdt": (scored_signal.get("position_sizing") or {}).get("position_size_usdt")
+            or scored_signal.get("position_size_usdt"),
+            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization;mandatory_gates_required;risk_validated;position_sized",
         }

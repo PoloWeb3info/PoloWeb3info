@@ -1,4 +1,4 @@
-"""PRD §11 — How the Bot Should Place a Trade (Steps 1–3)."""
+"""PRD §11 — How the Bot Should Place a Trade (Steps 1–4)."""
 
 from __future__ import annotations
 
@@ -14,10 +14,13 @@ from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
 from spot_ta_bot.modules.trade_placement import (
+    POSITION_SIZING_INPUTS,
     RISK_VALIDATION_CHECKS,
     TRADE_PLACEMENT_STEPS,
+    PositionSizingConfig,
     RiskValidationConfig,
     apply_risk_validation_to_scored,
+    calculate_position_size,
     create_buy_candidate,
     evaluate_market_detection,
     evaluate_risk_validation,
@@ -34,7 +37,9 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert WORKFLOW_STAGES.index("signal_creation") > WORKFLOW_STAGES.index("signal_generation")
     assert "risk_validation" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("risk_validation") > WORKFLOW_STAGES.index("signal_creation")
-    assert WORKFLOW_STAGES.index("risk_validation") < WORKFLOW_STAGES.index("signal_confirmation")
+    assert "position_sizing" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("position_sizing") > WORKFLOW_STAGES.index("risk_validation")
+    assert WORKFLOW_STAGES.index("position_sizing") < WORKFLOW_STAGES.index("signal_confirmation")
 
 
 def test_trade_placement_steps_scaffold() -> None:
@@ -45,8 +50,12 @@ def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[2]["id"] == "risk_validation"
     assert TRADE_PLACEMENT_STEPS[2]["status"] == "implemented"
     assert TRADE_PLACEMENT_STEPS[2]["step"] == "3"
+    assert TRADE_PLACEMENT_STEPS[3]["id"] == "position_sizing"
+    assert TRADE_PLACEMENT_STEPS[3]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[3]["step"] == "4"
     assert len(MARKET_DETECTION_CHECKS) == 6
     assert len(RISK_VALIDATION_CHECKS) == 10
+    assert len(POSITION_SIZING_INPUTS) == 6
 
 
 def _full_opportunity_analysis() -> AnalysisSnapshot:
@@ -281,6 +290,69 @@ def test_strategy_blocks_buy_without_risk_validation() -> None:
     assert blocked["reason"] == "section_11_risk_validation_failed"
 
 
+def test_position_sizing_uses_full_economics_not_sl_pct_alone() -> None:
+    result = calculate_position_size(
+        equity_usdt=100.0,
+        available_usdt=100.0,
+        entry_price=100.0,
+        stop_loss_price=99.0,
+        estimated_exit_price=101.5,
+        cfg=PositionSizingConfig(
+            risk_per_trade_pct=1.0,
+            max_position_frac=0.25,
+            taker_fee_rate=0.001,
+            slippage_bps_one_way=5.0,
+        ),
+    )
+    assert result.ok is True
+    assert result.uses_stop_loss_pct_alone is False
+    assert result.quantity > 0
+    assert result.entry_commission_usdt > 0
+    assert result.exit_commission_at_stop_usdt > 0
+    assert result.slippage_allowance_usdt > 0
+    assert result.estimated_exit_price == 101.5
+    assert result.stop_loss_price == 99.0
+    d = result.as_dict()
+    assert d["hard_rule"] == "not_stop_loss_pct_alone"
+    assert d["places_order"] is False
+    assert set(i["id"] for i in d["required_inputs"]) == set(POSITION_SIZING_INPUTS)
+    # Full economic size must be smaller than naive SL%-only (fees+slip inflate risk/unit)
+    assert result.position_size_usdt < result.naive_sl_pct_only_size_usdt
+    assert result.max_loss_if_stopped_usdt <= result.risk_budget_usdt + 1e-6
+
+
+def test_position_sizing_rejects_invalid_exit() -> None:
+    result = calculate_position_size(
+        equity_usdt=100.0,
+        available_usdt=100.0,
+        entry_price=100.0,
+        stop_loss_price=99.0,
+        estimated_exit_price=99.5,  # not above entry
+        cfg=PositionSizingConfig(),
+    )
+    assert result.ok is False
+    assert "invalid_estimated_exit_price" in result.reasons
+
+
+def test_strategy_blocks_buy_without_position_sizing() -> None:
+    strat = StrategyEngine()
+    blocked = strat.decide(
+        {
+            "allow_trade": True,
+            "action": "buy",
+            "classification": "qualified_candidate",
+            "score_authorizes_trade": False,
+            "executable_buy_candidate": True,
+            "market_detection": {"opportunity_detected": True},
+            "strategy_id": "strategy_b_regression_channel_reclaim",
+            "risk_validation": {"passed": True, "rejected": False, "failed": []},
+            "position_sizing": {"ok": False, "reasons": ["position_below_minimum"]},
+        }
+    )
+    assert blocked["execute"] is False
+    assert blocked["reason"] == "section_11_position_sizing_failed"
+
+
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
@@ -325,10 +397,14 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["hard_rule"] == "no_immediate_buy_on_single_indicator"
     assert len(body["step_1_checks"]) == 6
     assert len(body["step_3_checks"]) == 10
+    assert len(body["step_4_inputs"]) == 6
     assert body["steps"][0]["id"] == "market_detection"
     assert body["steps"][1]["id"] == "signal_creation"
     assert body["steps"][2]["id"] == "risk_validation"
+    assert body["steps"][3]["id"] == "position_sizing"
     assert "risk_validation_step_3" in body["features"]
+    assert "position_sizing_step_4" in body["features"]
+    assert "not_stop_loss_pct_alone" in body["features"]
     assert body["step_2_example_shape"]["Signal Score"] == "86/100"
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
@@ -348,3 +424,12 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body4["places_order"] is False
     assert body4["hard_rule"] == "reject_if_any_risk_condition_fails"
     assert "validation" in body4
+
+    r5 = client.get("/api/admin/trade-placement/position-sizing", headers={"X-Admin-Password": "change-me"})
+    assert r5.status_code == 200
+    body5 = r5.json()
+    assert body5["step"] == "4_position_sizing"
+    assert body5["places_order"] is False
+    assert body5["hard_rule"] == "not_stop_loss_pct_alone"
+    assert "sizing" in body5
+    assert body5["sizing"]["comparison"]["uses_stop_loss_pct_alone"] is False
