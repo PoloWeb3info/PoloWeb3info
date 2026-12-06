@@ -1,0 +1,548 @@
+"""Orchestrator — PRD System Workflow + Architecture B engines."""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+from spot_ta_bot.config import SystemConfig, load_config
+from spot_ta_bot.db.service import DatabaseService
+from spot_ta_bot.engines import BACKEND_ENGINES
+from spot_ta_bot.engines.runtime import BackendRuntime
+from spot_ta_bot.modules.account_overview import (
+    account_overview_from_portfolio,
+    merge_live_binance_overview,
+)
+from spot_ta_bot.modules.backtest import run_backtest
+from spot_ta_bot.modules.execution import ExecutionEngine
+from spot_ta_bot.modules import market_scanner as market_scanner_mod
+from spot_ta_bot.modules.exchange_credentials import credentials_present, fetch_live_spot_balances
+from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
+from spot_ta_bot.modules.risk import RiskEngine
+from spot_ta_bot.modules.strategy_controls import load_controls
+from spot_ta_bot.modules.system_status import system_status_from_runtime
+from spot_ta_bot.security import security_state
+from spot_ta_bot.status_io import write_status
+from spot_ta_bot.workflow import WORKFLOW_STAGES, SystemWorkflow
+
+logger = logging.getLogger(__name__)
+
+
+def _mtf_status_block(mtf: dict[str, Any] | None) -> dict[str, Any]:
+    """Compact PRD §8 payload for status.json (avoid huge candle dumps)."""
+    if not mtf:
+        return {"ready": False, "section": "8_multi_timeframe_analysis"}
+    frames = mtf.get("timeframes") or {}
+    slim_frames = {
+        tf: {
+            "ready": (frames.get(tf) or {}).get("ready"),
+            "bias": (frames.get(tf) or {}).get("bias"),
+            "purpose": (frames.get(tf) or {}).get("purpose"),
+            "candle_count": (frames.get(tf) or {}).get("candle_count"),
+            "structure_trend": ((frames.get(tf) or {}).get("structure") or {}).get("trend"),
+            "regression": (frames.get(tf) or {}).get("regression"),
+        }
+        for tf in frames
+    }
+    return {
+        "ready": bool(mtf.get("ready")),
+        "section": "8_multi_timeframe_analysis",
+        "sync": mtf.get("sync"),
+        "direction": mtf.get("direction"),
+        "confirmation": mtf.get("confirmation"),
+        "entry": mtf.get("entry"),
+        "execution": mtf.get("execution"),
+        "confluence": mtf.get("confluence"),
+        "timeframes": slim_frames,
+        "features": mtf.get("features"),
+        "config": mtf.get("config"),
+        "note": mtf.get("note"),
+    }
+
+
+def _strategies_status_block(
+    evaluation: dict[str, Any] | None,
+    scored: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """PRD §10 Strategy Management status payload."""
+    try:
+        from spot_ta_bot.modules.strategy_management import as_status_block
+
+        block = as_status_block(evaluation if isinstance(evaluation, dict) else None)
+    except Exception:  # noqa: BLE001
+        block = {"section": "10_strategy_management", "strategies": [], "evaluation": None}
+    scored = scored or {}
+    block["active_strategy_id"] = scored.get("strategy_id")
+    block["min_signal_score_applied"] = scored.get("strategy_min_signal_score")
+    return block
+
+
+class SpotTABot:
+    def __init__(self, cfg: SystemConfig | None = None) -> None:
+        self.cfg = cfg or load_config()
+        self.cfg.validate()
+        mode = self.cfg.trading_mode
+        if mode == "live":
+            logger.warning("trading_mode=live requested but live orders gated by PRD §2 #15")
+        self.execution = ExecutionEngine(
+            starting_capital_usdt=self.cfg.starting_capital_usdt,
+            trading_mode=mode if mode != "live" else "simulation",
+        )
+        self._requested_mode = mode
+        self.core_risk = RiskEngine(
+            self.cfg.starting_capital_usdt,
+            stop_loss_pct=self.cfg.stop_loss_pct,
+            take_profit_pct=self.cfg.take_profit_pct,
+            risk_per_trade_pct=self.cfg.risk_per_trade_pct,
+            max_drawdown_pct=self.cfg.max_drawdown_pct,
+            max_position_frac=self.cfg.max_position_frac,
+        )
+        self.backend = BackendRuntime(self.cfg, self.execution, self.core_risk)
+        self.workflow = SystemWorkflow(self.backend)
+        self.db = DatabaseService()
+        self.db_startup: dict[str, Any] = {}
+        self.startup_reconcile: dict[str, Any] = {}
+        self.cycle = 0
+        self.running = False
+        self.last_backtest: dict[str, Any] | None = None
+        self.last_error: str = ""
+        self._restart_marked = False
+        # PRD §14 Mode 3: restart never promotes live — execution stays sim until gates pass.
+        if self._requested_mode == "live" and not security_state().live_orders_allowed:
+            logger.warning(
+                "Mode 3 live requested but blocked (%s); never auto-enabled after restart",
+                security_state().reason,
+            )
+
+    def ensure_security_startup(self) -> dict[str, Any]:
+        """PRD §20 rules 7–8: mark restart, reconcile orders/balances, never auto-enable live."""
+        from spot_ta_bot.modules.security_failure import mark_restart
+        from spot_ta_bot.modules.security_failure.failure import failure_state_snapshot
+        from spot_ta_bot.modules.security_failure.ops import reconcile_on_startup
+
+        if not self._restart_marked:
+            mark_restart()
+            self._restart_marked = True
+        snap = failure_state_snapshot()
+        if not snap.get("restart_reconcile_complete"):
+            self.startup_reconcile = reconcile_on_startup()
+            logger.info(
+                "startup reconcile complete balances_ok=%s live_auto_enable=%s",
+                (self.startup_reconcile.get("reconcile") or {}).get("balances_ok"),
+                False,
+            )
+        return self.startup_reconcile or {"ok": True, "restart_reconcile_complete": True}
+
+    def maybe_backtest(self, candles: list[dict[str, float]]) -> None:
+        ctrl = load_controls()
+        if not (self.cfg.run_backtest_on_start and ctrl.backtest_enabled):
+            return
+        if self.last_backtest is not None:
+            return
+        try:
+            self.last_backtest = run_backtest(
+                candles,
+                symbol=self.cfg.symbol,
+                starting_capital=self.cfg.starting_capital_usdt,
+                indicator_cfg=self.cfg.indicator,
+                regression_cfg=self.cfg.regression,
+                min_confirmations=self.cfg.min_confirmations,
+            )
+            try:
+                trips = int((self.last_backtest or {}).get("round_trips") or 0)
+                if trips:
+                    self.backend.trading_modes.record_simulated_trades(trips)
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception as exc:  # noqa: BLE001
+            self.last_backtest = {"ok": False, "reason": str(exc)}
+
+    def _error_status(self, *, error: str, ctrl: Any, sec: Any, stages: dict[str, Any] | None = None) -> dict[str, Any]:
+        status = {
+            "project": self.cfg.project_name,
+            "prd_section": "system_workflow",
+            "running": self.running,
+            "exchange": self.cfg.exchange,
+            "market_type": self.cfg.market_type,
+            "trading_mode": self._requested_mode,
+            "symbol": self.cfg.symbol,
+            "cycle": self.cycle,
+            "spot_only": True,
+            "simulation_capital_usdt": self.cfg.starting_capital_usdt,
+            "capital": {
+                "starting_usdt": self.cfg.starting_capital_usdt,
+                "equity_usdt": self.execution.portfolio.equity_usdt,
+                "quote_usdt": self.execution.portfolio.quote_usdt,
+            },
+            "signal": {"action": "hold", "allow_trade": False, "reasons": ["workflow_error"]},
+            "error": error,
+            "workflow": list(WORKFLOW_STAGES),
+            "workflow_stages": stages or {},
+            "api_monitor": self.backend.market_data.monitor.as_dict(),
+            "backend_engines": self.backend.engine_status_block(),
+            "backend_engine_catalog": list(BACKEND_ENGINES),
+            "security": {
+                "live_orders_allowed": sec.live_orders_allowed,
+                "reason": sec.reason,
+                "legal_requirements_verified": sec.legal_requirements_verified,
+                "live_trading_enabled_flag": sec.live_trading_enabled_flag,
+            },
+            "strategy_controls": ctrl.as_dict(),
+            "modules": list(self.cfg.modules),
+            "order_path": "strategy_intent → risk_approval → order_management",
+            "invariant": {
+                "strategy_never_sends_orders": True,
+                "orders_require_risk_approval": True,
+            },
+        }
+        write_status(self.cfg.status_path, status)
+        return status
+
+    def tick(self) -> dict[str, Any]:
+        self.cycle += 1
+        ctrl = load_controls()
+        sec = security_state()
+        self.ensure_security_startup()
+        self.backend.ensure_ws(self.cfg.symbol)
+
+        result = self.workflow.run(
+            symbol=self.cfg.symbol,
+            interval=self.cfg.kline_interval,
+            limit=self.cfg.kline_limit,
+            requested_mode=self._requested_mode,
+        )
+        if not result.get("ok"):
+            self.last_error = str(result.get("error") or "workflow_failed")
+            return self._error_status(
+                error=self.last_error,
+                ctrl=ctrl,
+                sec=sec,
+                stages=result.get("stages") or {},
+            )
+
+        self.last_error = ""
+        candles = result["candles"]
+        self.maybe_backtest(candles)
+
+        scanner_snapshot: dict = {"ok": True, "skipped": True}
+        if ctrl.scanner_enabled and (self.cycle == 1 or self.cycle % 2 == 0):
+            try:
+                scanner_snapshot = market_scanner_mod.scan_markets(self.backend.market_data.client)
+            except Exception as exc:  # noqa: BLE001
+                scanner_snapshot = {"ok": False, "error": str(exc)[:300], "rows": market_scanner_mod.load_results().get("rows") or []}
+        else:
+            scanner_snapshot = market_scanner_mod.load_results()
+            scanner_snapshot["skipped"] = not ctrl.scanner_enabled
+
+        analysis = result["analysis"]
+        market = result["market"]
+        structure_raw = result["structure_raw"]
+        scored = result["scored"]
+        signal = result["signal"]
+        risk = result["risk"]
+        strategy_decision = result["strategy_decision"]
+        fee_preview = result["fee_preview"]
+        exec_result = result["execution"]
+        trade_mon = result["trade_monitor"]
+        pnl = result["portfolio_pnl"]
+        price = float(result["price"])
+        self.execution.mark(price)
+        overview = account_overview_from_portfolio(self.execution.portfolio)
+        live_binance = None
+        if credentials_present():
+            base = self.cfg.symbol.split("/")[0] if "/" in self.cfg.symbol else None
+            live_binance = fetch_live_spot_balances(
+                force=False,
+                quote_asset="USDT",
+                base_asset=base,
+            )
+            overview = merge_live_binance_overview(
+                overview,
+                live_binance,
+                price=price,
+                symbol=self.cfg.symbol,
+            )
+        performance = performance_from_portfolio(self.execution.portfolio)
+        ind_vals = (analysis.indicators or {}).get("values") or {}
+
+        status = {
+            "project": self.cfg.project_name,
+            "prd_section": "admin_panel_3_1",
+            "running": self.running,
+            "exchange": self.cfg.exchange,
+            "market_type": self.cfg.market_type,
+            "trading_mode": self._requested_mode,
+            "effective_execution_mode": self.execution.trading_mode,
+            "symbol": self.cfg.symbol,
+            "cycle": self.cycle,
+            "price": price,
+            "modules": list(self.cfg.modules),
+            "primary_objective": self.cfg.primary_objective,
+            "account_overview": overview,
+            "live_binance": live_binance,
+            "balance_source": overview.get("balance_source") or "simulation",
+            "performance": performance,
+            "market_scanner": {
+                "ok": scanner_snapshot.get("ok"),
+                "scanned_at": scanner_snapshot.get("scanned_at"),
+                "watchlist": scanner_snapshot.get("watchlist") or market_scanner_mod.load_config().watchlist,
+                "tradable_count": scanner_snapshot.get("tradable_count"),
+                "passed_filter_count": scanner_snapshot.get("passed_filter_count"),
+                "row_count": len(scanner_snapshot.get("rows") or []),
+                "skipped": scanner_snapshot.get("skipped"),
+                "error": scanner_snapshot.get("error"),
+            },
+            "system_status": None,  # filled below after full status fields assembled
+            "capital": {
+                "starting_usdt": overview["initial_capital_usdt"],
+                "equity_usdt": overview["current_simulated_equity_usdt"],
+                "quote_usdt": overview["available_balance_usdt"],
+                "available_balance_usdt": overview["available_balance_usdt"],
+                "locked_balance_usdt": overview["locked_balance_usdt"],
+                "active_positions": overview["active_positions"],
+                "total_trades": overview["total_trades"],
+                "total_buy_orders": overview["total_buy_orders"],
+                "total_sell_orders": overview["total_sell_orders"],
+            },
+            "analysis": {
+                "ready": analysis.ready,
+                "note": analysis.note,
+                "indicators": {
+                    k: (round(v, 6) if isinstance(v, float) else v) for k, v in ind_vals.items()
+                },
+                "indicator_signals": (analysis.indicators or {}).get("indicator_signals"),
+                "indicator_section": (analysis.indicators or {}).get("section") or "6_technical_indicator_engine",
+                "regression": {
+                    "section": (analysis.regression or {}).get("section"),
+                    "sections": (analysis.regression or {}).get("sections"),
+                    "method": (analysis.regression or {}).get("method"),
+                    "formula": (analysis.regression or {}).get("formula"),
+                    "trend": (analysis.regression or {}).get("trend"),
+                    "trend_direction": (analysis.regression or {}).get("trend_direction"),
+                    "classification": (analysis.regression or {}).get("classification"),
+                    "trend_analysis": (analysis.regression or {}).get("trend_analysis"),
+                    "b0": (analysis.regression or {}).get("b0"),
+                    "b1": (analysis.regression or {}).get("b1"),
+                    "intercept": (analysis.regression or {}).get("intercept"),
+                    "slope": (analysis.regression or {}).get("slope"),
+                    "r_squared": (analysis.regression or {}).get("r_squared"),
+                    "residual_std": (analysis.regression or {}).get("residual_std"),
+                    "distance_to_regression": (analysis.regression or {}).get("distance_to_regression"),
+                    "slope_bps_per_bar": (analysis.regression or {}).get("slope_bps_per_bar"),
+                    "channel_position": (analysis.regression or {}).get("channel_position"),
+                    "near_lower": (analysis.regression or {}).get("near_lower"),
+                    "near_upper": (analysis.regression or {}).get("near_upper"),
+                    "trendline": (analysis.regression or {}).get("trendline"),
+                    "regression_line": (analysis.regression or {}).get("regression_line"),
+                    "regression_channel": (analysis.regression or {}).get("regression_channel"),
+                    "channel": (analysis.regression or {}).get("channel"),
+                    "signals_enabled": (analysis.regression or {}).get("signals_enabled"),
+                    "visibility": (analysis.regression or {}).get("visibility"),
+                    "auto_drawing": (analysis.regression or {}).get("auto_drawing"),
+                    "channel_signals": (analysis.regression or {}).get("channel_signals"),
+                    "drawing_rules": (analysis.regression or {}).get("drawing_rules"),
+                    "history_markers": (analysis.regression or {}).get("history_markers"),
+                    "config": (analysis.regression or {}).get("config"),
+                },
+                "indicator_config": (analysis.indicators or {}).get("config"),
+            },
+            "market": {
+                "ready": market.ready,
+                "structure": market.structure,
+                "support_resistance": market.support_resistance,
+                "market_structure": getattr(market, "market_structure", None)
+                or (structure_raw or {}).get("market_structure"),
+                "order_book": market.order_book,
+                "volume": market.volume,
+                "volatility": market.volatility,
+                "section": "7_automatic_market_structure_analysis",
+            },
+            "multi_timeframe": _mtf_status_block(result.get("multi_timeframe")),
+            "strategies": _strategies_status_block(result.get("strategies"), scored),
+            "market_detection": result.get("market_detection"),
+            "buy_candidate": result.get("buy_candidate") or scored.get("buy_candidate"),
+            "risk_validation": result.get("risk_validation") or scored.get("risk_validation"),
+            "position_sizing": result.get("position_sizing") or scored.get("position_sizing"),
+            "order_placement": result.get("order_placement") or scored.get("order_placement"),
+            "fill_confirmation": result.get("fill_confirmation") or scored.get("fill_confirmation"),
+            "protection_and_exit": result.get("protection_and_exit") or scored.get("protection_and_exit"),
+            "stop_take_engine": result.get("stop_take_engine") or scored.get("stop_take_engine"),
+            "fee_net_profit": result.get("fee_net_profit") or scored.get("fee_net_profit"),
+            "trading_modes": result.get("trading_modes")
+            or (result.get("stages") or {}).get("trading_modes"),
+            "signal_management": result.get("signal_management"),
+            "trade_completion": result.get("trade_completion") or scored.get("trade_completion"),
+            "trade_placement": result.get("trade_placement")
+            or {
+                "section": "11_how_the_bot_should_place_a_trade",
+                "current_step": "trade_completion",
+                "hard_rule": "no_immediate_buy_on_single_indicator",
+            },
+            "signal": {
+                "section": "9_signal_generation_engine",
+                "sections": [
+                    "9_signal_generation_engine",
+                    "9.1_signal_scoring",
+                    "9.2_mandatory_signal_conditions",
+                ],
+                "signal_id": scored.get("signal_id") or getattr(signal, "signal_id", ""),
+                "strategy_id": scored.get("strategy_id"),
+                "strategy_min_signal_score": scored.get("strategy_min_signal_score"),
+                "buy_candidate": scored.get("buy_candidate"),
+                "action": signal.action,
+                "allow_trade": signal.allow_trade,
+                "confidence": signal.confidence,
+                "score": scored.get("score"),
+                "classification": scored.get("classification"),
+                "classification_label": scored.get("classification_label"),
+                "scoring": scored.get("scoring"),
+                "score_authorizes_trade": False,
+                "engineering_parameters_only": True,
+                "executable_buy_candidate": scored.get("executable_buy_candidate"),
+                "mandatory_conditions": scored.get("mandatory_conditions"),
+                "analysis_snapshot": {
+                    "signal_id": (scored.get("analysis_snapshot") or {}).get("signal_id"),
+                    "captured_at": (scored.get("analysis_snapshot") or {}).get("captured_at"),
+                    "price": (scored.get("analysis_snapshot") or {}).get("price"),
+                    "has_indicators": bool(((scored.get("analysis_snapshot") or {}).get("indicators") or {}).get("values")),
+                    "has_regression": bool((scored.get("analysis_snapshot") or {}).get("regression")),
+                    "has_mtf": bool((scored.get("analysis_snapshot") or {}).get("multi_timeframe")),
+                },
+                "reasons": list(signal.reasons),
+                "confirmations": list(signal.confirmations),
+                "required_confirmations": signal.required_confirmations,
+                "factor_breakdown": scored.get("factor_breakdown")
+                or list(getattr(signal, "factor_breakdown", ()) or ()),
+                "inputs_used": scored.get("inputs_used")
+                or list(getattr(signal, "inputs_used", ()) or ()),
+                "buy_factor_count": scored.get("buy_factor_count"),
+                "sell_factor_count": scored.get("sell_factor_count"),
+                "block_factor_count": scored.get("block_factor_count"),
+                "centralized": True,
+                "regression_channel_signals": (analysis.regression or {}).get("channel_signals"),
+                "mtf": scored.get("mtf"),
+                "mtf_applied": scored.get("mtf_applied"),
+                "spot_only": True,
+                "never_opens_short": True,
+                "note": scored.get("note"),
+            },
+            "risk": {
+                "allow": risk.allow,
+                "reason": risk.reason,
+                "drawdown_pct": risk.drawdown_pct,
+                "position_size_usdt": risk.position_size_usdt,
+                "stop_loss_pct": risk.stop_loss_pct,
+                "take_profit_pct": risk.take_profit_pct,
+            },
+            "fees": fee_preview,
+            "strategy_decision": {
+                "execute": strategy_decision.get("execute"),
+                "reason": strategy_decision.get("reason"),
+                "emits": strategy_decision.get("emits"),
+            },
+            "order_intent": result.get("intent"),
+            "risk_approval": result.get("approval"),
+            "execution": exec_result,
+            "trade_monitor": trade_mon,
+            "analytics": pnl.get("pnl"),
+            "portfolio_pnl": pnl,
+            "backtest": self.last_backtest,
+            "api_monitor": self.backend.market_data.monitor.as_dict(),
+            "websocket": self.backend.websocket.status(),
+            "backend_engines": self.backend.engine_status_block(),
+            "backend_engine_catalog": list(BACKEND_ENGINES),
+            "market_structure_engine": structure_raw,
+            "workflow": list(WORKFLOW_STAGES),
+            "workflow_stages": {
+                name: {
+                    "status": (result["stages"].get(name) or {}).get("status"),
+                    **{
+                        k: v
+                        for k, v in (result["stages"].get(name) or {}).items()
+                        if k not in ("status", "values", "config", "result", "sr")
+                    },
+                }
+                for name in WORKFLOW_STAGES
+            },
+            "order_path": "strategy_intent → risk_approval → order_management",
+            "invariant": result.get("invariant"),
+            "security": {
+                "live_orders_allowed": sec.live_orders_allowed,
+                "reason": sec.reason,
+                "legal_requirements_verified": sec.legal_requirements_verified,
+                "live_trading_enabled_flag": sec.live_trading_enabled_flag,
+                "api_key_present": sec.api_key_present,
+                "withdraw_permission_forbidden": sec.withdraw_permission_forbidden,
+                "security_is_mandatory": True,
+                "never_auto_enable_live_after_restart": True,
+            },
+            "security_failure": result.get("security_failure"),
+            "failure_gates": result.get("failure_gates"),
+            "startup_reconcile": self.startup_reconcile,
+            "strategy_controls": ctrl.as_dict(),
+            "spot_only": True,
+            "simulation_capital_usdt": self.cfg.starting_capital_usdt,
+            "database": self.db.health(),
+            "error": None,
+        }
+        status["system_status"] = system_status_from_runtime(
+            api_monitor=status["api_monitor"],
+            websocket=status["websocket"],
+            workflow_stages=status["workflow_stages"],
+            analysis=status["analysis"],
+            strategy_decision=status["strategy_decision"],
+            strategy_controls=status["strategy_controls"],
+            risk=status["risk"],
+            trading_mode=status["trading_mode"],
+            effective_execution_mode=status["effective_execution_mode"],
+            live_orders_allowed=sec.live_orders_allowed,
+            security_reason=sec.reason,
+        )
+        status["_candles_for_db"] = candles
+        db_write = self.db.persist_cycle(status)
+        status.pop("_candles_for_db", None)
+        status["database_writes"] = db_write
+        status["database"] = self.db.health()
+        write_status(self.cfg.status_path, status)
+        return status
+
+    def run_forever(self) -> None:
+        self.running = True
+        self.db_startup = self.db.startup()
+        self.ensure_security_startup()
+        logger.info(
+            "starting %s mode=%s workflow_stages=%d backend_engines=%d db_pg=%s db_redis=%s live_allowed=%s",
+            self.cfg.project_name,
+            self._requested_mode,
+            len(WORKFLOW_STAGES),
+            len(BACKEND_ENGINES),
+            (self.db_startup.get("postgres") or {}).get("ok"),
+            (self.db_startup.get("redis") or {}).get("ok"),
+            security_state().live_orders_allowed,
+        )
+        try:
+            while self.running:
+                status = self.tick()
+                logger.info(
+                    "cycle=%s px=%s equity=%.2f signal=%s score=%s stages_ok=%s api_ok=%s",
+                    status.get("cycle"),
+                    status.get("price"),
+                    (status.get("capital") or {}).get("equity_usdt") or 0,
+                    (status.get("signal") or {}).get("action"),
+                    (status.get("signal") or {}).get("score"),
+                    sum(
+                        1
+                        for s in (status.get("workflow_stages") or {}).values()
+                        if (s or {}).get("status") == "ok"
+                    ),
+                    (status.get("api_monitor") or {}).get("ok"),
+                )
+                time.sleep(max(0.5, float(self.cfg.poll_interval_sec)))
+        finally:
+            self.running = False
+            self.backend.websocket.stop()
+            try:
+                write_status(self.cfg.status_path, {**self.tick(), "running": False})
+            except Exception:  # noqa: BLE001
+                pass

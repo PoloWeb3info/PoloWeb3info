@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: spot-ta-postgres
+    restart: unless-stopped
+    env_file:
+      - path: .env.ta
+        required: false
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-spotta}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-spotta_change_me}"
+      POSTGRES_DB: "${POSTGRES_DB:-spot_ta}"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-spotta} -d ${POSTGRES_DB:-spot_ta}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: spot-ta-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  spot-ta-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.ta
+    container_name: spot-ta-bot
+    restart: unless-stopped
+    env_file:
+      - path: .env.ta
+        required: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      TRADING_MODE: "${TRADING_MODE:-simulation}"
+      STARTING_CAPITAL_USDT: "${STARTING_CAPITAL_USDT:-100}"
+      MARKET_TYPE: "spot"
+      SYMBOL: "${SYMBOL:-BTC/USDT}"
+      STATUS_PATH: /opt/spot-ta-bot/data/status.json
+      ADMIN_ENABLED: "1"
+      ADMIN_HOST: "0.0.0.0"
+      ADMIN_PORT: "8080"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-change-me}"
+      POLL_INTERVAL_SEC: "${POLL_INTERVAL_SEC:-5}"
+      LIVE_TRADING_ENABLED: "false"
+      LEGAL_REQUIREMENTS_VERIFIED: "false"
+      PRD2_ALLOW_LIVE_UNLOCK: "false"
+      RUN_BACKTEST_ON_START: "true"
+      MIN_CONFIRMATIONS: "${MIN_CONFIRMATIONS:-3}"
+      STOP_LOSS_PCT: "${STOP_LOSS_PCT:-1.0}"
+      TAKE_PROFIT_PCT: "${TAKE_PROFIT_PCT:-1.5}"
+      KLINE_INTERVAL: "${KLINE_INTERVAL:-5m}"
+      POSTGRES_USER: "${POSTGRES_USER:-spotta}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-spotta_change_me}"
+      POSTGRES_DB: "${POSTGRES_DB:-spot_ta}"
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-spotta}:${POSTGRES_PASSWORD:-spotta_change_me}@postgres:5432/${POSTGRES_DB:-spot_ta}"
+      REDIS_URL: "redis://redis:6379/0"
+    volumes:
+      - ./data/spot_ta:/opt/spot-ta-bot/data
