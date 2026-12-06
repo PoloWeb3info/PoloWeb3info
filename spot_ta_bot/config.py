@@ -34,7 +34,7 @@ class SystemConfig:
     status_path: str = "/opt/spot-ta-bot/data/status.json"
     poll_interval_sec: float = 5.0
     symbol: str = "BTC/USDT"
-    kline_interval: str = "5m"
+    kline_interval: str = "15m"
     kline_limit: int = 200
     min_confirmations: int = 3
     stop_loss_pct: float = 1.0
@@ -111,12 +111,12 @@ def load_config() -> SystemConfig:
             adx_period=int(os.getenv("IND_ADX_PERIOD") or 14),
             adx_trend_threshold=float(os.getenv("IND_ADX_THRESHOLD") or 20),
             source=(os.getenv("IND_SOURCE") or "close").strip().lower(),
-            active_timeframe=(os.getenv("IND_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "5m").strip(),
+            active_timeframe=(os.getenv("IND_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
             anti_redundancy=_bool("IND_ANTI_REDUNDANCY", True),
         )
     )
-    reg_tfs_raw = (os.getenv("REG_TIMEFRAMES") or "5m,15m,1h").strip()
-    reg_tfs = tuple(t.strip() for t in reg_tfs_raw.split(",") if t.strip()) or ("5m", "15m", "1h")
+    reg_tfs_raw = (os.getenv("REG_TIMEFRAMES") or "15m,1h,5m").strip()
+    reg_tfs = tuple(t.strip() for t in reg_tfs_raw.split(",") if t.strip()) or ("15m", "1h", "5m")
     legacy_std = float(os.getenv("REG_CHANNEL_STD") or 2)
     upper_dev = float(os.getenv("REG_UPPER_DEVIATION") or legacy_std)
     lower_dev = float(os.getenv("REG_LOWER_DEVIATION") or legacy_std)
@@ -134,7 +134,7 @@ def load_config() -> SystemConfig:
             show_regression_line=_bool("REG_SHOW_LINE", True),
             show_channel=_bool("REG_SHOW_CHANNEL", True),
             signals_enabled=_bool("REG_SIGNALS_ENABLED", True),
-            active_timeframe=(os.getenv("REG_ACTIVE_TIMEFRAME") or "5m").strip(),
+            active_timeframe=(os.getenv("REG_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
             slope_normalize=(os.getenv("REG_SLOPE_NORMALIZE") or "price_bps").strip().lower(),
             atr_period=int(os.getenv("REG_ATR_PERIOD") or 14),
             min_slope_norm=float(os.getenv("REG_MIN_SLOPE_NORM") or 1.5),
@@ -155,7 +155,7 @@ def load_config() -> SystemConfig:
         status_path=os.getenv("STATUS_PATH") or "/opt/spot-ta-bot/data/status.json",
         poll_interval_sec=float(os.getenv("POLL_INTERVAL_SEC") or 5),
         symbol=(os.getenv("SYMBOL") or "BTC/USDT").strip().upper(),
-        kline_interval=os.getenv("KLINE_INTERVAL") or "5m",
+        kline_interval=os.getenv("KLINE_INTERVAL") or "15m",
         kline_limit=int(os.getenv("KLINE_LIMIT") or 200),
         min_confirmations=int(os.getenv("MIN_CONFIRMATIONS") or 3),
         stop_loss_pct=float(os.getenv("STOP_LOSS_PCT") or 1.0),
@@ -181,6 +181,10 @@ def load_config() -> SystemConfig:
                 if t.strip()
             )
             or ("1h", "15m", "5m", "1m"),
+            entry_timeframe=(os.getenv("MTF_ENTRY_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
+            direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "1h").strip(),
+            confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
+            execution_timeframe=(os.getenv("MTF_EXECUTION_TIMEFRAME") or "5m").strip(),
             htf_strong_bearish_blocks_buy=_bool("MTF_HTF_BEARISH_BLOCKS_BUY", True),
             htf_conflict_score_scale=float(os.getenv("MTF_CONFLICT_SCORE_SCALE") or 0.35),
             min_buy_confluence=int(os.getenv("MTF_MIN_BUY_CONFLUENCE") or 4),

@@ -115,15 +115,16 @@ def test_analyze_multi_timeframe_ready_and_features() -> None:
     for feat in (
         "multi_timeframe_analysis",
         "tf_1h_main_direction",
-        "tf_15m_trend_confirmation",
-        "tf_5m_main_entry",
+        "tf_15m_main_entry_analysis",
+        "tf_5m_short_term_timing",
         "tf_1m_optional_execution",
         "synchronized_closed_candles",
         "htf_bearish_veto_or_score_penalty",
         "buy_confluence_evaluation",
     ):
         assert feat in out["features"]
-    assert "1h" in out["timeframes"] and "5m" in out["timeframes"]
+    assert "1h" in out["timeframes"] and "15m" in out["timeframes"]
+    assert out["config"]["entry_timeframe"] == "15m"
     assert "confluence" in out
 
 

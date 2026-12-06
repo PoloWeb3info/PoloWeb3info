@@ -286,7 +286,7 @@ def build_managed_signal(
         "symbol": scored.get("symbol") or snap.get("symbol") or (existing or {}).get("symbol"),
         "strategy": strategy_id or scored.get("strategy_id") or (existing or {}).get("strategy") or "default",
         "direction": direction,
-        "timeframe": timeframe or scored.get("timeframe") or (existing or {}).get("timeframe") or "5m",
+        "timeframe": timeframe or scored.get("timeframe") or (existing or {}).get("timeframe") or "15m",
         "signal_score": scored.get("score"),
         "regression_direction": reg_dir,
         "regression_slope": reg_slope,

@@ -222,7 +222,7 @@ class SystemWorkflow:
                 )
                 commit_meta = commit_indicator_signals(
                     symbol=symbol,
-                    interval=str(getattr(getattr(self.backend, "cfg", None), "kline_interval", None) or "5m"),
+                    interval=str(getattr(getattr(self.backend, "cfg", None), "kline_interval", None) or "15m"),
                     candle_close_ts=close_ts,
                     signals=ind_sigs,
                 )
@@ -328,7 +328,7 @@ class SystemWorkflow:
         # §5.5 drawing rules: closed-candle update, immutable signal snapshots (no repaint)
         from spot_ta_bot.modules.analysis.regression_drawing import apply_regression_drawing_rules
 
-        interval = str(getattr(getattr(self.backend, "cfg", None), "kline_interval", None) or "5m")
+        interval = str(getattr(getattr(self.backend, "cfg", None), "kline_interval", None) or "15m")
         # BackendRuntime may not expose cfg — fall back to status/symbol path
         try:
             from spot_ta_bot.runtime_registry import get_bot
@@ -602,7 +602,7 @@ class SystemWorkflow:
                 scored["strategy_id"] = _sid
                 scored["strategy_min_signal_score"] = min_score
                 scored["strategy_timeframe"] = str(
-                    ((_scfg.get("timeframes") or {}).get("entry")) or getattr(sys_cfg, "kline_interval", None) or "5m"
+                    ((_scfg.get("timeframes") or {}).get("entry")) or getattr(sys_cfg, "kline_interval", None) or "15m"
                 )
                 if float(scored.get("score") or 0) < min_score and scored.get("action") == "buy":
                     scored["allow_trade"] = False
@@ -683,12 +683,12 @@ class SystemWorkflow:
         from spot_ta_bot.modules.trade_placement import create_buy_candidate, persist_buy_candidate
 
         if not scored.get("strategy_timeframe"):
-            scored["strategy_timeframe"] = str(getattr(sys_cfg, "kline_interval", None) or "5m")
+            scored["strategy_timeframe"] = str(getattr(sys_cfg, "kline_interval", None) or "15m")
         buy_candidate = create_buy_candidate(
             symbol=symbol,
             scored=scored,
             market_detection=market_detection.as_dict(),
-            timeframe=str(scored.get("strategy_timeframe") or "5m"),
+            timeframe=str(scored.get("strategy_timeframe") or "15m"),
         )
         buy_candidate_dict = buy_candidate.as_dict() if buy_candidate is not None else None
         if buy_candidate is not None:

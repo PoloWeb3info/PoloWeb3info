@@ -43,7 +43,7 @@ async def market_structure(
 ) -> dict:
     st = current_status()
     sym = symbol or st.get("symbol") or "BTC/USDT"
-    tf = interval or st.get("kline_interval") or "5m"
+    tf = interval or st.get("kline_interval") or "15m"
     cfg = _cfg().normalized()
     if pivot_left is not None:
         cfg.pivot_left = pivot_left

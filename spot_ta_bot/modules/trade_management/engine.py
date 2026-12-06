@@ -889,7 +889,7 @@ class TradeManagementEngine:
             "ok": True,
             "action": "view_chart",
             "symbol": sym,
-            "chart_path": f"/api/admin/chart-analysis/?symbol={sym}&interval=5m&limit=300",
+            "chart_path": f"/api/admin/chart-analysis/?symbol={sym}&interval=15m&limit=300",
             "panel_module": "chart_analysis",
             "note": "Open Chart Analysis module with this symbol.",
         }

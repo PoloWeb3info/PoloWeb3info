@@ -2,8 +2,8 @@
 
 Recommended roles:
   1h  — main market direction
-  15m — trend confirmation
-  5m  — main entry analysis
+  15m — main entry / position analysis (all pairs)
+  5m  — short-term timing
   1m  — optional execution timing
 
 Synchronization: never mix a completed lower-TF candle with an incomplete
@@ -35,8 +35,8 @@ TF_MS: dict[str, int] = {
 DEFAULT_MTF_TIMEFRAMES: tuple[str, ...] = ("1h", "15m", "5m", "1m")
 TF_PURPOSE: dict[str, str] = {
     "1h": "main_market_direction",
-    "15m": "trend_confirmation",
-    "5m": "main_entry_analysis",
+    "15m": "main_entry_analysis",
+    "5m": "short_term_timing",
     "1m": "optional_execution_timing",
 }
 
@@ -46,10 +46,10 @@ class MultiTimeframeConfig:
     timeframes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_MTF_TIMEFRAMES)
     required_timeframes: tuple[str, ...] = ("1h", "15m", "5m")
     optional_timeframes: tuple[str, ...] = ("1m",)
-    entry_timeframe: str = "5m"
+    entry_timeframe: str = "15m"
     direction_timeframe: str = "1h"
     confirmation_timeframe: str = "15m"
-    execution_timeframe: str = "1m"
+    execution_timeframe: str = "5m"
     execution_optional: bool = True
     # HTF veto
     htf_strong_bearish_blocks_buy: bool = True
@@ -68,10 +68,10 @@ class MultiTimeframeConfig:
             timeframes=tfs,
             required_timeframes=req or ("1h", "15m", "5m"),
             optional_timeframes=opt,
-            entry_timeframe=self.entry_timeframe if self.entry_timeframe in tfs else "5m",
+            entry_timeframe=self.entry_timeframe if self.entry_timeframe in tfs else "15m",
             direction_timeframe=self.direction_timeframe if self.direction_timeframe in tfs else "1h",
             confirmation_timeframe=self.confirmation_timeframe if self.confirmation_timeframe in tfs else "15m",
-            execution_timeframe=self.execution_timeframe if self.execution_timeframe in tfs else "1m",
+            execution_timeframe=self.execution_timeframe if self.execution_timeframe in tfs else "5m",
             execution_optional=bool(self.execution_optional),
             htf_strong_bearish_blocks_buy=bool(self.htf_strong_bearish_blocks_buy),
             htf_strong_bullish_blocks_sell=bool(self.htf_strong_bullish_blocks_sell),
@@ -497,8 +497,8 @@ def analyze_multi_timeframe(
         "features": [
             "multi_timeframe_analysis",
             "tf_1h_main_direction",
-            "tf_15m_trend_confirmation",
-            "tf_5m_main_entry",
+            "tf_15m_main_entry_analysis",
+            "tf_5m_short_term_timing",
             "tf_1m_optional_execution",
             "synchronized_closed_candles",
             "no_incomplete_htf_with_complete_ltf",

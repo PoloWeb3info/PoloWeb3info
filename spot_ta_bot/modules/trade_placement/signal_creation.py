@@ -143,7 +143,7 @@ def create_buy_candidate(
     tf = timeframe or str(
         ((scored.get("strategy_evaluation") or {}).get("winner") or {}).get("timeframe")
         or scored.get("entry_timeframe")
-        or "5m"
+        or "15m"
     )
     # Prefer configured entry TF from strategy catalog if present on scored
     if scored.get("strategy_timeframe"):

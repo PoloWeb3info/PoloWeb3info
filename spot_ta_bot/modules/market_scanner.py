@@ -63,7 +63,7 @@ class ScannerFilters:
 class ScannerConfig:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     filters: ScannerFilters = field(default_factory=ScannerFilters)
-    interval: str = "5m"
+    interval: str = "15m"
     kline_limit: int = 120
     # Multi-pair universe: 0 = all Binance spot USDT pairs (excl. stables / leveraged).
     universe_sync_enabled: bool = True
@@ -137,7 +137,7 @@ def load_config() -> ScannerConfig:
         return ScannerConfig(
             watchlist=wl or list(DEFAULT_WATCHLIST),
             filters=filters,
-            interval=str(raw.get("interval") or "5m"),
+            interval=str(raw.get("interval") or os.getenv("KLINE_INTERVAL") or "15m"),
             kline_limit=int(raw.get("kline_limit") or 120),
             universe_sync_enabled=bool(raw.get("universe_sync_enabled", True)),
             max_universe_pairs=int(raw.get("max_universe_pairs") if raw.get("max_universe_pairs") is not None else 0),

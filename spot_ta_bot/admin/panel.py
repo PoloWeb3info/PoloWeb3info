@@ -543,8 +543,8 @@ body.gated{{display:block;min-height:100vh}}
     <div class="top">
       <input id="ind-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
       <select id="ind-tf" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
+        <option value="15m" selected>15m</option>
         <option value="5m">5m</option>
-        <option value="15m">15m</option>
         <option value="1h">1h</option>
         <option value="4h">4h</option>
       </select>
@@ -647,7 +647,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§8 Multi-Timeframe Analysis</div>
         <h1>Synchronized Confluence</h1>
-        <div class="sub">1h direction · 15m confirm · 5m entry · optional 1m · HTF veto · closed-candle sync</div>
+        <div class="sub">1h direction · 15m entry/analysis (all positions) · 5m timing · HTF veto · closed-candle sync</div>
       </div>
       <div class="meta" id="mtf-meta"></div>
     </div>
@@ -899,11 +899,11 @@ let chartObj = null;
 let candleSeries = null;
 let volumeSeries = null;
 let overlaySeries = [];
-let activeTf = '5m';
+let activeTf = '15m';
 let regChartObj = null;
 let regCandleSeries = null;
 let regOverlaySeries = [];
-let activeRegTf = '5m';
+let activeRegTf = '15m';
 let lastRegPayload = null;
 const SCAN_COLS = [
   ['symbol','Symbol'],['current_price','Price'],['change_24h_pct','24h Change'],['quote_volume_24h','24h Volume'],
@@ -1397,7 +1397,7 @@ function renderStrategies(j, evaluation) {{
         <div><label>Stop loss %</label><input class="st-sl" type="number" step="0.1" value="${{rr.stop_loss_pct ?? 1}}"/></div>
         <div><label>Take profit %</label><input class="st-tp" type="number" step="0.1" value="${{rr.take_profit_pct ?? 1.5}}"/></div>
         <div><label>Direction TF</label><input class="st-tf-d" value="${{tf.direction || '1h'}}"/></div>
-        <div><label>Entry TF</label><input class="st-tf-e" value="${{tf.entry || '5m'}}"/></div>
+        <div><label>Entry TF</label><input class="st-tf-e" value="${{tf.entry || '15m'}}"/></div>
       </div>
       <div class="row" style="margin-top:.45rem">
         ${{paramKeys.map(k => `<div><label>${{k}}</label><input class="st-ip" data-k="${{k}}" value="${{ip[k]}}"/></div>`).join('')}}
@@ -1491,7 +1491,7 @@ function renderMtf(j) {{
   const conf = a.confluence || {{}};
   const sync = a.sync || {{}};
   const order = ['1h','15m','5m','1m'];
-  const purposes = {{'1h':'Main market direction','15m':'Trend confirmation','5m':'Main entry analysis','1m':'Optional execution timing'}};
+  const purposes = {{'1h':'Main market direction','15m':'Main entry / position analysis','5m':'Short-term timing','1m':'Optional execution timing'}};
   document.getElementById('mtf-meta').innerHTML =
     `<span class="pill">${{j.symbol || '—'}}</span>` +
     `<span class="pill ${{a.ready?'ok':'bad'}}">${{a.ready?'synced':'not ready'}}</span>` +
@@ -1615,7 +1615,7 @@ function renderIndicators(j) {{
 }}
 async function loadIndicatorHistory() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
-  const tf = document.getElementById('ind-tf').value || '5m';
+  const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/history?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}&limit=40`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
@@ -1629,7 +1629,7 @@ async function loadIndicatorHistory() {{
 }}
 async function loadIndicatorCompare() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
-  const tf = document.getElementById('ind-tf').value || '5m';
+  const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/compare?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
@@ -1643,7 +1643,7 @@ async function loadIndicatorCompare() {{
 }}
 async function loadIndicators() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
-  const tf = document.getElementById('ind-tf').value || '5m';
+  const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
