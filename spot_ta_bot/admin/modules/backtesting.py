@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from spot_ta_bot.admin.deps import current_status, require_admin
 from spot_ta_bot.market_data import BinancePublicClient
 from spot_ta_bot.modules.backtest import run_backtest
+from spot_ta_bot.modules.trading_modes import TradingModesConfig, TradingModesEngine
 
 router = APIRouter(prefix="/api/admin/backtesting", tags=["Admin: Backtesting"])
 
@@ -12,7 +13,27 @@ router = APIRouter(prefix="/api/admin/backtesting", tags=["Admin: Backtesting"])
 @router.get("/")
 async def get_backtest(_: None = Depends(require_admin)) -> dict:
     st = current_status()
-    return {"module": "backtesting", "ok": True, "last_result": st.get("backtest")}
+    eng = TradingModesEngine(TradingModesConfig())
+    return {
+        "module": "backtesting",
+        "ok": True,
+        "prd_section": 14,
+        "mode": "1",
+        "mode_id": "historical_backtesting",
+        "title": "Historical Backtesting",
+        "features": [
+            "historical_ohlcv",
+            "historical_indicator_calculations",
+            "regression_channel_reconstruction",
+            "realistic_fees",
+            "spread_and_slippage_simulation",
+            "partial_fill_assumptions",
+            "out_of_sample_testing",
+        ],
+        "last_result": st.get("backtest"),
+        "testing": eng.testing_progress(last_backtest=st.get("backtest")),
+        "hard_rule": "Do not optimize parameters on the entire historical dataset then report on the same dataset.",
+    }
 
 
 @router.post("/run")
@@ -20,6 +41,17 @@ async def run_now(_: None = Depends(require_admin)) -> dict:
     st = current_status()
     symbol = st.get("symbol") or "BTC/USDT"
     client = BinancePublicClient()
-    candles = client.fetch_klines(symbol, interval="5m", limit=200)
-    result = run_backtest(candles, symbol=symbol, starting_capital=float((st.get("capital") or {}).get("starting_usdt") or 100))
-    return {"module": "backtesting", "ok": True, "result": result}
+    candles = client.fetch_klines(symbol, interval="5m", limit=1000)
+    result = run_backtest(
+        candles,
+        symbol=symbol,
+        starting_capital=float((st.get("capital") or {}).get("starting_usdt") or 100),
+    )
+    return {
+        "module": "backtesting",
+        "ok": True,
+        "mode": "1",
+        "result": result,
+        "performance_reported_on": result.get("performance_reported_on"),
+        "anti_overfit_ok": result.get("anti_overfit_ok"),
+    }

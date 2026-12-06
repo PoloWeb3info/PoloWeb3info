@@ -18,6 +18,7 @@ from spot_ta_bot.engines.signal_scoring_engine import SignalScoringEngine
 from spot_ta_bot.engines.stop_take_engine import StopTakeEngine
 from spot_ta_bot.engines.strategy_engine import StrategyEngine
 from spot_ta_bot.engines.trade_monitor_engine import TradeMonitoringEngine
+from spot_ta_bot.engines.trading_modes_engine import TradingModesBackendEngine
 from spot_ta_bot.engines.websocket_manager import WebSocketManager
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
@@ -69,6 +70,7 @@ class BackendRuntime:
         self.orders = OrderManagementEngine(execution)
         self.trade_monitor = TradeMonitoringEngine(execution)
         self.portfolio_pnl = PortfolioPnLEngine(execution, self.fees)
+        self.trading_modes = TradingModesBackendEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -120,6 +122,12 @@ class BackendRuntime:
             "order_engine": self.orders.open_orders_view(),
             "trade_monitor_engine": {"ok": True},
             "portfolio_pnl_engine": {"ok": True},
+            "trading_modes_engine": {
+                "ok": True,
+                "section": "14_paper_trading_and_backtesting",
+                "modes": 3,
+                "live_disabled_by_default": True,
+            },
         }
 
     def build_analysis(self, symbol: str, candles: list[dict[str, float]]) -> AnalysisSnapshot:

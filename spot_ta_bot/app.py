@@ -102,6 +102,12 @@ class SpotTABot:
         self.running = False
         self.last_backtest: dict[str, Any] | None = None
         self.last_error: str = ""
+        # PRD §14 Mode 3: restart never promotes live — execution stays sim until gates pass.
+        if self._requested_mode == "live" and not security_state().live_orders_allowed:
+            logger.warning(
+                "Mode 3 live requested but blocked (%s); never auto-enabled after restart",
+                security_state().reason,
+            )
 
     def maybe_backtest(self, candles: list[dict[str, float]]) -> None:
         ctrl = load_controls()
@@ -118,6 +124,12 @@ class SpotTABot:
                 regression_cfg=self.cfg.regression,
                 min_confirmations=self.cfg.min_confirmations,
             )
+            try:
+                trips = int((self.last_backtest or {}).get("round_trips") or 0)
+                if trips:
+                    self.backend.trading_modes.record_simulated_trades(trips)
+            except Exception:  # noqa: BLE001
+                pass
         except Exception as exc:  # noqa: BLE001
             self.last_backtest = {"ok": False, "reason": str(exc)}
 
@@ -315,6 +327,8 @@ class SpotTABot:
             "protection_and_exit": result.get("protection_and_exit") or scored.get("protection_and_exit"),
             "stop_take_engine": result.get("stop_take_engine") or scored.get("stop_take_engine"),
             "fee_net_profit": result.get("fee_net_profit") or scored.get("fee_net_profit"),
+            "trading_modes": result.get("trading_modes")
+            or (result.get("stages") or {}).get("trading_modes"),
             "trade_completion": result.get("trade_completion") or scored.get("trade_completion"),
             "trade_placement": result.get("trade_placement")
             or {

@@ -17,4 +17,5 @@ BACKEND_ENGINES: tuple[dict[str, str], ...] = (
     {"id": "order_engine", "title": "Order Management Engine"},
     {"id": "trade_monitor_engine", "title": "Trade Monitoring Engine"},
     {"id": "portfolio_pnl_engine", "title": "Portfolio and PnL Engine"},
+    {"id": "trading_modes_engine", "title": "Paper Trading and Backtesting Modes Engine"},
 )

@@ -35,6 +35,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "trade_monitoring",
     "trade_completion",  # PRD §11 Step 8 — exit fills → net PnL → performance + strategy snapshot
     "pnl_calculation",
+    "trading_modes",  # PRD §14 — Mode 1/2/3 + testing requirements + live hard gate
     "admin_dashboard",
 )
 
@@ -1364,7 +1365,30 @@ class SystemWorkflow:
             realized=(pnl.get("pnl") or {}).get("realized_net_profit_usdt"),
         )
 
-        # 14) Admin Dashboard payload marker
+        # PRD §14 — Trading modes (Mode 1/2/3) + testing requirements + live hard gate
+        trading_modes_snap = self.backend.trading_modes.evaluate(
+            requested_mode=requested_mode,
+            last_backtest=None,
+        )
+        if (trading_modes_snap.get("resolved") or {}).get("mode") == "2":
+            try:
+                self.backend.trading_modes.ensure_paper_tracking(trading_mode=requested_mode)
+            except Exception:  # noqa: BLE001
+                pass
+        mark(
+            "trading_modes",
+            section="14_paper_trading_and_backtesting",
+            resolved=trading_modes_snap.get("resolved"),
+            live_gate=trading_modes_snap.get("live_gate"),
+            testing=trading_modes_snap.get("testing"),
+            hard_rules={
+                "no_insample_optimization_report": True,
+                "live_disabled_by_default": True,
+                "never_auto_enable_live_after_restart": True,
+            },
+        )
+
+        # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
         return {
@@ -1403,9 +1427,11 @@ class SystemWorkflow:
             "execution": exec_result,
             "trade_monitor": trade_mon,
             "portfolio_pnl": pnl,
+            "trading_modes": trading_modes_snap,
             "invariant": {
                 "strategy_never_sends_orders": True,
                 "orders_require_risk_approval": True,
                 "path": "strategy_intent → risk_approval → order_management",
+                "live_never_auto_enabled_after_restart": True,
             },
         }

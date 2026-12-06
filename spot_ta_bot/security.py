@@ -29,6 +29,13 @@ def security_state() -> SecurityState:
 
     PRD §2 #15: Live trading must remain disabled until applicable legal
     requirements are independently verified and satisfied.
+
+    PRD §14 Mode 3:
+    - Disabled by default (LIVE_TRADING_ENABLED defaults false).
+    - Requires separate legal/compliance approval (LEGAL_REQUIREMENTS_VERIFIED).
+    - Requires explicit authorized configuration change (env flags + PRD2_ALLOW_LIVE_UNLOCK).
+    - Never enabled automatically after restart (no durable auto-promote; each boot
+      re-reads env and keeps live blocked unless all gates remain explicitly set).
     """
     live_flag = _bool("LIVE_TRADING_ENABLED", False)
     legal = _bool("LEGAL_REQUIREMENTS_VERIFIED", False)

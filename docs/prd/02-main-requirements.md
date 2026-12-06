@@ -22,4 +22,5 @@
 |---|---|
 | 1–7, 9–14 | Implemented for **paper / simulation** against Binance **public** market data |
 | 8 | Spot execution path exists but **live orders are hard-disabled** |
-| 15 | `LIVE_TRADING_ENABLED` defaults false; requires `LEGAL_REQUIREMENTS_VERIFIED=true` *and* still blocked in §2 until explicitly unlocked in a later authorized step |
+| 11 | §14 Mode 1/2: historical backtest (OOS + walk-forward) and live-market paper trading |
+| 15 | `LIVE_TRADING_ENABLED` defaults false; requires `LEGAL_REQUIREMENTS_VERIFIED=true` *and* still blocked in §2 until explicitly unlocked; **never auto-enabled after restart** (§14 Mode 3) |

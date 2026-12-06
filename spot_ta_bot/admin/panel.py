@@ -36,6 +36,7 @@ from spot_ta_bot.admin.modules import (
     trade_placement,
     trades,
     trading_control,
+    trading_modes,
 )
 from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.security import security_state
@@ -62,6 +63,7 @@ for mod in (
     risk,
     backtesting,
     paper_trading,
+    trading_modes,
     portfolio,
     performance,
     notifications,
