@@ -279,6 +279,29 @@ def test_risk_validation_rejects_existing_position() -> None:
     assert "existing_positions" in result.failed
 
 
+def test_risk_validation_accepts_trade_signal_object_in_scored() -> None:
+    """scored['signal'] may be a TradeSignal dataclass — must not call .get on it."""
+    from spot_ta_bot.modules.signals.engine import TradeSignal
+
+    portfolio = Portfolio(quote_usdt=100.0, starting_capital_usdt=100.0)
+    signal = TradeSignal(
+        action="buy",
+        symbol="ETH/USDT",
+        confidence=0.8,
+        reasons=("test",),
+        allow_trade=True,
+    )
+    result = evaluate_risk_validation(
+        portfolio=portfolio,
+        cfg=RiskValidationConfig(allow_existing_position=True, min_equity_usdt=10.0),
+        buy_candidate={"direction": "BUY"},
+        scored={"action": "buy", "signal": signal},
+    )
+    assert "existing_positions" not in (result.failed or [])
+    # No AttributeError; symbol resolved from TradeSignal.
+    assert any(c.id == "existing_positions" and c.passed for c in result.checks)
+
+
 def test_risk_validation_rejects_daily_loss_breach() -> None:
     import time
 

@@ -224,10 +224,15 @@ class SpotTABot:
             if mark <= 0:
                 mark = float(stop_px or take_px or 0) or 1.0
             entry = mark
-            if stop_px <= 0:
+            # Long-only book: SL must sit below entry, TP above. Exchange legs can
+            # look inverted vs mark after a move — normalize for local risk math.
+            if stop_px <= 0 or stop_px >= entry:
                 stop_px = entry * 0.99
-            if take_px <= 0:
+            if take_px <= 0 or take_px <= entry:
                 take_px = entry * 1.015
+            if take_px <= stop_px:
+                take_px = entry * 1.015
+                stop_px = entry * 0.99
             display = f"{base}/USDT"
             if self.execution.portfolio.position_for(display) is not None:
                 continue
@@ -777,23 +782,28 @@ class SpotTABot:
         )
         try:
             while self.running:
-                status = self.tick()
-                logger.info(
-                    "cycle=%s symbol=%s px=%s equity=%.2f signal=%s score=%s route=%s stages_ok=%s api_ok=%s",
-                    status.get("cycle"),
-                    status.get("symbol"),
-                    status.get("price"),
-                    (status.get("capital") or {}).get("equity_usdt") or 0,
-                    (status.get("signal") or {}).get("action"),
-                    (status.get("signal") or {}).get("score"),
-                    (status.get("multi_pair") or {}).get("reason"),
-                    sum(
-                        1
-                        for s in (status.get("workflow_stages") or {}).values()
-                        if (s or {}).get("status") == "ok"
-                    ),
-                    (status.get("api_monitor") or {}).get("ok"),
-                )
+                try:
+                    status = self.tick()
+                    logger.info(
+                        "cycle=%s symbol=%s px=%s equity=%.2f signal=%s score=%s route=%s stages_ok=%s api_ok=%s",
+                        status.get("cycle"),
+                        status.get("symbol"),
+                        status.get("price"),
+                        (status.get("capital") or {}).get("equity_usdt") or 0,
+                        (status.get("signal") or {}).get("action"),
+                        (status.get("signal") or {}).get("score"),
+                        (status.get("multi_pair") or {}).get("reason"),
+                        sum(
+                            1
+                            for s in (status.get("workflow_stages") or {}).values()
+                            if (s or {}).get("status") == "ok"
+                        ),
+                        (status.get("api_monitor") or {}).get("ok"),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    # Never let one cycle crash kill live hunting / open books.
+                    self.last_error = str(exc)[:400]
+                    logger.exception("cycle failed (continuing): %s", exc)
                 time.sleep(max(0.5, float(self.cfg.poll_interval_sec)))
         finally:
             self.running = False

@@ -170,10 +170,15 @@ def evaluate_risk_validation(
     starting = (
         float(getattr(portfolio, "starting_capital_usdt", equity) or equity) if portfolio is not None else equity
     )
+    raw_signal = scored.get("signal")
+    if isinstance(raw_signal, dict):
+        signal_symbol = raw_signal.get("symbol")
+    else:
+        signal_symbol = getattr(raw_signal, "symbol", None)
     symbol = str(
         scored.get("symbol")
         or buy_candidate.get("symbol")
-        or (scored.get("signal") or {}).get("symbol")
+        or signal_symbol
         or ""
     )
     position = None
