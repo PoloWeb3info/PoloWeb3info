@@ -23,7 +23,7 @@ EXPECTED = [
     "Regression Analysis Engine",
     "Market Structure Engine",
     "Multi-Timeframe Analysis Engine",
-    "Signal Scoring Engine",
+    "Signal Generation Engine",
     "Strategy Engine",
     "Risk Management Engine",
     "Fee Calculation Engine",

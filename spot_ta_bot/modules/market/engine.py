@@ -95,6 +95,21 @@ class MarketEngine:
                 "spread_bps": order_book.get("spread_bps"),
                 "best_bid": order_book.get("best_bid"),
                 "best_ask": order_book.get("best_ask"),
+                "bid_depth_quote": order_book.get("bid_depth_quote"),
+                "ask_depth_quote": order_book.get("ask_depth_quote"),
+                "depth_quote": order_book.get("depth_quote")
+                or (
+                    float(order_book.get("bid_depth_quote") or 0)
+                    + float(order_book.get("ask_depth_quote") or 0)
+                )
+                or None,
+                "liquidity_quote": order_book.get("liquidity_quote")
+                or order_book.get("depth_quote")
+                or (
+                    float(order_book.get("bid_depth_quote") or 0)
+                    + float(order_book.get("ask_depth_quote") or 0)
+                )
+                or None,
             },
             volume={"last": vol_now, "ma20": vol_ma, "ratio": vol_now / vol_ma if vol_ma else 0},
             volatility={"atr_proxy": atr_proxy, "atr_pct": atr_proxy / closes[-1] * 100 if closes[-1] else 0},

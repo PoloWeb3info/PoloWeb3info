@@ -62,7 +62,32 @@ class BackendRuntime:
                 "ok": True,
                 "config": self.multi_timeframe.config.as_dict(),
             },
-            "signal_scoring_engine": {"ok": True, "min_confirmations": self.cfg.min_confirmations},
+            "signal_generation_engine": {
+                "ok": True,
+                "section": "9_signal_generation_engine",
+                "min_confirmations": self.cfg.min_confirmations,
+                "inputs": [
+                    "regression_trend",
+                    "ema",
+                    "rsi",
+                    "macd",
+                    "bollinger_bands",
+                    "volume",
+                    "adx",
+                    "atr",
+                    "vwap",
+                    "market_structure",
+                    "multi_timeframe_trend",
+                    "liquidity",
+                    "spread",
+                ],
+            },
+            # legacy alias for older status consumers
+            "signal_scoring_engine": {
+                "ok": True,
+                "alias_of": "signal_generation_engine",
+                "min_confirmations": self.cfg.min_confirmations,
+            },
             "strategy_engine": {"ok": True, "controls": self.strategy.controls().as_dict()},
             "risk_engine": {"ok": True},
             "fee_engine": {

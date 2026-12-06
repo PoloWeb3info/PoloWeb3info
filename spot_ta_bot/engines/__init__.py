@@ -9,7 +9,7 @@ BACKEND_ENGINES: tuple[dict[str, str], ...] = (
     {"id": "regression_engine", "title": "Regression Analysis Engine"},
     {"id": "market_structure_engine", "title": "Market Structure Engine"},
     {"id": "multi_timeframe_engine", "title": "Multi-Timeframe Analysis Engine"},
-    {"id": "signal_scoring_engine", "title": "Signal Scoring Engine"},
+    {"id": "signal_generation_engine", "title": "Signal Generation Engine"},
     {"id": "strategy_engine", "title": "Strategy Engine"},
     {"id": "risk_engine", "title": "Risk Management Engine"},
     {"id": "fee_engine", "title": "Fee Calculation Engine"},

@@ -311,23 +311,104 @@ class SystemWorkflow:
             and not ctrl.kill_switch_active
             and not ctrl.trading_paused
         )
+        # §9 Central Signal Generation Engine — every strategy submits analysis here
+        try:
+            from spot_ta_bot.modules.signals.engine import FactorContribution, StrategySubmission
+
+            # Strategy modules register their packet; core factors still read from snapshots.
+            self.backend.signal_scoring.submit(
+                StrategySubmission(
+                    strategy_id="regression_channel",
+                    symbol=symbol,
+                    contributions=[],
+                    meta={
+                        "channel_signals": channel_signals.get("active_codes"),
+                        "classification": reg.get("classification"),
+                    },
+                )
+            )
+            self.backend.signal_scoring.submit(
+                StrategySubmission(
+                    strategy_id="indicator_stack",
+                    symbol=symbol,
+                    contributions=[],
+                    meta={"indicator_ready": ind.get("ready"), "values_keys": list((ind.get("values") or {}).keys())[:20]},
+                )
+            )
+            self.backend.signal_scoring.submit(
+                StrategySubmission(
+                    strategy_id="market_structure",
+                    symbol=symbol,
+                    contributions=[],
+                    meta={"trend": (market_snap.structure or {}).get("trend")},
+                )
+            )
+            self.backend.signal_scoring.submit(
+                StrategySubmission(
+                    strategy_id="multi_timeframe",
+                    symbol=symbol,
+                    contributions=[],
+                    meta={
+                        "ready": bool(mtf.get("ready")),
+                        "buy_candidate": (mtf.get("confluence") or {}).get("buy_candidate"),
+                        "veto": (mtf.get("confluence") or {}).get("veto"),
+                    },
+                )
+            )
+            # Microstructure strategy may add an explicit liquidity soft-boost when deep
+            depth = float((market_snap.order_book or {}).get("depth_quote") or 0)
+            micro_contribs: list[FactorContribution] = []
+            if depth >= 50_000:
+                micro_contribs.append(
+                    FactorContribution(
+                        factor="liquidity",
+                        side="neutral",
+                        weight=0.15,
+                        code="liquidity_deep_book",
+                        detail=f"depth_quote={depth:.0f}",
+                    )
+                )
+            self.backend.signal_scoring.submit(
+                StrategySubmission(
+                    strategy_id="microstructure",
+                    symbol=symbol,
+                    contributions=micro_contribs,
+                    meta={
+                        "spread_bps": (market_snap.order_book or {}).get("spread_bps"),
+                        "depth_quote": depth,
+                    },
+                )
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
         scored = self.backend.signal_scoring.score(
             symbol=symbol,
             analysis=analysis,
             market=market_snap,
             strategy_enabled=signals_on,
+            mtf=mtf,
         )
-        # §8 HTF veto / confluence score adjustment before strategy decision
-        scored = self.backend.multi_timeframe.apply_to_scored(scored, mtf)
+        # Soft MTF score scale still applied when generate didn't hard-block (belt + suspenders)
+        if mtf and mtf.get("ready") and not any(
+            (f or {}).get("side") == "block" and str((f or {}).get("code") or "").startswith("mtf_veto")
+            for f in (scored.get("factor_breakdown") or [])
+        ):
+            scored = self.backend.multi_timeframe.apply_to_scored(scored, mtf)
         signal = scored["signal"]
         mark(
             "signal_generation",
+            section="9_signal_generation_engine",
             action=signal.action,
             score=scored.get("score"),
             confidence=signal.confidence,
             regression_channel_signals=channel_signals.get("active_codes"),
+            inputs_used=scored.get("inputs_used"),
+            buy_factor_count=scored.get("buy_factor_count"),
+            sell_factor_count=scored.get("sell_factor_count"),
+            block_factor_count=scored.get("block_factor_count"),
             mtf_applied=scored.get("mtf_applied"),
-            mtf_veto=(scored.get("mtf") or {}).get("confluence", {}).get("veto") if scored.get("mtf") else None,
+            centralized=True,
             spot_only_no_short=True,
         )
         confirmed = len(signal.confirmations) >= signal.required_confirmations and signal.allow_trade

@@ -288,6 +288,7 @@ class SpotTABot:
             },
             "multi_timeframe": _mtf_status_block(result.get("multi_timeframe")),
             "signal": {
+                "section": "9_signal_generation_engine",
                 "action": signal.action,
                 "allow_trade": signal.allow_trade,
                 "confidence": signal.confidence,
@@ -295,6 +296,14 @@ class SpotTABot:
                 "reasons": list(signal.reasons),
                 "confirmations": list(signal.confirmations),
                 "required_confirmations": signal.required_confirmations,
+                "factor_breakdown": scored.get("factor_breakdown")
+                or list(getattr(signal, "factor_breakdown", ()) or ()),
+                "inputs_used": scored.get("inputs_used")
+                or list(getattr(signal, "inputs_used", ()) or ()),
+                "buy_factor_count": scored.get("buy_factor_count"),
+                "sell_factor_count": scored.get("sell_factor_count"),
+                "block_factor_count": scored.get("block_factor_count"),
+                "centralized": True,
                 "regression_channel_signals": (analysis.regression or {}).get("channel_signals"),
                 "mtf": scored.get("mtf"),
                 "mtf_applied": scored.get("mtf_applied"),

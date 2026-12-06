@@ -23,7 +23,7 @@ EXPECTED_TITLES = [
     "Market Structure Engine",
     "Multi-Timeframe Analysis",
     "Strategy Management",
-    "Signal Management",
+    "Signal Generation Engine",
     "Trade Management",
     "Risk Management",
     "Backtesting",

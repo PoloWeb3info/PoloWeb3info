@@ -546,6 +546,9 @@ def _rebuild_signal(scored: dict[str, Any]) -> dict[str, Any]:
         allow_trade=bool(scored.get("allow_trade")),
         confirmations=tuple(scored.get("confirmations") or sig.confirmations),
         required_confirmations=int(scored.get("required_confirmations") or sig.required_confirmations),
+        factor_breakdown=tuple(scored.get("factor_breakdown") or sig.factor_breakdown or ()),
+        inputs_used=tuple(scored.get("inputs_used") or sig.inputs_used or ()),
+        section=getattr(sig, "section", None) or "9_signal_generation_engine",
     )
     return scored
 
