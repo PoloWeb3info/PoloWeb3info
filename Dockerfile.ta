@@ -4,7 +4,7 @@ COPY requirements-ta.txt .
 RUN pip install --no-cache-dir -r requirements-ta.txt
 COPY spot_ta_bot ./spot_ta_bot
 COPY docs/prd ./docs/prd
-RUN mkdir -p /opt/spot-ta-bot/data
+RUN mkdir -p /opt/spot-ta-bot/data /app/spot_ta_bot/db
 ENV PYTHONUNBUFFERED=1 \
     TRADING_MODE=simulation \
     STARTING_CAPITAL_USDT=100 \

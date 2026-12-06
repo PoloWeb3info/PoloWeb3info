@@ -30,10 +30,13 @@ def main() -> int:
 
     # One-shot mode for CI / deploy smoke
     if "--once" in sys.argv:
+        bot.db_startup = bot.db.startup()
         status = bot.tick()
         print(
-            f"prd1_ok mode={status['trading_mode']} market={status['market_type']} "
-            f"equity={status['capital']['equity_usdt']} signal={status['signal']['action']}"
+            f"prd_ok mode={status['trading_mode']} market={status['market_type']} "
+            f"equity={status['capital']['equity_usdt']} signal={status['signal']['action']} "
+            f"pg={(status.get('database') or {}).get('postgres', {}).get('ok')} "
+            f"redis={(status.get('database') or {}).get('redis', {}).get('ok')}"
         )
         return 0
 

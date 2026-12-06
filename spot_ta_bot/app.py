@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from spot_ta_bot.config import SystemConfig, load_config
+from spot_ta_bot.db.service import DatabaseService
 from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.engines.runtime import BackendRuntime
 from spot_ta_bot.modules.backtest import run_backtest
@@ -39,6 +40,8 @@ class SpotTABot:
             max_position_frac=self.cfg.max_position_frac,
         )
         self.backend = BackendRuntime(self.cfg, self.execution, self.core_risk)
+        self.db = DatabaseService()
+        self.db_startup: dict[str, Any] = {}
         self.cycle = 0
         self.running = False
         self.last_backtest: dict[str, Any] | None = None
@@ -239,18 +242,28 @@ class SpotTABot:
             "strategy_controls": ctrl.as_dict(),
             "spot_only": True,
             "simulation_capital_usdt": self.cfg.starting_capital_usdt,
+            "database": self.db.health(),
             "error": None,
         }
+        # durable + cache persistence
+        status["_candles_for_db"] = candles
+        db_write = self.db.persist_cycle(status)
+        status.pop("_candles_for_db", None)
+        status["database_writes"] = db_write
+        status["database"] = self.db.health()
         write_status(self.cfg.status_path, status)
         return status
 
     def run_forever(self) -> None:
         self.running = True
+        self.db_startup = self.db.startup()
         logger.info(
-            "starting %s mode=%s backend_engines=%d live_allowed=%s",
+            "starting %s mode=%s backend_engines=%d db_pg=%s db_redis=%s live_allowed=%s",
             self.cfg.project_name,
             self._requested_mode,
             len(BACKEND_ENGINES),
+            (self.db_startup.get("postgres") or {}).get("ok"),
+            (self.db_startup.get("redis") or {}).get("ok"),
             security_state().live_orders_allowed,
         )
         try:

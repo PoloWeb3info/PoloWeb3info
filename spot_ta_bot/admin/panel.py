@@ -15,6 +15,7 @@ from spot_ta_bot.admin.modules import (
     backend_engines,
     chart_analysis,
     dashboard,
+    database,
     exchange_api,
     indicators,
     logs,
@@ -56,6 +57,7 @@ for mod in (
     logs,
     security,
     backend_engines,
+    database,
 ):
     app.include_router(mod.router)
 
