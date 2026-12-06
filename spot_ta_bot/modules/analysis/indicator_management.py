@@ -22,39 +22,45 @@ from spot_ta_bot.modules.analysis.indicators import (
 
 DEFAULT_INDICATOR_TIMEFRAMES = ("5m", "15m", "1h")
 
-# Catalog of managed indicators (admin UI + engine)
+# Catalog of managed indicators (admin UI + engine) — PRD §6.1
 INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
     {
         "id": "ema",
-        "name": "EMA Cross",
+        "name": "EMA (9/20/50/200)",
         "family": "trend",
-        "value_keys": ("ema_fast", "ema_slow"),
-        "param_keys": ("ema_fast", "ema_slow"),
-        "default_params": {"ema_fast": 9, "ema_slow": 21},
+        "required": True,
+        "value_keys": ("ema_9", "ema_20", "ema_50", "ema_200", "ema_trend"),
+        "param_keys": ("ema_fast", "ema_slow", "ema_50", "ema_200"),
+        "default_params": {"ema_fast": 9, "ema_slow": 20, "ema_50": 50, "ema_200": 200},
         "default_signal": {
-            "buy": {"rule": "ema_fast_above_slow"},
-            "sell": {"rule": "ema_fast_below_slow"},
+            "buy": {"rule": "ema_crossover_bullish"},
+            "sell": {"rule": "ema_crossover_bearish"},
         },
         "default_weight": 1.0,
+        "uses": ["trend_direction", "pullback_confirmation", "moving_average_crossover", "dynamic_support_resistance"],
+        "score_family": "trend",
     },
     {
         "id": "rsi",
         "name": "RSI",
         "family": "momentum",
-        "value_keys": ("rsi",),
+        "required": True,
+        "value_keys": ("rsi", "rsi_divergence"),
         "param_keys": ("rsi_period", "rsi_buy_below", "rsi_sell_above"),
-        "default_params": {"rsi_period": 14, "rsi_buy_below": 35.0, "rsi_sell_above": 65.0},
+        "default_params": {"rsi_period": 14, "rsi_buy_below": 30.0, "rsi_sell_above": 70.0},
         "default_signal": {
             "buy": {"rule": "rsi_lte", "threshold_key": "rsi_buy_below"},
             "sell": {"rule": "rsi_gte", "threshold_key": "rsi_sell_above"},
         },
         "default_weight": 1.0,
+        "uses": ["momentum_confirmation", "bullish_recovery", "bearish_weakening", "divergence_detection"],
     },
     {
         "id": "macd",
         "name": "MACD",
         "family": "momentum",
-        "value_keys": ("macd", "macd_signal", "macd_hist"),
+        "required": True,
+        "value_keys": ("macd", "macd_signal", "macd_hist", "macd_hist_strength"),
         "param_keys": ("macd_fast", "macd_slow", "macd_signal"),
         "default_params": {"macd_fast": 12, "macd_slow": 26, "macd_signal": 9},
         "default_signal": {
@@ -62,12 +68,16 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
             "sell": {"rule": "macd_hist_neg"},
         },
         "default_weight": 1.0,
+        "uses": ["momentum_crossover", "histogram_strength", "trend_confirmation"],
+        "score_family": "trend",
+        "note": "Correlated with EMA/Supertrend — scoring applies anti-redundancy",
     },
     {
         "id": "bollinger",
         "name": "Bollinger Bands",
         "family": "volatility",
-        "value_keys": ("bb_mid", "bb_upper", "bb_lower"),
+        "required": True,
+        "value_keys": ("bb_mid", "bb_upper", "bb_lower", "bb_width"),
         "param_keys": ("bb_period", "bb_std"),
         "default_params": {"bb_period": 20, "bb_std": 2.0},
         "default_signal": {
@@ -75,33 +85,133 @@ INDICATOR_CATALOG: tuple[dict[str, Any], ...] = (
             "sell": {"rule": "close_gte_bb_upper"},
         },
         "default_weight": 0.8,
+        "uses": ["volatility_analysis", "band_breakout", "mean_reversion", "price_extension"],
     },
     {
         "id": "atr",
         "name": "ATR",
         "family": "volatility",
-        "value_keys": ("atr",),
+        "required": True,
+        "value_keys": ("atr", "atr_stop_distance"),
         "param_keys": ("atr_period",),
         "default_params": {"atr_period": 14},
-        "default_signal": {
-            "buy": {"rule": "none"},
-            "sell": {"rule": "none"},
-        },
+        "default_signal": {"buy": {"rule": "none"}, "sell": {"rule": "none"}},
         "default_weight": 0.5,
-        "note": "Volatility context — no direct buy/sell by default",
+        "uses": ["stop_loss_distance", "volatility_filter", "position_risk_calculation", "dynamic_trailing_stop"],
+        "note": "Risk/volatility context — not a direct buy/sell vote",
+    },
+    {
+        "id": "adx",
+        "name": "ADX",
+        "family": "trend_strength",
+        "required": True,
+        "value_keys": ("adx", "plus_di", "minus_di", "adx_regime"),
+        "param_keys": ("adx_period", "adx_trend_threshold"),
+        "default_params": {"adx_period": 14, "adx_trend_threshold": 20.0},
+        "default_signal": {
+            "buy": {"rule": "adx_trending_plus_di"},
+            "sell": {"rule": "adx_trending_minus_di"},
+        },
+        "default_weight": 0.8,
+        "uses": ["trend_strength", "trend_vs_sideways_classification"],
     },
     {
         "id": "volume",
-        "name": "Volume MA",
+        "name": "Volume Analysis",
         "family": "volume",
-        "value_keys": ("volume", "volume_ma"),
-        "param_keys": ("volume_ma",),
-        "default_params": {"volume_ma": 20},
+        "required": True,
+        "value_keys": ("volume", "volume_ma", "volume_ratio", "volume_breakout", "volume_unusual"),
+        "param_keys": ("volume_ma", "volume_breakout_ratio", "volume_unusual_ratio"),
+        "default_params": {"volume_ma": 20, "volume_breakout_ratio": 1.5, "volume_unusual_ratio": 2.0},
         "default_signal": {
-            "buy": {"rule": "volume_expansion", "ratio": 1.2},
-            "sell": {"rule": "volume_expansion", "ratio": 1.2},
+            "buy": {"rule": "volume_breakout"},
+            "sell": {"rule": "volume_breakout"},
         },
         "default_weight": 0.7,
+        "uses": ["current_volume", "average_volume_20", "volume_ratio", "volume_breakout", "unusual_volume"],
+    },
+    {
+        "id": "vwap",
+        "name": "VWAP",
+        "family": "intraday",
+        "required": True,
+        "value_keys": ("vwap", "price_vs_vwap"),
+        "param_keys": (),
+        "default_params": {},
+        "default_signal": {
+            "buy": {"rule": "price_above_vwap"},
+            "sell": {"rule": "price_below_vwap"},
+        },
+        "default_weight": 0.8,
+        "uses": ["price_vs_vwap", "intraday_trend_confirmation", "pullback_confirmation"],
+    },
+    # Optional modules (§6.1) — default disabled
+    {
+        "id": "stoch_rsi",
+        "name": "Stochastic RSI",
+        "family": "momentum",
+        "required": False,
+        "optional": True,
+        "value_keys": ("stoch_rsi_k", "stoch_rsi_d"),
+        "param_keys": ("stoch_rsi_period", "stoch_rsi_k", "stoch_rsi_d"),
+        "default_params": {"stoch_rsi_period": 14, "stoch_rsi_k": 3, "stoch_rsi_d": 3},
+        "default_signal": {"buy": {"rule": "stoch_rsi_oversold"}, "sell": {"rule": "stoch_rsi_overbought"}},
+        "default_weight": 0.6,
+        "default_enabled": False,
+    },
+    {
+        "id": "supertrend",
+        "name": "Supertrend",
+        "family": "trend",
+        "required": False,
+        "optional": True,
+        "value_keys": ("supertrend", "supertrend_direction"),
+        "param_keys": ("supertrend_atr_mult", "atr_period"),
+        "default_params": {"supertrend_atr_mult": 3.0, "atr_period": 14},
+        "default_signal": {"buy": {"rule": "supertrend_bullish"}, "sell": {"rule": "supertrend_bearish"}},
+        "default_weight": 0.7,
+        "default_enabled": False,
+        "score_family": "trend",
+        "note": "Optional; overlaps EMA/MACD — anti-redundancy applies when enabled",
+    },
+    {
+        "id": "obv",
+        "name": "OBV",
+        "family": "volume",
+        "required": False,
+        "optional": True,
+        "value_keys": ("obv",),
+        "param_keys": (),
+        "default_params": {},
+        "default_signal": {"buy": {"rule": "none"}, "sell": {"rule": "none"}},
+        "default_weight": 0.4,
+        "default_enabled": False,
+    },
+    {
+        "id": "pivots",
+        "name": "Pivot Points",
+        "family": "levels",
+        "required": False,
+        "optional": True,
+        "value_keys": ("pivots",),
+        "param_keys": (),
+        "default_params": {},
+        "default_signal": {"buy": {"rule": "none"}, "sell": {"rule": "none"}},
+        "default_weight": 0.4,
+        "default_enabled": False,
+    },
+    {
+        "id": "support_resistance",
+        "name": "Support & Resistance",
+        "family": "levels",
+        "required": False,
+        "optional": True,
+        "value_keys": ("support", "resistance"),
+        "param_keys": ("sr_lookback",),
+        "default_params": {"sr_lookback": 20},
+        "default_signal": {"buy": {"rule": "none"}, "sell": {"rule": "none"}},
+        "default_weight": 0.4,
+        "default_enabled": False,
     },
 )
 
@@ -134,16 +244,23 @@ def _history_path() -> Path:
 def default_indicator_entries() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for item in INDICATOR_CATALOG:
+        enabled = bool(item.get("default_enabled", True if item.get("required", True) else False))
+        if item.get("optional"):
+            enabled = bool(item.get("default_enabled", False))
         out[item["id"]] = {
             "id": item["id"],
             "name": item["name"],
-            "enabled": True,
+            "enabled": enabled,
             "timeframe": "5m",
             "source": "close",
             "params": dict(item["default_params"]),
             "signal_conditions": deepcopy(item["default_signal"]),
             "weight": float(item["default_weight"]),
             "family": item["family"],
+            "required": bool(item.get("required", False)),
+            "optional": bool(item.get("optional", False)),
+            "uses": list(item.get("uses") or []),
+            "score_family": item.get("score_family"),
         }
     return out
 
@@ -191,6 +308,8 @@ def entries_to_config(entries: dict[str, dict[str, Any]], base: IndicatorConfig 
     return IndicatorConfig(
         ema_fast=int(params.get("ema_fast", cfg.ema_fast)),
         ema_slow=int(params.get("ema_slow", cfg.ema_slow)),
+        ema_50=int(params.get("ema_50", cfg.ema_50)),
+        ema_200=int(params.get("ema_200", cfg.ema_200)),
         rsi_period=int(params.get("rsi_period", cfg.rsi_period)),
         rsi_buy_below=float(params.get("rsi_buy_below", cfg.rsi_buy_below)),
         rsi_sell_above=float(params.get("rsi_sell_above", cfg.rsi_sell_above)),
@@ -201,12 +320,22 @@ def entries_to_config(entries: dict[str, dict[str, Any]], base: IndicatorConfig 
         bb_std=float(params.get("bb_std", cfg.bb_std)),
         atr_period=int(params.get("atr_period", cfg.atr_period)),
         volume_ma=int(params.get("volume_ma", cfg.volume_ma)),
+        volume_breakout_ratio=float(params.get("volume_breakout_ratio", cfg.volume_breakout_ratio)),
+        volume_unusual_ratio=float(params.get("volume_unusual_ratio", cfg.volume_unusual_ratio)),
+        adx_period=int(params.get("adx_period", cfg.adx_period)),
+        adx_trend_threshold=float(params.get("adx_trend_threshold", cfg.adx_trend_threshold)),
+        supertrend_atr_mult=float(params.get("supertrend_atr_mult", cfg.supertrend_atr_mult)),
+        stoch_rsi_period=int(params.get("stoch_rsi_period", cfg.stoch_rsi_period)),
+        stoch_rsi_k=int(params.get("stoch_rsi_k", cfg.stoch_rsi_k)),
+        stoch_rsi_d=int(params.get("stoch_rsi_d", cfg.stoch_rsi_d)),
+        sr_lookback=int(params.get("sr_lookback", cfg.sr_lookback)),
         source=src if src in INDICATOR_SOURCES else "close",
         active_timeframe=active_tf,
         timeframes=tuple(cfg.timeframes) if cfg.timeframes else DEFAULT_INDICATOR_TIMEFRAMES,
         enabled=enabled,
         weights=weights,
         indicators=entries,
+        anti_redundancy=bool(getattr(cfg, "anti_redundancy", True)),
     ).normalized()
 
 
@@ -217,7 +346,7 @@ def load_indicator_settings(base: IndicatorConfig | None = None) -> IndicatorCon
         # Ensure entries exist even without file
         if not cfg.indicators:
             cfg.indicators = default_indicator_entries()
-            cfg.enabled = {k: True for k in cfg.indicators}
+            cfg.enabled = {k: bool(v.get("enabled", True)) for k, v in cfg.indicators.items()}
             cfg.weights = {k: float(v.get("weight", 1.0)) for k, v in cfg.indicators.items()}
         return cfg
     try:
@@ -229,6 +358,8 @@ def load_indicator_settings(base: IndicatorConfig | None = None) -> IndicatorCon
     flat_keys = (
         "ema_fast",
         "ema_slow",
+        "ema_50",
+        "ema_200",
         "rsi_period",
         "rsi_buy_below",
         "rsi_sell_above",
@@ -239,6 +370,15 @@ def load_indicator_settings(base: IndicatorConfig | None = None) -> IndicatorCon
         "bb_std",
         "atr_period",
         "volume_ma",
+        "volume_breakout_ratio",
+        "volume_unusual_ratio",
+        "adx_period",
+        "adx_trend_threshold",
+        "supertrend_atr_mult",
+        "stoch_rsi_period",
+        "stoch_rsi_k",
+        "stoch_rsi_d",
+        "sr_lookback",
         "source",
         "active_timeframe",
     )
@@ -347,9 +487,9 @@ def detect_indicator_signals(
     ts = int(candle_close_ts or 0)
 
     def _add(iid: str, kind: str, code: str, detail: str) -> None:
-        entry = entries.get(iid) or {}
-        if not entry.get("enabled", True):
+        if not cfg.is_enabled(iid):
             return
+        entry = entries.get(iid) or {}
         out.append(
             {
                 "indicator_id": iid,
@@ -358,19 +498,27 @@ def detect_indicator_signals(
                 "code": code,
                 "detail": detail,
                 "weight": float(entry.get("weight") or cfg.weights.get(iid) or 1.0),
-                "value": {k: values.get(k) for k in (next((c["value_keys"] for c in INDICATOR_CATALOG if c["id"] == iid), ()))},
+                "score_family": entry.get("score_family")
+                or next((c.get("score_family") for c in INDICATOR_CATALOG if c["id"] == iid), None),
+                "value": {
+                    k: values.get(k)
+                    for k in (next((c["value_keys"] for c in INDICATOR_CATALOG if c["id"] == iid), ()))
+                },
                 "candle_close_ts": ts,
                 "spot_only": True,
+                "section": "6.1_required_indicators",
             }
         )
 
-    # EMA
-    ema_f, ema_s = values.get("ema_fast"), values.get("ema_slow")
+    # EMA 9/20 crossover + trend
+    ema_f, ema_s = values.get("ema_9", values.get("ema_fast")), values.get("ema_20", values.get("ema_slow"))
     if ema_f is not None and ema_s is not None:
         if ema_f > ema_s:
-            _add("ema", "buy", "ema_fast_above_slow", f"EMA{cfg.ema_fast}>{cfg.ema_slow}")
+            _add("ema", "buy", "ema_crossover_bullish", f"EMA9>EMA20 ({ema_f:.4f}>{ema_s:.4f})")
         elif ema_f < ema_s:
-            _add("ema", "sell", "ema_fast_below_slow", f"EMA{cfg.ema_fast}<{cfg.ema_slow}")
+            _add("ema", "sell", "ema_crossover_bearish", f"EMA9<EMA20 ({ema_f:.4f}<{ema_s:.4f})")
+    if values.get("ema_pullback_near_20") and values.get("ema_trend") == "bullish":
+        _add("ema", "buy", "ema_pullback_support", "pullback near EMA20 in bullish stack")
 
     # RSI
     rsi = values.get("rsi")
@@ -379,6 +527,10 @@ def detect_indicator_signals(
             _add("rsi", "buy", "rsi_oversold", f"RSI {rsi:.2f} <= {cfg.rsi_buy_below}")
         elif rsi >= cfg.rsi_sell_above:
             _add("rsi", "sell", "rsi_overbought", f"RSI {rsi:.2f} >= {cfg.rsi_sell_above}")
+    if values.get("rsi_divergence") == "bullish":
+        _add("rsi", "buy", "rsi_bullish_divergence", "bullish RSI divergence")
+    elif values.get("rsi_divergence") == "bearish":
+        _add("rsi", "sell", "rsi_bearish_divergence", "bearish RSI divergence")
 
     # MACD
     hist = values.get("macd_hist")
@@ -395,29 +547,47 @@ def detect_indicator_signals(
     if close is not None and bb_u is not None and close >= bb_u:
         _add("bollinger", "sell", "close_gte_bb_upper", f"close {close:.4f} >= upper {bb_u:.4f}")
 
-    # Volume expansion (context / confirmation)
-    vol, vol_ma = values.get("volume"), values.get("volume_ma")
-    if vol is not None and vol_ma and vol_ma > 0 and (vol / vol_ma) >= 1.2:
-        _add("volume", "context", "volume_expansion", f"vol/ma = {vol / vol_ma:.2f}")
+    # Volume analysis
+    if values.get("volume_breakout"):
+        _add("volume", "context", "volume_breakout", f"vol ratio {values.get('volume_ratio')}")
+    if values.get("volume_unusual"):
+        _add("volume", "context", "unusual_volume", f"vol ratio {values.get('volume_ratio')}")
 
     # ATR context
     atr = values.get("atr")
-    if atr is not None:
-        entry = entries.get("atr") or {}
-        if entry.get("enabled", True):
-            out.append(
-                {
-                    "indicator_id": "atr",
-                    "name": "ATR",
-                    "kind": "context",
-                    "code": "atr_level",
-                    "detail": f"ATR {atr:.6f}",
-                    "weight": float(entry.get("weight") or 0.5),
-                    "value": {"atr": atr},
-                    "candle_close_ts": ts,
-                    "spot_only": True,
-                }
-            )
+    if atr is not None and cfg.is_enabled("atr"):
+        _add("atr", "context", "atr_stop_distance", f"ATR {atr:.6f} (stop/risk distance)")
+
+    # ADX regime
+    adx = values.get("adx")
+    if adx is not None and cfg.is_enabled("adx"):
+        regime = values.get("adx_regime")
+        _add("adx", "context", f"adx_{regime or 'level'}", f"ADX {adx:.2f} thr={cfg.adx_trend_threshold}")
+        if regime == "trending":
+            if (values.get("plus_di") or 0) > (values.get("minus_di") or 0):
+                _add("adx", "buy", "adx_trending_plus_di", "ADX trending +DI > -DI")
+            elif (values.get("minus_di") or 0) > (values.get("plus_di") or 0):
+                _add("adx", "sell", "adx_trending_minus_di", "ADX trending -DI > +DI")
+
+    # VWAP
+    if values.get("price_vs_vwap") == "above":
+        _add("vwap", "buy", "price_above_vwap", f"price above VWAP {values.get('vwap')}")
+    elif values.get("price_vs_vwap") == "below":
+        _add("vwap", "sell", "price_below_vwap", f"price below VWAP {values.get('vwap')}")
+
+    # Optional Supertrend
+    if values.get("supertrend_direction") == 1:
+        _add("supertrend", "buy", "supertrend_bullish", f"ST {values.get('supertrend')}")
+    elif values.get("supertrend_direction") == -1:
+        _add("supertrend", "sell", "supertrend_bearish", f"ST {values.get('supertrend')}")
+
+    # Optional Stochastic RSI
+    sk = values.get("stoch_rsi_k")
+    if sk is not None:
+        if sk <= 20:
+            _add("stoch_rsi", "buy", "stoch_rsi_oversold", f"%K {sk:.2f}")
+        elif sk >= 80:
+            _add("stoch_rsi", "sell", "stoch_rsi_overbought", f"%K {sk:.2f}")
 
     return out
 

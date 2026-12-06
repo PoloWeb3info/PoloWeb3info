@@ -82,10 +82,12 @@ def load_config() -> SystemConfig:
     ind = load_indicator_settings(
         IndicatorConfig(
             ema_fast=int(os.getenv("IND_EMA_FAST") or 9),
-            ema_slow=int(os.getenv("IND_EMA_SLOW") or 21),
+            ema_slow=int(os.getenv("IND_EMA_SLOW") or 20),
+            ema_50=int(os.getenv("IND_EMA_50") or 50),
+            ema_200=int(os.getenv("IND_EMA_200") or 200),
             rsi_period=int(os.getenv("IND_RSI_PERIOD") or 14),
-            rsi_buy_below=float(os.getenv("IND_RSI_BUY_BELOW") or 35),
-            rsi_sell_above=float(os.getenv("IND_RSI_SELL_ABOVE") or 65),
+            rsi_buy_below=float(os.getenv("IND_RSI_BUY_BELOW") or 30),
+            rsi_sell_above=float(os.getenv("IND_RSI_SELL_ABOVE") or 70),
             macd_fast=int(os.getenv("IND_MACD_FAST") or 12),
             macd_slow=int(os.getenv("IND_MACD_SLOW") or 26),
             macd_signal=int(os.getenv("IND_MACD_SIGNAL") or 9),
@@ -93,8 +95,11 @@ def load_config() -> SystemConfig:
             bb_std=float(os.getenv("IND_BB_STD") or 2),
             atr_period=int(os.getenv("IND_ATR_PERIOD") or 14),
             volume_ma=int(os.getenv("IND_VOLUME_MA") or 20),
+            adx_period=int(os.getenv("IND_ADX_PERIOD") or 14),
+            adx_trend_threshold=float(os.getenv("IND_ADX_THRESHOLD") or 20),
             source=(os.getenv("IND_SOURCE") or "close").strip().lower(),
             active_timeframe=(os.getenv("IND_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "5m").strip(),
+            anti_redundancy=_bool("IND_ANTI_REDUNDANCY", True),
         )
     )
     reg_tfs_raw = (os.getenv("REG_TIMEFRAMES") or "5m,15m,1h").strip()

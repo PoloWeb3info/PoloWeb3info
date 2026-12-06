@@ -53,7 +53,8 @@ def test_auto_calculate_all_enabled(env: Path) -> None:
     out = compute_indicators(_candles(120), cfg)
     assert out["ready"] is True
     assert out["auto_calculated"] is True
-    assert out["section"] == "6_technical_indicator_engine"
+    assert out["section"] in {"6_technical_indicator_engine", "6.1_required_indicators"}
+    assert "6.1_required_indicators" in (out.get("sections") or [out["section"]])
     vals = out["values"]
     assert vals["ema_fast"] is not None
     assert vals["rsi"] is not None
@@ -164,7 +165,8 @@ def test_admin_management_page_and_apis(env: Path, monkeypatch: pytest.MonkeyPat
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
-    assert body["section"] == "6_technical_indicator_engine"
+    assert body["section"] in {"6_technical_indicator_engine", "6.1_required_indicators"}
+    assert "6.1_required_indicators" in (body.get("sections") or [body["section"]])
     for feat in (
         "automatic_indicator_calculation",
         "enable_disable_indicator",
@@ -202,7 +204,7 @@ def test_admin_management_page_and_apis(env: Path, monkeypatch: pytest.MonkeyPat
     # History + compare endpoints
     r3 = client.get("/api/admin/indicators/history?symbol=BTC/USDT", headers={"X-Admin-Password": "change-me"})
     assert r3.status_code == 200
-    assert r3.json()["section"] == "6_technical_indicator_engine"
+    assert r3.json()["section"] in {"6_technical_indicator_engine", "6.1_required_indicators"}
     r4 = client.get("/api/admin/indicators/compare?symbol=BTC/USDT", headers={"X-Admin-Password": "change-me"})
     assert r4.status_code == 200
     assert "comparison" in r4.json()

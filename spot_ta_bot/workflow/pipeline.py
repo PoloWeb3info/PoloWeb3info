@@ -226,7 +226,7 @@ class SystemWorkflow:
                 "order_book": market_snap.order_book,
             },
             htf_trend=(market_snap.structure or {}).get("trend"),
-            rsi_buy_below=float((ind.get("config") or {}).get("rsi_buy_below") or 35.0),
+            rsi_buy_below=float((ind.get("config") or {}).get("rsi_buy_below") or 30.0),
             enabled=reg_signals_enabled,
         )
         # §5.5 drawing rules: closed-candle update, immutable signal snapshots (no repaint)

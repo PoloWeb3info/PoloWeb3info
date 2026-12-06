@@ -45,6 +45,8 @@ class IndicatorEntryPatch(BaseModel):
 class IndicatorSettingsBody(BaseModel):
     ema_fast: int | None = Field(default=None, ge=2, le=200)
     ema_slow: int | None = Field(default=None, ge=3, le=400)
+    ema_50: int | None = Field(default=None, ge=5, le=400)
+    ema_200: int | None = Field(default=None, ge=10, le=500)
     rsi_period: int | None = Field(default=None, ge=2, le=100)
     rsi_buy_below: float | None = None
     rsi_sell_above: float | None = None
@@ -55,6 +57,16 @@ class IndicatorSettingsBody(BaseModel):
     bb_std: float | None = Field(default=None, ge=0.1, le=10)
     atr_period: int | None = Field(default=None, ge=2, le=100)
     volume_ma: int | None = Field(default=None, ge=2, le=200)
+    volume_breakout_ratio: float | None = Field(default=None, ge=1.0, le=20)
+    volume_unusual_ratio: float | None = Field(default=None, ge=1.0, le=50)
+    adx_period: int | None = Field(default=None, ge=2, le=100)
+    adx_trend_threshold: float | None = Field(default=None, ge=0, le=100)
+    supertrend_atr_mult: float | None = Field(default=None, ge=0.5, le=20)
+    stoch_rsi_period: int | None = Field(default=None, ge=2, le=100)
+    stoch_rsi_k: int | None = Field(default=None, ge=1, le=50)
+    stoch_rsi_d: int | None = Field(default=None, ge=1, le=50)
+    sr_lookback: int | None = Field(default=None, ge=5, le=200)
+    anti_redundancy: bool | None = None
     source: str | None = None
     active_timeframe: str | None = None
     timeframes: list[str] | None = None
@@ -150,11 +162,21 @@ async def get_indicators(
         "module": "indicators",
         "ok": True,
         "title": "Technical Indicator Engine",
-        "section": "6_technical_indicator_engine",
-        "sections": ["6_technical_indicator_engine"],
+        "section": "6.1_required_indicators",
+        "sections": ["6_technical_indicator_engine", "6.1_required_indicators"],
         "features": [
             "automatic_indicator_calculation",
             "indicator_management_page",
+            "required_ema_9_20_50_200",
+            "required_rsi_14_30_70",
+            "required_macd_12_26_9",
+            "required_bollinger_20_2",
+            "required_atr_14",
+            "required_adx_14_threshold_20",
+            "required_volume_analysis",
+            "required_vwap",
+            "optional_stoch_rsi_supertrend_obv_pivots_sr",
+            "anti_redundancy_trend_family",
             "enable_disable_indicator",
             "change_parameters",
             "select_timeframe",
@@ -207,7 +229,7 @@ async def indicator_history(
     return {
         "ok": True,
         "module": "indicators",
-        "section": "6_technical_indicator_engine",
+        "section": "6.1_required_indicators",
         "symbol": sym,
         "interval": interval,
         "indicator_id": indicator_id,
@@ -249,6 +271,8 @@ async def post_settings(body: IndicatorSettingsBody, _: None = Depends(require_a
     flat_map = {
         "ema_fast": ("ema", "ema_fast"),
         "ema_slow": ("ema", "ema_slow"),
+        "ema_50": ("ema", "ema_50"),
+        "ema_200": ("ema", "ema_200"),
         "rsi_period": ("rsi", "rsi_period"),
         "rsi_buy_below": ("rsi", "rsi_buy_below"),
         "rsi_sell_above": ("rsi", "rsi_sell_above"),
@@ -259,6 +283,15 @@ async def post_settings(body: IndicatorSettingsBody, _: None = Depends(require_a
         "bb_std": ("bollinger", "bb_std"),
         "atr_period": ("atr", "atr_period"),
         "volume_ma": ("volume", "volume_ma"),
+        "volume_breakout_ratio": ("volume", "volume_breakout_ratio"),
+        "volume_unusual_ratio": ("volume", "volume_unusual_ratio"),
+        "adx_period": ("adx", "adx_period"),
+        "adx_trend_threshold": ("adx", "adx_trend_threshold"),
+        "supertrend_atr_mult": ("supertrend", "supertrend_atr_mult"),
+        "stoch_rsi_period": ("stoch_rsi", "stoch_rsi_period"),
+        "stoch_rsi_k": ("stoch_rsi", "stoch_rsi_k"),
+        "stoch_rsi_d": ("stoch_rsi", "stoch_rsi_d"),
+        "sr_lookback": ("support_resistance", "sr_lookback"),
     }
     for key, (iid, pkey) in flat_map.items():
         if key in data:
@@ -317,6 +350,8 @@ async def post_settings(body: IndicatorSettingsBody, _: None = Depends(require_a
     cfg.indicators = entries
     cfg.enabled = {k: bool(v.get("enabled", True)) for k, v in entries.items()}
     cfg.weights = {k: float(v.get("weight", 1.0)) for k, v in entries.items()}
+    if "anti_redundancy" in data:
+        cfg.anti_redundancy = bool(data["anti_redundancy"])
     # Pull numeric params onto flat fields
     for iid, e in entries.items():
         for pk, pv in (e.get("params") or {}).items():

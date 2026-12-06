@@ -323,9 +323,9 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
   <section id="view-indicators">
     <div class="dash-head">
       <div>
-        <div class="brand">§6 Technical Indicator Engine</div>
+        <div class="brand">§6 / §6.1 Technical Indicator Engine</div>
         <h1>Indicator Management</h1>
-        <div class="sub">Auto-calc · enable/params/TF/source/signals/weights · history · compare</div>
+        <div class="sub">EMA 9/20/50/200 · RSI 30/70 · ADX · VWAP · optional modules · anti-redundancy</div>
       </div>
       <div class="meta" id="ind-meta"></div>
     </div>
@@ -844,8 +844,10 @@ function renderChart(j) {{
   volumeSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.8, bottom: 0 }} }});
   volumeSeries.setData(j.volume || []);
   const ind = j.indicators || {{}};
-  addLine(ind.ema_fast, '#f0c24b', 'EMA fast');
-  addLine(ind.ema_slow, '#c77dff', 'EMA slow');
+  addLine(ind.ema_9 || ind.ema_fast, '#f0c24b', 'EMA 9');
+  addLine(ind.ema_20 || ind.ema_slow, '#c77dff', 'EMA 20');
+  addLine(ind.ema_50, '#3d8bfd', 'EMA 50');
+  addLine(ind.ema_200, '#d64545', 'EMA 200');
   addLine(ind.bollinger_upper, 'rgba(157,176,208,0.7)', 'BB upper');
   addLine(ind.bollinger_mid, 'rgba(157,176,208,0.45)', 'BB mid');
   addLine(ind.bollinger_lower, 'rgba(157,176,208,0.7)', 'BB lower');
