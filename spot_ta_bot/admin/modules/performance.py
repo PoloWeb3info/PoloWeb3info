@@ -53,8 +53,19 @@ async def performance(_: None = Depends(require_admin)) -> dict:
         "cycle": st.get("cycle"),
         "balance_source": overview.get("balance_source") or capital.get("balance_source") or st.get("balance_source"),
         "live_orders_allowed": sec.live_orders_allowed,
-        "equity_usdt": overview.get("current_simulated_equity_usdt") or capital.get("equity_usdt"),
-        "available_balance": overview.get("available_balance_usdt") or capital.get("available_balance_usdt"),
-        "active_positions": overview.get("active_positions") or capital.get("active_positions"),
-        "initial_capital": overview.get("initial_capital_usdt") or capital.get("starting_usdt"),
+        "equity_usdt": (
+            capital.get("equity_usdt")
+            or overview.get("current_simulated_equity_usdt")
+            or overview.get("equity_usdt")
+        ),
+        "available_balance": (
+            capital.get("available_balance_usdt")
+            or capital.get("quote_usdt")
+            or overview.get("available_balance_usdt")
+        ),
+        "active_positions": capital.get("active_positions") or overview.get("active_positions"),
+        "initial_capital": (
+            capital.get("starting_usdt")
+            or overview.get("initial_capital_usdt")
+        ),
     }
