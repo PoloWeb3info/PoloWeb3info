@@ -20,6 +20,7 @@ from spot_ta_bot.admin.modules import (
     indicators,
     logs,
     market_scanner,
+    market_structure,
     notifications,
     paper_trading,
     performance,
@@ -46,6 +47,7 @@ for mod in (
     chart_analysis,
     indicators,
     regression,
+    market_structure,
     strategy,
     signals,
     trades,
@@ -856,26 +858,60 @@ function renderChart(j) {{
   addLine(reg.regression || reg.middle, '#3d8bfd', 'Middle Trendline');
   addLine(reg.channel_lower, '#2f9e7b', 'Lower Channel');
   const sr = j.support_resistance || {{}};
-  (sr.supports || []).forEach((p,i) => {{
-    candleSeries.createPriceLine({{ price: p, color: '#2f9e7b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'S'+ (i+1) }});
-  }});
-  (sr.resistances || []).forEach((p,i) => {{
-    candleSeries.createPriceLine({{ price: p, color: '#d64545', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'R'+ (i+1) }});
-  }});
+  const zones = sr.zones || [];
+  if (zones.length) {{
+    zones.forEach((z) => {{
+      candleSeries.createPriceLine({{
+        price: z.price, color: z.color || '#2f9e7b', lineWidth: 1, lineStyle: 2,
+        axisLabelVisible: true, title: z.title || (z.type || 'Z')
+      }});
+      if (z.low != null) candleSeries.createPriceLine({{
+        price: z.low, color: z.color || '#2f9e7b', lineWidth: 1, lineStyle: 3,
+        axisLabelVisible: false, title: ''
+      }});
+      if (z.high != null) candleSeries.createPriceLine({{
+        price: z.high, color: z.color || '#2f9e7b', lineWidth: 1, lineStyle: 3,
+        axisLabelVisible: false, title: ''
+      }});
+    }});
+  }} else {{
+    (sr.supports || []).forEach((p,i) => {{
+      candleSeries.createPriceLine({{ price: p, color: '#2f9e7b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'S'+ (i+1) }});
+    }});
+    (sr.resistances || []).forEach((p,i) => {{
+      candleSeries.createPriceLine({{ price: p, color: '#d64545', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'R'+ (i+1) }});
+    }});
+  }}
   (j.price_lines || []).forEach(pl => {{
     candleSeries.createPriceLine({{ price: pl.price, color: pl.color, lineWidth: 2, axisLabelVisible: true, title: pl.title }});
   }});
-  if (j.trade_markers && j.trade_markers.length) {{
-    candleSeries.setMarkers(j.trade_markers);
+  const structMarkers = j.structure_markers || [];
+  const tradeMarkers = j.trade_markers || [];
+  const allMarkers = [...structMarkers, ...tradeMarkers].sort((a,b) => (a.time||0)-(b.time||0));
+  if (allMarkers.length) {{
+    candleSeries.setMarkers(allMarkers);
   }}
   chart.timeScale().fitContent();
+  const ms = j.market_structure || sr.market_structure || {{}};
   document.getElementById('ch-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{j.interval}}</span><span class="pill">closed ${{j.candle_count_closed}}</span>` +
+    `<span class="pill">${{ms.trend || sr.structure || '—'}}</span>` +
+    `<span class="pill">BOS ${{(ms.bos||[]).length}}</span>` +
+    `<span class="pill">CHoCH ${{(ms.choch||[]).length}}</span>` +
     `<span class="pill ${{(j.signal_policy||{{}}).confirmed_from_closed_candles_only?'ok':'warn'}}">signals ${{(j.signal_policy||{{}}).confirmed_from_closed_candles_only?'closed-only':'intrabar'}}</span>`;
   document.getElementById('ch-policy').textContent = (j.signal_policy || {{}}).note || '';
   document.getElementById('ch-out').textContent = JSON.stringify({{
     features: j.features, signal_policy: j.signal_policy, open_position: j.open_position,
-    forming_candle: j.forming_candle, support_resistance: j.support_resistance
+    forming_candle: j.forming_candle, support_resistance: {{
+      supports: sr.supports, resistances: sr.resistances,
+      zones: (sr.zones||[]).length, support_zones: (sr.support_zones||[]).length,
+      resistance_zones: (sr.resistance_zones||[]).length,
+    }},
+    market_structure: {{
+      trend: ms.trend, bos: (ms.bos||[]).slice(-3), choch: (ms.choch||[]).slice(-3),
+      breakouts: ms.breakouts, retests: ms.retests, fake_breakouts: ms.fake_breakouts,
+      rules: ms.rules,
+    }},
   }}, null, 2);
 }}
 function renderTfButtons() {{

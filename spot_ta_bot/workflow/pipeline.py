@@ -207,7 +207,19 @@ class SystemWorkflow:
             channel_position=reg.get("channel_position"),
             reasons=ta.get("reasons"),
         )
-        mark("market_structure_detection", structure=market_snap.structure, sr=market_snap.support_resistance)
+        mark(
+            "market_structure_detection",
+            structure=market_snap.structure,
+            sr=market_snap.support_resistance,
+            market_structure={
+                "section": "7_automatic_market_structure_analysis",
+                "trend": (market_snap.structure or {}).get("trend"),
+                "pivots": len((getattr(market_snap, "market_structure", None) or {}).get("pivots") or []),
+                "bos": len((getattr(market_snap, "market_structure", None) or {}).get("bos") or []),
+                "choch": len((getattr(market_snap, "market_structure", None) or {}).get("choch") or []),
+                "confirmed_pivots_only": True,
+            },
+        )
 
         # 7–8) Signal Generation + Confirmation (§5.4 regression channel signals)
         from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot

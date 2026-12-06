@@ -10,6 +10,7 @@ ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "chart_analysis", "title": "Professional Charting", "path": "/api/admin/chart-analysis/"},
     {"id": "indicators", "title": "Indicator Management", "path": "/api/admin/indicators/"},
     {"id": "regression", "title": "Regression Trend Engine", "path": "/api/admin/regression/"},
+    {"id": "market_structure", "title": "Market Structure Engine", "path": "/api/admin/market-structure/"},
     {"id": "strategy", "title": "Strategy Management", "path": "/api/admin/strategy/"},
     {"id": "signals", "title": "Signal Management", "path": "/api/admin/signals/"},
     {"id": "trades", "title": "Trade Management", "path": "/api/admin/trades/"},

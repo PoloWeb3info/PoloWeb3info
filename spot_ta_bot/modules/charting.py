@@ -134,7 +134,7 @@ def _regression_overlay(candles: list[dict[str, float]], cfg: RegressionConfig) 
 
 def _support_resistance(candles: list[dict[str, float]]) -> dict[str, Any]:
     if len(candles) < 20:
-        return {"supports": [], "resistances": []}
+        return {"supports": [], "resistances": [], "zones": [], "markers": []}
     last = float(candles[-1]["close"])
     snap = MarketEngine().evaluate(
         symbol="chart",
@@ -143,9 +143,32 @@ def _support_resistance(candles: list[dict[str, float]]) -> dict[str, Any]:
         ticker={"last": last},
     )
     sr = snap.support_resistance or {}
-    supports = [float(sr["support"])] if sr.get("support") is not None else []
-    resistances = [float(sr["resistance"])] if sr.get("resistance") is not None else []
-    return {"supports": supports, "resistances": resistances, "structure": (snap.structure or {}).get("trend")}
+    drawings = sr.get("drawings") or (snap.market_structure or {}).get("drawings") or {}
+    supports = list(sr.get("supports") or drawings.get("supports") or [])
+    resistances = list(sr.get("resistances") or drawings.get("resistances") or [])
+    if not supports and sr.get("support") is not None:
+        supports = [float(sr["support"])]
+    if not resistances and sr.get("resistance") is not None:
+        resistances = [float(sr["resistance"])]
+    return {
+        "supports": supports,
+        "resistances": resistances,
+        "support_zones": sr.get("support_zones") or [],
+        "resistance_zones": sr.get("resistance_zones") or [],
+        "zones": drawings.get("zones") or [],
+        "markers": drawings.get("markers") or [],
+        "structure": (snap.structure or {}).get("trend"),
+        "market_structure": {
+            "trend": (snap.structure or {}).get("trend"),
+            "bos": (snap.market_structure or {}).get("bos") or [],
+            "choch": (snap.market_structure or {}).get("choch") or [],
+            "breakouts": (snap.market_structure or {}).get("breakouts") or [],
+            "retests": (snap.market_structure or {}).get("retests") or [],
+            "fake_breakouts": (snap.market_structure or {}).get("fake_breakouts") or [],
+            "rules": (snap.market_structure or {}).get("rules"),
+            "section": "7_automatic_market_structure_analysis",
+        },
+    }
 
 
 def _trade_overlays() -> dict[str, Any]:
@@ -253,6 +276,8 @@ def build_chart(
         "indicators": overlays,
         "regression_channel": regression,
         "support_resistance": sr,
+        "market_structure": sr.get("market_structure") or {},
+        "structure_markers": sr.get("markers") or [],
         "trade_markers": trades["markers"],
         "price_lines": trades["price_lines"],
         "open_position": trades["open_position"],
@@ -263,7 +288,8 @@ def build_chart(
             "confirmed_regression_ready": bool(confirmed_reg.get("ready")),
             "confirmed_indicator_values": confirmed_ind.get("values") or {},
             "confirmed_regression_trend": confirmed_reg.get("trend"),
-            "note": "Unfinished candle may update live view but must not create confirmed signals unless intrabar strategy is enabled",
+            "confirmed_pivots_only": True,
+            "note": "Unfinished candle may update live view but must not create confirmed signals unless intrabar strategy is enabled. Structure pivots confirm only after left+right candles exist.",
         },
         "features": [
             "candlestick",
@@ -277,6 +303,8 @@ def build_chart(
             "historical_loading",
             "indicator_overlays",
             "regression_channel",
+            "market_structure_sr_zones",
+            "bos_choch_markers",
             "support_resistance",
             "buy_sell_markers",
             "entry_sl_tp_lines",

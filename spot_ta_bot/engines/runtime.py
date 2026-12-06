@@ -94,6 +94,7 @@ class BackendRuntime:
             volume=raw.get("volume") or {},
             volatility=raw.get("volatility") or {},
             ticker=ticker,
+            market_structure=raw.get("market_structure") or {},
             ready=bool(raw.get("ok")),
             note=str(raw.get("note") or ""),
         )

@@ -247,9 +247,12 @@ class SpotTABot:
                 "ready": market.ready,
                 "structure": market.structure,
                 "support_resistance": market.support_resistance,
+                "market_structure": getattr(market, "market_structure", None)
+                or (structure_raw or {}).get("market_structure"),
                 "order_book": market.order_book,
                 "volume": market.volume,
                 "volatility": market.volatility,
+                "section": "7_automatic_market_structure_analysis",
             },
             "signal": {
                 "action": signal.action,
