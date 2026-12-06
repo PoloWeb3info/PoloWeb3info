@@ -16,6 +16,29 @@ from spot_ta_bot.modules.strategy_controls import load_controls
 
 DEFAULT_WATCHLIST = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
 
+# Skip stablecoin/fiat-wrapped USDT pairs — not useful trade targets for this bot.
+EXCLUDED_UNIVERSE_BASES = {
+    "USDC",
+    "FDUSD",
+    "TUSD",
+    "USDP",
+    "DAI",
+    "USD1",
+    "RLUSD",
+    "USDE",
+    "EUR",
+    "EURI",
+    "AEUR",
+    "GBP",
+    "TRY",
+    "BRL",
+    "U",
+    "USD",
+    "RWUSD",
+    "BFUSD",
+    "XUSD",
+}
+
 
 @dataclass
 class ScannerFilters:
@@ -154,11 +177,19 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
         }
     client = client or BinancePublicClient()
     tickers = client.fetch_all_usdt_tickers_24h()
-    liquid = [
-        t["symbol"]
-        for t in tickers
-        if float(t.get("quote_volume") or 0) >= float(cfg.min_universe_quote_volume)
-    ][: max(5, int(cfg.max_universe_pairs))]
+    liquid: list[str] = []
+    for t in tickers:
+        if float(t.get("quote_volume") or 0) < float(cfg.min_universe_quote_volume):
+            continue
+        sym = normalize_symbol(str(t.get("symbol") or ""))
+        if not sym.endswith("USDT"):
+            continue
+        base = sym[:-4]
+        if base in EXCLUDED_UNIVERSE_BASES:
+            continue
+        liquid.append(sym)
+        if len(liquid) >= max(5, int(cfg.max_universe_pairs)):
+            break
     if cfg.pin_default_watchlist:
         pinned = [normalize_symbol(s) for s in DEFAULT_WATCHLIST]
         merged: list[str] = []

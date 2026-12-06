@@ -73,3 +73,11 @@ def test_disabled_stays_on_primary() -> None:
     assert out["active_symbol"] == "BTC/USDT"
     assert out["enabled"] is False
     assert out["reason"] == "multi_pair_disabled"
+
+
+def test_excluded_stable_bases_defined() -> None:
+    from spot_ta_bot.modules.market_scanner import EXCLUDED_UNIVERSE_BASES
+
+    assert "USDC" in EXCLUDED_UNIVERSE_BASES
+    assert "FDUSD" in EXCLUDED_UNIVERSE_BASES
+    assert "BTC" not in EXCLUDED_UNIVERSE_BASES
