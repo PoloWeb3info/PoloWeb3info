@@ -145,6 +145,13 @@ def select_cycle_symbol(
             min_scanner_score=min_scanner_score,
         )[: max(1, int(max_candidates))]
 
+    capacity = {
+        "open_positions": open_list,
+        "max_open_positions": max_open,
+        "at_capacity": at_capacity,
+        "capacity_remaining": max(0, max_open - len(open_list)),
+    }
+
     if candidates:
         hunt_n = max(1, min(int(rotate_top_n), len(candidates)))
         hunt = candidates[:hunt_n]
@@ -161,6 +168,7 @@ def select_cycle_symbol(
             "selected_score": pick["signal_score"],
             "rotate_index": idx,
             "rotate_top_n": hunt_n,
+            **capacity,
         }
 
     soft = rank_scanner_candidates(scanner_rows, min_scanner_score=0.0)[: max(1, int(max_candidates))]
@@ -179,6 +187,7 @@ def select_cycle_symbol(
                 "reason": "primary_in_scanner",
                 "candidates": soft,
                 "selected_from": "primary",
+                **capacity,
             }
         pick = hunt[idx]
         return {
@@ -191,6 +200,7 @@ def select_cycle_symbol(
             "selected_from": "scanner_soft",
             "selected_score": pick["signal_score"],
             "rotate_index": idx,
+            **capacity,
         }
 
     return {
@@ -201,4 +211,5 @@ def select_cycle_symbol(
         "reason": "primary_fallback_empty_scanner",
         "candidates": [],
         "selected_from": "primary",
+        **capacity,
     }
