@@ -364,6 +364,8 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
 .gen-list table{{width:100%;border-collapse:collapse;font-size:.78rem;font-family:"IBM Plex Mono",monospace}}
 .gen-list th,.gen-list td{{text-align:left;padding:.4rem .45rem;border-bottom:1px solid var(--line);vertical-align:top}}
 .gen-list th{{color:var(--muted);font-weight:500}}
+#gen-metrics .metric .value{{font-size:1rem;word-break:break-word;overflow-wrap:anywhere}}
+#gen-rows .detail{{word-break:break-word;overflow-wrap:anywhere}}
 details > summary{{list-style:none}}
 details > summary::-webkit-details-marker{{display:none}}
 #login-gate{{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:1.5rem;
