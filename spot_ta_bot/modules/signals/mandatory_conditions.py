@@ -340,22 +340,25 @@ def evaluate_mandatory_buy_conditions(
             h1_ok = False
             h1_detail = f"veto:{conf.get('veto_reason')}"
         elif cfg.require_h1_bullish_for_buy and direction.get("bias") != "bullish":
-            # Live soft path: allow 1h neutral when 15m is bullish and soft strategy winner
-            # (or 1h EMAs still aligned bullish). Hard veto / 15m bearish still block.
+            # Allow 1h neutral when 15m bullish and (EMA align / soft winner / VBR volume surge).
+            # Hard veto / 15m bearish still block. Stops missing volume pumps on flat HTF.
             m15_bias = str(confirmation.get("bias") or "")
             h1_ema_ok = bool(direction.get("ema_alignment_bullish"))
+            vals_htf = ((analysis.indicators or {}) if analysis else {}).get("values") or {}
+            vol_htf = float(vals_htf.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+            vbr_vol_ok = vol_htf >= 1.5 or bool(vals_htf.get("volume_breakout"))
             soft_ok = (
                 soft_htf_on
                 and live_mode
                 and m15_bias == "bullish"
-                and (soft_live or h1_ema_ok)
+                and (soft_live or h1_ema_ok or vbr_vol_ok)
                 and str(direction.get("bias") or "") in {"neutral", "flat", ""}
             )
             if soft_ok:
                 h1_ok = True
                 h1_detail = (
                     f"soft_live_htf:1h={direction.get('bias')} 15m={m15_bias} "
-                    f"ema_align={h1_ema_ok} soft_winner={soft_live}"
+                    f"ema_align={h1_ema_ok} soft_winner={soft_live} vbr_vol={vbr_vol_ok}"
                 )
             else:
                 h1_ok = False
@@ -425,7 +428,28 @@ def evaluate_mandatory_buy_conditions(
             elif code in {"regression_bullish", "reg_near_lower_uptrend"} or "bullish" in code:
                 factor_class_only = True
     struct_buy = bool(near_lower and class_buy)
-    # VBR strict: classification alone / soft factor_buy is not enough — need a channel setup.
+    # VBR volume-breakout hold: strong surge + bullish regression counts as setup
+    # (classic reclaim/retest often never prints on vertical pumps — MINA-class miss).
+    vals = ((analysis.indicators or {}) if analysis else {}).get("values") or {}
+    vol_ratio = float(vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+    if vol_ratio < 1.5:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == sym_raw:
+                    vol_ratio = max(vol_ratio, float(row.get("volume_ratio") or 0))
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+    vbr_break_hold = bool(
+        class_buy
+        and (vol_ratio >= 2.0 or bool(vals.get("volume_breakout")))
+        and not bool(reg.get("near_upper"))
+    )
+    # VBR strict: classification alone / soft factor_buy is not enough — need a channel setup
+    # OR a documented volume-breakout hold.
     import os as _os
 
     vbr_strict = (_os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
@@ -441,9 +465,11 @@ def evaluate_mandatory_buy_conditions(
         "on",
     }
     if require_setup:
-        has_reg_buy_signal = bool(setup_hit or factor_setup or struct_buy)
+        has_reg_buy_signal = bool(setup_hit or factor_setup or struct_buy or vbr_break_hold)
     else:
-        has_reg_buy_signal = bool(setup_hit or factor_setup or factor_class_only or struct_buy)
+        has_reg_buy_signal = bool(
+            setup_hit or factor_setup or factor_class_only or struct_buy or vbr_break_hold
+        )
     if cfg.require_regression_trend_signal:
         reg_ok = data_ok and has_reg_buy_signal
         reg_detail = (

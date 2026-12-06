@@ -540,12 +540,23 @@ def evaluate_strategy_c(
     chase_chg = float(params.get("max_chase_change_24h_pct", 22.0))
     extension_atr = None
     ext_ok = True
+    max_ext = float(params.get("max_extension_atr", 2.5))
     if atr > 0 and resistance > 0 and close > 0:
         extension_atr = (close - resistance) / atr
-        ext_ok = extension_atr <= float(params.get("max_extension_atr", 2.5))
+        # Epsilon: float division can print 2.5000000002 at the boundary.
+        ext_ok = extension_atr <= (max_ext + 1e-6)
     # Absolute chase is always extended; soft 12% is handled by structured rejects below.
     if chg24 > chase_chg:
         ext_ok = False
+    # Strong volume pumps: allow slight ATR overshoot (still under chase cap).
+    if (
+        not ext_ok
+        and extension_atr is not None
+        and chg24 <= chase_chg
+        and (vol_ratio >= (min_vol + 0.5) or bool(v.get("volume_breakout")))
+        and extension_atr <= (max_ext * 1.25)
+    ):
+        ext_ok = True
     checks.append(
         ConditionCheck(
             "breakout_not_excessively_extended",
@@ -560,14 +571,32 @@ def evaluate_strategy_c(
     retest = retest or any(
         (r or {}).get("code") == "retest_resistance_as_support" for r in (br.get("retests") or [])
     )
+    retest_kind = "classic_retest" if retest else "none"
     # Soft near-level only with structure evidence + non-collapsing volume (not "still near breakout").
     if not retest and resistance > 0 and close > 0 and above:
         soft_pct = float(params.get("max_soft_retest_pct", 0.008))
         near = abs(close - resistance) / max(resistance, 1e-9) <= soft_pct
         structure_break = bool(bos_up or breakout_code or struct_break)
         vol_hold = vol_ratio >= max(1.0, min_vol * 0.75)
-        retest = near and structure_break and vol_hold
-    checks.append(ConditionCheck("retest_confirms_support", retest, f"retest={retest}"))
+        if near and structure_break and vol_hold:
+            retest = True
+            retest_kind = "soft_near_retest"
+    # Break-and-hold: real volume pumps often don't pull back — holding above breakout
+    # with surge volume + not ATR-extended is a valid VBR continuation (avoids missing MINA-class pumps).
+    if (
+        not retest
+        and resistance > 0
+        and close >= resistance
+        and above
+        and ext_ok
+        and (vol_ratio >= (min_vol + 0.5) or bool(v.get("volume_breakout")))
+        and chg24 <= chase_chg
+    ):
+        retest = True
+        retest_kind = "break_and_hold"
+    checks.append(
+        ConditionCheck("retest_confirms_support", retest, f"retest={retest} kind={retest_kind}")
+    )
 
     # 5m bias or bullish candle required — MACD hist alone is insufficient (false confirms).
     five_m = execution.get("bias") == "bullish" or bool(v.get("bullish_candle"))
@@ -731,6 +760,15 @@ _EVALUATORS = {
 }
 
 
+def _vbr_strict_mode() -> bool:
+    return (os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def evaluate_all_strategies(
     *,
     analysis: AnalysisSnapshot,
@@ -740,15 +778,44 @@ def evaluate_all_strategies(
     equity_usdt: float | None = None,
 ) -> dict[str, Any]:
     catalog = catalog or load_strategies()
+    vbr_strict = _vbr_strict_mode()
+    # Runtime clamp: persisted JSON may still have A/B/D enabled — never let them win on VBR path.
+    shadow_ids: set[str] = set()
+    if vbr_strict:
+        try:
+            from spot_ta_bot.modules.volume_breakout_top100.config import (
+                PRIMARY_STRATEGY_ID,
+                SHADOW_STRATEGY_IDS,
+            )
+
+            shadow_ids = set(SHADOW_STRATEGY_IDS)
+            primary_id = PRIMARY_STRATEGY_ID
+        except Exception:  # noqa: BLE001
+            shadow_ids = {
+                "strategy_a_ema_rsi_pullback",
+                "strategy_b_regression_channel_reclaim",
+                "strategy_d_bollinger_mean_reversion",
+            }
+            primary_id = "strategy_c_volume_breakout_retest"
+    else:
+        primary_id = "strategy_c_volume_breakout_retest"
+
     results: list[StrategyEval] = []
     for sid in STRATEGY_IDS:
         cfg = dict((catalog.get("strategies") or {}).get(sid) or _default_strategy(sid))
+        if vbr_strict and sid in shadow_ids:
+            cfg["enabled"] = False
+        if vbr_strict and sid == primary_id:
+            cfg["enabled"] = True
         if equity_usdt is not None:
             cfg["_equity_usdt"] = float(equity_usdt)
         fn = _EVALUATORS[sid]
         results.append(fn(analysis=analysis, market=market, mtf=mtf, cfg=cfg))
 
     valid = [r for r in results if r.valid]
+    if vbr_strict:
+        # Only Strategy C may win — A/B/D were flooding false winners (e.g. BB reclaim on pumps).
+        valid = [r for r in valid if r.strategy_id == primary_id]
     winner: StrategyEval | None = None
     soft_winner = False
     priority_index = {sid: i for i, sid in enumerate(STRATEGY_PRIORITY)}
@@ -761,12 +828,6 @@ def evaluate_all_strategies(
         soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "0").strip().lower() in {"1", "true", "yes", "on"}
         live_mode = (os.getenv("TRADING_MODE") or "").strip().lower() == "live"
         soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 85)
-        vbr_strict = (os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
         if soft_on and live_mode and not vbr_strict:
             soft = [r for r in results if r.enabled and float(r.score_hint or 0) >= soft_floor]
             if soft:
@@ -784,11 +845,17 @@ def evaluate_all_strategies(
         "dedupe": {
             "mode": "single_winner",
             "suppressed": [r.strategy_id for r in valid[1:]] if len(valid) > 1 else [],
-            "note": "Only one primary strategy may generate a BUY for a market event.",
+            "note": (
+                "VBR strict: only Strategy C may win."
+                if vbr_strict
+                else "Only one primary strategy may generate a BUY for a market event."
+            ),
             "soft_live_winner": soft_winner,
+            "vbr_strict": vbr_strict,
         },
         "any_primary_setup": bool(winner),
         "soft_live_winner": soft_winner,
+        "vbr_strict": vbr_strict,
     }
 
 
