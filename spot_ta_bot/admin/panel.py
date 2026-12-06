@@ -2150,7 +2150,7 @@ function renderScanner(j) {{
     `<span class="pill">universe ${{j.universe_size || rows.length || wl.length}}</span>` +
     `<span class="pill">deep ${{j.deep_scanned ?? '—'}}/${{j.deep_scan_top_n ?? cfg.deep_scan_top_n ?? 40}}</span>` +
     `<span class="pill">tradable ${{rows.filter(r=>r.tradable).length}}</span>` +
-    `<span class="pill">signal-ready ${(mp.signal_watch || []).length}</span>`;
+    `<span class="pill">signal-ready ${{(mp.signal_watch || []).length}}</span>`;
   document.getElementById('sc-multipair').textContent =
     `Active route: ${{mp.active_symbol || '—'}} · reason: ${{mp.reason || '—'}} · candidates: ${{cands}}`;
   document.getElementById('sc-watch').innerHTML = wl.map(s =>
