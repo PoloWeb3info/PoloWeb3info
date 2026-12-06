@@ -347,16 +347,11 @@ def evaluate_position_sizing(
         cfg=cfg,
     )
 
-    # Only meaningful on a BUY path
+    # Only actionable on a BUY path — keep economics for audit, mark not ok
     direction = str(buy_candidate.get("direction") or scored.get("action") or "").upper()
     if direction not in {"BUY"} and not scored.get("executable_buy_candidate"):
-        if result.ok:
-            # Keep economics but mark not actionable without candidate
-            result.ok = False
-            result.reasons = list(result.reasons) + ["no_buy_candidate"]
-            result.quantity = 0.0
-            result.position_size_usdt = 0.0
-        elif "no_buy_candidate" not in result.reasons:
+        result.ok = False
+        if "no_buy_candidate" not in result.reasons:
             result.reasons = list(result.reasons) + ["no_buy_candidate"]
     return result
 
