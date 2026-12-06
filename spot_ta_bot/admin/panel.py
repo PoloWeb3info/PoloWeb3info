@@ -148,10 +148,19 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .metric .hint{{color:var(--muted);font-size:.75rem;margin-top:.35rem}}
 .metric.accent{{border-color:#245747}}
 .section-title{{font-size:1rem;font-weight:600;margin:0 0 .75rem}}
+.status-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem}}
+.status-row{{display:flex;align-items:center;justify-content:space-between;gap:.75rem;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.75rem .9rem}}
+.status-row .name{{font-size:.9rem;font-weight:500}}
+.status-row .detail{{color:var(--muted);font-size:.72rem;font-family:"IBM Plex Mono",monospace;margin-top:.2rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:42vw}}
+.badge{{flex-shrink:0;min-width:5.2rem;text-align:center;padding:.28rem .55rem;border-radius:4px;font-size:.72rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-family:"IBM Plex Mono",monospace}}
+.badge.ok{{background:#143528;color:var(--ok)}}
+.badge.degraded{{background:#3a3010;color:var(--warn)}}
+.badge.error{{background:#3a1515;color:var(--bad)}}
+.badge.unknown,.badge.info{{background:var(--chip);color:var(--muted)}}
 pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:1rem;max-height:70vh;overflow:auto;font-size:.8rem;font-family:"IBM Plex Mono",monospace}}
 .card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
 @media (max-width:1100px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-@media (max-width:860px){{body{{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}} .grid{{grid-template-columns:1fr 1fr}}}}
+@media (max-width:860px){{body{{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}} .grid{{grid-template-columns:1fr 1fr}} .status-grid{{grid-template-columns:1fr}}}}
 @media (max-width:520px){{.grid{{grid-template-columns:1fr}}}}
 </style></head>
 <body>
@@ -190,6 +199,9 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <h1 class="section-title" style="margin-top:1.4rem">Performance</h1>
     <div class="sub" style="margin-top:-.35rem">Realized / unrealized PnL · fees · risk stats</div>
     <div class="grid" id="perf-metrics"></div>
+    <h1 class="section-title" style="margin-top:1.4rem">System Status</h1>
+    <div class="sub" style="margin-top:-.35rem">Separate indicators for every service</div>
+    <div class="status-grid" id="sys-status"></div>
   </section>
 
   <section id="view-json" class="card">
@@ -208,6 +220,11 @@ const METRICS = [
   {{key:'total_trades', label:'Total Trades', hint:'Closed round-trips', money:false}},
   {{key:'total_buy_orders', label:'Total Buy Orders', hint:'Buy fills', money:false}},
   {{key:'total_sell_orders', label:'Total Sell Orders', hint:'Sell fills', money:false}},
+];
+const SYS_LABELS = [
+  'Binance API Status','Market Data Status','WebSocket Status','Scanner Status',
+  'Indicator Engine Status','Regression Engine Status','Strategy Engine Status',
+  'Risk Engine Status','Execution Mode','Last Successful Data Update'
 ];
 const PERF = [
   {{key:'total_realized_net_pnl', label:'Total Realized Net PnL', hint:'Closed trades net', money:true, signed:true, accent:true}},
@@ -229,6 +246,7 @@ const viewDash = document.getElementById('view-dashboard');
 const viewJson = document.getElementById('view-json');
 const metricsEl = document.getElementById('metrics');
 const perfEl = document.getElementById('perf-metrics');
+const sysEl = document.getElementById('sys-status');
 let active = '/api/admin/dashboard/';
 let autoOn = true;
 let timer = null;
@@ -296,6 +314,12 @@ function renderOverview(j) {{
   apiEl.className = 'pill ' + (api ? 'ok' : 'bad');
   document.getElementById('dash-sub').textContent =
     `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Live ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}`;
+  const services = (j.system_status && j.system_status.services) || j.system_status_services || [];
+  sysEl.innerHTML = services.map(s => {{
+    const state = s.state || 'unknown';
+    const when = s.updated_at ? new Date(Number(s.updated_at) * 1000).toLocaleString() : '';
+    return `<div class="status-row"><div><div class="name">${{s.label || s.id}}</div><div class="detail" title="${{(s.detail || '') + (when ? ' · ' + when : '')}}">${{s.detail || ''}}${{when ? ' · ' + when : ''}}</div></div><span class="badge ${{state}}">${{state}}</span></div>`;
+  }}).join('') || '<div class="sub">No system status yet.</div>';
 }}
 async function refreshHealth() {{
   try {{

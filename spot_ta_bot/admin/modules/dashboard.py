@@ -1,4 +1,4 @@
-"""Admin Panel §3.1 — Main Dashboard / Account Overview + Performance."""
+"""Admin Panel §3.1 — Main Dashboard (Account Overview + Performance + System Status)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from spot_ta_bot.admin.deps import current_status, require_admin
 from spot_ta_bot.modules.account_overview import account_overview_from_status
 from spot_ta_bot.modules.performance_metrics import performance_from_status
+from spot_ta_bot.modules.system_status import system_status_from_status
 
 router = APIRouter(prefix="/api/admin/dashboard", tags=["Admin: Dashboard"])
 
@@ -16,6 +17,7 @@ async def dashboard(_: None = Depends(require_admin)) -> dict:
     st = current_status()
     overview = account_overview_from_status(st)
     performance = performance_from_status(st)
+    system_status = system_status_from_status(st)
     return {
         "module": "dashboard",
         "ok": True,
@@ -23,6 +25,7 @@ async def dashboard(_: None = Depends(require_admin)) -> dict:
         "title": "Main Dashboard",
         "account_overview": overview,
         "performance": performance,
+        "system_status": system_status,
         # Account Overview flat aliases
         "initial_capital": overview["initial_capital_usdt"],
         "current_simulated_equity": overview["current_simulated_equity_usdt"],
@@ -44,6 +47,10 @@ async def dashboard(_: None = Depends(require_admin)) -> dict:
         "profit_factor": performance["profit_factor"],
         "profit_factor_display": performance["profit_factor_display"],
         "maximum_drawdown": performance["maximum_drawdown_pct"],
+        # System status convenience
+        "system_status_services": system_status.get("services"),
+        "system_status_summary": system_status.get("summary"),
+        "last_successful_data_update_ts": system_status.get("last_successful_data_update_ts"),
         "trading_mode": st.get("trading_mode"),
         "symbol": st.get("symbol"),
         "price": st.get("price"),

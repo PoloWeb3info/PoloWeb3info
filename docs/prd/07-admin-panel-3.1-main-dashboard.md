@@ -30,4 +30,19 @@ Displayed on the Main Dashboard (`/` · `/api/admin/dashboard`):
 | Profit Factor | Gross wins / \|gross losses\| |
 | Maximum Drawdown | Peak-to-trough equity drawdown % |
 
+## System Status
+
+Separate indicator per service (`ok` / `degraded` / `error` / `unknown` / `info`):
+
+- Binance API Status
+- Market Data Status
+- WebSocket Status
+- Scanner Status
+- Indicator Engine Status
+- Regression Engine Status
+- Strategy Engine Status
+- Risk Engine Status
+- Execution Mode
+- Last Successful Data Update
+
 Live trading remains gated; values reflect simulation / paper ledger until legal unlock.

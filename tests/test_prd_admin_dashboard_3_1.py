@@ -15,6 +15,20 @@ from spot_ta_bot.modules.execution import ExecutionEngine
 from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
 from spot_ta_bot.modules.risk.engine import RiskDecision
 from spot_ta_bot.modules.signals.engine import TradeSignal
+from spot_ta_bot.modules.system_status import system_status_from_runtime
+
+REQUIRED_SYSTEM_STATUS_IDS = [
+    "binance_api",
+    "market_data",
+    "websocket",
+    "scanner",
+    "indicator_engine",
+    "regression_engine",
+    "strategy_engine",
+    "risk_engine",
+    "execution_mode",
+    "last_data_update",
+]
 
 
 REQUIRED_OVERVIEW_KEYS = [
@@ -194,3 +208,63 @@ def test_home_page_includes_account_overview_ui() -> None:
     assert "Win Rate" in html
     assert "Profit Factor" in html
     assert "Maximum Drawdown" in html
+    assert "System Status" in html
+    assert "Binance API Status" in html
+    assert "Market Data Status" in html
+    assert "WebSocket Status" in html
+    assert "Scanner Status" in html
+    assert "Indicator Engine Status" in html
+    assert "Regression Engine Status" in html
+    assert "Strategy Engine Status" in html
+    assert "Risk Engine Status" in html
+    assert "Execution Mode" in html
+    assert "Last Successful Data Update" in html
+
+
+def test_system_status_has_separate_indicators() -> None:
+    block = system_status_from_runtime(
+        api_monitor={"ok": True, "last_ok_ts": 1_700_000_000.0, "endpoint": "https://data-api.binance.vision", "last_latency_ms": 12},
+        websocket={"connected": True, "running": True, "messages": 3, "symbol": "btcusdt", "last_message_ts": 1_700_000_000.0},
+        workflow_stages={
+            "binance_market_data": {"status": "ok"},
+            "market_scanner": {"status": "ok", "price": 1.0},
+            "technical_indicator_calculation": {"status": "ok"},
+            "regression_trend_analysis": {"status": "ok"},
+        },
+        analysis={"ready": True, "indicators": {"rsi": 50}, "regression": {"trend": "up"}},
+        strategy_decision={"reason": "strategy_go"},
+        strategy_controls={"master_enabled": True},
+        risk={"allow": False, "reason": "no_trade_signal"},
+        trading_mode="simulation",
+        effective_execution_mode="simulation",
+        live_orders_allowed=False,
+        now=1_700_000_010.0,
+    )
+    ids = [s["id"] for s in block["services"]]
+    assert ids == REQUIRED_SYSTEM_STATUS_IDS
+    assert all("state" in s and "label" in s for s in block["services"])
+    assert block["summary"]["total"] == 10
+
+
+def test_dashboard_api_includes_system_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    status_path = tmp_path / "status.json"
+    monkeypatch.setenv("STATUS_PATH", str(status_path))
+    monkeypatch.setenv("ADMIN_PASSWORD", "change-me")
+    monkeypatch.setenv("TRADING_MODE", "simulation")
+    monkeypatch.setenv("STARTING_CAPITAL_USDT", "100")
+    monkeypatch.setenv("ADMIN_ENABLED", "0")
+    monkeypatch.setenv("RUN_BACKTEST_ON_START", "0")
+    import spot_ta_bot.admin.deps as deps
+    import spot_ta_bot.admin.panel as panel
+
+    monkeypatch.setattr(deps, "STATUS_PATH", str(status_path))
+    monkeypatch.setattr(panel, "STATUS_PATH", str(status_path))
+    bot = SpotTABot(load_config())
+    st = bot.tick()
+    assert st.get("system_status")
+    assert [s["id"] for s in st["system_status"]["services"]] == REQUIRED_SYSTEM_STATUS_IDS
+    client = TestClient(app)
+    body = client.get("/api/admin/dashboard/", headers={"X-Admin-Password": "change-me"}).json()
+    assert body["ok"] is True
+    assert len(body["system_status"]["services"]) == 10
+    assert body["system_status_summary"]["total"] == 10

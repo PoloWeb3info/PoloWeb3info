@@ -16,6 +16,7 @@ from spot_ta_bot.modules.execution import ExecutionEngine
 from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
+from spot_ta_bot.modules.system_status import system_status_from_runtime
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import write_status
 from spot_ta_bot.workflow import WORKFLOW_STAGES, SystemWorkflow
@@ -167,6 +168,7 @@ class SpotTABot:
             "primary_objective": self.cfg.primary_objective,
             "account_overview": overview,
             "performance": performance,
+            "system_status": None,  # filled below after full status fields assembled
             "capital": {
                 "starting_usdt": overview["initial_capital_usdt"],
                 "equity_usdt": overview["current_simulated_equity_usdt"],
@@ -266,6 +268,19 @@ class SpotTABot:
             "database": self.db.health(),
             "error": None,
         }
+        status["system_status"] = system_status_from_runtime(
+            api_monitor=status["api_monitor"],
+            websocket=status["websocket"],
+            workflow_stages=status["workflow_stages"],
+            analysis=status["analysis"],
+            strategy_decision=status["strategy_decision"],
+            strategy_controls=status["strategy_controls"],
+            risk=status["risk"],
+            trading_mode=status["trading_mode"],
+            effective_execution_mode=status["effective_execution_mode"],
+            live_orders_allowed=sec.live_orders_allowed,
+            security_reason=sec.reason,
+        )
         status["_candles_for_db"] = candles
         db_write = self.db.persist_cycle(status)
         status.pop("_candles_for_db", None)
