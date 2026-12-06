@@ -113,7 +113,6 @@ class SpotTABot:
                 if free > 0:
                     self.execution.portfolio.quote_usdt = free
                     self.execution.portfolio.starting_capital_usdt = free
-                    self.cfg.starting_capital_usdt = free
                     logger.info("live wallet seeded quote_usdt=%.4f", free)
                 hydrated = self._hydrate_live_open_positions(bal)
                 if hydrated:
@@ -273,7 +272,9 @@ class SpotTABot:
             eq = float(self.execution.portfolio.equity_usdt)
             if eq > float(self.execution.portfolio.starting_capital_usdt or 0):
                 self.execution.portfolio.starting_capital_usdt = eq
-                self.cfg.starting_capital_usdt = eq
+                risk = getattr(self, "core_risk", None)
+                if risk is not None:
+                    risk.starting_capital_usdt = float(eq)
         except Exception:  # noqa: BLE001
             pass
         return hydrated
