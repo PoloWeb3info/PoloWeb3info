@@ -84,6 +84,7 @@ async def get_exchange_api(_: None = Depends(require_admin)) -> dict:
                 "connect_api",
                 "verify_connection",
                 "test_account_access",
+                "live_balances",
                 "disconnect_api",
                 "rotate_credentials",
             ],
@@ -116,6 +117,27 @@ async def verify_connection(_: dict = Depends(require_secure("api.catalog.read",
 async def test_account_access(_: dict = Depends(require_secure("api.catalog.read", mutating=True))) -> dict:
     result = creds.test_account_access()
     return _scrub({"ok": bool(result.get("ok")), "action": "test_account_access", **result})
+
+
+@router.get("/live-balances")
+async def live_balances(_: None = Depends(require_admin)) -> dict:
+    """Read-only Binance spot balances for Admin dashboard (does not unlock live orders)."""
+    st = current_status()
+    symbol = str(st.get("symbol") or "BTC/USDT")
+    base = symbol.split("/")[0] if "/" in symbol else None
+    snap = creds.fetch_live_spot_balances(force=True, quote_asset="USDT", base_asset=base)
+    return _scrub(
+        {
+            "ok": bool(snap.get("ok")),
+            "action": "live_balances",
+            "module": "exchange_api",
+            "symbol": symbol,
+            "price": st.get("price"),
+            **snap,
+            "live_orders_allowed": security_state().live_orders_allowed,
+            "note": "Display-only live balances; order placement remains legally gated",
+        }
+    )
 
 
 @router.post("/disconnect")

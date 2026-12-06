@@ -199,6 +199,9 @@ async def health() -> dict[str, Any]:
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
         "admin_modules": len(ADMIN_MODULES),
         "backend_engines": len(BACKEND_ENGINES),
+        "balance_source": st.get("balance_source")
+        or (st.get("account_overview") or {}).get("balance_source")
+        or "simulation",
         "status_present": Path(STATUS_PATH).is_file(),
     }
 
@@ -781,8 +784,8 @@ body.gated{{display:block;min-height:100vh}}
 </main>
 <script>
 const METRICS = [
-  {{key:'initial_capital', label:'Initial Capital', hint:'Starting sim capital', money:true}},
-  {{key:'current_simulated_equity', label:'Current Simulated Equity', hint:'Mark-to-market', money:true, accent:true}},
+  {{key:'initial_capital', label:'Initial Capital', hint:'Starting sim capital', money:true, simOnly:true}},
+  {{key:'current_simulated_equity', label:'Current Equity', hint:'Mark-to-market', money:true, accent:true}},
   {{key:'available_balance', label:'Available Balance', hint:'Free USDT', money:true}},
   {{key:'locked_balance', label:'Locked Balance', hint:'In open positions', money:true}},
   {{key:'active_positions', label:'Active Positions', hint:'Open spot positions', money:false}},
@@ -936,9 +939,25 @@ function cardHtml(m, raw) {{
   return `<article class="metric${{m.accent ? ' accent' : ''}}"><div class="label">${{m.label}}</div><div class="value${{tone}}">${{value}}</div><div class="hint">${{m.hint}}</div></article>`;
 }}
 function renderOverview(j) {{
+  const liveBal = (j.balance_source === 'binance_live') || ((j.account_overview || {{}}).balance_source === 'binance_live');
   metricsEl.innerHTML = METRICS.map(m => {{
     const raw = j[m.key] ?? (j.account_overview || {{}})[m.key + (m.money ? '_usdt' : '')] ?? (j.account_overview || {{}})[m.key];
-    return cardHtml(m, raw);
+    const card = {{ ...m }};
+    if (liveBal) {{
+      if (m.key === 'current_simulated_equity') {{
+        card.label = 'Binance Equity (est.)';
+        card.hint = 'USDT + base×price (live read)';
+      }} else if (m.key === 'available_balance') {{
+        card.label = 'Binance Available';
+        card.hint = 'Live free USDT';
+      }} else if (m.key === 'locked_balance') {{
+        card.label = 'Binance Locked';
+        card.hint = 'Live locked USDT';
+      }} else if (m.key === 'initial_capital') {{
+        card.hint = 'Sim starting capital (reference)';
+      }}
+    }}
+    return cardHtml(card, raw);
   }}).join('');
   perfEl.innerHTML = PERF.map(m => {{
     let raw = j[m.key];
@@ -960,8 +979,18 @@ function renderOverview(j) {{
   const apiEl = document.getElementById('m-api');
   apiEl.textContent = api === true ? 'api ok' : (api === false ? 'api down' : 'api —');
   apiEl.className = 'pill ' + (api ? 'ok' : 'bad');
-  document.getElementById('dash-sub').textContent =
-    `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Live ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}`;
+  let balPill = document.getElementById('m-balance-source');
+  if (!balPill) {{
+    balPill = document.createElement('span');
+    balPill.id = 'm-balance-source';
+    document.getElementById('m-api').parentElement.appendChild(balPill);
+  }}
+  balPill.className = 'pill ' + (liveBal ? 'ok' : '');
+  balPill.textContent = liveBal ? 'balance: Binance live' : 'balance: simulation';
+  const liveErr = (j.live_binance && j.live_binance.error) || (j.account_overview || {{}}).live_binance_error;
+  document.getElementById('dash-sub').textContent = liveBal
+    ? `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Binance live balances · Orders ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}`
+    : `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Sim balances · Orders ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}${{liveErr ? ' · live bal err' : ''}}`;
   const services = (j.system_status && j.system_status.services) || j.system_status_services || [];
   sysEl.innerHTML = services.map(s => {{
     const state = s.state || 'unknown';

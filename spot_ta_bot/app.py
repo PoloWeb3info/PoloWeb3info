@@ -10,10 +10,14 @@ from spot_ta_bot.config import SystemConfig, load_config
 from spot_ta_bot.db.service import DatabaseService
 from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.engines.runtime import BackendRuntime
-from spot_ta_bot.modules.account_overview import account_overview_from_portfolio
+from spot_ta_bot.modules.account_overview import (
+    account_overview_from_portfolio,
+    merge_live_binance_overview,
+)
 from spot_ta_bot.modules.backtest import run_backtest
 from spot_ta_bot.modules.execution import ExecutionEngine
 from spot_ta_bot.modules import market_scanner as market_scanner_mod
+from spot_ta_bot.modules.exchange_credentials import credentials_present, fetch_live_spot_balances
 from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
@@ -245,6 +249,20 @@ class SpotTABot:
         price = float(result["price"])
         self.execution.mark(price)
         overview = account_overview_from_portfolio(self.execution.portfolio)
+        live_binance = None
+        if credentials_present():
+            base = self.cfg.symbol.split("/")[0] if "/" in self.cfg.symbol else None
+            live_binance = fetch_live_spot_balances(
+                force=False,
+                quote_asset="USDT",
+                base_asset=base,
+            )
+            overview = merge_live_binance_overview(
+                overview,
+                live_binance,
+                price=price,
+                symbol=self.cfg.symbol,
+            )
         performance = performance_from_portfolio(self.execution.portfolio)
         ind_vals = (analysis.indicators or {}).get("values") or {}
 
@@ -262,6 +280,8 @@ class SpotTABot:
             "modules": list(self.cfg.modules),
             "primary_objective": self.cfg.primary_objective,
             "account_overview": overview,
+            "live_binance": live_binance,
+            "balance_source": overview.get("balance_source") or "simulation",
             "performance": performance,
             "market_scanner": {
                 "ok": scanner_snapshot.get("ok"),

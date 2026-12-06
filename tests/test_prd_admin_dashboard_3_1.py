@@ -191,7 +191,7 @@ def test_home_page_includes_account_overview_ui() -> None:
     html = client.get("/").text
     assert "Account Overview" in html
     assert "Initial Capital" in html
-    assert "Current Simulated Equity" in html
+    assert "Current Equity" in html
     assert "Available Balance" in html
     assert "Locked Balance" in html
     assert "Active Positions" in html

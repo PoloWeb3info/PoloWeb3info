@@ -362,38 +362,149 @@ def verify_connection() -> dict[str, Any]:
 
 
 def test_account_access() -> dict[str, Any]:
-    """Test private spot account access without returning balances detail secrets beyond counts."""
-    rec = load_record()
+    """Test private spot account access; includes USDT live balances for Admin overview."""
+    snap = fetch_live_spot_balances(force=True)
+    if not snap.get("ok"):
+        return {
+            "ok": False,
+            "error": snap.get("error") or "account_access_failed",
+            "view": public_view(),
+        }
+    return {
+        "ok": True,
+        "account_access": True,
+        "can_trade": snap.get("can_trade"),
+        "can_withdraw": False,  # policy: never treat withdraw as allowed
+        "account_type": snap.get("account_type"),
+        "non_zero_asset_count": snap.get("non_zero_asset_count"),
+        "usdt_free": snap.get("usdt_free"),
+        "usdt_locked": snap.get("usdt_locked"),
+        "usdt_total": snap.get("usdt_total"),
+        "assets": snap.get("assets"),
+        "view": public_view(),
+        "balance_source": "binance_live",
+        "note": "Live spot balances for dashboard; live order placement remains legally gated",
+    }
+
+
+_LIVE_BAL_CACHE: dict[str, Any] = {"ts": 0.0, "payload": None}
+_LIVE_BAL_TTL_SEC = float(os.getenv("LIVE_BALANCE_CACHE_SEC") or 12)
+
+
+def fetch_live_spot_balances(
+    *,
+    force: bool = False,
+    quote_asset: str = "USDT",
+    base_asset: str | None = None,
+) -> dict[str, Any]:
+    """Signed Binance spot account balances for Admin live overview (read-only).
+
+    Does not enable live order placement. Short TTL cache avoids rate-limit on panel refresh.
+    """
+    now = time.time()
+    cached = _LIVE_BAL_CACHE.get("payload")
+    if (
+        not force
+        and isinstance(cached, dict)
+        and cached.get("ok")
+        and (now - float(_LIVE_BAL_CACHE.get("ts") or 0)) < _LIVE_BAL_TTL_SEC
+    ):
+        return dict(cached)
+
+    if not credentials_present():
+        out = {
+            "ok": False,
+            "error": "credentials_missing",
+            "balance_source": "none",
+            "live_orders_not_implied": True,
+        }
+        _LIVE_BAL_CACHE["ts"] = now
+        _LIVE_BAL_CACHE["payload"] = out
+        return dict(out)
+
     try:
         acct = _signed_get("/api/v3/account", {"recvWindow": 5000})
         balances = acct.get("balances") if isinstance(acct, dict) else []
+        by_asset: dict[str, dict[str, float]] = {}
         non_zero = 0
+        assets: list[dict[str, Any]] = []
         if isinstance(balances, list):
             for b in balances:
+                asset = str(b.get("asset") or "").upper()
+                if not asset:
+                    continue
                 try:
-                    if float(b.get("free") or 0) + float(b.get("locked") or 0) > 0:
-                        non_zero += 1
+                    free = float(b.get("free") or 0)
+                    locked = float(b.get("locked") or 0)
                 except (TypeError, ValueError):
                     continue
+                total = free + locked
+                if total <= 0:
+                    continue
+                non_zero += 1
+                by_asset[asset] = {"free": free, "locked": locked, "total": total}
+                assets.append(
+                    {
+                        "asset": asset,
+                        "free": round(free, 8),
+                        "locked": round(locked, 8),
+                        "total": round(total, 8),
+                    }
+                )
+        assets.sort(key=lambda r: r["total"], reverse=True)
+        quote = quote_asset.upper()
+        q = by_asset.get(quote) or {"free": 0.0, "locked": 0.0, "total": 0.0}
+        base_info = None
+        if base_asset:
+            base_info = by_asset.get(base_asset.upper())
+
+        rec = load_record()
         rec.connected = True
         rec.connection_status = "connected"
-        rec.last_successful_connection_ts = time.time()
+        rec.last_successful_connection_ts = now
         rec.last_api_error = ""
-        rec.updated_at = time.time()
+        rec.updated_at = now
         save_record(rec)
-        return {
+
+        out = {
             "ok": True,
-            "account_access": True,
+            "balance_source": "binance_live",
+            "live_orders_not_implied": True,
+            "fetched_at": now,
+            "account_type": acct.get("accountType") if isinstance(acct, dict) else None,
             "can_trade": bool(acct.get("canTrade")) if isinstance(acct, dict) else None,
-            "can_withdraw": False,  # policy: never treat withdraw as allowed
-            "account_type": (acct.get("accountType") if isinstance(acct, dict) else None),
             "non_zero_asset_count": non_zero,
+            "quote_asset": quote,
+            "usdt_free": round(float(q["free"]), 8) if quote == "USDT" else round(float(q["free"]), 8),
+            "usdt_locked": round(float(q["locked"]), 8),
+            "usdt_total": round(float(q["total"]), 8),
+            "quote_free": round(float(q["free"]), 8),
+            "quote_locked": round(float(q["locked"]), 8),
+            "quote_total": round(float(q["total"]), 8),
+            "base_asset": (base_asset.upper() if base_asset else None),
+            "base_free": round(float(base_info["free"]), 8) if base_info else 0.0,
+            "base_locked": round(float(base_info["locked"]), 8) if base_info else 0.0,
+            "base_total": round(float(base_info["total"]), 8) if base_info else 0.0,
+            "assets": assets[:25],
             "view": public_view(rec),
-            "note": "Balance amounts intentionally omitted from admin response",
         }
+        _LIVE_BAL_CACHE["ts"] = now
+        _LIVE_BAL_CACHE["payload"] = out
+        return dict(out)
     except RuntimeError as exc:
+        rec = load_record()
         rec.connected = False
         rec.connection_status = "error"
         rec.last_api_error = str(exc)[:400]
+        rec.updated_at = time.time()
         save_record(rec)
-        return {"ok": False, "error": "account_access_failed", "view": public_view(rec)}
+        out = {
+            "ok": False,
+            "error": str(exc)[:400],
+            "balance_source": "binance_live",
+            "live_orders_not_implied": True,
+            "view": public_view(rec),
+        }
+        _LIVE_BAL_CACHE["ts"] = now
+        _LIVE_BAL_CACHE["payload"] = out
+        return dict(out)
