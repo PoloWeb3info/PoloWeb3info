@@ -218,7 +218,13 @@ def score_signal(
 
     # ── Regression Channel Setup (10) ──────────────────────────────────
     channel = reg.get("channel_signals") or {}
-    h1_strong_bull = bool(isinstance(direction, dict) and direction.get("strong_bullish"))
+    h1_strong_bull = bool(
+        isinstance(direction, dict)
+        and (
+            direction.get("strong_bullish")
+            or (direction.get("bias") == "bullish" and direction.get("strength") in {"strong", "moderate"})
+        )
+    )
     if side == "buy":
         buys = list(channel.get("buy_candidates") or [])
         if "lower_channel_reclaim" in buys or reg.get("near_lower"):
