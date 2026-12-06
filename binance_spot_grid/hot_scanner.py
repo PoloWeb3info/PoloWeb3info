@@ -68,8 +68,8 @@ class HotScannerConfig:
     # User upgrade: vol ≥1.5× on 30m or 1h (required)
     min_vol_ratio_30m: float = 1.50
     min_vol_ratio_1h: float = 1.50
-    # User upgrade: 15m gain ≥1% (100bps); prefer up to 2%
-    min_gain_bps: float = 100.0
+    # User upgrade: 15m gain ≥2% (200bps)
+    min_gain_bps: float = 200.0
     min_hot_score: float = 1.10
     min_prev_quote_vol_5m: float = 1_000.0
     min_now_quote_vol_5m: float = 2_000.0

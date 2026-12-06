@@ -30,7 +30,7 @@ class SmartGridConfig:
     requote_bps: float = 25.0
     min_notional: float = 10.0  # user floor: every place/exit ≥ $10
     # Deeper first bid → fewer noise fills / less fee churn
-    first_bid_bps: float = 28.0
+    first_bid_bps: float = 45.0  # deeper bids → less hot chase
     multi_enabled: bool = True
     max_active_pairs: int = 2  # focus: 2 concurrent hot grids
     # 2 pairs × ~$25 × 2 levels (clears Binance min notional cleanly)
@@ -42,7 +42,7 @@ class SmartGridConfig:
     use_maker_tp: bool = False
     take_profit_bps: float = 35.0
     trail_sl_bps: float = 25.0  # 0.25% from peak once armed
-    trail_arm_bps: float = 60.0  # need +0.60% before tight trail
+    trail_arm_bps: float = 70.0  # need +0.70% before tight trail
     hard_sl_bps: float = 100.0  # pre-arm dump stop −1.0%
     stop_loss_bps: float = 100.0
     # Once armed, never trail-sell below entry + fee buffer (breakeven-aware)
@@ -51,7 +51,7 @@ class SmartGridConfig:
     max_hold_sec: float = 0.0
     max_inv_frac: float = 0.50
     exit_cooloff_sec: float = 180.0
-    max_round_trips_day: int = 16  # daily trade cap (fee protection)
+    max_round_trips_day: int = 8  # fewer RTs / day (fee protection)
 
 
 @dataclass

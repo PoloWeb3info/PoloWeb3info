@@ -191,7 +191,7 @@ class GridBot:
             min_last_price=float(os.getenv("HOT_MIN_LAST_PRICE") or 0.02),
             min_vol_ratio_30m=float(os.getenv("HOT_MIN_VOL_RATIO_30M") or 1.5),
             min_vol_ratio_1h=float(os.getenv("HOT_MIN_VOL_RATIO_1H") or 1.5),
-            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 100),  # ≥1% / 15m
+            min_gain_bps=float(os.getenv("HOT_MIN_GAIN_BPS") or 200),  # ≥2% / 15m
             # Prefer HOT_MAX_SPREAD_PCT (e.g. 0.25 → 0.25% = 25bps); else BPS.
             max_spread_bps=(
                 float(os.getenv("HOT_MAX_SPREAD_PCT")) * 100.0
@@ -246,7 +246,7 @@ class GridBot:
             min_notional=float(
                 os.getenv("SG_MIN_NOTIONAL") or os.getenv("MOM_MIN_NOTIONAL") or 10.0
             ),
-            first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 28.0),
+            first_bid_bps=float(os.getenv("SG_FIRST_BID_BPS") or 45.0),  # deeper = less chase
             multi_enabled=str(os.getenv("SG_MULTI_PAIR") or "1").strip().lower()
             in {"1", "true", "yes", "on"},
             max_active_pairs=int(float(os.getenv("HOT_MAX_ACTIVE_PAIRS") or 2)),
@@ -261,7 +261,7 @@ class GridBot:
             in {"1", "true", "yes", "on"},
             take_profit_bps=float(os.getenv("SG_TAKE_PROFIT_BPS") or 35.0),
             trail_sl_bps=float(os.getenv("SG_TRAIL_SL_BPS") or 25.0),
-            trail_arm_bps=float(os.getenv("SG_TRAIL_ARM_BPS") or 60.0),
+            trail_arm_bps=float(os.getenv("SG_TRAIL_ARM_BPS") or 70.0),  # stricter arm
             hard_sl_bps=float(os.getenv("SG_HARD_SL_BPS") or 100.0),
             breakeven_bps=float(os.getenv("SG_BREAKEVEN_BPS") or 25.0),
             giveback_bps=float(os.getenv("SG_GIVEBACK_BPS") or 25.0),
@@ -271,7 +271,7 @@ class GridBot:
             max_hold_sec=float(os.getenv("SG_MAX_HOLD_SEC") or 0.0),
             max_inv_frac=float(os.getenv("SG_MAX_INV_FRAC") or 0.50),
             exit_cooloff_sec=float(os.getenv("SG_EXIT_COOLOFF_SEC") or 180.0),
-            max_round_trips_day=int(float(os.getenv("SG_MAX_RT_DAY") or 16)),
+            max_round_trips_day=int(float(os.getenv("SG_MAX_RT_DAY") or 8)),
         )
 
     def _make_exchange(self) -> Exchange:
