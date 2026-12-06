@@ -46,16 +46,65 @@ class Portfolio:
     fills: list[dict] = field(default_factory=list)
     realized_pnl_usdt: float = 0.0
     fees_usdt: float = 0.0
-    position: OpenPosition | None = None
+    # Multi-position book: normalized symbol → OpenPosition (up to MAX_SIMULTANEOUS_POSITIONS).
+    positions: dict[str, OpenPosition] = field(default_factory=dict)
+    mark_prices: dict[str, float] = field(default_factory=dict)
     mark_px: float = 0.0
     pending_orders: list[PendingOrder] = field(default_factory=list)
+    _context_symbol: str | None = None
+
+    @staticmethod
+    def _key(symbol: str | None) -> str:
+        return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
+
+    def position_for(self, symbol: str | None) -> OpenPosition | None:
+        if not symbol:
+            return None
+        return self.positions.get(self._key(symbol))
+
+    def open_symbols(self) -> list[str]:
+        return [p.symbol for p in self.positions.values()]
+
+    def open_position_count(self) -> int:
+        return len(self.positions)
+
+    @property
+    def position(self) -> OpenPosition | None:
+        """Compat: active-cycle position, else sole open position."""
+        if self._context_symbol:
+            pos = self.positions.get(self._key(self._context_symbol))
+            if pos is not None:
+                return pos
+        if len(self.positions) == 1:
+            return next(iter(self.positions.values()))
+        return None
+
+    @position.setter
+    def position(self, pos: OpenPosition | None) -> None:
+        if pos is None:
+            key = self._key(self._context_symbol) if self._context_symbol else ""
+            if key and key in self.positions:
+                self.positions.pop(key, None)
+            elif len(self.positions) == 1:
+                self.positions.clear()
+            self.base_qty = float(self.position.qty) if self.position else 0.0
+            return
+        key = self._key(pos.symbol)
+        self.positions[key] = pos
+        self._context_symbol = pos.symbol
+        self.base_qty = float(pos.qty)
 
     @property
     def equity_usdt(self) -> float:
         pos_val = 0.0
-        if self.position and self.mark_px > 0:
-            pos_val = self.position.qty * self.mark_px
-        elif self.base_qty and self.mark_px > 0:
+        for key, pos in self.positions.items():
+            px = float(self.mark_prices.get(key) or 0.0)
+            if px <= 0 and self._key(self._context_symbol) == key:
+                px = float(self.mark_px or 0.0)
+            if px <= 0:
+                px = float(pos.entry_px or 0.0)
+            pos_val += float(pos.qty) * px
+        if not self.positions and self.base_qty and self.mark_px > 0:
             pos_val = self.base_qty * self.mark_px
         return float(self.quote_usdt + pos_val)
 
@@ -75,12 +124,18 @@ class ExecutionEngine:
         )
         self._live_client = None
         self._symbol_filters: dict[str, dict[str, float]] = {}
+        self.max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
 
     def _fee(self, notional: float) -> float:
         return abs(notional) * self.FEE_RATE
 
     def _live_enabled(self) -> bool:
         return self.trading_mode == "live" and bool(security_state().live_orders_allowed)
+
+    def _can_open_symbol(self, symbol: str) -> bool:
+        if self.portfolio.position_for(symbol) is not None:
+            return False
+        return self.portfolio.open_position_count() < int(self.max_positions)
 
     def _api(self) -> Any:
         if self._live_client is None:
@@ -162,23 +217,24 @@ class ExecutionEngine:
         return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
 
     def mark(self, price: float, *, symbol: str | None = None) -> None:
-        """Update mark price only when it belongs to the open position's symbol (multi-pair safe)."""
-        pos = self.portfolio.position
-        if pos is not None and symbol is not None:
-            if self._norm_sym(symbol) != self._norm_sym(pos.symbol):
-                return
-        self.portfolio.mark_px = float(price)
+        """Update mark price for the given symbol (multi-position book)."""
+        px = float(price)
+        self.portfolio.mark_px = px
+        if symbol:
+            key = self._norm_sym(symbol)
+            self.portfolio.mark_prices[key] = px
+            self.portfolio._context_symbol = symbol
 
     def manage_exits(self, price: float, *, symbol: str | None = None) -> dict[str, Any] | None:
         """Automatic SL/TP management (PRD §2 #9).
 
         Multi-pair hard rule: never evaluate exits with another symbol's price.
-        That previously false-triggered stops (e.g. RAY SL hit by a ~$0.09 alt print).
-
         Live mode: exchange OCO owns exits — do not sim-close from local mark.
         """
-        pos = self.portfolio.position
-        if not pos or price <= 0:
+        if price <= 0:
+            return None
+        pos = self.portfolio.position_for(symbol) if symbol else self.portfolio.position
+        if not pos:
             return None
         if symbol is not None and self._norm_sym(symbol) != self._norm_sym(pos.symbol):
             return None
@@ -194,14 +250,14 @@ class ExecutionEngine:
         hit_tp = price >= pos.take_px
         if not (hit_sl or hit_tp):
             return None
-        # Fill at the stop/take level, not a crossed garbage print from another book.
         fill_px = float(pos.stop_px if hit_sl else pos.take_px) or float(price)
-        return self._close(fill_px, reason="stop_loss" if hit_sl else "take_profit")
+        return self._close(fill_px, reason="stop_loss" if hit_sl else "take_profit", symbol=pos.symbol)
 
-    def _close(self, price: float, reason: str) -> dict[str, Any]:
-        pos = self.portfolio.position
+    def _close(self, price: float, reason: str, *, symbol: str | None = None) -> dict[str, Any]:
+        pos = self.portfolio.position_for(symbol) if symbol else self.portfolio.position
         if not pos:
             return {"executed": False, "reason": "no_position"}
+        self.portfolio._context_symbol = pos.symbol
         notional = pos.qty * price
         fee = self._fee(notional)
         entry_fee_alloc = self._fee(pos.size_usdt)
@@ -224,10 +280,9 @@ class ExecutionEngine:
             "order_status": "FILLED",
         }
         self.portfolio.fills.append(fill)
-        # OCO: cancel sibling protective exits when one leg fills
-        self.cancel_pending_orders(kinds=("stop_loss", "take_profit"))
+        # OCO: cancel sibling protective exits for this symbol only
+        self.cancel_pending_orders(kinds=("stop_loss", "take_profit"), symbol=pos.symbol)
         self.portfolio.position = None
-        self.portfolio.base_qty = 0.0
         return {"executed": True, "fill": fill, "oco_canceled_siblings": True}
 
     def partial_close(self, *, qty: float, price: float, reason: str = "partial_take_profit") -> dict[str, Any]:
@@ -297,7 +352,7 @@ class ExecutionEngine:
                 "action": signal.action,
             }
 
-        if signal.action == "buy" and self.portfolio.position is None and price > 0:
+        if signal.action == "buy" and self._can_open_symbol(signal.symbol) and price > 0:
             size = min(risk.position_size_usdt, self.portfolio.quote_usdt)
             if size < 5:
                 return {"executed": False, "mode": self.trading_mode, "reason": "insufficient_quote"}
@@ -306,6 +361,7 @@ class ExecutionEngine:
             self.portfolio.quote_usdt -= size
             stop = price * (1 - risk.stop_loss_pct / 100.0)
             take = price * (1 + risk.take_profit_pct / 100.0)
+            self.portfolio._context_symbol = signal.symbol
             self.portfolio.position = OpenPosition(
                 symbol=signal.symbol,
                 qty=qty,
@@ -315,7 +371,6 @@ class ExecutionEngine:
                 opened_at=time.time(),
                 size_usdt=size,
             )
-            self.portfolio.base_qty = qty
             self.portfolio.fees_usdt += fee
             fill = {
                 "side": "buy",
@@ -336,8 +391,8 @@ class ExecutionEngine:
             self.portfolio.fills.append(fill)
             return {"executed": True, "fill": fill}
 
-        if signal.action == "sell" and self.portfolio.position is not None:
-            return self._close(price, reason="signal_sell")
+        if signal.action == "sell" and self.portfolio.position_for(signal.symbol) is not None:
+            return self._close(price, reason="signal_sell", symbol=signal.symbol)
 
         return {
             "executed": False,
@@ -363,6 +418,14 @@ class ExecutionEngine:
         """
         if qty <= 0 or limit_price <= 0:
             return {"ok": False, "executed": False, "reason": "invalid_pending_entry"}
+        if not self._can_open_symbol(symbol):
+            return {
+                "ok": False,
+                "executed": False,
+                "reason": "max_positions_or_symbol_open",
+                "open_positions": self.portfolio.open_position_count(),
+                "max_positions": self.max_positions,
+            }
         # Cap live notional for safety
         if self._live_enabled():
             notional = float(qty) * float(limit_price)
@@ -469,6 +532,9 @@ class ExecutionEngine:
         take = fill_px * 1.015
         if self.trading_mode != "live":
             self.portfolio.quote_usdt = max(0.0, self.portfolio.quote_usdt - size - fee)
+        if not self._can_open_symbol(order.symbol) and self.portfolio.position_for(order.symbol) is None:
+            return {"side": "buy", "symbol": order.symbol, "reason": "max_positions_reached", "order_status": "REJECTED"}
+        self.portfolio._context_symbol = order.symbol
         self.portfolio.position = OpenPosition(
             symbol=order.symbol,
             qty=qty,
@@ -478,7 +544,6 @@ class ExecutionEngine:
             opened_at=now,
             size_usdt=size,
         )
-        self.portfolio.base_qty = qty
         self.portfolio.fees_usdt += fee
         fill = {
             "side": "buy",
@@ -539,7 +604,7 @@ class ExecutionEngine:
             limit_px = float(order.price or 0)
             live_order = bool((order.meta or {}).get("live")) and self._live_enabled()
 
-            if live_order and self.portfolio.position is None:
+            if live_order and self.portfolio.position_for(order.symbol) is None:
                 ex_id = (order.meta or {}).get("exchange_order_id")
                 q = self._api().query_order(
                     self._binance_symbol(order.symbol),
@@ -596,7 +661,7 @@ class ExecutionEngine:
                 and limit_px > 0
                 and price > 0
                 and price <= limit_px
-                and self.portfolio.position is None
+                and self._can_open_symbol(order.symbol)
             ):
                 size = min(order.qty * limit_px, self.portfolio.quote_usdt)
                 if size >= 5:
@@ -632,15 +697,24 @@ class ExecutionEngine:
             "mode": self.trading_mode,
         }
 
-    def cancel_pending_orders(self, *, kinds: tuple[str, ...] | None = None) -> dict[str, Any]:
+    def cancel_pending_orders(
+        self,
+        *,
+        kinds: tuple[str, ...] | None = None,
+        symbol: str | None = None,
+    ) -> dict[str, Any]:
         """Cancel open pending orders. kinds filters by order_type (e.g. entry)."""
         canceled: list[str] = []
         remaining: list[PendingOrder] = []
+        want = self._norm_sym(symbol) if symbol else ""
         for order in self.portfolio.pending_orders:
             if order.status != "open":
                 remaining.append(order)
                 continue
             if kinds is not None and order.order_type not in kinds:
+                remaining.append(order)
+                continue
+            if want and self._norm_sym(order.symbol) != want:
                 remaining.append(order)
                 continue
             if bool((order.meta or {}).get("live")) and self._live_enabled():

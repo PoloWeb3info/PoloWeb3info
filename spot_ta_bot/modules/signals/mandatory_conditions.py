@@ -263,7 +263,16 @@ def evaluate_mandatory_buy_conditions(
     quote = float(getattr(portfolio, "quote_usdt", 0) or 0) if portfolio is not None else 0.0
     equity = float(getattr(portfolio, "equity_usdt", quote) or quote) if portfolio is not None else quote
     starting = float(getattr(portfolio, "starting_capital_usdt", equity) or equity) if portfolio is not None else equity
-    position = getattr(portfolio, "position", None) if portfolio is not None else None
+    position = None
+    open_count = 0
+    max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
+    if portfolio is not None:
+        try:
+            position = portfolio.position_for(symbol)  # type: ignore[attr-defined]
+            open_count = int(portfolio.open_position_count())  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            position = getattr(portfolio, "position", None)
+            open_count = 1 if position is not None else 0
     pending = list(getattr(portfolio, "pending_orders", None) or []) if portfolio is not None else []
     fills = list(getattr(portfolio, "fills", None) or []) if portfolio is not None else []
 
@@ -375,20 +384,25 @@ def evaluate_mandatory_buy_conditions(
         )
     )
 
-    # 8) No conflicting open position or entry order
+    # 8) No conflicting open position or entry order on THIS symbol;
+    #    also respect max simultaneous positions across the book.
     open_entry = [
         o
         for o in pending
         if getattr(o, "status", "open") == "open"
         and getattr(o, "side", "") == "buy"
-        and getattr(o, "symbol", symbol) == symbol
+        and str(getattr(o, "symbol", symbol) or "").replace("/", "")
+        == str(symbol or "").replace("/", "")
     ]
-    conflict = position is not None or bool(open_entry)
+    same_symbol_conflict = position is not None or bool(open_entry)
+    at_max = open_count >= max_positions and position is None
+    conflict = same_symbol_conflict or at_max
     results.append(
         ConditionResult(
             "no_conflicting_position_or_entry",
             not conflict,
-            f"position={'yes' if position else 'no'} open_buy_orders={len(open_entry)}",
+            f"position={'yes' if position else 'no'} open_buy_orders={len(open_entry)} "
+            f"open_positions={open_count}/{max_positions}",
         )
     )
 

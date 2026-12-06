@@ -255,12 +255,25 @@ class SpotTABot:
             scanner_snapshot = market_scanner_mod.load_results()
             scanner_snapshot["skipped"] = not ctrl.scanner_enabled
 
-        open_pos = getattr(self.execution.portfolio, "position", None)
-        open_sym = getattr(open_pos, "symbol", None) if open_pos is not None else None
+        open_syms = []
+        try:
+            open_syms = list(self.execution.portfolio.open_symbols())
+        except Exception:  # noqa: BLE001
+            open_pos = getattr(self.execution.portfolio, "position", None)
+            if open_pos is not None:
+                open_syms = [getattr(open_pos, "symbol", None)]
+        open_syms = [s for s in open_syms if s]
+        open_sym = open_syms[0] if open_syms else None
         multi_pair = select_cycle_symbol(
             primary_symbol=self.cfg.symbol,
             scanner_rows=scanner_snapshot.get("rows") or [],
             open_position_symbol=open_sym,
+            open_position_symbols=open_syms,
+            max_open_positions=int(
+                getattr(self.cfg, "max_simultaneous_positions", None)
+                or getattr(self.execution, "max_positions", 4)
+                or 4
+            ),
             multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
             min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
             max_candidates=min(30, max(8, int(scan_cfg.deep_scan_top_n or 25))),

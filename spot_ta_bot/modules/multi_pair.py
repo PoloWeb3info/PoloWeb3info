@@ -73,11 +73,14 @@ def select_cycle_symbol(
     cycle_index: int = 0,
     rotate_top_n: int = 8,
     cooldown_symbols: set[str] | None = None,
+    open_position_symbols: list[str] | None = None,
+    max_open_positions: int = 4,
 ) -> dict[str, Any]:
     """Pick which pair gets the full TA + trade pipeline this cycle.
 
     Rules:
-    1. Open position always wins (manage exits / SL-TP on that pair).
+    1. With open positions: alternate manage-open vs hunt-new while under max.
+       At max capacity, only rotate among open positions (exits/SL-TP).
     2. Else rotate through top scanner candidates so we hunt buy setups
        across many pairs (not stuck on one HOLD forever).
     3. Else fall back to configured primary symbol.
@@ -85,13 +88,25 @@ def select_cycle_symbol(
     primary = display_symbol(normalize_symbol(primary_symbol) or "BTCUSDT")
     primary_raw = normalize_symbol(primary)
     cool = {normalize_symbol(s) for s in (cooldown_symbols or set())}
+    open_list: list[str] = []
+    for s in list(open_position_symbols or []):
+        disp = display_symbol(normalize_symbol(s))
+        if disp and disp not in open_list:
+            open_list.append(disp)
+    if open_position_symbol and not open_list:
+        open_list = [display_symbol(normalize_symbol(open_position_symbol))]
+    open_raw = {normalize_symbol(s) for s in open_list}
+    max_open = max(1, int(max_open_positions or 4))
+    at_capacity = len(open_list) >= max_open
 
-    if open_position_symbol:
-        open_disp = display_symbol(normalize_symbol(open_position_symbol))
+    # At capacity → only manage open books. Under capacity → mostly hunt new,
+    # with occasional open-position management ticks.
+    if open_list and (at_capacity or (int(cycle_index) % 3 == 0)):
+        pick = open_list[int(cycle_index) % len(open_list)]
         return {
             "ok": True,
             "enabled": bool(multi_pair_enabled),
-            "active_symbol": open_disp,
+            "active_symbol": pick,
             "primary_symbol": primary,
             "reason": "open_position_management",
             "candidates": rank_scanner_candidates(
@@ -99,7 +114,13 @@ def select_cycle_symbol(
                 min_scanner_score=min_scanner_score,
             )[: max(1, int(max_candidates))],
             "selected_from": "open_position",
+            "open_positions": open_list,
+            "max_open_positions": max_open,
+            "at_capacity": at_capacity,
         }
+
+    # Exclude already-open symbols from hunt so we can fill up to max concurrently.
+    cool |= open_raw
 
     if not multi_pair_enabled:
         return {

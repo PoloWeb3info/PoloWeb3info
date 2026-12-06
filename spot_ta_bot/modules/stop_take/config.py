@@ -29,7 +29,7 @@ class PaperRiskLimits:
     max_daily_loss_pct: float = 1.0  # of initial daily equity
     max_weekly_loss_pct: float = 2.5
     max_drawdown_pct: float = 5.0
-    max_simultaneous_positions: int = 1
+    max_simultaneous_positions: int = 4
     max_consecutive_losses: int = 3
     validated_for_live: bool = False
 
