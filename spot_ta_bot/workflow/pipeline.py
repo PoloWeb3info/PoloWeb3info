@@ -130,8 +130,17 @@ class SystemWorkflow:
         # 3) Candle Processing
         if len(candles) < 60:
             return fail("candle_processing", "insufficient_candles")
-        processed = candles  # normalized already by market data service
-        mark("candle_processing", bars=len(processed), last_close=processed[-1]["close"])
+        from spot_ta_bot.modules.charting import analysis_candles_for_signals, intrabar_strategy_enabled
+
+        # Confirmed signals use closed candles only unless intrabar strategy is enabled
+        processed = analysis_candles_for_signals(candles)
+        mark(
+            "candle_processing",
+            bars=len(processed),
+            raw_bars=len(candles),
+            last_close=processed[-1]["close"],
+            closed_candles_only=not intrabar_strategy_enabled(),
+        )
 
         # 4) Technical Indicator Calculation
         ind = self.backend.indicators.compute(processed)

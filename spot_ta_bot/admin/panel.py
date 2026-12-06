@@ -113,6 +113,7 @@ async def home() -> str:
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root {{
   --bg:#0a0f14; --panel:#111820; --panel2:#0d141c; --line:#1c2a38;
@@ -138,8 +139,12 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart{{display:none}}
 #view-json{{display:block}}
+#chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
+.tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
+.tf-row button{{background:var(--chip);border:1px solid var(--line);color:var(--text);border-radius:4px;padding:.35rem .55rem;cursor:pointer;font:inherit;font-size:.78rem}}
+.tf-row button.active{{border-color:var(--accent);color:var(--accent)}}
 .scan-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.75rem}}
 .scan-table th,.scan-table td{{border-bottom:1px solid var(--line);padding:.45rem .4rem;text-align:left;white-space:nowrap}}
 .scan-table th{{color:var(--muted);font-weight:500;text-transform:uppercase;letter-spacing:.03em;font-size:.68rem}}
@@ -273,6 +278,30 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     </div>
   </section>
 
+  <section id="view-chart">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§4 Professional Charting</div>
+        <h1>Interactive Chart</h1>
+        <div class="sub">Candles · volume · overlays · closed-candle confirmed signals</div>
+      </div>
+      <div class="meta" id="ch-meta"></div>
+    </div>
+    <div class="top">
+      <input id="ch-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
+      <select id="ch-type" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
+        <option value="candlestick">Candlestick</option>
+        <option value="line">Line</option>
+        <option value="volume">Volume focus</option>
+      </select>
+      <button class="btn" id="ch-load" type="button">Load chart</button>
+    </div>
+    <div class="tf-row" id="ch-tf"></div>
+    <div id="chart-box"></div>
+    <div class="sub" id="ch-policy" style="margin-top:.6rem"></div>
+    <pre id="ch-out" style="margin-top:.75rem;max-height:18vh"></pre>
+  </section>
+
   <section id="view-scanner">
     <div class="dash-head">
       <div>
@@ -336,7 +365,14 @@ const viewDash = document.getElementById('view-dashboard');
 const viewCtrl = document.getElementById('view-controls');
 const viewEx = document.getElementById('view-exchange');
 const viewScan = document.getElementById('view-scanner');
+const viewChart = document.getElementById('view-chart');
 const viewJson = document.getElementById('view-json');
+const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
+let chartObj = null;
+let candleSeries = null;
+let volumeSeries = null;
+let overlaySeries = [];
+let activeTf = '5m';
 const SCAN_COLS = [
   ['symbol','Symbol'],['current_price','Price'],['change_24h_pct','24h Change'],['quote_volume_24h','24h Volume'],
   ['bid_price','Bid'],['ask_price','Ask'],['spread_pct','Spread %'],['market_trend','Trend'],
@@ -466,8 +502,112 @@ function showView(which) {{
   viewCtrl.style.display = which === 'ctrl' ? 'block' : 'none';
   viewEx.style.display = which === 'ex' ? 'block' : 'none';
   viewScan.style.display = which === 'scan' ? 'block' : 'none';
+  viewChart.style.display = which === 'chart' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function ensureChart() {{
+  const el = document.getElementById('chart-box');
+  if (chartObj) return chartObj;
+  chartObj = LightweightCharts.createChart(el, {{
+    layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
+    grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
+    crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
+    rightPriceScale: {{ borderColor: '#243047' }},
+    timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
+    width: el.clientWidth,
+    height: 520,
+  }});
+  window.addEventListener('resize', () => {{
+    if (chartObj) chartObj.applyOptions({{ width: el.clientWidth }});
+  }});
+  return chartObj;
+}}
+function clearOverlays() {{
+  overlaySeries.forEach(s => {{ try {{ chartObj.removeSeries(s); }} catch(e){{}} }});
+  overlaySeries = [];
+}}
+function addLine(data, color, title) {{
+  if (!data || !data.length) return;
+  const s = chartObj.addLineSeries({{ color, lineWidth: 2, title }});
+  s.setData(data);
+  overlaySeries.push(s);
+}}
+function renderChart(j) {{
+  const chart = ensureChart();
+  clearOverlays();
+  if (candleSeries) {{ try {{ chart.removeSeries(candleSeries); }} catch(e){{}} candleSeries = null; }}
+  if (volumeSeries) {{ try {{ chart.removeSeries(volumeSeries); }} catch(e){{}} volumeSeries = null; }}
+  const type = document.getElementById('ch-type').value || j.chart_type || 'candlestick';
+  if (type === 'line') {{
+    candleSeries = chart.addLineSeries({{ color: '#3d8bfd', lineWidth: 2 }});
+    candleSeries.setData(j.line || []);
+  }} else {{
+    candleSeries = chart.addCandlestickSeries({{
+      upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
+      wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
+    }});
+    candleSeries.setData(j.candlestick || []);
+  }}
+  volumeSeries = chart.addHistogramSeries({{ priceFormat: {{ type: 'volume' }}, priceScaleId: '', color: 'rgba(61,139,253,0.4)' }});
+  volumeSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.8, bottom: 0 }} }});
+  volumeSeries.setData(j.volume || []);
+  const ind = j.indicators || {{}};
+  addLine(ind.ema_fast, '#f0c24b', 'EMA fast');
+  addLine(ind.ema_slow, '#c77dff', 'EMA slow');
+  addLine(ind.bollinger_upper, 'rgba(157,176,208,0.7)', 'BB upper');
+  addLine(ind.bollinger_mid, 'rgba(157,176,208,0.45)', 'BB mid');
+  addLine(ind.bollinger_lower, 'rgba(157,176,208,0.7)', 'BB lower');
+  const reg = (j.regression_channel || {{}}).lines || {{}};
+  addLine(reg.regression, '#3d8bfd', 'Regression');
+  addLine(reg.channel_upper, 'rgba(61,139,253,0.55)', 'Reg upper');
+  addLine(reg.channel_lower, 'rgba(61,139,253,0.55)', 'Reg lower');
+  const sr = j.support_resistance || {{}};
+  (sr.supports || []).forEach((p,i) => {{
+    candleSeries.createPriceLine({{ price: p, color: '#2f9e7b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'S'+ (i+1) }});
+  }});
+  (sr.resistances || []).forEach((p,i) => {{
+    candleSeries.createPriceLine({{ price: p, color: '#d64545', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'R'+ (i+1) }});
+  }});
+  (j.price_lines || []).forEach(pl => {{
+    candleSeries.createPriceLine({{ price: pl.price, color: pl.color, lineWidth: 2, axisLabelVisible: true, title: pl.title }});
+  }});
+  if (j.trade_markers && j.trade_markers.length) {{
+    candleSeries.setMarkers(j.trade_markers);
+  }}
+  chart.timeScale().fitContent();
+  document.getElementById('ch-meta').innerHTML =
+    `<span class="pill">${{j.symbol}}</span><span class="pill">${{j.interval}}</span><span class="pill">closed ${{j.candle_count_closed}}</span>` +
+    `<span class="pill ${{(j.signal_policy||{{}}).confirmed_from_closed_candles_only?'ok':'warn'}}">signals ${{(j.signal_policy||{{}}).confirmed_from_closed_candles_only?'closed-only':'intrabar'}}</span>`;
+  document.getElementById('ch-policy').textContent = (j.signal_policy || {{}}).note || '';
+  document.getElementById('ch-out').textContent = JSON.stringify({{
+    features: j.features, signal_policy: j.signal_policy, open_position: j.open_position,
+    forming_candle: j.forming_candle, support_resistance: j.support_resistance
+  }}, null, 2);
+}}
+function renderTfButtons() {{
+  document.getElementById('ch-tf').innerHTML = TIMEFRAMES.map(tf =>
+    `<button type="button" data-tf="${{tf}}" class="${{tf===activeTf?'active':''}}">${{tf}}</button>`
+  ).join('');
+}}
+async function loadChart() {{
+  const symbol = document.getElementById('ch-symbol').value.trim() || 'BTC/USDT';
+  const chart_type = document.getElementById('ch-type').value;
+  const url = `/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeTf}}&limit=300&chart_type=${{chart_type}}`;
+  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const j = await r.json();
+  if (!j.ok) {{ document.getElementById('ch-out').textContent = JSON.stringify(j, null, 2); return; }}
+  renderChart(j);
+}}
+document.getElementById('ch-tf').addEventListener('click', (e) => {{
+  const btn = e.target.closest('button[data-tf]');
+  if (!btn) return;
+  activeTf = btn.dataset.tf;
+  renderTfButtons();
+  loadChart();
+}});
+document.getElementById('ch-load').onclick = () => loadChart();
+document.getElementById('ch-type').onchange = () => loadChart();
+renderTfButtons();
 function fmtScan(v, key) {{
   if (v === null || v === undefined) return '—';
   if (typeof v === 'boolean') return v ? 'yes' : 'no';
@@ -658,11 +798,20 @@ async function load(path) {{
   const isCtrl = path.includes('/trading-control');
   const isEx = path.includes('/exchange-api');
   const isScan = path.includes('/market-scanner');
+  const isChart = path.includes('/chart-analysis');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
   else if (isScan) showView('scan');
+  else if (isChart) showView('chart');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
+  if (isChart) {{
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
+    document.getElementById('ch-symbol').value = sym;
+    await loadChart();
+    return;
+  }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
   let j = null;
@@ -678,7 +827,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');

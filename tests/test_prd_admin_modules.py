@@ -15,7 +15,7 @@ EXPECTED_TITLES = [
     "Trading Control Center",
     "Exchange API Management",
     "Market Scanner",
-    "Chart Analysis",
+    "Professional Charting",
     "Indicator Management",
     "Regression Trend Engine",
     "Strategy Management",
