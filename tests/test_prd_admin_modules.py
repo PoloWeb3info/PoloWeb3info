@@ -35,6 +35,7 @@ EXPECTED_TITLES = [
     "Security and Failure Management",
     "Admin Permissions",
     "Development Phases",
+    "Final Acceptance Criteria",
     "Risk Management",
     "Backtesting",
     "Paper Trading",
@@ -48,7 +49,7 @@ EXPECTED_TITLES = [
 
 
 def test_admin_module_registry_has_named_modules() -> None:
-    assert len(ADMIN_MODULES) == 31
+    assert len(ADMIN_MODULES) == 32
     titles = [m["title"] for m in ADMIN_MODULES]
     assert titles == EXPECTED_TITLES
 
@@ -71,7 +72,7 @@ def test_admin_modules_via_testclient(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
     monkeypatch.setenv("ADMIN_PASSWORD", "change-me")
     client = TestClient(app)
-    assert client.get("/api/health").json()["admin_modules"] == 31
+    assert client.get("/api/health").json()["admin_modules"] == 32
     for mod in ADMIN_MODULES:
         assert client.get(mod["path"]).status_code == 401
         r = client.get(mod["path"], headers={"X-Admin-Password": "change-me"})
@@ -99,5 +100,5 @@ def test_health_handler_reports_module_count() -> None:
 
     data = asyncio.run(health())
     assert data["ok"] is True
-    assert data["admin_modules"] == 31
+    assert data["admin_modules"] == 32
     assert data["spot_only"] is True

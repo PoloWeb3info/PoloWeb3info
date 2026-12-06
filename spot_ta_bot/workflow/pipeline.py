@@ -42,6 +42,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "security_failure",  # PRD §20 — mandatory security + critical failure gates
     "admin_permissions",  # PRD §21 — Super Admin / Trading Manager / Viewer + high-risk confirm
     "development_phases",  # PRD §23 — eight phases; live locked unless independently approved
+    "acceptance_criteria",  # PRD §24 — final acceptance; live disabled until legal approval
     "admin_dashboard",
 )
 
@@ -1720,6 +1721,41 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §24 — Final Acceptance Criteria
+        acceptance_criteria_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            acceptance_criteria_snap = self.backend.acceptance_criteria.evaluate()
+        except Exception as exc:  # noqa: BLE001
+            acceptance_criteria_snap = {"ok": False, "error": str(exc)[:200]}
+        mark(
+            "acceptance_criteria",
+            section="24_final_acceptance_criteria",
+            criterion_count=(
+                acceptance_criteria_snap.get("criterion_count")
+                if isinstance(acceptance_criteria_snap, dict)
+                else 16
+            ),
+            satisfied_count=(
+                acceptance_criteria_snap.get("satisfied_count")
+                if isinstance(acceptance_criteria_snap, dict)
+                else None
+            ),
+            project_complete=(
+                acceptance_criteria_snap.get("project_complete")
+                if isinstance(acceptance_criteria_snap, dict)
+                else None
+            ),
+            live_trading_disabled_until_legal_and_independent_approval=True,
+            live_orders_allowed=sec.live_orders_allowed,
+            hard_rules={
+                "project_incomplete_until_all_criteria_satisfied": True,
+                "live_trading_disabled_until_legal_and_independent_approval": True,
+                "never_auto_enable_live_after_restart": True,
+                "risk_approval_required_before_orders": True,
+                "confirmed_signals_immutable_no_repaint": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1766,6 +1802,7 @@ class SystemWorkflow:
             "security_failure": security_failure_snap,
             "admin_permissions": admin_permissions_snap,
             "development_phases": development_phases_snap,
+            "acceptance_criteria": acceptance_criteria_snap,
             "failure_gates": failure_gates_dict,
             "signal_management": signal_mgmt,
             "invariant": {
