@@ -329,6 +329,7 @@ class SpotTABot:
             "fee_net_profit": result.get("fee_net_profit") or scored.get("fee_net_profit"),
             "trading_modes": result.get("trading_modes")
             or (result.get("stages") or {}).get("trading_modes"),
+            "signal_management": result.get("signal_management"),
             "trade_completion": result.get("trade_completion") or scored.get("trade_completion"),
             "trade_placement": result.get("trade_placement")
             or {

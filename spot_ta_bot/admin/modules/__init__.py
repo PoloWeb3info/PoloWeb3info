@@ -14,6 +14,7 @@ ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "multi_timeframe", "title": "Multi-Timeframe Analysis", "path": "/api/admin/multi-timeframe/"},
     {"id": "strategy", "title": "Strategy Management", "path": "/api/admin/strategy/"},
     {"id": "signals", "title": "Signal Generation Engine", "path": "/api/admin/signals/"},
+    {"id": "signal_management", "title": "Signal Management", "path": "/api/admin/signal-management/"},
     {"id": "trade_placement", "title": "Trade Placement Workflow", "path": "/api/admin/trade-placement/"},
     {"id": "stop_take", "title": "Stop-Loss / Take-Profit Engine", "path": "/api/admin/stop-take/"},
     {"id": "fee_net_profit", "title": "Fee and Net Profit Engine", "path": "/api/admin/fee-net-profit/"},

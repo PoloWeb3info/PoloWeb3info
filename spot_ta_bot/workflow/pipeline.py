@@ -1365,6 +1365,39 @@ class SystemWorkflow:
             realized=(pnl.get("pnl") or {}).get("realized_net_profit_usdt"),
         )
 
+        # PRD §15 — Signal Management ledger (admin inspect + immutable after execution)
+        signal_mgmt: dict[str, Any] = {"ok": False, "reason": "not_recorded"}
+        try:
+            from spot_ta_bot.modules.signal_management import SignalManagementEngine
+
+            scored_for_mgmt = dict(scored)
+            scored_for_mgmt["stop_take_engine"] = stop_take_dict
+            scored_for_mgmt["fee_net_profit"] = fee_net if isinstance(fee_net, dict) else {}
+            scored_for_mgmt["symbol"] = symbol
+            scored_for_mgmt["timeframe"] = interval
+            analysis_dict = {
+                "indicators": getattr(analysis, "indicators", None) or {},
+                "regression": getattr(analysis, "regression", None) or {},
+            }
+            market_dict = {
+                "structure": getattr(market_snap, "structure", None) or {},
+                "volume": getattr(market_snap, "volume", None) or {},
+                "market_structure": getattr(market_snap, "market_structure", None) or {},
+            }
+            signal_mgmt = SignalManagementEngine().upsert_from_cycle(
+                scored=scored_for_mgmt,
+                analysis=analysis_dict,
+                market=market_dict,
+                strategy_id=str(scored.get("strategy_id") or "") or None,
+                timeframe=interval,
+                fee_net=fee_net if isinstance(fee_net, dict) else None,
+                risk=risk,
+                price=float(price) if price is not None else None,
+                exec_result=exec_result if isinstance(exec_result, dict) else None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            signal_mgmt = {"ok": False, "reason": str(exc)[:200]}
+
         # PRD §14 — Trading modes (Mode 1/2/3) + testing requirements + live hard gate
         trading_modes_snap = self.backend.trading_modes.evaluate(
             requested_mode=requested_mode,
@@ -1428,10 +1461,12 @@ class SystemWorkflow:
             "trade_monitor": trade_mon,
             "portfolio_pnl": pnl,
             "trading_modes": trading_modes_snap,
+            "signal_management": signal_mgmt,
             "invariant": {
                 "strategy_never_sends_orders": True,
                 "orders_require_risk_approval": True,
                 "path": "strategy_intent → risk_approval → order_management",
                 "live_never_auto_enabled_after_restart": True,
+                "historical_signals_immutable_after_execution": True,
             },
         }

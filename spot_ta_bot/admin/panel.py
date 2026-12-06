@@ -30,6 +30,7 @@ from spot_ta_bot.admin.modules import (
     risk,
     security,
     signals,
+    signal_management,
     fee_net_profit,
     stop_take,
     strategy,
@@ -56,6 +57,7 @@ for mod in (
     multi_timeframe,
     strategy,
     signals,
+    signal_management,
     trade_placement,
     stop_take,
     fee_net_profit,
@@ -151,8 +153,19 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt{{display:none}}
 #view-json{{display:block}}
+.sig-table-wrap{{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}}
+.sig-table{{width:100%;border-collapse:collapse;font-size:.78rem;font-family:"IBM Plex Mono",monospace}}
+.sig-table th,.sig-table td{{padding:.45rem .55rem;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}}
+.sig-table th{{color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--panel2)}}
+.sig-table tr{{cursor:pointer}}
+.sig-table tr:hover,.sig-table tr.active{{background:rgba(45,158,123,.08)}}
+.sig-detail{{display:grid;grid-template-columns:1.2fr .8fr;gap:.85rem;margin-top:1rem}}
+.sig-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
+.sig-card h2{{font-size:.95rem;margin:0 0 .55rem;font-weight:600}}
+.sig-actions{{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}}
+@media (max-width:1100px){{.sig-detail{{grid-template-columns:1fr}}}}
 .strat-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;margin:.75rem 0}}
 .strat-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
 .strat-card.disabled{{opacity:.55}}
@@ -498,6 +511,51 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="mtf-out" style="margin-top:.75rem;max-height:28vh"></pre>
   </section>
 
+  <section id="view-signal-mgmt">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§15 Signal Management</div>
+        <h1>Signal Management</h1>
+        <div class="sub">Inspect acceptance/rejection · audited changes · immutable after paper execution</div>
+      </div>
+      <div class="meta" id="sig-meta"></div>
+    </div>
+    <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin:.5rem 0 0.85rem;align-items:end">
+      <div>
+        <div class="sub" style="margin:0 0 .25rem">Status filter</div>
+        <select id="sig-status-filter" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .65rem;border-radius:6px;font:inherit">
+          <option value="">All</option>
+          <option>Detected</option><option>Analyzing</option><option>Qualified</option>
+          <option>Rejected</option><option>Paper Executed</option><option>Expired</option><option>Cancelled</option>
+        </select>
+      </div>
+      <button class="btn secondary" type="button" id="sig-refresh">Refresh</button>
+    </div>
+    <div class="sig-table-wrap" style="max-height:340px">
+      <table class="sig-table" id="sig-table">
+        <thead><tr id="sig-head"></tr></thead>
+        <tbody id="sig-body"><tr><td colspan="12">No signals yet.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="sig-detail">
+      <div class="sig-card">
+        <h2>Decision inspect</h2>
+        <div class="sub" id="sig-decision-summary">Select a signal to see why it was accepted or rejected.</div>
+        <pre id="sig-decision-out" style="margin:0;white-space:pre-wrap;font-size:.78rem;color:var(--muted)">—</pre>
+        <div class="sig-actions">
+          <button class="btn secondary" type="button" id="sig-cancel" disabled>Cancel (logged)</button>
+          <button class="btn secondary" type="button" id="sig-expire" disabled>Expire (logged)</button>
+          <button class="btn secondary" type="button" id="sig-annotate" disabled>Annotate (logged)</button>
+        </div>
+        <div class="sub" style="margin-top:.65rem">Hard rule: never silently change a historical signal after execution — all changes are audited.</div>
+      </div>
+      <div class="sig-card">
+        <h2>Record + audit</h2>
+        <pre id="sig-record-out" style="margin:0;white-space:pre-wrap;font-size:.78rem;color:var(--muted)">—</pre>
+      </div>
+    </div>
+  </section>
+
   <section id="view-strategy">
     <div class="dash-head">
       <div>
@@ -585,7 +643,16 @@ const viewInd = document.getElementById('view-indicators');
 const viewReg = document.getElementById('view-regression');
 const viewMtf = document.getElementById('view-mtf');
 const viewStrat = document.getElementById('view-strategy');
+const viewSig = document.getElementById('view-signal-mgmt');
 const viewJson = document.getElementById('view-json');
+let sigState = {{ signals: [], selected: null }};
+const SIG_COLS = [
+  ['signal_id','Signal ID'],['symbol','Symbol'],['strategy','Strategy'],['direction','Direction'],
+  ['timeframe','TF'],['signal_score','Score'],['regression_direction','Reg Dir'],['rsi','RSI'],
+  ['ema_status','EMA'],['macd_status','MACD'],['volume_status','Vol'],['market_structure','Structure'],
+  ['expected_entry','Entry'],['expected_stop_loss','SL'],['expected_take_profit','TP'],
+  ['expected_net_reward','Net Rew'],['signal_status','Status']
+];
 let stratState = {{ strategies: [] }};
 const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
 const REG_TFS = ['5m','15m','1h'];
@@ -734,7 +801,79 @@ function showView(which) {{
   viewReg.style.display = which === 'reg' ? 'block' : 'none';
   viewMtf.style.display = which === 'mtf' ? 'block' : 'none';
   viewStrat.style.display = which === 'strat' ? 'block' : 'none';
+  viewSig.style.display = which === 'sig' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
+}}
+function fmtSigCell(v) {{
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'number') return Number.isFinite(v) ? (Math.abs(v) >= 100 ? v.toFixed(2) : v.toFixed(4)) : '—';
+  const s = String(v);
+  return s.length > 18 ? s.slice(0, 16) + '…' : s;
+}}
+function renderSignalMgmt(j) {{
+  const signals = j.signals || [];
+  sigState.signals = signals;
+  document.getElementById('sig-meta').innerHTML =
+    `<span class="pill">${{signals.length}} shown</span>` +
+    `<span class="pill ok">§15</span>` +
+    `<span class="pill">immutable after exec</span>`;
+  document.getElementById('sig-head').innerHTML = SIG_COLS.map(c => `<th>${{c[1]}}</th>`).join('');
+  const body = document.getElementById('sig-body');
+  if (!signals.length) {{
+    body.innerHTML = `<tr><td colspan="${{SIG_COLS.length}}">No managed signals yet — waiting for pipeline cycles.</td></tr>`;
+  }} else {{
+    body.innerHTML = signals.map((s, i) => {{
+      const cells = SIG_COLS.map(c => `<td>${{fmtSigCell(s[c[0]])}}</td>`).join('');
+      const active = sigState.selected && sigState.selected === s.signal_id ? 'active' : '';
+      return `<tr data-sid="${{s.signal_id || ''}}" class="${{active}}">${{cells}}</tr>`;
+    }}).join('');
+  }}
+}}
+async function selectSignal(sid) {{
+  if (!sid) return;
+  sigState.selected = sid;
+  document.querySelectorAll('#sig-body tr').forEach(tr => {{
+    tr.classList.toggle('active', tr.dataset.sid === sid);
+  }});
+  const headers = {{ 'X-Admin-Password': pwd.value }};
+  const [dec, rec, aud] = await Promise.all([
+    fetch(`/api/admin/signal-management/signals/${{encodeURIComponent(sid)}}/decision`, {{ headers }}).then(r => r.json()),
+    fetch(`/api/admin/signal-management/signals/${{encodeURIComponent(sid)}}`, {{ headers }}).then(r => r.json()),
+    fetch(`/api/admin/signal-management/audit?signal_id=${{encodeURIComponent(sid)}}&limit=20`, {{ headers }}).then(r => r.json()),
+  ]);
+  document.getElementById('sig-decision-summary').textContent = dec.summary || '—';
+  document.getElementById('sig-decision-out').textContent = JSON.stringify(dec.why || dec, null, 2);
+  document.getElementById('sig-record-out').textContent = JSON.stringify({{
+    signal: rec.signal,
+    audit: aud.entries || [],
+    immutable: !!(rec.signal || {{}}).immutable,
+  }}, null, 2);
+  const locked = !!(rec.signal || {{}}).immutable || (rec.signal || {{}}).signal_status === 'Paper Executed';
+  document.getElementById('sig-cancel').disabled = locked;
+  document.getElementById('sig-expire').disabled = locked;
+  document.getElementById('sig-annotate').disabled = false;
+}}
+async function loadSignalMgmt() {{
+  const status = document.getElementById('sig-status-filter').value;
+  const qs = status ? `?status=${{encodeURIComponent(status)}}&limit=100` : '?limit=100';
+  const r = await fetch('/api/admin/signal-management/signals' + qs, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const j = await r.json();
+  renderSignalMgmt(j);
+  if (sigState.selected) await selectSignal(sigState.selected);
+}}
+async function sigChange(action) {{
+  if (!sigState.selected) return;
+  const note = prompt(`Audit note required for ${{action}}:`) || '';
+  if (!note.trim()) {{ alert('Note required — changes must be logged.'); return; }}
+  const r = await fetch(`/api/admin/signal-management/signals/${{encodeURIComponent(sigState.selected)}}/change`, {{
+    method: 'POST',
+    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ action, note, actor: 'admin' }}),
+  }});
+  const j = await r.json();
+  if (!j.ok) alert((j.reason || 'change_blocked') + (j.hard_rule ? '\\n' + j.hard_rule : ''));
+  await loadSignalMgmt();
+  if (sigState.selected) await selectSignal(sigState.selected);
 }}
 function renderStrategies(j, evaluation) {{
   const strategies = j.strategies || (j.catalog && j.catalog.strategies) || [];
@@ -1631,6 +1770,7 @@ async function load(path) {{
   const isReg = path.includes('/regression') && !path.includes('multi-timeframe');
   const isMtf = path.includes('/multi-timeframe');
   const isStrat = path.includes('/strategy');
+  const isSig = path.includes('/signal-management');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
@@ -1640,6 +1780,7 @@ async function load(path) {{
   else if (isReg) showView('reg');
   else if (isMtf) showView('mtf');
   else if (isStrat) showView('strat');
+  else if (isSig) showView('sig');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
@@ -1675,6 +1816,10 @@ async function load(path) {{
     await loadStrategies();
     return;
   }}
+  if (isSig) {{
+    await loadSignalMgmt();
+    return;
+  }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
   let j = null;
@@ -1690,7 +1835,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');
@@ -1701,6 +1846,16 @@ function schedule() {{
   if (timer) clearInterval(timer);
   if (autoOn) timer = setInterval(() => load(active), 5000);
 }}
+document.getElementById('sig-body').addEventListener('click', (e) => {{
+  const tr = e.target.closest('tr[data-sid]');
+  if (!tr) return;
+  selectSignal(tr.dataset.sid);
+}});
+document.getElementById('sig-refresh').onclick = () => loadSignalMgmt();
+document.getElementById('sig-status-filter').onchange = () => loadSignalMgmt();
+document.getElementById('sig-cancel').onclick = () => sigChange('cancel');
+document.getElementById('sig-expire').onclick = () => sigChange('expire');
+document.getElementById('sig-annotate').onclick = () => sigChange('annotate');
 document.getElementById('nav').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-path]');
   if (!btn) return;
