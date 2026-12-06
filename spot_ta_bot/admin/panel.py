@@ -2045,7 +2045,8 @@ function renderScanner(j) {{
   document.getElementById('sc-meta').innerHTML =
     `<span class="pill ${{j.scanner_enabled?'ok':'bad'}}">scanner ${{j.scanner_enabled?'on':'off'}}</span>` +
     `<span class="pill ${{(j.multi_pair_enabled ?? cfg.multi_pair_enabled)?'ok':'bad'}}">multi-pair ${{(j.multi_pair_enabled ?? cfg.multi_pair_enabled)?'on':'off'}}</span>` +
-    `<span class="pill">rows ${{rows.length}}</span>` +
+    `<span class="pill">universe ${{j.universe_size || rows.length || wl.length}}</span>` +
+    `<span class="pill">deep ${{j.deep_scanned ?? '—'}}/${{j.deep_scan_top_n ?? cfg.deep_scan_top_n ?? 25}}</span>` +
     `<span class="pill">tradable ${{rows.filter(r=>r.tradable).length}}</span>`;
   document.getElementById('sc-multipair').textContent =
     `Active route: ${{mp.active_symbol || '—'}} · reason: ${{mp.reason || '—'}} · candidates: ${{cands}}`;
@@ -2061,8 +2062,9 @@ function renderScanner(j) {{
   document.getElementById('sc-universe-fields').innerHTML =
     `<div><label>Multi-pair enabled</label><input data-uk="multi_pair_enabled" value="${{cfg.multi_pair_enabled ?? true}}" /></div>` +
     `<div><label>Universe sync enabled</label><input data-uk="universe_sync_enabled" value="${{cfg.universe_sync_enabled ?? true}}" /></div>` +
-    `<div><label>Max universe pairs</label><input data-uk="max_universe_pairs" value="${{cfg.max_universe_pairs ?? 30}}" /></div>` +
-    `<div><label>Min universe quote vol</label><input data-uk="min_universe_quote_volume" value="${{cfg.min_universe_quote_volume ?? 5000000}}" /></div>` +
+    `<div><label>Max universe pairs (0=ALL)</label><input data-uk="max_universe_pairs" value="${{cfg.max_universe_pairs ?? 0}}" /></div>` +
+    `<div><label>Min universe quote vol (0=none)</label><input data-uk="min_universe_quote_volume" value="${{cfg.min_universe_quote_volume ?? 0}}" /></div>` +
+    `<div><label>Deep-scan top N</label><input data-uk="deep_scan_top_n" value="${{cfg.deep_scan_top_n ?? 25}}" /></div>` +
     `<div><label>Pin default majors</label><input data-uk="pin_default_watchlist" value="${{cfg.pin_default_watchlist ?? true}}" /></div>` +
     `<div><label>Min scanner score to route</label><input data-uk="min_scanner_score_for_route" value="${{cfg.min_scanner_score_for_route ?? 55}}" /></div>`;
   document.getElementById('sc-head').innerHTML = '<tr>' + SCAN_COLS.map(c=>`<th>${{c[1]}}</th>`).join('') + '</tr>';

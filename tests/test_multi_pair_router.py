@@ -81,3 +81,22 @@ def test_excluded_stable_bases_defined() -> None:
     assert "USDC" in EXCLUDED_UNIVERSE_BASES
     assert "FDUSD" in EXCLUDED_UNIVERSE_BASES
     assert "BTC" not in EXCLUDED_UNIVERSE_BASES
+
+
+def test_unlimited_universe_default_and_cap_zero() -> None:
+    from spot_ta_bot.modules.market_scanner import ScannerConfig
+
+    cfg = ScannerConfig()
+    assert cfg.max_universe_pairs == 0
+    assert cfg.min_universe_quote_volume == 0.0
+    assert cfg.deep_scan_top_n == 25
+
+
+def test_ticker_route_score_bounds() -> None:
+    from spot_ta_bot.modules.market_scanner import _ticker_route_score
+
+    hi = _ticker_route_score(change_pct=40, quote_volume=1e9, max_quote_volume=1e9)
+    lo = _ticker_route_score(change_pct=-40, quote_volume=0, max_quote_volume=1e9)
+    assert 0 <= lo <= 100
+    assert 0 <= hi <= 100
+    assert hi > lo

@@ -65,13 +65,15 @@ class ScannerConfig:
     filters: ScannerFilters = field(default_factory=ScannerFilters)
     interval: str = "5m"
     kline_limit: int = 120
-    # Multi-pair universe: sync top liquid Binance USDT pairs into the watchlist.
+    # Multi-pair universe: 0 = all Binance spot USDT pairs (excl. stables / leveraged).
     universe_sync_enabled: bool = True
-    max_universe_pairs: int = 30
-    min_universe_quote_volume: float = 5_000_000.0
+    max_universe_pairs: int = 0  # 0 = unlimited
+    min_universe_quote_volume: float = 0.0  # 0 = no volume floor (all pairs)
     pin_default_watchlist: bool = True
     multi_pair_enabled: bool = True
     min_scanner_score_for_route: float = 55.0
+    # Full-universe lightweight scan; deep kline/indicator only for top N.
+    deep_scan_top_n: int = 25
     updated_at: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -86,8 +88,10 @@ class ScannerConfig:
             "pin_default_watchlist": self.pin_default_watchlist,
             "multi_pair_enabled": self.multi_pair_enabled,
             "min_scanner_score_for_route": self.min_scanner_score_for_route,
+            "deep_scan_top_n": self.deep_scan_top_n,
             "updated_at": self.updated_at,
             "default_watchlist": list(DEFAULT_WATCHLIST),
+            "note": "max_universe_pairs=0 means scan all Binance USDT spot pairs",
         }
 
 
@@ -136,11 +140,14 @@ def load_config() -> ScannerConfig:
             interval=str(raw.get("interval") or "5m"),
             kline_limit=int(raw.get("kline_limit") or 120),
             universe_sync_enabled=bool(raw.get("universe_sync_enabled", True)),
-            max_universe_pairs=int(raw.get("max_universe_pairs") or 30),
-            min_universe_quote_volume=float(raw.get("min_universe_quote_volume") or 5_000_000.0),
+            max_universe_pairs=int(raw.get("max_universe_pairs") if raw.get("max_universe_pairs") is not None else 0),
+            min_universe_quote_volume=float(
+                raw.get("min_universe_quote_volume") if raw.get("min_universe_quote_volume") is not None else 0.0
+            ),
             pin_default_watchlist=bool(raw.get("pin_default_watchlist", True)),
             multi_pair_enabled=bool(raw.get("multi_pair_enabled", True)),
             min_scanner_score_for_route=float(raw.get("min_scanner_score_for_route") or 55.0),
+            deep_scan_top_n=int(raw.get("deep_scan_top_n") or 25),
             updated_at=raw.get("updated_at"),
         )
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -152,7 +159,8 @@ def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
     if "universe_sync_enabled" in updates and updates["universe_sync_enabled"] is not None:
         cfg.universe_sync_enabled = bool(updates["universe_sync_enabled"])
     if "max_universe_pairs" in updates and updates["max_universe_pairs"] is not None:
-        cfg.max_universe_pairs = max(5, min(80, int(updates["max_universe_pairs"])))
+        # 0 = unlimited (all pairs); otherwise soft cap for optional trimming
+        cfg.max_universe_pairs = max(0, min(5000, int(updates["max_universe_pairs"])))
     if "min_universe_quote_volume" in updates and updates["min_universe_quote_volume"] is not None:
         cfg.min_universe_quote_volume = max(0.0, float(updates["min_universe_quote_volume"]))
     if "pin_default_watchlist" in updates and updates["pin_default_watchlist"] is not None:
@@ -161,12 +169,37 @@ def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
         cfg.multi_pair_enabled = bool(updates["multi_pair_enabled"])
     if "min_scanner_score_for_route" in updates and updates["min_scanner_score_for_route"] is not None:
         cfg.min_scanner_score_for_route = max(0.0, min(100.0, float(updates["min_scanner_score_for_route"])))
+    if "deep_scan_top_n" in updates and updates["deep_scan_top_n"] is not None:
+        cfg.deep_scan_top_n = max(5, min(100, int(updates["deep_scan_top_n"])))
     save_config(cfg)
     return cfg
 
 
+def _exclude_universe_symbol(sym: str) -> bool:
+    s = normalize_symbol(sym)
+    if not s.endswith("USDT"):
+        return True
+    base = s[:-4]
+    if base in EXCLUDED_UNIVERSE_BASES:
+        return True
+    # Leveraged / inverse tokens
+    if base.endswith(("UP", "DOWN", "BULL", "BEAR")) and len(base) > 3:
+        return True
+    return False
+
+
+def _ticker_route_score(*, change_pct: float, quote_volume: float, max_quote_volume: float) -> float:
+    """Lightweight 0–100 score from 24h ticker only (used to rank ALL pairs)."""
+    chg = max(-25.0, min(25.0, float(change_pct)))
+    vol_bonus = 0.0
+    if max_quote_volume > 0:
+        vol_bonus = 15.0 * (float(quote_volume) / float(max_quote_volume)) ** 0.5
+    score = 50.0 + chg + vol_bonus
+    return max(0.0, min(100.0, score))
+
+
 def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str, Any]:
-    """Replace/extend watchlist with top liquid Binance spot USDT pairs (filtered, not dust)."""
+    """Sync watchlist to Binance spot USDT pairs (all by default; 0 = unlimited)."""
     cfg = load_config()
     if not cfg.universe_sync_enabled:
         return {
@@ -182,13 +215,10 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
         if float(t.get("quote_volume") or 0) < float(cfg.min_universe_quote_volume):
             continue
         sym = normalize_symbol(str(t.get("symbol") or ""))
-        if not sym.endswith("USDT"):
-            continue
-        base = sym[:-4]
-        if base in EXCLUDED_UNIVERSE_BASES:
+        if _exclude_universe_symbol(sym):
             continue
         liquid.append(sym)
-        if len(liquid) >= max(5, int(cfg.max_universe_pairs)):
+        if int(cfg.max_universe_pairs) > 0 and len(liquid) >= int(cfg.max_universe_pairs):
             break
     if cfg.pin_default_watchlist:
         pinned = [normalize_symbol(s) for s in DEFAULT_WATCHLIST]
@@ -196,10 +226,7 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
         for s in pinned + liquid:
             if s not in merged:
                 merged.append(s)
-        # Keep pin + liquid, but cap total to max_universe_pairs (pins always kept)
-        overflow = max(0, len(merged) - max(int(cfg.max_universe_pairs), len(pinned)))
-        if overflow:
-            # Drop lowest-priority liquid entries (end of list after pins)
+        if int(cfg.max_universe_pairs) > 0:
             keep_pins = pinned
             rest = [s for s in merged if s not in keep_pins]
             merged = keep_pins + rest[: max(0, int(cfg.max_universe_pairs) - len(keep_pins))]
@@ -210,10 +237,12 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
     return {
         "ok": True,
         "skipped": False,
+        "unlimited": int(cfg.max_universe_pairs) <= 0,
         "watchlist": list(cfg.watchlist),
         "universe_size": len(cfg.watchlist),
         "min_universe_quote_volume": cfg.min_universe_quote_volume,
         "max_universe_pairs": cfg.max_universe_pairs,
+        "deep_scan_top_n": cfg.deep_scan_top_n,
         "source_tickers": len(tickers),
     }
 
@@ -327,12 +356,85 @@ def _strategy_status() -> str:
     return "active"
 
 
+def _deep_enrich_row(
+    *,
+    client: BinancePublicClient,
+    sym: str,
+    row: dict[str, Any],
+    cfg: ScannerConfig,
+) -> dict[str, Any]:
+    """Add order book + indicator/regression fields for a shortlist candidate."""
+    book = client.fetch_order_book(sym, limit=20)
+    candles = client.fetch_klines(sym, interval=cfg.interval, limit=cfg.kline_limit)
+    ind = compute_indicators(candles, IndicatorConfig())
+    reg = compute_regression(candles, RegressionConfig())
+    vals = ind.get("values") or {}
+    rsi = vals.get("rsi")
+    ema_fast = vals.get("ema_fast")
+    ema_slow = vals.get("ema_slow")
+    atr = vals.get("atr")
+    ema_trend = "neutral"
+    if ema_fast is not None and ema_slow is not None:
+        ema_trend = "bullish" if ema_fast > ema_slow else "bearish"
+    reg_trend = reg.get("trend") or "unknown"
+    score = 50.0
+    if rsi is not None:
+        if rsi < 35:
+            score += 15
+        elif rsi > 65:
+            score -= 15
+    if ema_trend == "bullish":
+        score += 10
+    elif ema_trend == "bearish":
+        score -= 10
+    if reg_trend in {"up", "bullish"}:
+        score += 10
+    elif reg_trend in {"down", "bearish"}:
+        score -= 10
+    # Blend with lightweight ticker score so strong 24h movers stay visible.
+    lite = float(row.get("signal_score") or 50)
+    score = max(0.0, min(100.0, 0.65 * score + 0.35 * lite))
+    closes = [c["close"] for c in candles[-20:]] if candles else []
+    if len(closes) >= 2:
+        rets = [(closes[i] / closes[i - 1] - 1.0) * 100.0 for i in range(1, len(closes))]
+        mean = sum(rets) / len(rets)
+        volat = (sum((r - mean) ** 2 for r in rets) / len(rets)) ** 0.5
+    else:
+        volat = 0.0
+    bid = float(row.get("bid_price") or book.get("best_bid") or 0)
+    ask = float(row.get("ask_price") or book.get("best_ask") or 0)
+    mid = float(book.get("mid") or 0) or ((bid + ask) / 2 if bid and ask else float(row.get("current_price") or 0))
+    spread_pct = ((ask - bid) / mid * 100.0) if mid > 0 and bid and ask else float(book.get("spread_bps") or 0) / 100.0
+    depth = float(book.get("depth_quote") or 0)
+    base_vol = sum(float(c.get("volume") or 0) for c in candles[-288:]) if candles else float(row.get("trading_volume_24h") or 0)
+    row.update(
+        {
+            "bid_price": bid,
+            "ask_price": ask,
+            "spread_pct": round(spread_pct, 6),
+            "spread_bps": float(book.get("spread_bps") or spread_pct * 100),
+            "market_trend": reg_trend,
+            "rsi": None if rsi is None else round(float(rsi), 4),
+            "ema_trend": ema_trend,
+            "regression_trend": reg_trend,
+            "signal_score": round(score, 2),
+            "atr": None if atr is None else round(float(atr), 8),
+            "volatility_pct": round(volat, 6),
+            "order_book_depth_quote": round(depth, 4),
+            "liquidity_quote": round(depth, 4),
+            "trading_volume_24h": base_vol,
+            "scan_tier": "deep",
+        }
+    )
+    return row
+
+
 def scan_markets(
     client: BinancePublicClient | None = None,
     *,
     sync_universe: bool = False,
 ) -> dict[str, Any]:
-    """Scan watchlist using live exchangeInfo — never assume tradable."""
+    """Scan ALL watchlist pairs lightly (24h ticker), deep-scan top N for routing."""
     client = client or BinancePublicClient()
     universe_sync: dict[str, Any] = {"ok": True, "skipped": True}
     if sync_universe:
@@ -341,113 +443,122 @@ def scan_markets(
         except Exception as exc:  # noqa: BLE001
             universe_sync = {"ok": False, "skipped": False, "error": str(exc)[:240]}
     cfg = load_config()
-    exchange = client.fetch_exchange_info(cfg.watchlist)
+    # One shot for the whole universe — required when scanning hundreds of pairs.
+    all_tickers = client.fetch_all_usdt_tickers_24h()
+    ticker_map = {normalize_symbol(str(t.get("symbol") or "")): t for t in all_tickers}
+    max_qv = max((float(t.get("quote_volume") or 0) for t in all_tickers), default=1.0) or 1.0
+    # Full exchangeInfo when universe is large (avoids huge symbols= query strings).
+    if len(cfg.watchlist) > 40:
+        exchange = client.fetch_exchange_info(None)
+    else:
+        exchange = client.fetch_exchange_info(cfg.watchlist)
+
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
+    strategy_status = _strategy_status()
     for sym in cfg.watchlist:
         info = exchange.get(sym) or {}
+        t = ticker_map.get(sym) or {}
+        market_status = info.get("status") or ("TRADING" if t else "UNKNOWN")
+        tradable = bool(info.get("tradable")) if info else bool(t)
+        if info and not info.get("tradable"):
+            tradable = False
+        if not info and not t:
+            tradable = False
+            market_status = "NOT_FOUND"
+        change = float(t.get("price_change_pct") or 0)
+        qv = float(t.get("quote_volume") or 0)
+        bid = float(t.get("bid") or 0)
+        ask = float(t.get("ask") or 0)
+        last = float(t.get("last") or 0)
+        mid = ((bid + ask) / 2) if bid and ask else last
+        spread_pct = ((ask - bid) / mid * 100.0) if mid > 0 and bid and ask else 0.0
+        score = _ticker_route_score(change_pct=change, quote_volume=qv, max_quote_volume=max_qv)
+        row = {
+            "symbol": display_symbol(sym),
+            "symbol_raw": sym,
+            "current_price": last or mid,
+            "change_24h_pct": change,
+            "quote_volume_24h": qv,
+            "trading_volume_24h": 0.0,
+            "bid_price": bid,
+            "ask_price": ask,
+            "spread_pct": round(spread_pct, 6),
+            "spread_bps": spread_pct * 100,
+            "market_trend": "up" if change > 1 else ("down" if change < -1 else "sideways"),
+            "rsi": None,
+            "ema_trend": "bullish" if change > 0 else ("bearish" if change < 0 else "neutral"),
+            "regression_trend": "unknown",
+            "signal_score": round(score, 2),
+            "strategy_status": strategy_status,
+            "atr": None,
+            "volatility_pct": abs(change),
+            "order_book_depth_quote": 0.0,
+            "liquidity_quote": qv,
+            "market_status": market_status,
+            "tradable": tradable,
+            "exchange_filters": (info.get("filters") or {}) if info else {},
+            "passed_filters": True,
+            "filter_fail_reasons": [],
+            "scan_tier": "lightweight",
+        }
+        # Lightweight filter pass: skip depth/ATR requirements that need deep data.
+        lite_filters = ScannerFilters(
+            min_quote_volume_24h=cfg.filters.min_quote_volume_24h,
+            min_price_change_pct=cfg.filters.min_price_change_pct,
+            max_price_change_pct=cfg.filters.max_price_change_pct,
+            min_trading_volume=0.0,
+            max_spread_pct=max(float(cfg.filters.max_spread_pct), 5.0),
+            min_volatility_pct=0.0,
+            max_volatility_pct=cfg.filters.max_volatility_pct,
+            min_atr=0.0,
+            min_order_book_depth_quote=0.0,
+            min_liquidity_quote=0.0,
+            require_tradable=cfg.filters.require_tradable,
+            require_market_status_trading=cfg.filters.require_market_status_trading,
+        )
+        ok, reasons = _passes_filters(row, lite_filters)
+        row["passed_filters"] = ok
+        row["filter_fail_reasons"] = reasons
+        rows.append(row)
+
+    # Deep-scan top candidates (plus any pinned majors) for better route quality.
+    deep_n = max(5, int(cfg.deep_scan_top_n or 25))
+    ranked = sorted(
+        [r for r in rows if r.get("passed_filters") and r.get("tradable")],
+        key=lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0)),
+    )
+    deep_targets = []
+    for sym in DEFAULT_WATCHLIST:
+        if sym in {r["symbol_raw"] for r in rows}:
+            deep_targets.append(sym)
+    for r in ranked:
+        if r["symbol_raw"] not in deep_targets:
+            deep_targets.append(r["symbol_raw"])
+        if len(deep_targets) >= deep_n:
+            break
+    by_raw = {r["symbol_raw"]: r for r in rows}
+    deep_ok = 0
+    for sym in deep_targets:
+        row = by_raw.get(sym)
+        if not row:
+            continue
         try:
-            ticker = client.fetch_ticker(sym)
-            book = client.fetch_order_book(sym, limit=20)
-            candles = client.fetch_klines(sym, interval=cfg.interval, limit=cfg.kline_limit)
-            ind = compute_indicators(candles, IndicatorConfig())
-            reg = compute_regression(candles, RegressionConfig())
-            vals = ind.get("values") or {}
-            rsi = vals.get("rsi")
-            ema_fast = vals.get("ema_fast")
-            ema_slow = vals.get("ema_slow")
-            atr = vals.get("atr")
-            ema_trend = "neutral"
-            if ema_fast is not None and ema_slow is not None:
-                ema_trend = "bullish" if ema_fast > ema_slow else "bearish"
-            reg_trend = reg.get("trend") or "unknown"
-            # simple signal score 0-100 from confirmations-ish heuristics
-            score = 50.0
-            if rsi is not None:
-                if rsi < 35:
-                    score += 15
-                elif rsi > 65:
-                    score -= 15
-            if ema_trend == "bullish":
-                score += 10
-            elif ema_trend == "bearish":
-                score -= 10
-            if reg_trend in {"up", "bullish"}:
-                score += 10
-            elif reg_trend in {"down", "bearish"}:
-                score -= 10
-            score = max(0.0, min(100.0, score))
-            # volatility from recent closes
-            closes = [c["close"] for c in candles[-20:]] if candles else []
-            if len(closes) >= 2:
-                rets = [(closes[i] / closes[i - 1] - 1.0) * 100.0 for i in range(1, len(closes))]
-                mean = sum(rets) / len(rets)
-                volat = (sum((r - mean) ** 2 for r in rets) / len(rets)) ** 0.5
-            else:
-                volat = 0.0
-            bid = float(ticker.get("bid") or book.get("best_bid") or 0)
-            ask = float(ticker.get("ask") or book.get("best_ask") or 0)
-            mid = float(book.get("mid") or 0) or ((bid + ask) / 2 if bid and ask else float(ticker.get("last") or 0))
-            spread_pct = ((ask - bid) / mid * 100.0) if mid > 0 and bid and ask else float(book.get("spread_bps") or 0) / 100.0
-            depth = float(book.get("depth_quote") or 0)
-            quote_vol = float(ticker.get("quote_volume") or 0)
-            # base volume from last candle sum approx via ticker — use candle volumes
-            base_vol = sum(float(c.get("volume") or 0) for c in candles[-288:]) if candles else 0.0
-            # if 24h from ticker only has quote, keep trading_volume as base from klines window
-            market_status = info.get("status") or "UNKNOWN"
-            tradable = bool(info.get("tradable")) if info else False
-            if not info:
-                # symbol missing from exchangeInfo => not tradable
-                tradable = False
-                market_status = "NOT_FOUND"
-            row = {
-                "symbol": display_symbol(sym),
-                "symbol_raw": sym,
-                "current_price": float(ticker.get("last") or mid or 0),
-                "change_24h_pct": float(ticker.get("price_change_pct") or 0),
-                "quote_volume_24h": quote_vol,
-                "trading_volume_24h": base_vol,
-                "bid_price": bid,
-                "ask_price": ask,
-                "spread_pct": round(spread_pct, 6),
-                "spread_bps": float(book.get("spread_bps") or spread_pct * 100),
-                "market_trend": reg_trend,
-                "rsi": None if rsi is None else round(float(rsi), 4),
-                "ema_trend": ema_trend,
-                "regression_trend": reg_trend,
-                "signal_score": round(score, 2),
-                "strategy_status": _strategy_status(),
-                "atr": None if atr is None else round(float(atr), 8),
-                "volatility_pct": round(volat, 6),
-                "order_book_depth_quote": round(depth, 4),
-                "liquidity_quote": round(depth, 4),  # top-of-book depth as liquidity proxy
-                "market_status": market_status,
-                "tradable": tradable,
-                "exchange_filters": info.get("filters") or {},
-                "passed_filters": True,
-                "filter_fail_reasons": [],
-            }
+            _deep_enrich_row(client=client, sym=sym, row=row, cfg=cfg)
             ok, reasons = _passes_filters(row, cfg.filters)
             row["passed_filters"] = ok
             row["filter_fail_reasons"] = reasons
-            rows.append(row)
+            deep_ok += 1
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{sym}:{exc}")
-            rows.append(
-                {
-                    "symbol": display_symbol(sym),
-                    "symbol_raw": sym,
-                    "error": str(exc)[:200],
-                    "tradable": bool(info.get("tradable")) if info else False,
-                    "market_status": info.get("status") or "ERROR",
-                    "passed_filters": False,
-                    "filter_fail_reasons": ["scan_error"],
-                    "strategy_status": _strategy_status(),
-                }
-            )
+            row["filter_fail_reasons"] = list(row.get("filter_fail_reasons") or []) + ["deep_scan_error"]
+            row["deep_error"] = str(exc)[:200]
+
+    # Prefer higher deep scores for ordering in UI / router.
+    rows.sort(key=lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0)))
 
     payload = {
-        "ok": len(errors) < len(cfg.watchlist),
+        "ok": True,
         "section": "3.4_market_scanner",
         "scanned_at": time.time(),
         "watchlist": list(cfg.watchlist),
@@ -455,12 +566,17 @@ def scan_markets(
         "config": cfg.as_dict(),
         "universe_sync": universe_sync,
         "multi_pair_enabled": cfg.multi_pair_enabled,
+        "scan_mode": "full_universe_lightweight_plus_deep_top",
+        "universe_size": len(cfg.watchlist),
+        "lightweight_scanned": len(rows),
+        "deep_scanned": deep_ok,
+        "deep_scan_top_n": deep_n,
         "rows": rows,
         "tradable_count": sum(1 for r in rows if r.get("tradable")),
         "passed_filter_count": sum(1 for r in rows if r.get("passed_filters")),
         "errors": errors,
         "api_monitor": client.monitor.as_dict(),
-        "note": "tradability sourced from live Binance exchangeInfo — never assumed; multi-pair routes best match to trade pipeline",
+        "note": "All Binance USDT pairs scanned via 24h ticker; top candidates deep-scanned for trade routing",
     }
     save_results(payload)
     return payload

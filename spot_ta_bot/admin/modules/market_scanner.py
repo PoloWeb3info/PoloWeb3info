@@ -33,11 +33,12 @@ class FiltersBody(BaseModel):
 
 class UniverseBody(BaseModel):
     universe_sync_enabled: bool | None = None
-    max_universe_pairs: int | None = None
+    max_universe_pairs: int | None = None  # 0 = all Binance USDT pairs
     min_universe_quote_volume: float | None = None
     pin_default_watchlist: bool | None = None
     multi_pair_enabled: bool | None = None
     min_scanner_score_for_route: float | None = None
+    deep_scan_top_n: int | None = None
 
 
 @router.get("/")

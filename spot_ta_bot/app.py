@@ -236,7 +236,7 @@ class SpotTABot:
             open_position_symbol=open_sym,
             multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
             min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
-            max_candidates=min(20, max(5, int(scan_cfg.max_universe_pairs))),
+            max_candidates=min(30, max(8, int(scan_cfg.deep_scan_top_n or 25))),
         )
         active_symbol = str(multi_pair.get("active_symbol") or self.cfg.symbol)
 
