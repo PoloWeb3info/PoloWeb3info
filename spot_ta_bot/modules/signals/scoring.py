@@ -40,10 +40,10 @@ SCORE_CONDITION_LABELS: dict[str, str] = {
     "risk_reward": "Risk/Reward",
 }
 
-# Classification bands (env-overridable). 70+ = qualified.
+# Classification bands (env-overridable). 75+ = qualified (trade floor).
 STRONG_MIN = int(os.getenv("SIGNAL_STRONG_MIN") or 85)
-QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 70)
-# Below QUALIFIED_MIN → Reject
+QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 75)
+# Below QUALIFIED_MIN → Reject (no trade place)
 
 CLASSIFICATION_STRONG = "strong_candidate"
 CLASSIFICATION_QUALIFIED = "qualified_candidate"

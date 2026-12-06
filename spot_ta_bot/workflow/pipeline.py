@@ -592,13 +592,16 @@ class SystemWorkflow:
             _sid = _winner.get("strategy_id")
             if _sid:
                 _scfg = ((_load_strats().get("strategies") or {}).get(_sid) or {})
-                min_score = float(_scfg.get("min_signal_score") or 70)
-                # Keep strategy floor from blocking when SIGNAL_QUALIFIED_MIN is lowered for live hunting.
+                # Hard floor 75: score < 75 never places a trade.
                 try:
-                    env_q = float(os.getenv("SIGNAL_QUALIFIED_MIN") or min_score)
-                    min_score = min(min_score, env_q)
+                    strat_min = float(_scfg.get("min_signal_score") or 75)
+                except (TypeError, ValueError):
+                    strat_min = 75.0
+                try:
+                    env_q = float(os.getenv("SIGNAL_QUALIFIED_MIN") or 75)
                 except ValueError:
-                    pass
+                    env_q = 75.0
+                min_score = max(75.0, strat_min, env_q)
                 scored["strategy_id"] = _sid
                 scored["strategy_min_signal_score"] = min_score
                 scored["strategy_timeframe"] = str(

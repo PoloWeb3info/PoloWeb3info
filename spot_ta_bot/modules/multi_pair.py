@@ -1,7 +1,7 @@
 """Multi-pair router — scan liquid USDT universe, trade the matching pair.
 
 Capital protection stays identical to single-pair mode:
-- full TA pipeline still requires score ≥70 + mandatory conditions
+- full TA pipeline still requires score ≥75 + mandatory conditions
 - max simultaneous positions (default 1) blocks stacking
 - live orders remain gated
 """

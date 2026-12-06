@@ -44,10 +44,10 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
         "timeframes": {
             "direction": "1h",
             "confirmation": "15m",
-            "entry": "5m",
-            "execution_optional": "1m",
+            "entry": "15m",
+            "execution_optional": "5m",
         },
-        "min_signal_score": 70,
+        "min_signal_score": 75,
         "risk_reward": {
             "stop_loss_pct": 1.0,
             "take_profit_pct": 1.5,
@@ -591,7 +591,7 @@ def evaluate_all_strategies(
         # markets are not stuck waiting for every micro-trigger (e.g. exact 5m pullback).
         soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "1").strip().lower() in {"1", "true", "yes"}
         live_mode = (os.getenv("TRADING_MODE") or "").strip().lower() == "live"
-        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 70)
+        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 75)
         if soft_on and live_mode:
             soft = [r for r in results if r.enabled and float(r.score_hint or 0) >= soft_floor]
             if soft:

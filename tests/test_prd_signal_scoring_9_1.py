@@ -44,8 +44,8 @@ def test_classification_bands() -> None:
     assert classify_score(90) == CLASSIFICATION_STRONG
     assert classify_score(85) == CLASSIFICATION_STRONG
     assert classify_score(84) == CLASSIFICATION_QUALIFIED
-    assert classify_score(70) == CLASSIFICATION_QUALIFIED
-    assert classify_score(69) == CLASSIFICATION_REJECT
+    assert classify_score(75) == CLASSIFICATION_QUALIFIED
+    assert classify_score(74) == CLASSIFICATION_REJECT
     assert classify_score(0) == CLASSIFICATION_REJECT
 
 
