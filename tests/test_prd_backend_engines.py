@@ -75,7 +75,7 @@ def test_bot_exposes_all_backend_engines(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("RUN_BACKTEST_ON_START", "0")
     bot = SpotTABot(load_config())
     status = bot.tick()
-    assert status["prd_section"] in {"architecture_backend", "system_workflow"}
+    assert status["prd_section"] in {"architecture_backend", "system_workflow", "admin_panel_3_1"}
     assert len(status["backend_engine_catalog"]) == 12
     runtime = status["backend_engines"]
     for eng in BACKEND_ENGINES:

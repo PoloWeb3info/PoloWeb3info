@@ -10,6 +10,7 @@ from spot_ta_bot.config import SystemConfig, load_config
 from spot_ta_bot.db.service import DatabaseService
 from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.engines.runtime import BackendRuntime
+from spot_ta_bot.modules.account_overview import account_overview_from_portfolio
 from spot_ta_bot.modules.backtest import run_backtest
 from spot_ta_bot.modules.execution import ExecutionEngine
 from spot_ta_bot.modules.risk import RiskEngine
@@ -145,11 +146,13 @@ class SpotTABot:
         trade_mon = result["trade_monitor"]
         pnl = result["portfolio_pnl"]
         price = float(result["price"])
+        self.execution.mark(price)
+        overview = account_overview_from_portfolio(self.execution.portfolio)
         ind_vals = (analysis.indicators or {}).get("values") or {}
 
         status = {
             "project": self.cfg.project_name,
-            "prd_section": "system_workflow",
+            "prd_section": "admin_panel_3_1",
             "running": self.running,
             "exchange": self.cfg.exchange,
             "market_type": self.cfg.market_type,
@@ -160,10 +163,17 @@ class SpotTABot:
             "price": price,
             "modules": list(self.cfg.modules),
             "primary_objective": self.cfg.primary_objective,
+            "account_overview": overview,
             "capital": {
-                "starting_usdt": self.cfg.starting_capital_usdt,
-                "equity_usdt": self.execution.portfolio.equity_usdt,
-                "quote_usdt": self.execution.portfolio.quote_usdt,
+                "starting_usdt": overview["initial_capital_usdt"],
+                "equity_usdt": overview["current_simulated_equity_usdt"],
+                "quote_usdt": overview["available_balance_usdt"],
+                "available_balance_usdt": overview["available_balance_usdt"],
+                "locked_balance_usdt": overview["locked_balance_usdt"],
+                "active_positions": overview["active_positions"],
+                "total_trades": overview["total_trades"],
+                "total_buy_orders": overview["total_buy_orders"],
+                "total_sell_orders": overview["total_sell_orders"],
             },
             "analysis": {
                 "ready": analysis.ready,

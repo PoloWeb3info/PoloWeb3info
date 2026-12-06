@@ -118,7 +118,7 @@ def test_bot_runs_full_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     bot = SpotTABot(load_config())
     assert isinstance(bot.workflow, SystemWorkflow)
     status = bot.tick()
-    assert status["prd_section"] == "system_workflow"
+    assert status["prd_section"] in {"system_workflow", "admin_panel_3_1"}
     assert status["workflow"] == EXPECTED_STAGES
     assert status["order_path"] == "strategy_intent → risk_approval → order_management"
     assert status["invariant"]["strategy_never_sends_orders"] is True

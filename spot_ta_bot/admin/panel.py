@@ -1,4 +1,4 @@
-"""Centralized Admin Panel — mounts all independent Admin modules (PRD Architecture A)."""
+"""Centralized Admin Panel — mounts all independent Admin modules (PRD Architecture A + §3.1)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import Depends, FastAPI
 from fastapi.responses import HTMLResponse
 
-from spot_ta_bot.admin.deps import require_admin
+from spot_ta_bot.admin.deps import STATUS_PATH, require_admin
 from spot_ta_bot.admin.modules import ADMIN_MODULES
 from spot_ta_bot.admin.modules import (
     backtesting,
@@ -34,9 +34,8 @@ from spot_ta_bot.admin.modules import (
 from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import read_status
-from spot_ta_bot.admin.deps import STATUS_PATH
 
-app = FastAPI(title="Spot TA Bot Admin", version="0.3.0-arch-admin")
+app = FastAPI(title="Spot TA Bot Admin", version="0.4.0-admin-3.1")
 
 for mod in (
     dashboard,
@@ -67,19 +66,21 @@ async def list_modules(_: None = Depends(require_admin)) -> dict[str, Any]:
     return {"ok": True, "count": len(ADMIN_MODULES), "modules": list(ADMIN_MODULES)}
 
 
-# ---- legacy compatibility routes from §1/§2 ----
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     st = read_status(STATUS_PATH)
     sec = security_state()
+    overview = st.get("account_overview") or {}
     return {
         "ok": True,
-        "prd_section": "architecture_admin",
+        "prd_section": "admin_panel_3_1",
         "running": bool(st.get("running")),
         "trading_mode": st.get("trading_mode") or "unknown",
         "market_type": st.get("market_type") or "spot",
         "spot_only": True,
-        "equity_usdt": (st.get("capital") or {}).get("equity_usdt"),
+        "equity_usdt": (st.get("capital") or {}).get("equity_usdt")
+        or overview.get("current_simulated_equity_usdt"),
+        "account_overview": overview or None,
         "live_orders_allowed": sec.live_orders_allowed,
         "live_block_reason": sec.reason,
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
@@ -99,7 +100,6 @@ async def status(_: None = Depends(require_admin)) -> dict[str, Any]:
 
 @app.get("/", response_class=HTMLResponse)
 async def home() -> str:
-    # Independent-module admin shell
     nav = "".join(
         f'<button type="button" data-path="{m["path"]}" data-id="{m["id"]}">{m["title"]}</button>'
         for m in ADMIN_MODULES
@@ -108,70 +108,178 @@ async def home() -> str:
 <html lang="en"><head>
 <meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Spot TA Bot — Admin Panel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet"/>
 <style>
-:root {{ --bg:#0b1220; --panel:#121a2b; --line:#243047; --text:#e8eefc; --muted:#9db0d0; --accent:#6ea8fe; --ok:#3ddc97; --bad:#ff6b6b; }}
-*{{box-sizing:border-box}} body{{margin:0;font-family:ui-sans-serif,system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--text);display:grid;grid-template-columns:280px 1fr;min-height:100vh}}
-aside{{border-right:1px solid var(--line);background:#0e1626;padding:1rem;overflow:auto}}
-main{{padding:1.25rem 1.5rem;overflow:auto}}
-h1{{font-size:1.15rem;margin:0 0 .25rem}} .sub{{color:var(--muted);font-size:.85rem;margin-bottom:1rem}}
-nav{{display:flex;flex-direction:column;gap:.35rem}}
-nav button{{text-align:left;background:transparent;border:1px solid transparent;color:var(--text);padding:.55rem .7rem;border-radius:8px;cursor:pointer}}
-nav button:hover,nav button.active{{background:#18233a;border-color:var(--line)}}
-.top{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem}}
-input{{background:#0b1220;border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:8px;min-width:220px}}
-.btn{{background:var(--accent);color:#081018;border:0;border-radius:8px;padding:.55rem .9rem;font-weight:600;cursor:pointer}}
-.card{{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem}}
-pre{{white-space:pre-wrap;word-break:break-word;background:#0b1220;border:1px solid var(--line);border-radius:8px;padding:1rem;max-height:70vh;overflow:auto;font-size:.82rem}}
-.pill{{display:inline-block;padding:.15rem .5rem;border-radius:999px;background:#1a2438;color:var(--muted);font-size:.75rem}}
+:root {{
+  --bg:#0a0f14; --panel:#111820; --panel2:#0d141c; --line:#1c2a38;
+  --text:#e6edf5; --muted:#8fa3b8; --accent:#2f9e7b; --accent2:#3d8bfd;
+  --ok:#2f9e7b; --bad:#d64545; --warn:#c9a227; --chip:#16202b;
+}}
+*{{box-sizing:border-box}}
+body{{margin:0;font-family:"IBM Plex Sans",ui-sans-serif,sans-serif;background:
+  radial-gradient(1200px 600px at 10% -10%, #12202c 0%, transparent 55%),
+  radial-gradient(900px 500px at 100% 0%, #0f1a16 0%, transparent 50%),
+  var(--bg);color:var(--text);display:grid;grid-template-columns:260px 1fr;min-height:100vh}}
+aside{{border-right:1px solid var(--line);background:rgba(13,20,28,.92);padding:1.1rem .9rem;overflow:auto}}
+main{{padding:1.25rem 1.5rem 2rem;overflow:auto}}
+h1{{font-size:1.2rem;margin:0 0 .2rem;font-weight:600;letter-spacing:.01em}}
+.sub{{color:var(--muted);font-size:.82rem;margin-bottom:.9rem;line-height:1.4}}
+.brand{{font-size:.72rem;text-transform:uppercase;letter-spacing:.14em;color:var(--accent);margin-bottom:.35rem;font-weight:600}}
+nav{{display:flex;flex-direction:column;gap:.3rem}}
+nav button{{text-align:left;background:transparent;border:1px solid transparent;color:var(--text);padding:.55rem .7rem;border-radius:6px;cursor:pointer;font:inherit;font-size:.9rem}}
+nav button:hover,nav button.active{{background:var(--chip);border-color:var(--line)}}
+.top{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:end;margin-bottom:1.1rem}}
+input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;min-width:200px;font:inherit}}
+.btn{{background:var(--accent);color:#04110c;border:0;border-radius:6px;padding:.55rem .95rem;font-weight:600;cursor:pointer;font:inherit}}
+.btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
+.pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-@media (max-width:860px){{body{{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}}}}
+#view-dashboard{{display:none}}
+#view-json{{display:block}}
+.dash-head{{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;align-items:flex-end;margin-bottom:1rem}}
+.meta{{display:flex;gap:.5rem;flex-wrap:wrap}}
+.grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem}}
+.metric{{background:linear-gradient(180deg,var(--panel) 0%,var(--panel2) 100%);border:1px solid var(--line);border-radius:10px;padding:1rem 1.05rem;min-height:108px;display:flex;flex-direction:column;justify-content:space-between}}
+.metric .label{{color:var(--muted);font-size:.78rem;letter-spacing:.04em;text-transform:uppercase;font-weight:500}}
+.metric .value{{font-family:"IBM Plex Mono",monospace;font-size:1.45rem;font-weight:500;margin-top:.55rem;letter-spacing:-.02em}}
+.metric .hint{{color:var(--muted);font-size:.75rem;margin-top:.35rem}}
+.metric.accent{{border-color:#245747}}
+.section-title{{font-size:1rem;font-weight:600;margin:0 0 .75rem}}
+pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:1rem;max-height:70vh;overflow:auto;font-size:.8rem;font-family:"IBM Plex Mono",monospace}}
+.card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
+@media (max-width:1100px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
+@media (max-width:860px){{body{{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}} .grid{{grid-template-columns:1fr 1fr}}}}
+@media (max-width:520px){{.grid{{grid-template-columns:1fr}}}}
 </style></head>
 <body>
 <aside>
-  <h1>Admin Panel</h1>
+  <div class="brand">Spot TA · Admin</div>
+  <h1>Control Panel</h1>
   <div class="sub">Independent modules · Spot only · Live gated</div>
   <nav id="nav">{nav}</nav>
 </aside>
 <main>
   <div class="top">
     <div>
-      <div class="sub">Admin password</div>
-      <input id="pwd" type="password" placeholder="X-Admin-Password" />
+      <div class="sub" style="margin:0 0 .35rem">Admin password</div>
+      <input id="pwd" type="password" placeholder="X-Admin-Password" autocomplete="current-password"/>
     </div>
-    <button class="btn" id="load">Load module</button>
+    <button class="btn" id="load">Refresh</button>
+    <button class="btn secondary" id="auto" type="button">Auto: on</button>
     <span id="health" class="pill">health…</span>
   </div>
-  <div class="card">
-    <h1 id="title">Dashboard</h1>
-    <div class="sub" id="path">/api/admin/dashboard</div>
-    <pre id="out">Select a module and click Load.</pre>
-  </div>
+
+  <section id="view-dashboard">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§3.1 Main Dashboard</div>
+        <h1>Account Overview</h1>
+        <div class="sub" id="dash-sub">Simulated spot account · no code changes required</div>
+      </div>
+      <div class="meta">
+        <span class="pill" id="m-mode">mode</span>
+        <span class="pill" id="m-symbol">symbol</span>
+        <span class="pill" id="m-cycle">cycle</span>
+        <span class="pill" id="m-api">api</span>
+      </div>
+    </div>
+    <div class="grid" id="metrics"></div>
+  </section>
+
+  <section id="view-json" class="card">
+    <h1 id="title">Module</h1>
+    <div class="sub" id="path">/api/admin/…</div>
+    <pre id="out">Select a module.</pre>
+  </section>
 </main>
 <script>
+const METRICS = [
+  {{key:'initial_capital', label:'Initial Capital', hint:'Starting sim capital', money:true}},
+  {{key:'current_simulated_equity', label:'Current Simulated Equity', hint:'Mark-to-market', money:true, accent:true}},
+  {{key:'available_balance', label:'Available Balance', hint:'Free USDT', money:true}},
+  {{key:'locked_balance', label:'Locked Balance', hint:'In open positions', money:true}},
+  {{key:'active_positions', label:'Active Positions', hint:'Open spot positions', money:false}},
+  {{key:'total_trades', label:'Total Trades', hint:'Closed round-trips', money:false}},
+  {{key:'total_buy_orders', label:'Total Buy Orders', hint:'Buy fills', money:false}},
+  {{key:'total_sell_orders', label:'Total Sell Orders', hint:'Sell fills', money:false}},
+];
 const pwd = document.getElementById('pwd');
 const out = document.getElementById('out');
 const title = document.getElementById('title');
 const pathEl = document.getElementById('path');
 const health = document.getElementById('health');
-let active = '/api/admin/dashboard';
+const viewDash = document.getElementById('view-dashboard');
+const viewJson = document.getElementById('view-json');
+const metricsEl = document.getElementById('metrics');
+let active = '/api/admin/dashboard/';
+let autoOn = true;
+let timer = null;
 pwd.value = localStorage.getItem('admin_pwd') || '';
 pwd.addEventListener('change', () => localStorage.setItem('admin_pwd', pwd.value));
+
+function fmtMoney(v) {{
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return n.toLocaleString(undefined, {{minimumFractionDigits:2, maximumFractionDigits:2}}) + ' USDT';
+}}
+function fmtNum(v) {{
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return String(Math.trunc(n));
+}}
+function renderOverview(j) {{
+  metricsEl.innerHTML = METRICS.map(m => {{
+    const raw = j[m.key] ?? (j.account_overview || {{}})[m.key + (m.money ? '_usdt' : '')] ?? (j.account_overview || {{}})[m.key];
+    const value = m.money ? fmtMoney(raw) : fmtNum(raw);
+    return `<article class="metric${{m.accent ? ' accent' : ''}}"><div class="label">${{m.label}}</div><div class="value">${{value}}</div><div class="hint">${{m.hint}}</div></article>`;
+  }}).join('');
+  document.getElementById('m-mode').textContent = j.trading_mode || '—';
+  document.getElementById('m-symbol').textContent = j.symbol || '—';
+  document.getElementById('m-cycle').textContent = 'cycle ' + (j.cycle ?? '—');
+  const api = j.api_ok;
+  const apiEl = document.getElementById('m-api');
+  apiEl.textContent = api === true ? 'api ok' : (api === false ? 'api down' : 'api —');
+  apiEl.className = 'pill ' + (api ? 'ok' : 'bad');
+  document.getElementById('dash-sub').textContent =
+    `Price ${{j.price ?? '—'}} · Signal ${{(j.signal || '—')}} · Live ${{j.live_orders_allowed ? 'UNLOCKED' : 'gated'}}`;
+}}
 async function refreshHealth() {{
   try {{
     const r = await fetch('/api/health');
     const j = await r.json();
-    health.textContent = `modules=${{j.admin_modules}} live=${{j.live_orders_allowed}} api=${{j.api_ok}} equity=${{j.equity_usdt}}`;
+    const eq = j.equity_usdt ?? (j.account_overview || {{}}).current_simulated_equity_usdt;
+    health.textContent = `modules=${{j.admin_modules}} live=${{j.live_orders_allowed}} api=${{j.api_ok}} equity=${{eq}}`;
     health.className = 'pill ' + (j.ok && j.live_orders_allowed === false ? 'ok' : 'bad');
   }} catch (e) {{ health.textContent = 'health error'; health.className = 'pill bad'; }}
+}}
+function showDashboard(show) {{
+  viewDash.style.display = show ? 'block' : 'none';
+  viewJson.style.display = show ? 'none' : 'block';
 }}
 async function load(path) {{
   active = path;
   pathEl.textContent = path;
-  out.textContent = 'Loading…';
+  const isDash = path.includes('/dashboard');
+  showDashboard(isDash);
+  if (!isDash) out.textContent = 'Loading…';
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
-  try {{ out.textContent = JSON.stringify(JSON.parse(text), null, 2); }}
-  catch {{ out.textContent = text; }}
+  let j = null;
+  try {{ j = JSON.parse(text); }} catch {{}}
+  if (isDash && j && j.ok) {{
+    renderOverview(j);
+  }} else if (!isDash) {{
+    out.textContent = j ? JSON.stringify(j, null, 2) : text;
+  }} else {{
+    showDashboard(false);
+    out.textContent = j ? JSON.stringify(j, null, 2) : text;
+  }}
+}}
+function schedule() {{
+  if (timer) clearInterval(timer);
+  if (autoOn) timer = setInterval(() => load(active), 5000);
 }}
 document.getElementById('nav').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-path]');
@@ -182,8 +290,15 @@ document.getElementById('nav').addEventListener('click', (e) => {{
   load(btn.dataset.path);
 }});
 document.getElementById('load').onclick = () => load(active);
+document.getElementById('auto').onclick = () => {{
+  autoOn = !autoOn;
+  document.getElementById('auto').textContent = 'Auto: ' + (autoOn ? 'on' : 'off');
+  schedule();
+}};
 refreshHealth();
 setInterval(refreshHealth, 10000);
 document.querySelector('nav button')?.classList.add('active');
+load(active);
+schedule();
 </script>
 </body></html>"""
