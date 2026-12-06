@@ -12,6 +12,7 @@ BACKEND_ENGINES: tuple[dict[str, str], ...] = (
     {"id": "signal_generation_engine", "title": "Signal Generation Engine"},
     {"id": "strategy_engine", "title": "Strategy Engine"},
     {"id": "risk_engine", "title": "Risk Management Engine"},
+    {"id": "stop_take_engine", "title": "Stop-Loss and Take-Profit Engine"},
     {"id": "fee_engine", "title": "Fee Calculation Engine"},
     {"id": "order_engine", "title": "Order Management Engine"},
     {"id": "trade_monitor_engine", "title": "Trade Monitoring Engine"},

@@ -15,6 +15,7 @@ from spot_ta_bot.engines.portfolio_pnl_engine import PortfolioPnLEngine
 from spot_ta_bot.engines.regression_engine import RegressionAnalysisEngine
 from spot_ta_bot.engines.risk_engine import RiskManagementEngine
 from spot_ta_bot.engines.signal_scoring_engine import SignalScoringEngine
+from spot_ta_bot.engines.stop_take_engine import StopTakeEngine
 from spot_ta_bot.engines.strategy_engine import StrategyEngine
 from spot_ta_bot.engines.trade_monitor_engine import TradeMonitoringEngine
 from spot_ta_bot.engines.websocket_manager import WebSocketManager
@@ -22,6 +23,7 @@ from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
+from spot_ta_bot.modules.stop_take import PaperRiskLimits, StopTakeConfig
 
 
 class BackendRuntime:
@@ -44,6 +46,25 @@ class BackendRuntime:
         )
         self.strategy = StrategyEngine()
         self.risk = RiskManagementEngine(core_risk)
+        self.stop_take = StopTakeEngine(
+            StopTakeConfig(
+                stop_mode=str(getattr(cfg, "stop_mode", None) or "fixed_percentage"),
+                fixed_stop_pct=float(getattr(cfg, "stop_loss_pct", 1.0) or 1.0),
+                risk_reward_ratio=(
+                    float(getattr(cfg, "take_profit_pct", 1.5) or 1.5)
+                    / max(float(getattr(cfg, "stop_loss_pct", 1.0) or 1.0), 1e-9)
+                ),
+                paper_limits=PaperRiskLimits(
+                    risk_per_trade_pct=float(getattr(cfg, "risk_per_trade_pct", 0.25) or 0.25),
+                    max_daily_loss_pct=float(getattr(cfg, "max_daily_loss_pct", 1.0) or 1.0),
+                    max_weekly_loss_pct=float(getattr(cfg, "max_weekly_loss_pct", 2.5) or 2.5),
+                    max_drawdown_pct=float(getattr(cfg, "max_drawdown_pct", 5.0) or 5.0),
+                    max_simultaneous_positions=int(getattr(cfg, "max_simultaneous_positions", 1) or 1),
+                    max_consecutive_losses=int(getattr(cfg, "max_consecutive_losses", 3) or 3),
+                    validated_for_live=bool(getattr(cfg, "paper_limits_validated_for_live", False)),
+                ),
+            )
+        )
         self.fees = FeeCalculationEngine()
         self.orders = OrderManagementEngine(execution)
         self.trade_monitor = TradeMonitoringEngine(execution)
@@ -94,6 +115,7 @@ class BackendRuntime:
             },
             "strategy_engine": {"ok": True, "controls": self.strategy.controls().as_dict()},
             "risk_engine": {"ok": True},
+            "stop_take_engine": self.stop_take.status(),
             "fee_engine": {
                 "ok": True,
                 "maker_rate": self.fees.schedule.maker_rate,

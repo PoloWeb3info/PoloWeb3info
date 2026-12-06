@@ -69,7 +69,7 @@ class RiskValidationConfig:
     max_fee_pct_of_size: float = 1.0  # entry or exit fee as % of size
     slippage_bps_one_way: float = 5.0
     max_slippage_bps_one_way: float = 50.0
-    max_daily_loss_pct: float = 5.0
+    max_daily_loss_pct: float = 1.0  # PRD §12 paper default
     max_daily_loss_usdt: float | None = None
     min_expected_net_usdt: float = 0.05
     allow_existing_position: bool = False

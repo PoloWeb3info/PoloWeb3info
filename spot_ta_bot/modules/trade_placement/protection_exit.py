@@ -63,6 +63,7 @@ class ProtectionExitResult:
     critical_alert: dict[str, Any] | None = None
     emergency: dict[str, Any] | None = None
     monitor: dict[str, Any] | None = None
+    stop_take_plan: dict[str, Any] | None = None
     actions_taken: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     section: str = "11_how_the_bot_should_place_a_trade"
@@ -88,6 +89,7 @@ class ProtectionExitResult:
             "critical_alert": self.critical_alert,
             "emergency": self.emergency,
             "monitor": self.monitor,
+            "stop_take_plan": self.stop_take_plan,
             "actions_taken": list(self.actions_taken),
             "required_actions": list(PROTECTION_ACTIONS),
             "failure_actions": list(FAILURE_ACTIONS),
@@ -288,31 +290,69 @@ def evaluate_protection_and_exit(
     if pos is not None and abs(pos.entry_px - avg_entry) > 1e-9:
         pos.entry_px = avg_entry
 
-    # 2) Recalculate SL/TP from actual fills
+    # 2) Recalculate SL/TP from actual fills (§12 stop-take engine when available)
     actions.append("recalculate_stop_loss_take_profit")
-    sl_pct = float(
-        (position_sizing.get("prices") or {}).get("stop_loss_pct")
-        or position_sizing.get("stop_loss_pct")
-        or cfg.stop_loss_pct
-    )
-    # Prefer absolute distances implied by sizing prices if present
-    sized_entry = float((position_sizing.get("prices") or {}).get("entry_price") or 0)
-    sized_stop = float((position_sizing.get("prices") or {}).get("stop_loss_price") or 0)
-    sized_tp = float((position_sizing.get("prices") or {}).get("estimated_exit_price") or 0)
-    if sized_entry > 0 and sized_stop > 0 and sized_stop < sized_entry:
-        sl_pct = (sized_entry - sized_stop) / sized_entry * 100.0
-    tp_pct = float(cfg.take_profit_pct)
-    if sized_entry > 0 and sized_tp > sized_entry:
-        tp_pct = (sized_tp - sized_entry) / sized_entry * 100.0
+    stop_take_plan: dict[str, Any] | None = None
+    try:
+        from spot_ta_bot.modules.stop_take import StopTakeConfig, plan_stop_take
 
-    stop_px, take_px = recalculate_exits(
-        average_entry=avg_entry, stop_loss_pct=sl_pct, take_profit_pct=tp_pct
-    )
+        st_cfg = StopTakeConfig(
+            fixed_stop_pct=float(cfg.stop_loss_pct),
+            risk_reward_ratio=float(cfg.take_profit_pct) / max(float(cfg.stop_loss_pct), 1e-9),
+        )
+        # Prefer absolute distances implied by sizing prices if present
+        sized_entry = float((position_sizing.get("prices") or {}).get("entry_price") or 0)
+        sized_stop = float((position_sizing.get("prices") or {}).get("stop_loss_price") or 0)
+        if sized_entry > 0 and sized_stop > 0 and sized_stop < sized_entry:
+            st_cfg.fixed_stop_pct = (sized_entry - sized_stop) / sized_entry * 100.0
+        atr_v = None
+        ms = None
+        reg = None
+        if isinstance(position_sizing.get("stop_take_context"), dict):
+            ctx = position_sizing["stop_take_context"]
+            atr_v = ctx.get("atr")
+            ms = ctx.get("market_structure")
+            reg = ctx.get("regression")
+            if ctx.get("stop_mode"):
+                st_cfg.stop_mode = str(ctx["stop_mode"])
+        plan = plan_stop_take(
+            entry_price=avg_entry,
+            cfg=st_cfg,
+            atr=float(atr_v) if atr_v is not None else None,
+            market_structure=ms,
+            regression=reg,
+        )
+        stop_take_plan = plan.as_dict()
+        stop_px = float(plan.stop_loss_price)
+        take_px = float(plan.take_profit_price)
+    except Exception:  # noqa: BLE001
+        sl_pct = float(
+            (position_sizing.get("prices") or {}).get("stop_loss_pct")
+            or position_sizing.get("stop_loss_pct")
+            or cfg.stop_loss_pct
+        )
+        sized_entry = float((position_sizing.get("prices") or {}).get("entry_price") or 0)
+        sized_stop = float((position_sizing.get("prices") or {}).get("stop_loss_price") or 0)
+        sized_tp = float((position_sizing.get("prices") or {}).get("estimated_exit_price") or 0)
+        if sized_entry > 0 and sized_stop > 0 and sized_stop < sized_entry:
+            sl_pct = (sized_entry - sized_stop) / sized_entry * 100.0
+        tp_pct = float(cfg.take_profit_pct)
+        if sized_entry > 0 and sized_tp > sized_entry:
+            tp_pct = (sized_tp - sized_entry) / sized_entry * 100.0
+        stop_px, take_px = recalculate_exits(
+            average_entry=avg_entry, stop_loss_pct=sl_pct, take_profit_pct=tp_pct
+        )
+
     if pos is not None:
         pos.stop_px = stop_px
         pos.take_px = take_px
+        if stop_take_plan:
+            try:
+                object.__setattr__(pos, "protection_meta", {**(pos.protection_meta or {}), "plan": stop_take_plan})
+            except Exception:  # noqa: BLE001
+                pos.protection_meta = {**(getattr(pos, "protection_meta", None) or {}), "plan": stop_take_plan}
 
-    # 3) Place supported protective exit orders
+    # 3) Place supported protective exit orders (OCO-linked when compatible)
     actions.append("place_protective_exit_orders")
     protective_orders: list[dict[str, Any]] = []
     placement_ok = True
@@ -323,6 +363,7 @@ def evaluate_protection_and_exit(
                 take_px=take_px,
                 qty=float(pos.qty),
                 symbol=str(pos.symbol),
+                oco=True,
             )
             protective_orders = list(placed.get("orders") or [])
             placement_ok = bool(placed.get("ok"))
@@ -392,6 +433,9 @@ def evaluate_protection_and_exit(
             "continuous": True,
         }
 
+    if monitor_block is not None and stop_take_plan:
+        monitor_block = {**monitor_block, "stop_take_plan": stop_take_plan}
+
     return ProtectionExitResult(
         ok=True,
         protection_active=protection_active,
@@ -403,6 +447,7 @@ def evaluate_protection_and_exit(
         verified=verified,
         failure=False,
         monitor=monitor_block,
+        stop_take_plan=stop_take_plan,
         actions_taken=actions,
         reasons=reasons,
     )

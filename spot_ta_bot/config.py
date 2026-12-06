@@ -39,7 +39,15 @@ class SystemConfig:
     min_confirmations: int = 3
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
-    risk_per_trade_pct: float = 1.0
+    stop_mode: str = "fixed_percentage"  # PRD §12 modes
+    # PRD §12 initial paper-trading limits (must validate before live)
+    risk_per_trade_pct: float = 0.25
+    max_daily_loss_pct: float = 1.0
+    max_weekly_loss_pct: float = 2.5
+    max_drawdown_pct: float = 5.0
+    max_simultaneous_positions: int = 1
+    max_consecutive_losses: int = 3
+    paper_limits_validated_for_live: bool = False
     max_position_frac: float = 0.25
     run_backtest_on_start: bool = True
     modules: tuple[str, ...] = field(
@@ -149,7 +157,14 @@ def load_config() -> SystemConfig:
         min_confirmations=int(os.getenv("MIN_CONFIRMATIONS") or 3),
         stop_loss_pct=float(os.getenv("STOP_LOSS_PCT") or 1.0),
         take_profit_pct=float(os.getenv("TAKE_PROFIT_PCT") or 1.5),
-        risk_per_trade_pct=float(os.getenv("RISK_PER_TRADE_PCT") or 1.0),
+        stop_mode=(os.getenv("STOP_MODE") or "fixed_percentage").strip().lower(),
+        risk_per_trade_pct=float(os.getenv("RISK_PER_TRADE_PCT") or 0.25),
+        max_daily_loss_pct=float(os.getenv("MAX_DAILY_LOSS_PCT") or 1.0),
+        max_weekly_loss_pct=float(os.getenv("MAX_WEEKLY_LOSS_PCT") or 2.5),
+        max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT") or 5.0),
+        max_simultaneous_positions=int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 1),
+        max_consecutive_losses=int(os.getenv("MAX_CONSECUTIVE_LOSSES") or 3),
+        paper_limits_validated_for_live=_bool("PAPER_LIMITS_VALIDATED_FOR_LIVE", False),
         max_position_frac=float(os.getenv("MAX_POSITION_FRAC") or 0.25),
         run_backtest_on_start=_bool("RUN_BACKTEST_ON_START", True),
         indicator=ind,

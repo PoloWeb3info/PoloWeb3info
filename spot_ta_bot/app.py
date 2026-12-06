@@ -91,6 +91,7 @@ class SpotTABot:
             stop_loss_pct=self.cfg.stop_loss_pct,
             take_profit_pct=self.cfg.take_profit_pct,
             risk_per_trade_pct=self.cfg.risk_per_trade_pct,
+            max_drawdown_pct=self.cfg.max_drawdown_pct,
             max_position_frac=self.cfg.max_position_frac,
         )
         self.backend = BackendRuntime(self.cfg, self.execution, self.core_risk)
@@ -312,6 +313,7 @@ class SpotTABot:
             "order_placement": result.get("order_placement") or scored.get("order_placement"),
             "fill_confirmation": result.get("fill_confirmation") or scored.get("fill_confirmation"),
             "protection_and_exit": result.get("protection_and_exit") or scored.get("protection_and_exit"),
+            "stop_take_engine": result.get("stop_take_engine") or scored.get("stop_take_engine"),
             "trade_completion": result.get("trade_completion") or scored.get("trade_completion"),
             "trade_placement": result.get("trade_placement")
             or {

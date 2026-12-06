@@ -31,6 +31,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "paper_or_authorized_execution",
     "fill_confirmation",  # PRD §11 Step 6 — wait for execution events; submitted ≠ completed
     "protection_and_exit",  # PRD §11 Step 7 — SL/TP from actual fills; fail → emergency
+    "stop_take_engine",  # PRD §12 — SL/TP modes + paper risk limits + OCO protective exits
     "trade_monitoring",
     "trade_completion",  # PRD §11 Step 8 — exit fills → net PnL → performance + strategy snapshot
     "pnl_calculation",
@@ -1083,6 +1084,31 @@ class SystemWorkflow:
             ProtectionExitConfig,
             evaluate_protection_and_exit,
         )
+        from spot_ta_bot.modules.stop_take import (
+            PaperRiskLimits,
+            StopTakeConfig,
+            evaluate_paper_risk_gates,
+            plan_stop_take,
+        )
+
+        # Enrich sizing context for §12 stop modes (ATR / swing / regression)
+        ind_vals = ((analysis.indicators or {}).get("values") or {}) if analysis else {}
+        atr_val = ind_vals.get("atr")
+        ms_block = None
+        if market_snap is not None:
+            ms_block = getattr(market_snap, "market_structure", None) or (
+                (structure_raw or {}).get("market_structure") if structure_raw else None
+            )
+        reg_block = (analysis.regression or {}) if analysis else {}
+        position_sizing_dict = {
+            **position_sizing_dict,
+            "stop_take_context": {
+                "atr": atr_val,
+                "market_structure": ms_block,
+                "regression": reg_block,
+                "stop_mode": str(getattr(sys_cfg, "stop_mode", None) or "fixed_percentage"),
+            },
+        }
 
         prot_cfg = ProtectionExitConfig(
             stop_loss_pct=float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0),
@@ -1123,6 +1149,70 @@ class SystemWorkflow:
             critical_alert=protection.critical_alert,
             places_order=False,
             hard_rule="protection_required_after_fill;fail_stops_new_entries",
+        )
+
+        # §12 Stop-Loss / Take-Profit Engine — plan + paper risk gates
+        st_cfg = StopTakeConfig(
+            stop_mode=str(getattr(sys_cfg, "stop_mode", None) or "fixed_percentage"),
+            fixed_stop_pct=float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0),
+            risk_reward_ratio=(
+                float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5)
+                / max(float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0), 1e-9)
+            ),
+            paper_limits=PaperRiskLimits(
+                risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 0.25) or 0.25),
+                max_daily_loss_pct=float(getattr(sys_cfg, "max_daily_loss_pct", 1.0) or 1.0),
+                max_weekly_loss_pct=float(getattr(sys_cfg, "max_weekly_loss_pct", 2.5) or 2.5),
+                max_drawdown_pct=float(getattr(sys_cfg, "max_drawdown_pct", 5.0) or 5.0),
+                max_simultaneous_positions=int(getattr(sys_cfg, "max_simultaneous_positions", 1) or 1),
+                max_consecutive_losses=int(getattr(sys_cfg, "max_consecutive_losses", 3) or 3),
+                validated_for_live=bool(getattr(sys_cfg, "paper_limits_validated_for_live", False)),
+            ),
+        )
+        entry_for_plan = float(
+            protection.actual_average_entry
+            or (fill_confirmation_dict or {}).get("average_fill_price")
+            or price
+            or 0
+        )
+        stop_take_plan = plan_stop_take(
+            entry_price=entry_for_plan,
+            cfg=st_cfg,
+            atr=float(atr_val) if atr_val is not None else None,
+            market_structure=ms_block if isinstance(ms_block, dict) else None,
+            regression=reg_block if isinstance(reg_block, dict) else None,
+        )
+        paper_gates = evaluate_paper_risk_gates(
+            portfolio=self.backend.orders.execution.portfolio,
+            limits=st_cfg.paper_limits,
+        )
+        if not paper_gates.get("allow_new_entry"):
+            trade_placement.blocked_reason = "section_12_paper_risk:" + ",".join(
+                paper_gates.get("failed") or []
+            )
+            scored["allow_trade"] = False
+        stop_take_dict = {
+            **stop_take_plan.as_dict(),
+            "config": st_cfg.as_dict(),
+            "paper_risk_gates": paper_gates,
+            "protection_linked": bool(protection.stop_take_plan or protection.protection_active),
+        }
+        scored["stop_take_engine"] = stop_take_dict
+        mark(
+            "stop_take_engine",
+            section="12_stop_loss_and_take_profit_engine",
+            ok=stop_take_plan.ok,
+            stop_mode=stop_take_plan.stop_mode,
+            stop_loss_price=stop_take_plan.stop_loss_price,
+            take_profit_price=stop_take_plan.take_profit_price,
+            use_oco=stop_take_plan.use_oco,
+            paper_allow_new_entry=paper_gates.get("allow_new_entry"),
+            paper_failed=paper_gates.get("failed"),
+            validated_for_live=st_cfg.paper_limits.validated_for_live,
+            places_order=False,
+            spot_only=True,
+            never_open_short=True,
+            hard_rule="spot_only_never_short;paper_limits_before_live",
         )
 
         # 12) Trade Monitoring (continuous while protected; may close via SL/TP)
@@ -1232,6 +1322,7 @@ class SystemWorkflow:
             "order_placement": order_placement_dict,
             "fill_confirmation": fill_confirmation_dict,
             "protection_and_exit": protection_dict,
+            "stop_take_engine": stop_take_dict,
             "trade_completion": completion_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),

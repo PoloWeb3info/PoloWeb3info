@@ -33,7 +33,7 @@ INPUT_LABELS: dict[str, str] = {
 
 @dataclass
 class PositionSizingConfig:
-    risk_per_trade_pct: float = 1.0
+    risk_per_trade_pct: float = 0.25  # PRD §12 paper default
     max_position_frac: float = 0.25
     min_position_usdt: float = 5.0
     taker_fee_rate: float = 0.001

@@ -20,6 +20,7 @@ class OpenPosition:
     take_px: float
     opened_at: float
     size_usdt: float
+    protection_meta: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -94,7 +95,8 @@ class ExecutionEngine:
             return {"executed": False, "reason": "no_position"}
         notional = pos.qty * price
         fee = self._fee(notional)
-        pnl = (price - pos.entry_px) * pos.qty - fee - self._fee(pos.size_usdt)
+        entry_fee_alloc = self._fee(pos.size_usdt)
+        pnl = (price - pos.entry_px) * pos.qty - fee - entry_fee_alloc
         self.portfolio.quote_usdt += notional - fee
         self.portfolio.realized_pnl_usdt += pnl
         self.portfolio.fees_usdt += fee
@@ -104,15 +106,61 @@ class ExecutionEngine:
             "qty": pos.qty,
             "price": price,
             "fee": fee,
+            "commission": fee,
+            "commission_asset": "USDT",
             "pnl": pnl,
             "reason": reason,
             "ts": time.time(),
             "mode": self.trading_mode,
+            "order_status": "FILLED",
         }
         self.portfolio.fills.append(fill)
+        # OCO: cancel sibling protective exits when one leg fills
+        self.cancel_pending_orders(kinds=("stop_loss", "take_profit"))
         self.portfolio.position = None
         self.portfolio.base_qty = 0.0
-        return {"executed": True, "fill": fill}
+        return {"executed": True, "fill": fill, "oco_canceled_siblings": True}
+
+    def partial_close(self, *, qty: float, price: float, reason: str = "partial_take_profit") -> dict[str, Any]:
+        """Sell part of long inventory (spot only — never opens a short)."""
+        pos = self.portfolio.position
+        if not pos:
+            return {"executed": False, "reason": "no_position"}
+        sell_qty = min(float(qty), float(pos.qty))
+        if sell_qty <= 0:
+            return {"executed": False, "reason": "invalid_qty"}
+        if sell_qty >= float(pos.qty) - 1e-12:
+            return self._close(price, reason=reason)
+
+        notional = sell_qty * price
+        fee = self._fee(notional)
+        entry_fee_alloc = self._fee(pos.size_usdt) * (sell_qty / pos.qty)
+        pnl = (price - pos.entry_px) * sell_qty - fee - entry_fee_alloc
+        self.portfolio.quote_usdt += notional - fee
+        self.portfolio.realized_pnl_usdt += pnl
+        self.portfolio.fees_usdt += fee
+        fill = {
+            "side": "sell",
+            "symbol": pos.symbol,
+            "qty": sell_qty,
+            "price": price,
+            "fee": fee,
+            "commission": fee,
+            "commission_asset": "USDT",
+            "pnl": pnl,
+            "reason": reason,
+            "ts": time.time(),
+            "mode": self.trading_mode,
+            "partial": True,
+            "order_status": "FILLED",
+        }
+        self.portfolio.fills.append(fill)
+        remain = pos.qty - sell_qty
+        remain_frac = remain / pos.qty if pos.qty else 0.0
+        pos.qty = remain
+        pos.size_usdt = pos.size_usdt * remain_frac
+        self.portfolio.base_qty = remain
+        return {"executed": True, "fill": fill, "remaining_qty": remain, "spot_only": True}
 
     def execute(self, signal: TradeSignal, risk: RiskDecision, *, price: float) -> dict[str, Any]:
         self.mark(price)
@@ -373,8 +421,9 @@ class ExecutionEngine:
         take_px: float,
         qty: float,
         symbol: str,
+        oco: bool = True,
     ) -> dict[str, Any]:
-        """Place sim protective stop + take-profit exit orders for an open position."""
+        """Place sim protective stop + take-profit (OCO-linked when supported). Spot sell only."""
         pos = self.portfolio.position
         if pos is None:
             return {"ok": False, "reason": "no_open_position", "orders": []}
@@ -392,6 +441,7 @@ class ExecutionEngine:
         self.portfolio.pending_orders = kept
 
         now = time.time()
+        oco_id = f"oco_{int(now * 1000)}" if oco else None
         stop_id = f"sl_{int(now * 1000)}"
         take_id = f"tp_{int(now * 1000)}"
         stop_ord = PendingOrder(
@@ -403,7 +453,14 @@ class ExecutionEngine:
             price=float(stop_px),
             status="open",
             created_at=now,
-            meta={"protective": True, "trigger": "stop_loss"},
+            meta={
+                "protective": True,
+                "trigger": "stop_loss",
+                "oco": bool(oco),
+                "oco_group_id": oco_id,
+                "spot_only": True,
+                "never_short": True,
+            },
         )
         take_ord = PendingOrder(
             order_id=take_id,
@@ -414,13 +471,22 @@ class ExecutionEngine:
             price=float(take_px),
             status="open",
             created_at=now,
-            meta={"protective": True, "trigger": "take_profit"},
+            meta={
+                "protective": True,
+                "trigger": "take_profit",
+                "oco": bool(oco),
+                "oco_group_id": oco_id,
+                "spot_only": True,
+                "never_short": True,
+            },
         )
         self.portfolio.pending_orders.extend([stop_ord, take_ord])
         pos.stop_px = float(stop_px)
         pos.take_px = float(take_px)
         return {
             "ok": True,
+            "oco": bool(oco),
+            "oco_group_id": oco_id,
             "orders": [
                 {
                     "order_id": stop_id,
@@ -429,6 +495,7 @@ class ExecutionEngine:
                     "qty": float(qty),
                     "price": float(stop_px),
                     "status": "open",
+                    "oco_group_id": oco_id,
                 },
                 {
                     "order_id": take_id,
@@ -437,9 +504,12 @@ class ExecutionEngine:
                     "qty": float(qty),
                     "price": float(take_px),
                     "status": "open",
+                    "oco_group_id": oco_id,
                 },
             ],
             "mode": self.trading_mode,
+            "spot_only": True,
+            "never_open_short": True,
         }
 
     def verify_protection_active(self) -> dict[str, Any]:
