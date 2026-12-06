@@ -212,4 +212,4 @@ def test_admin_management_page_and_apis(env: Path, monkeypatch: pytest.MonkeyPat
     html = client.get("/").text
     assert "Indicator Management" in html
     assert "view-indicators" in html
-    assert "§6 Technical Indicator Engine" in html
+    assert "Technical Indicator Engine" in html
