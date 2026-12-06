@@ -130,26 +130,15 @@ class TradeManagementEngine:
         }
 
     def _session_started_at(self) -> float:
-        """Live session start — bot process start, else lookback window."""
+        """Settle-history window start (lookback). Redeploy-safe — not process start."""
         try:
             lookback = float(os.getenv("TRADE_SETTLE_LOOKBACK_SEC") or 86400.0)
         except ValueError:
             lookback = 86400.0
+        # 1h .. 7d; default 24h so admin TP/SL counts ignore lifetime Binance history
+        # without wiping today's settles on container recreate.
         lookback = max(3600.0, min(lookback, 7 * 86400.0))
-        now = time.time()
-        bot = get_bot()
-        started = None
-        if bot is not None:
-            started = getattr(bot, "_session_started_at", None)
-        try:
-            started_f = float(started) if started is not None else 0.0
-        except (TypeError, ValueError):
-            started_f = 0.0
-        # Prefer bot session, but never older than lookback (avoids empty after long uptime config).
-        floor = now - lookback
-        if started_f > 0:
-            return max(started_f, floor)
-        return floor
+        return time.time() - lookback
 
     def _session_completed_rows(self, completed: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Session-scoped unique settles only (no lifetime Binance spam / no double count)."""

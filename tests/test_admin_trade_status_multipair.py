@@ -237,67 +237,65 @@ def test_aggregate_fifo_and_dedupe_same_pair() -> None:
     assert symbols == {"MUBARAK/USDT", "WOO/USDT"}
 
 
-def test_session_rows_drop_old_and_dedupe_same_order() -> None:
+def test_session_rows_drop_old_and_dedupe_same_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time as _time
+
+    now = _time.time()
+    monkeypatch.setenv("TRADE_SETTLE_LOOKBACK_SEC", "86400")
     eng = TradeManagementEngine()
-    bot = _Bot()
-    bot._session_started_at = 1_796_570_000.0
-    register_bot(bot)
-    try:
-        rows = [
-            # Pre-session historical RAY — must not count.
-            {
-                "symbol": "RAY/USDT",
-                "position_quantity": 100.0,
-                "entry_price": 1.0,
-                "current_price": 1.02,
-                "net_pnl": 2.0,
-                "closed_at": 1_700_000_000.0,
-                "settle": "tp",
-                "status": "TP Done",
-                "source": "binance_mytrades",
-            },
-            # Same WOO settle twice (completion + binance fragment).
-            {
-                "symbol": "WOO/USDT",
-                "position_quantity": 2243.0,
-                "entry_price": 0.00873,
-                "current_price": 0.00886,
-                "net_pnl": 0.29,
-                "closed_at": 1_796_573_152.0,
-                "settle": "tp",
-                "status": "TP Done",
-                "source": "trade_completions",
-            },
-            {
-                "symbol": "WOO/USDT",
-                "position_quantity": 2259.0,
-                "entry_price": 0.00873,
-                "current_price": 0.00886,
-                "net_pnl": 0.30,
-                "closed_at": 1_796_573_160.0,
-                "settle": "tp",
-                "status": "TP Done",
-                "source": "binance_mytrades",
-            },
-            # Later distinct SL — keep.
-            {
-                "symbol": "WOO/USDT",
-                "position_quantity": 2177.0,
-                "entry_price": 0.00880,
-                "current_price": 0.00870,
-                "net_pnl": -0.22,
-                "closed_at": 1_796_575_117.0,
-                "settle": "sl",
-                "status": "SL Done",
-                "source": "binance_mytrades",
-            },
-        ]
-        scoped = eng._session_completed_rows(rows)
-        assert len(scoped) == 2
-        settles = sorted(r["settle"] for r in scoped)
-        assert settles == ["sl", "tp"]
-        counts = eng._settle_counts(scoped)
-        assert counts["tp_hits"] == 1
-        assert counts["sl_hits"] == 1
-    finally:
-        clear_bot()
+    rows = [
+        # Pre-lookback historical RAY — must not count.
+        {
+            "symbol": "RAY/USDT",
+            "position_quantity": 100.0,
+            "entry_price": 1.0,
+            "current_price": 1.02,
+            "net_pnl": 2.0,
+            "closed_at": now - 10 * 86400.0,
+            "settle": "tp",
+            "status": "TP Done",
+            "source": "binance_mytrades",
+        },
+        # Same WOO settle twice (completion + binance fragment).
+        {
+            "symbol": "WOO/USDT",
+            "position_quantity": 2243.0,
+            "entry_price": 0.00873,
+            "current_price": 0.00886,
+            "net_pnl": 0.29,
+            "closed_at": now - 600.0,
+            "settle": "tp",
+            "status": "TP Done",
+            "source": "trade_completions",
+        },
+        {
+            "symbol": "WOO/USDT",
+            "position_quantity": 2259.0,
+            "entry_price": 0.00873,
+            "current_price": 0.00886,
+            "net_pnl": 0.30,
+            "closed_at": now - 590.0,
+            "settle": "tp",
+            "status": "TP Done",
+            "source": "binance_mytrades",
+        },
+        # Later distinct SL — keep.
+        {
+            "symbol": "WOO/USDT",
+            "position_quantity": 2177.0,
+            "entry_price": 0.00880,
+            "current_price": 0.00870,
+            "net_pnl": -0.22,
+            "closed_at": now - 60.0,
+            "settle": "sl",
+            "status": "SL Done",
+            "source": "binance_mytrades",
+        },
+    ]
+    scoped = eng._session_completed_rows(rows)
+    assert len(scoped) == 2
+    settles = sorted(r["settle"] for r in scoped)
+    assert settles == ["sl", "tp"]
+    counts = eng._settle_counts(scoped)
+    assert counts["tp_hits"] == 1
+    assert counts["sl_hits"] == 1
