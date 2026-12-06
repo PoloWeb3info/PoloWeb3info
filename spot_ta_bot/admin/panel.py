@@ -1714,8 +1714,10 @@ async function loadIndicatorCompare() {{
   return j;
 }}
 let indFormDirty = false;
+let indLoadToken = 0;
 function markIndDirty() {{
   indFormDirty = true;
+  indLoadToken += 1; // invalidate any in-flight auto reload
   const meta = document.getElementById('ind-meta');
   if (meta && !meta.querySelector('[data-ind-unsaved]')) {{
     meta.insertAdjacentHTML('beforeend', '<span class="pill bad" data-ind-unsaved>unsaved — auto-refresh paused</span>');
@@ -1731,21 +1733,30 @@ function indicatorsFormBusy() {{
   if (!ae) return false;
   return !!(ae.closest && ae.closest('#view-indicators .ind-card, #view-indicators .top'));
 }}
+function bindIndDirtyListeners(root) {{
+  if (!root || root.dataset.indDirtyBound === '1') return;
+  root.dataset.indDirtyBound = '1';
+  root.addEventListener('input', markIndDirty, true);
+  root.addEventListener('change', markIndDirty, true);
+  root.addEventListener('focusin', markIndDirty, true);
+}}
 async function loadIndicators({{ force = false }} = {{}}) {{
   if (!force && indicatorsFormBusy()) return;
+  const token = ++indLoadToken;
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
   const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
   const j = await r.json();
+  // Drop late responses if the user started editing while this request was in flight.
+  if (!force && (token !== indLoadToken || indicatorsFormBusy())) return;
   if (!j.ok) {{ showView('json'); out.textContent = JSON.stringify(j, null, 2); return; }}
   showView('ind');
   renderIndicators(j);
   clearIndDirty();
-  const grid = document.getElementById('ind-grid');
-  grid.onchange = markIndDirty;
-  grid.oninput = markIndDirty;
+  bindIndDirtyListeners(document.getElementById('ind-grid'));
+  bindIndDirtyListeners(document.querySelector('#view-indicators .top'));
   await loadIndicatorHistory();
   await loadIndicatorCompare();
 }}
