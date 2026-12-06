@@ -2,6 +2,13 @@
 
 from .engine import AnalysisEngine, AnalysisSnapshot
 from .indicators import IndicatorConfig, compute_indicators
+from .indicator_management import (
+    apply_indicator_settings_to_bot,
+    compare_indicator_performance,
+    load_indicator_history,
+    load_indicator_settings,
+    save_indicator_settings,
+)
 from .regression import (
     DEFAULT_REGRESSION_TIMEFRAMES,
     REGRESSION_CLASSIFICATIONS,
@@ -22,7 +29,12 @@ __all__ = [
     "AnalysisEngine",
     "AnalysisSnapshot",
     "IndicatorConfig",
+    "apply_indicator_settings_to_bot",
+    "compare_indicator_performance",
     "compute_indicators",
+    "load_indicator_history",
+    "load_indicator_settings",
+    "save_indicator_settings",
     "DEFAULT_REGRESSION_TIMEFRAMES",
     "REGRESSION_CLASSIFICATIONS",
     "RegressionConfig",

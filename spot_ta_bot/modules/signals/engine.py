@@ -59,27 +59,53 @@ class SignalEngine:
         cfg = self.indicator_cfg
         buy_votes: list[str] = []
         sell_votes: list[str] = []
+        buy_weight = 0.0
+        sell_weight = 0.0
+
+        def _on(iid: str) -> bool:
+            return cfg.is_enabled(iid) if hasattr(cfg, "is_enabled") else True
+
+        def _w(iid: str) -> float:
+            weights = getattr(cfg, "weights", None) or {}
+            return float(weights.get(iid, 1.0))
 
         ema_f, ema_s = vals.get("ema_fast"), vals.get("ema_slow")
-        if ema_f is not None and ema_s is not None:
+        if _on("ema") and ema_f is not None and ema_s is not None:
             if ema_f > ema_s:
                 buy_votes.append("ema_fast_above_slow")
+                buy_weight += _w("ema")
             elif ema_f < ema_s:
                 sell_votes.append("ema_fast_below_slow")
+                sell_weight += _w("ema")
 
         rsi = vals.get("rsi")
-        if rsi is not None:
+        if _on("rsi") and rsi is not None:
             if rsi <= cfg.rsi_buy_below:
                 buy_votes.append("rsi_oversold")
+                buy_weight += _w("rsi")
             elif rsi >= cfg.rsi_sell_above:
                 sell_votes.append("rsi_overbought")
+                sell_weight += _w("rsi")
 
         hist = vals.get("macd_hist")
-        if hist is not None:
+        if _on("macd") and hist is not None:
             if hist > 0:
                 buy_votes.append("macd_hist_pos")
+                buy_weight += _w("macd")
             elif hist < 0:
                 sell_votes.append("macd_hist_neg")
+                sell_weight += _w("macd")
+
+        # Bollinger (§6) — respect enable + weight
+        close = vals.get("close")
+        bb_u, bb_l = vals.get("bb_upper"), vals.get("bb_lower")
+        if _on("bollinger") and close is not None:
+            if bb_l is not None and close <= bb_l:
+                buy_votes.append("close_lte_bb_lower")
+                buy_weight += _w("bollinger")
+            if bb_u is not None and close >= bb_u:
+                sell_votes.append("close_gte_bb_upper")
+                sell_weight += _w("bollinger")
 
         # §5.2–§5.4 regression signals (Spot-only: exits never open shorts)
         reg_signals_on = reg.get("signals_enabled", True)
@@ -114,12 +140,14 @@ class SignalEngine:
             sell_votes.append("structure_downtrend")
 
         vol_ratio = (market.volume or {}).get("ratio") or 0
-        if vol_ratio >= 1.2:
+        if _on("volume") and vol_ratio >= 1.2:
             # volume confirmation attaches to whichever side is leading
             if len(buy_votes) >= len(sell_votes):
                 buy_votes.append("volume_expansion")
+                buy_weight += _w("volume")
             else:
                 sell_votes.append("volume_expansion")
+                sell_weight += _w("volume")
 
         spread = (market.order_book or {}).get("spread_bps") or 0
         if spread > 25:
@@ -132,8 +160,13 @@ class SignalEngine:
                 required_confirmations=self.min_confirmations,
             )
 
-        if len(buy_votes) >= self.min_confirmations and len(buy_votes) > len(sell_votes):
-            conf = min(1.0, len(buy_votes) / 6.0)
+        # Prefer weighted balance when indicator weights are configured
+        use_weights = bool(getattr(cfg, "weights", None))
+        buy_leads = (buy_weight > sell_weight) if use_weights else (len(buy_votes) > len(sell_votes))
+        sell_leads = (sell_weight > buy_weight) if use_weights else (len(sell_votes) > len(buy_votes))
+
+        if len(buy_votes) >= self.min_confirmations and buy_leads:
+            conf = min(1.0, (buy_weight if use_weights else float(len(buy_votes))) / 6.0)
             return TradeSignal(
                 action="buy",
                 symbol=symbol,
@@ -143,8 +176,8 @@ class SignalEngine:
                 confirmations=tuple(buy_votes),
                 required_confirmations=self.min_confirmations,
             )
-        if len(sell_votes) >= self.min_confirmations and len(sell_votes) > len(buy_votes):
-            conf = min(1.0, len(sell_votes) / 6.0)
+        if len(sell_votes) >= self.min_confirmations and sell_leads:
+            conf = min(1.0, (sell_weight if use_weights else float(len(sell_votes))) / 6.0)
             return TradeSignal(
                 action="sell",
                 symbol=symbol,

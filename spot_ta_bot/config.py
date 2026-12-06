@@ -77,19 +77,25 @@ def load_config() -> SystemConfig:
     elif mode == "backtest":
         mode = "backtest"
     capital = float(os.getenv("STARTING_CAPITAL_USDT") or os.getenv("PAPER_QUOTE_BALANCE") or 100)
-    ind = IndicatorConfig(
-        ema_fast=int(os.getenv("IND_EMA_FAST") or 9),
-        ema_slow=int(os.getenv("IND_EMA_SLOW") or 21),
-        rsi_period=int(os.getenv("IND_RSI_PERIOD") or 14),
-        rsi_buy_below=float(os.getenv("IND_RSI_BUY_BELOW") or 35),
-        rsi_sell_above=float(os.getenv("IND_RSI_SELL_ABOVE") or 65),
-        macd_fast=int(os.getenv("IND_MACD_FAST") or 12),
-        macd_slow=int(os.getenv("IND_MACD_SLOW") or 26),
-        macd_signal=int(os.getenv("IND_MACD_SIGNAL") or 9),
-        bb_period=int(os.getenv("IND_BB_PERIOD") or 20),
-        bb_std=float(os.getenv("IND_BB_STD") or 2),
-        atr_period=int(os.getenv("IND_ATR_PERIOD") or 14),
-        volume_ma=int(os.getenv("IND_VOLUME_MA") or 20),
+    from spot_ta_bot.modules.analysis.indicator_management import load_indicator_settings
+
+    ind = load_indicator_settings(
+        IndicatorConfig(
+            ema_fast=int(os.getenv("IND_EMA_FAST") or 9),
+            ema_slow=int(os.getenv("IND_EMA_SLOW") or 21),
+            rsi_period=int(os.getenv("IND_RSI_PERIOD") or 14),
+            rsi_buy_below=float(os.getenv("IND_RSI_BUY_BELOW") or 35),
+            rsi_sell_above=float(os.getenv("IND_RSI_SELL_ABOVE") or 65),
+            macd_fast=int(os.getenv("IND_MACD_FAST") or 12),
+            macd_slow=int(os.getenv("IND_MACD_SLOW") or 26),
+            macd_signal=int(os.getenv("IND_MACD_SIGNAL") or 9),
+            bb_period=int(os.getenv("IND_BB_PERIOD") or 20),
+            bb_std=float(os.getenv("IND_BB_STD") or 2),
+            atr_period=int(os.getenv("IND_ATR_PERIOD") or 14),
+            volume_ma=int(os.getenv("IND_VOLUME_MA") or 20),
+            source=(os.getenv("IND_SOURCE") or "close").strip().lower(),
+            active_timeframe=(os.getenv("IND_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "5m").strip(),
+        )
     )
     reg_tfs_raw = (os.getenv("REG_TIMEFRAMES") or "5m,15m,1h").strip()
     reg_tfs = tuple(t.strip() for t in reg_tfs_raw.split(",") if t.strip()) or ("5m", "15m", "1h")

@@ -142,11 +142,44 @@ class SystemWorkflow:
             closed_candles_only=not intrabar_strategy_enabled(),
         )
 
-        # 4) Technical Indicator Calculation
+        # 4) Technical Indicator Calculation (§6)
         ind = self.backend.indicators.compute(processed)
         if not ind.get("ok"):
             return fail("technical_indicator_calculation", "indicators_not_ready")
-        mark("technical_indicator_calculation", values=ind.get("values"), config=ind.get("config"))
+        try:
+            from spot_ta_bot.modules.analysis.indicator_management import (
+                commit_indicator_signals,
+                detect_indicator_signals,
+            )
+
+            close_ts = 0
+            if processed:
+                ts = float(processed[-1].get("ts") or 0)
+                close_ts = int(ts // 1000) if ts > 1e12 else int(ts)
+            ind_cfg = getattr(self.backend.indicators, "config", None)
+            if ind_cfg is not None:
+                ind_sigs = detect_indicator_signals(
+                    values=ind.get("values") or {},
+                    cfg=ind_cfg,
+                    candle_close_ts=close_ts,
+                )
+                commit_meta = commit_indicator_signals(
+                    symbol=symbol,
+                    interval=str(getattr(getattr(self.backend, "cfg", None), "kline_interval", None) or "5m"),
+                    candle_close_ts=close_ts,
+                    signals=ind_sigs,
+                )
+                ind = {**ind, "indicator_signals": ind_sigs, "indicator_history_commit": commit_meta}
+        except Exception:  # noqa: BLE001
+            pass
+        mark(
+            "technical_indicator_calculation",
+            values=ind.get("values"),
+            config=ind.get("config"),
+            auto_calculated=True,
+            section="6_technical_indicator_engine",
+            active_signals=len(ind.get("indicator_signals") or []),
+        )
 
         # 5) Regression Trend Analysis (§5.1–§5.3)
         reg = self.backend.regression.compute(processed)

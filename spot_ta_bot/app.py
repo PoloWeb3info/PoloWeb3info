@@ -207,6 +207,8 @@ class SpotTABot:
                 "indicators": {
                     k: (round(v, 6) if isinstance(v, float) else v) for k, v in ind_vals.items()
                 },
+                "indicator_signals": (analysis.indicators or {}).get("indicator_signals"),
+                "indicator_section": (analysis.indicators or {}).get("section") or "6_technical_indicator_engine",
                 "regression": {
                     "section": (analysis.regression or {}).get("section"),
                     "sections": (analysis.regression or {}).get("sections"),

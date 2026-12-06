@@ -139,7 +139,7 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators{{display:none}}
 #view-json{{display:block}}
 #chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
 .tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
@@ -150,6 +150,19 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .reg-metric .k{{color:var(--muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.04em}}
 .reg-metric .v{{font-family:"IBM Plex Mono",monospace;font-size:.95rem;margin-top:.35rem}}
 @media (max-width:900px){{.reg-metrics{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
+.ind-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:.75rem;margin:.75rem 0}}
+.ind-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem}}
+.ind-card.disabled{{opacity:.55}}
+.ind-card .head{{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.55rem}}
+.ind-card .name{{font-weight:600}}
+.ind-card .vals{{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--muted);margin:.45rem 0;line-height:1.45}}
+.ind-card .row{{display:grid;grid-template-columns:1fr 1fr;gap:.45rem;margin-top:.4rem}}
+.ind-card label{{display:block;color:var(--muted);font-size:.68rem;margin-bottom:.2rem}}
+.ind-card input,.ind-card select{{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.4rem .5rem;border-radius:6px;font:inherit;font-size:.82rem}}
+.ind-card .toggle{{display:flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--muted)}}
+.compare-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.5rem}}
+.compare-table th,.compare-table td{{border-bottom:1px solid var(--line);padding:.4rem .35rem;text-align:left}}
+.compare-table th{{color:var(--muted);font-size:.68rem;text-transform:uppercase}}
 .scan-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.75rem}}
 .scan-table th,.scan-table td{{border-bottom:1px solid var(--line);padding:.45rem .4rem;text-align:left;white-space:nowrap}}
 .scan-table th{{color:var(--muted);font-weight:500;text-transform:uppercase;letter-spacing:.03em;font-size:.68rem}}
@@ -307,6 +320,46 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="ch-out" style="margin-top:.75rem;max-height:18vh"></pre>
   </section>
 
+  <section id="view-indicators">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§6 Technical Indicator Engine</div>
+        <h1>Indicator Management</h1>
+        <div class="sub">Auto-calc · enable/params/TF/source/signals/weights · history · compare</div>
+      </div>
+      <div class="meta" id="ind-meta"></div>
+    </div>
+    <div class="top">
+      <input id="ind-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
+      <select id="ind-tf" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
+        <option value="5m">5m</option>
+        <option value="15m">15m</option>
+        <option value="1h">1h</option>
+        <option value="4h">4h</option>
+      </select>
+      <select id="ind-source" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
+        <option value="close">Close</option>
+        <option value="open">Open</option>
+        <option value="hl2">HL2</option>
+        <option value="hlc3">HLC3</option>
+        <option value="ohlc4">OHLC4</option>
+      </select>
+      <button class="btn" id="ind-load" type="button">Refresh</button>
+      <button class="btn secondary" id="ind-save" type="button">Save settings</button>
+      <button class="btn secondary" id="ind-compare" type="button">Compare</button>
+    </div>
+    <div class="ind-grid" id="ind-grid"></div>
+    <h1 class="section-title" style="margin-top:1rem">Historical Signals</h1>
+    <div class="scan-wrap" style="max-height:28vh"><table class="scan-table" id="ind-hist-table"><thead><tr>
+      <th>Time</th><th>Indicator</th><th>Kind</th><th>Code</th><th>Weight</th><th>Detail</th>
+    </tr></thead><tbody></tbody></table></div>
+    <h1 class="section-title" style="margin-top:1rem">Performance Compare</h1>
+    <div class="scan-wrap" style="max-height:28vh"><table class="compare-table" id="ind-compare-table"><thead><tr>
+      <th>Indicator</th><th>Total</th><th>Buy</th><th>Sell</th><th>Context</th><th>Weighted</th><th>Last</th>
+    </tr></thead><tbody></tbody></table></div>
+    <pre id="ind-out" style="margin-top:.75rem;max-height:18vh"></pre>
+  </section>
+
   <section id="view-regression">
     <div class="dash-head">
       <div>
@@ -442,10 +495,12 @@ const viewCtrl = document.getElementById('view-controls');
 const viewEx = document.getElementById('view-exchange');
 const viewScan = document.getElementById('view-scanner');
 const viewChart = document.getElementById('view-chart');
+const viewInd = document.getElementById('view-indicators');
 const viewReg = document.getElementById('view-regression');
 const viewJson = document.getElementById('view-json');
 const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
 const REG_TFS = ['5m','15m','1h'];
+let lastIndPayload = null;
 let chartObj = null;
 let candleSeries = null;
 let volumeSeries = null;
@@ -586,9 +641,162 @@ function showView(which) {{
   viewEx.style.display = which === 'ex' ? 'block' : 'none';
   viewScan.style.display = which === 'scan' ? 'block' : 'none';
   viewChart.style.display = which === 'chart' ? 'block' : 'none';
+  viewInd.style.display = which === 'ind' ? 'block' : 'none';
   viewReg.style.display = which === 'reg' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function fmtIndVal(v) {{
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return Math.abs(n) >= 100 ? n.toFixed(2) : n.toFixed(4);
+}}
+function renderIndicators(j) {{
+  lastIndPayload = j;
+  const cards = j.indicators || (j.management || {{}}).indicators || [];
+  const meta = document.getElementById('ind-meta');
+  meta.innerHTML =
+    `<span class="pill">${{j.symbol || '—'}}</span>` +
+    `<span class="pill">${{j.interval || '—'}}</span>` +
+    `<span class="pill">${{(j.config||{{}}).source || 'close'}}</span>` +
+    `<span class="pill ${{(j.computed||{{}}).ready ? 'ok' : 'bad'}}">${{(j.computed||{{}}).ready ? 'auto-calc live' : 'not ready'}}</span>` +
+    `<span class="pill">signals ${{(j.active_signals||[]).length}}</span>`;
+  if (j.config && j.config.source) document.getElementById('ind-source').value = j.config.source;
+  if (j.interval) document.getElementById('ind-tf').value = j.interval;
+  const grid = document.getElementById('ind-grid');
+  grid.innerHTML = cards.map(c => {{
+    const params = c.params || {{}};
+    const paramKeys = (c.catalog && c.catalog.param_keys) || Object.keys(params);
+    const vals = c.current_values || {{}};
+    const valTxt = Object.keys(vals).map(k => `${{k}}=${{fmtIndVal(vals[k])}}`).join(' · ') || 'no value';
+    const sig = c.signal_conditions || {{}};
+    const buyRule = (sig.buy && (sig.buy.rule || JSON.stringify(sig.buy))) || '—';
+    const sellRule = (sig.sell && (sig.sell.rule || JSON.stringify(sig.sell))) || '—';
+    const paramInputs = paramKeys.map(pk =>
+      `<div><label>${{pk}}</label><input data-ind="${{c.id}}" data-param="${{pk}}" type="number" step="any" value="${{params[pk] ?? ''}}"/></div>`
+    ).join('');
+    return `<div class="ind-card ${{c.enabled===false?'disabled':''}}" data-id="${{c.id}}">
+      <div class="head">
+        <div class="name">${{c.name || c.id}}</div>
+        <label class="toggle"><input type="checkbox" data-ind-enabled="${{c.id}}" ${{c.enabled!==false?'checked':''}}/> enabled</label>
+      </div>
+      <div class="vals">${{valTxt}}</div>
+      <div class="sub" style="margin:0 0 .4rem">buy: ${{buyRule}} · sell: ${{sellRule}}</div>
+      <div class="row">
+        <div><label>Timeframe</label>
+          <select data-ind-tf="${{c.id}}">
+            ${{['5m','15m','1h','4h'].map(t => `<option value="${{t}}" ${{(c.timeframe||'')===t?'selected':''}}>${{t}}</option>`).join('')}}
+          </select>
+        </div>
+        <div><label>Source</label>
+          <select data-ind-src="${{c.id}}">
+            ${{['close','open','hl2','hlc3','ohlc4'].map(s => `<option value="${{s}}" ${{(c.source||'close')===s?'selected':''}}>${{s}}</option>`).join('')}}
+          </select>
+        </div>
+      </div>
+      <div class="row" style="margin-top:.45rem">
+        <div><label>Weight</label><input data-ind-weight="${{c.id}}" type="number" min="0" max="10" step="0.1" value="${{c.weight ?? 1}}"/></div>
+        <div><label>Family</label><input value="${{(c.catalog&&c.catalog.family)||c.family||''}}" disabled/></div>
+      </div>
+      <div class="row" style="grid-template-columns:1fr 1fr;margin-top:.45rem">${{paramInputs}}</div>
+    </div>`;
+  }}).join('') || '<div class="sub">No indicators.</div>';
+  document.getElementById('ind-out').textContent = JSON.stringify({{
+    section: j.section,
+    features: j.features,
+    active_signals: j.active_signals,
+    config: j.config,
+  }}, null, 2);
+}}
+async function loadIndicatorHistory() {{
+  const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
+  const tf = document.getElementById('ind-tf').value || '5m';
+  const r = await fetch(`/api/admin/indicators/history?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}&limit=40`, {{
+    headers: {{ 'X-Admin-Password': pwd.value }}
+  }});
+  const j = await r.json();
+  const tb = document.querySelector('#ind-hist-table tbody');
+  const rows = j.signals || [];
+  tb.innerHTML = rows.slice().reverse().map(s => {{
+    const t = s.candle_close_ts ? new Date(Number(s.candle_close_ts)*1000).toLocaleString() : '—';
+    return `<tr><td>${{t}}</td><td>${{s.indicator_id||''}}</td><td>${{s.kind||''}}</td><td>${{s.code||''}}</td><td>${{s.weight??''}}</td><td>${{s.detail||''}}</td></tr>`;
+  }}).join('') || '<tr><td colspan="6">No historical signals yet.</td></tr>';
+}}
+async function loadIndicatorCompare() {{
+  const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
+  const tf = document.getElementById('ind-tf').value || '5m';
+  const r = await fetch(`/api/admin/indicators/compare?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
+    headers: {{ 'X-Admin-Password': pwd.value }}
+  }});
+  const j = await r.json();
+  const tb = document.querySelector('#ind-compare-table tbody');
+  const rows = j.comparison || [];
+  tb.innerHTML = rows.map(c =>
+    `<tr><td>${{c.name||c.indicator_id}}</td><td>${{c.total_signals}}</td><td>${{c.buy_signals}}</td><td>${{c.sell_signals}}</td><td>${{c.context_signals}}</td><td>${{Number(c.weighted_score).toFixed(2)}}</td><td>${{c.last_code||'—'}}</td></tr>`
+  ).join('') || '<tr><td colspan="7">No comparison data.</td></tr>';
+  return j;
+}}
+async function loadIndicators() {{
+  const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
+  const tf = document.getElementById('ind-tf').value || '5m';
+  const r = await fetch(`/api/admin/indicators/?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
+    headers: {{ 'X-Admin-Password': pwd.value }}
+  }});
+  const j = await r.json();
+  if (!j.ok) {{ showView('json'); out.textContent = JSON.stringify(j, null, 2); return; }}
+  showView('ind');
+  renderIndicators(j);
+  await loadIndicatorHistory();
+  await loadIndicatorCompare();
+}}
+async function saveIndicators() {{
+  const source = document.getElementById('ind-source').value;
+  const active_timeframe = document.getElementById('ind-tf').value;
+  const indicators = {{}};
+  document.querySelectorAll('.ind-card[data-id]').forEach(card => {{
+    const id = card.dataset.id;
+    const enabled = card.querySelector(`[data-ind-enabled="${{id}}"]`)?.checked !== false;
+    const timeframe = card.querySelector(`[data-ind-tf="${{id}}"]`)?.value || active_timeframe;
+    const src = card.querySelector(`[data-ind-src="${{id}}"]`)?.value || source;
+    const weight = Number(card.querySelector(`[data-ind-weight="${{id}}"]`)?.value || 1);
+    const params = {{}};
+    card.querySelectorAll(`[data-ind="${{id}}"][data-param]`).forEach(inp => {{
+      const v = inp.value;
+      params[inp.dataset.param] = v.includes('.') ? Number(v) : Number(v);
+    }});
+    indicators[id] = {{ enabled, timeframe, source: src, weight, params }};
+  }});
+  const body = {{ source, active_timeframe, indicators }};
+  // Flatten common params for compute_indicators
+  const flat = indicators;
+  if (flat.ema?.params) {{ body.ema_fast = flat.ema.params.ema_fast; body.ema_slow = flat.ema.params.ema_slow; }}
+  if (flat.rsi?.params) {{
+    body.rsi_period = flat.rsi.params.rsi_period;
+    body.rsi_buy_below = flat.rsi.params.rsi_buy_below;
+    body.rsi_sell_above = flat.rsi.params.rsi_sell_above;
+  }}
+  if (flat.macd?.params) {{
+    body.macd_fast = flat.macd.params.macd_fast;
+    body.macd_slow = flat.macd.params.macd_slow;
+    body.macd_signal = flat.macd.params.macd_signal;
+  }}
+  if (flat.bollinger?.params) {{ body.bb_period = flat.bollinger.params.bb_period; body.bb_std = flat.bollinger.params.bb_std; }}
+  if (flat.atr?.params) body.atr_period = flat.atr.params.atr_period;
+  if (flat.volume?.params) body.volume_ma = flat.volume.params.volume_ma;
+  const r = await fetch('/api/admin/indicators/settings', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json', 'X-Admin-Password': pwd.value }},
+    body: JSON.stringify(body),
+  }});
+  const j = await r.json();
+  document.getElementById('ind-out').textContent = JSON.stringify(j, null, 2);
+  await loadIndicators();
+}}
+document.getElementById('ind-load').onclick = () => loadIndicators();
+document.getElementById('ind-save').onclick = () => saveIndicators();
+document.getElementById('ind-compare').onclick = async () => {{
+  const j = await loadIndicatorCompare();
+  document.getElementById('ind-out').textContent = JSON.stringify(j, null, 2);
+}};
 function ensureChart() {{
   const el = document.getElementById('chart-box');
   if (chartObj) return chartObj;
@@ -1102,12 +1310,14 @@ async function load(path) {{
   const isEx = path.includes('/exchange-api');
   const isScan = path.includes('/market-scanner');
   const isChart = path.includes('/chart-analysis');
+  const isInd = path.includes('/indicators');
   const isReg = path.includes('/regression');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
   else if (isScan) showView('scan');
   else if (isChart) showView('chart');
+  else if (isInd) showView('ind');
   else if (isReg) showView('reg');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
@@ -1115,6 +1325,13 @@ async function load(path) {{
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
     document.getElementById('ch-symbol').value = sym;
     await loadChart();
+    return;
+  }}
+  if (isInd) {{
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
+    document.getElementById('ind-symbol').value = sym;
+    await loadIndicators();
     return;
   }}
   if (isReg) {{
@@ -1141,7 +1358,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isReg) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');
