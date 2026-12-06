@@ -1,0 +1,298 @@
+"""Explicit System Workflow orchestrator with Risk→Order hard gate."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from spot_ta_bot.engines.runtime import BackendRuntime
+from spot_ta_bot.modules.strategy_controls import load_controls
+from spot_ta_bot.security import security_state
+
+WORKFLOW_STAGES: tuple[str, ...] = (
+    "binance_market_data",
+    "market_scanner",
+    "candle_processing",
+    "technical_indicator_calculation",
+    "regression_trend_analysis",
+    "market_structure_detection",
+    "signal_generation",
+    "signal_confirmation",
+    "fee_and_risk_calculation",
+    "risk_approval",
+    "paper_or_authorized_execution",
+    "trade_monitoring",
+    "pnl_calculation",
+    "admin_dashboard",
+)
+
+
+@dataclass(frozen=True)
+class OrderIntent:
+    """Strategy output only — never an exchange order."""
+
+    intent_id: str
+    symbol: str
+    action: str
+    score: float
+    reason: str
+    created_at: float = field(default_factory=time.time)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "intent_id": self.intent_id,
+            "symbol": self.symbol,
+            "action": self.action,
+            "score": self.score,
+            "reason": self.reason,
+            "created_at": self.created_at,
+            "note": "strategy_intent_only_not_an_exchange_order",
+        }
+
+
+@dataclass(frozen=True)
+class RiskApproval:
+    approval_id: str
+    intent_id: str
+    allow: bool
+    reason: str
+    position_size_usdt: float
+    stop_loss_pct: float
+    take_profit_pct: float
+    fee_usdt: float
+    created_at: float = field(default_factory=time.time)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "approval_id": self.approval_id,
+            "intent_id": self.intent_id,
+            "allow": self.allow,
+            "reason": self.reason,
+            "position_size_usdt": self.position_size_usdt,
+            "stop_loss_pct": self.stop_loss_pct,
+            "take_profit_pct": self.take_profit_pct,
+            "fee_usdt": self.fee_usdt,
+            "created_at": self.created_at,
+        }
+
+
+class SystemWorkflow:
+    """Runs the PRD workflow stages in order."""
+
+    def __init__(self, backend: BackendRuntime) -> None:
+        self.backend = backend
+
+    def run(self, *, symbol: str, interval: str, limit: int, requested_mode: str) -> dict[str, Any]:
+        stages: dict[str, Any] = {name: {"status": "pending"} for name in WORKFLOW_STAGES}
+        ctrl = load_controls()
+        sec = security_state()
+
+        def mark(name: str, **kwargs: Any) -> None:
+            stages[name] = {"status": "ok", **kwargs}
+
+        def fail(name: str, error: str) -> dict[str, Any]:
+            stages[name] = {"status": "error", "error": error}
+            return {"ok": False, "failed_stage": name, "stages": stages, "error": error}
+
+        # 1) Binance Market Data
+        try:
+            md = self.backend.market_data.snapshot(symbol, interval=interval, limit=limit)
+            candles = md["candles"]
+            ticker = md["ticker"]
+            book = md["order_book"]
+            mark("binance_market_data", candle_count=len(candles), api=md.get("api_monitor"))
+        except Exception as exc:  # noqa: BLE001
+            return fail("binance_market_data", str(exc))
+
+        # 2) Market Scanner
+        price = float(ticker.get("last") or book.get("mid") or 0)
+        mark(
+            "market_scanner",
+            symbol=symbol,
+            price=price,
+            spread_bps=book.get("spread_bps"),
+            structure_hint="scanned",
+        )
+
+        # 3) Candle Processing
+        if len(candles) < 60:
+            return fail("candle_processing", "insufficient_candles")
+        processed = candles  # normalized already by market data service
+        mark("candle_processing", bars=len(processed), last_close=processed[-1]["close"])
+
+        # 4) Technical Indicator Calculation
+        ind = self.backend.indicators.compute(processed)
+        if not ind.get("ok"):
+            return fail("technical_indicator_calculation", "indicators_not_ready")
+        mark("technical_indicator_calculation", values=ind.get("values"), config=ind.get("config"))
+
+        # 5) Regression Trend Analysis
+        reg = self.backend.regression.compute(processed)
+        if not reg.get("ok"):
+            return fail("regression_trend_analysis", "regression_not_ready")
+        mark(
+            "regression_trend_analysis",
+            trend=reg.get("trend"),
+            slope_bps_per_bar=reg.get("slope_bps_per_bar"),
+            channel_position=reg.get("channel_position"),
+        )
+
+        # 6) Market Structure Detection
+        market_snap, structure_raw = self.backend.build_market(
+            symbol, candles=processed, order_book=book, ticker=ticker
+        )
+        if not market_snap.ready:
+            return fail("market_structure_detection", structure_raw.get("note") or "not_ready")
+        mark("market_structure_detection", structure=market_snap.structure, sr=market_snap.support_resistance)
+
+        # 7–8) Signal Generation + Confirmation
+        from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
+
+        analysis = AnalysisSnapshot(
+            symbol=symbol,
+            indicators=ind,
+            regression=reg,
+            ready=True,
+            note="ok",
+        )
+        scored = self.backend.signal_scoring.score(
+            symbol=symbol,
+            analysis=analysis,
+            market=market_snap,
+            strategy_enabled=ctrl.master_enabled and ctrl.signal_strategy_enabled,
+        )
+        signal = scored["signal"]
+        mark(
+            "signal_generation",
+            action=signal.action,
+            score=scored.get("score"),
+            confidence=signal.confidence,
+        )
+        confirmed = len(signal.confirmations) >= signal.required_confirmations and signal.allow_trade
+        mark(
+            "signal_confirmation",
+            confirmed=confirmed,
+            confirmations=list(signal.confirmations),
+            required=signal.required_confirmations,
+            reasons=list(signal.reasons),
+        )
+
+        # Strategy emits INTENT only — never exchange orders
+        strategy_decision = self.backend.strategy.decide(scored)
+        intent: OrderIntent | None = None
+        if strategy_decision.get("execute"):
+            intent = OrderIntent(
+                intent_id=str(uuid.uuid4()),
+                symbol=symbol,
+                action=str(scored.get("action") or signal.action),
+                score=float(scored.get("score") or 0),
+                reason=str(strategy_decision.get("reason") or "strategy_go"),
+            )
+        # Explicit invariant: strategy has no order/exchange handle
+        assert not hasattr(self.backend.strategy, "execution")
+        assert not hasattr(self.backend.strategy, "place")
+        assert not hasattr(self.backend.strategy, "client")
+
+        # 9) Fee and Risk Calculation
+        risk_eval = self.backend.risk.evaluate(
+            equity_usdt=self.backend.orders.execution.portfolio.equity_usdt, signal=signal
+        )
+        risk = risk_eval["decision"]
+        fee_preview = self.backend.fees.calc(risk.position_size_usdt, is_maker=False)
+        mark(
+            "fee_and_risk_calculation",
+            risk_allow=risk.allow,
+            risk_reason=risk.reason,
+            position_size_usdt=risk.position_size_usdt,
+            fee=fee_preview,
+        )
+
+        # 10) Risk Approval (mandatory gate)
+        approval = RiskApproval(
+            approval_id=str(uuid.uuid4()),
+            intent_id=intent.intent_id if intent else "",
+            allow=bool(risk.allow and intent is not None),
+            reason=risk.reason if intent is not None else "no_strategy_intent",
+            position_size_usdt=risk.position_size_usdt,
+            stop_loss_pct=risk.stop_loss_pct,
+            take_profit_pct=risk.take_profit_pct,
+            fee_usdt=float(fee_preview.get("fee_usdt") or 0),
+        )
+        if intent is None:
+            approval = RiskApproval(
+                approval_id=str(uuid.uuid4()),
+                intent_id="",
+                allow=False,
+                reason=str(strategy_decision.get("reason") or "no_intent"),
+                position_size_usdt=0.0,
+                stop_loss_pct=risk.stop_loss_pct,
+                take_profit_pct=risk.take_profit_pct,
+                fee_usdt=0.0,
+            )
+        mark("risk_approval", **approval.as_dict())
+
+        # 11) Paper Trading / Authorized Execution — ONLY via Order Management Engine
+        if requested_mode == "live" and not sec.live_orders_allowed:
+            exec_result = {
+                "engine": "order_engine",
+                "executed": False,
+                "reason": f"live_blocked:{sec.reason}",
+                "gate": "legal",
+            }
+        else:
+            exec_result = self.backend.orders.place_from_approval(
+                signal=signal,
+                risk=risk,
+                intent=intent,
+                approval=approval,
+                price=price,
+                sl_tp_enabled=ctrl.sl_tp_enabled,
+            )
+        mark("paper_or_authorized_execution", result=exec_result, mode=requested_mode)
+
+        # 12) Trade Monitoring
+        trade_mon = self.backend.trade_monitor.monitor(price)
+        mark("trade_monitoring", **{k: v for k, v in trade_mon.items() if k != "engine"})
+
+        # 13) PnL Calculation
+        pnl = self.backend.portfolio_pnl.snapshot()
+        mark(
+            "pnl_calculation",
+            equity_usdt=(pnl.get("portfolio") or {}).get("equity_usdt"),
+            realized=(pnl.get("pnl") or {}).get("realized_net_profit_usdt"),
+        )
+
+        # 14) Admin Dashboard payload marker
+        mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
+
+        return {
+            "ok": True,
+            "stages": stages,
+            "workflow": list(WORKFLOW_STAGES),
+            "symbol": symbol,
+            "price": price,
+            "candles": processed,
+            "ticker": ticker,
+            "book": book,
+            "analysis": analysis,
+            "market": market_snap,
+            "structure_raw": structure_raw,
+            "scored": scored,
+            "signal": signal,
+            "strategy_decision": strategy_decision,
+            "intent": None if intent is None else intent.as_dict(),
+            "risk_eval": risk_eval,
+            "risk": risk,
+            "fee_preview": fee_preview,
+            "approval": approval.as_dict(),
+            "execution": exec_result,
+            "trade_monitor": trade_mon,
+            "portfolio_pnl": pnl,
+            "invariant": {
+                "strategy_never_sends_orders": True,
+                "orders_require_risk_approval": True,
+                "path": "strategy_intent → risk_approval → order_management",
+            },
+        }

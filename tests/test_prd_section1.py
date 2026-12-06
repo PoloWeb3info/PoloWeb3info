@@ -39,7 +39,7 @@ def test_modular_pipeline_holds_capital(tmp_path: Path, monkeypatch: pytest.Monk
     bot = SpotTABot()
     # §1 structural guarantees still hold under §2 runtime (prd_section may be 2)
     status = bot.tick()
-    assert status["prd_section"] in {1, 2, "architecture_admin", "architecture_backend"}
+    assert status["prd_section"] in {1, 2, "architecture_admin", "architecture_backend", "system_workflow"}
     assert status["spot_only"] is True
     assert status["trading_mode"] == "simulation"
     assert status["capital"]["starting_usdt"] == 100.0

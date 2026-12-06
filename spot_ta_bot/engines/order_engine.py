@@ -1,13 +1,21 @@
-"""Order Management Engine (Backend Engine B.10)."""
+"""Order Management Engine (Backend Engine B.10).
+
+Hard rule: accepts only Risk-approved intents. Strategy cannot call this
+without a RiskApproval. This engine is the only path to paper/authorized
+execution — Strategy never talks to Binance.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.risk.engine import RiskDecision
 from spot_ta_bot.modules.signals.engine import TradeSignal
 from spot_ta_bot.security import security_state
+
+if TYPE_CHECKING:
+    from spot_ta_bot.workflow.pipeline import OrderIntent, RiskApproval
 
 
 class OrderManagementEngine:
@@ -17,15 +25,17 @@ class OrderManagementEngine:
     def __init__(self, execution: ExecutionEngine) -> None:
         self.execution = execution
 
-    def place(
+    def place_from_approval(
         self,
+        *,
         signal: TradeSignal,
         risk: RiskDecision,
-        *,
+        intent: OrderIntent | None,
+        approval: RiskApproval,
         price: float,
-        strategy_execute: bool,
         sl_tp_enabled: bool = True,
     ) -> dict[str, Any]:
+        """Only entry point for new orders. Requires RiskApproval.allow."""
         sec = security_state()
         if self.execution.trading_mode == "live" and not sec.live_orders_allowed:
             return {
@@ -33,15 +43,59 @@ class OrderManagementEngine:
                 "ok": True,
                 "executed": False,
                 "reason": f"live_blocked:{sec.reason}",
+                "gate": "legal",
             }
         if sl_tp_enabled:
             exited = self.execution.manage_exits(price)
             if exited:
-                return {"engine": self.engine_id, "ok": True, **exited}
-        if not strategy_execute:
-            return {"engine": self.engine_id, "ok": True, "executed": False, "reason": "strategy_hold"}
+                return {"engine": self.engine_id, "ok": True, "gate": "sl_tp", **exited}
+
+        if intent is None:
+            return {
+                "engine": self.engine_id,
+                "ok": True,
+                "executed": False,
+                "reason": "no_strategy_intent",
+                "gate": "strategy",
+            }
+        if not approval.allow:
+            return {
+                "engine": self.engine_id,
+                "ok": True,
+                "executed": False,
+                "reason": f"risk_rejected:{approval.reason}",
+                "gate": "risk_approval",
+                "approval_id": approval.approval_id,
+                "intent_id": intent.intent_id,
+            }
+        if approval.intent_id != intent.intent_id:
+            return {
+                "engine": self.engine_id,
+                "ok": False,
+                "executed": False,
+                "reason": "approval_intent_mismatch",
+                "gate": "risk_approval",
+            }
+
         result = self.execution.execute(signal, risk, price=price)
-        return {"engine": self.engine_id, "ok": True, **result}
+        return {
+            "engine": self.engine_id,
+            "ok": True,
+            "gate": "risk_approved",
+            "approval_id": approval.approval_id,
+            "intent_id": intent.intent_id,
+            **result,
+        }
+
+    def place(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Deprecated direct path — blocked to enforce Risk→Order gate."""
+        return {
+            "engine": self.engine_id,
+            "ok": False,
+            "executed": False,
+            "reason": "direct_place_blocked_use_place_from_approval",
+            "gate": "hard_rule",
+        }
 
     def open_orders_view(self) -> dict[str, Any]:
         pos = self.execution.portfolio.position

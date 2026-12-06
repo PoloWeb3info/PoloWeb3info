@@ -1,4 +1,4 @@
-"""Orchestrator — PRD §1/§2 + Architecture B Backend Engines."""
+"""Orchestrator — PRD System Workflow + Architecture B engines."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import write_status
+from spot_ta_bot.workflow import WORKFLOW_STAGES, SystemWorkflow
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class SpotTABot:
             max_position_frac=self.cfg.max_position_frac,
         )
         self.backend = BackendRuntime(self.cfg, self.execution, self.core_risk)
+        self.workflow = SystemWorkflow(self.backend)
         self.db = DatabaseService()
         self.db_startup: dict[str, Any] = {}
         self.cycle = 0
@@ -65,100 +67,89 @@ class SpotTABot:
         except Exception as exc:  # noqa: BLE001
             self.last_backtest = {"ok": False, "reason": str(exc)}
 
+    def _error_status(self, *, error: str, ctrl: Any, sec: Any, stages: dict[str, Any] | None = None) -> dict[str, Any]:
+        status = {
+            "project": self.cfg.project_name,
+            "prd_section": "system_workflow",
+            "running": self.running,
+            "exchange": self.cfg.exchange,
+            "market_type": self.cfg.market_type,
+            "trading_mode": self._requested_mode,
+            "symbol": self.cfg.symbol,
+            "cycle": self.cycle,
+            "spot_only": True,
+            "simulation_capital_usdt": self.cfg.starting_capital_usdt,
+            "capital": {
+                "starting_usdt": self.cfg.starting_capital_usdt,
+                "equity_usdt": self.execution.portfolio.equity_usdt,
+                "quote_usdt": self.execution.portfolio.quote_usdt,
+            },
+            "signal": {"action": "hold", "allow_trade": False, "reasons": ["workflow_error"]},
+            "error": error,
+            "workflow": list(WORKFLOW_STAGES),
+            "workflow_stages": stages or {},
+            "api_monitor": self.backend.market_data.monitor.as_dict(),
+            "backend_engines": self.backend.engine_status_block(),
+            "backend_engine_catalog": list(BACKEND_ENGINES),
+            "security": {
+                "live_orders_allowed": sec.live_orders_allowed,
+                "reason": sec.reason,
+                "legal_requirements_verified": sec.legal_requirements_verified,
+                "live_trading_enabled_flag": sec.live_trading_enabled_flag,
+            },
+            "strategy_controls": ctrl.as_dict(),
+            "modules": list(self.cfg.modules),
+            "order_path": "strategy_intent → risk_approval → order_management",
+            "invariant": {
+                "strategy_never_sends_orders": True,
+                "orders_require_risk_approval": True,
+            },
+        }
+        write_status(self.cfg.status_path, status)
+        return status
+
     def tick(self) -> dict[str, Any]:
         self.cycle += 1
         ctrl = load_controls()
         sec = security_state()
         self.backend.ensure_ws(self.cfg.symbol)
 
-        try:
-            md = self.backend.market_data.snapshot(
-                self.cfg.symbol, interval=self.cfg.kline_interval, limit=self.cfg.kline_limit
-            )
-            candles = md["candles"]
-            ticker = md["ticker"]
-            book = md["order_book"]
-            self.last_error = ""
-        except Exception as exc:  # noqa: BLE001
-            self.last_error = str(exc)
-            status = {
-                "project": self.cfg.project_name,
-                "prd_section": "architecture_backend",
-                "running": self.running,
-                "exchange": self.cfg.exchange,
-                "market_type": self.cfg.market_type,
-                "trading_mode": self._requested_mode,
-                "symbol": self.cfg.symbol,
-                "cycle": self.cycle,
-                "spot_only": True,
-                "simulation_capital_usdt": self.cfg.starting_capital_usdt,
-                "capital": {
-                    "starting_usdt": self.cfg.starting_capital_usdt,
-                    "equity_usdt": self.execution.portfolio.equity_usdt,
-                    "quote_usdt": self.execution.portfolio.quote_usdt,
-                },
-                "signal": {"action": "hold", "allow_trade": False, "reasons": ["market_data_error"]},
-                "error": self.last_error,
-                "api_monitor": self.backend.market_data.monitor.as_dict(),
-                "backend_engines": self.backend.engine_status_block(),
-                "backend_engine_catalog": list(BACKEND_ENGINES),
-                "security": {
-                    "live_orders_allowed": sec.live_orders_allowed,
-                    "reason": sec.reason,
-                    "legal_requirements_verified": sec.legal_requirements_verified,
-                    "live_trading_enabled_flag": sec.live_trading_enabled_flag,
-                },
-                "strategy_controls": ctrl.as_dict(),
-                "modules": list(self.cfg.modules),
-            }
-            write_status(self.cfg.status_path, status)
-            return status
-
-        self.maybe_backtest(candles)
-        price = float(ticker.get("last") or book.get("mid") or 0)
-
-        analysis = self.backend.build_analysis(self.cfg.symbol, candles)
-        market, structure_raw = self.backend.build_market(
-            self.cfg.symbol, candles=candles, order_book=book, ticker=ticker
-        )
-        scored = self.backend.signal_scoring.score(
+        result = self.workflow.run(
             symbol=self.cfg.symbol,
-            analysis=analysis,
-            market=market,
-            strategy_enabled=ctrl.master_enabled and ctrl.signal_strategy_enabled,
+            interval=self.cfg.kline_interval,
+            limit=self.cfg.kline_limit,
+            requested_mode=self._requested_mode,
         )
-        signal = scored["signal"]
-        risk_eval = self.backend.risk.evaluate(
-            equity_usdt=self.execution.portfolio.equity_usdt, signal=signal
-        )
-        risk = risk_eval["decision"]
-        strategy_decision = self.backend.strategy.decide(scored)
-
-        # Fee preview for intended size
-        fee_preview = self.backend.fees.calc(risk.position_size_usdt, is_maker=False)
-
-        if self._requested_mode == "live":
-            exec_result = {
-                "executed": False,
-                "reason": f"live_blocked:{sec.reason}",
-                "security": sec.reason,
-            }
-        else:
-            exec_result = self.backend.orders.place(
-                signal,
-                risk,
-                price=price,
-                strategy_execute=bool(strategy_decision.get("execute") and risk.allow),
-                sl_tp_enabled=ctrl.sl_tp_enabled,
+        if not result.get("ok"):
+            self.last_error = str(result.get("error") or "workflow_failed")
+            return self._error_status(
+                error=self.last_error,
+                ctrl=ctrl,
+                sec=sec,
+                stages=result.get("stages") or {},
             )
 
-        trade_mon = self.backend.trade_monitor.monitor(price)
-        pnl = self.backend.portfolio_pnl.snapshot()
+        self.last_error = ""
+        candles = result["candles"]
+        self.maybe_backtest(candles)
+
+        analysis = result["analysis"]
+        market = result["market"]
+        structure_raw = result["structure_raw"]
+        scored = result["scored"]
+        signal = result["signal"]
+        risk = result["risk"]
+        strategy_decision = result["strategy_decision"]
+        fee_preview = result["fee_preview"]
+        exec_result = result["execution"]
+        trade_mon = result["trade_monitor"]
+        pnl = result["portfolio_pnl"]
+        price = float(result["price"])
         ind_vals = (analysis.indicators or {}).get("values") or {}
 
         status = {
             "project": self.cfg.project_name,
-            "prd_section": "architecture_backend",
+            "prd_section": "system_workflow",
             "running": self.running,
             "exchange": self.cfg.exchange,
             "market_type": self.cfg.market_type,
@@ -220,7 +211,10 @@ class SpotTABot:
             "strategy_decision": {
                 "execute": strategy_decision.get("execute"),
                 "reason": strategy_decision.get("reason"),
+                "emits": strategy_decision.get("emits"),
             },
+            "order_intent": result.get("intent"),
+            "risk_approval": result.get("approval"),
             "execution": exec_result,
             "trade_monitor": trade_mon,
             "analytics": pnl.get("pnl"),
@@ -231,6 +225,20 @@ class SpotTABot:
             "backend_engines": self.backend.engine_status_block(),
             "backend_engine_catalog": list(BACKEND_ENGINES),
             "market_structure_engine": structure_raw,
+            "workflow": list(WORKFLOW_STAGES),
+            "workflow_stages": {
+                name: {
+                    "status": (result["stages"].get(name) or {}).get("status"),
+                    **{
+                        k: v
+                        for k, v in (result["stages"].get(name) or {}).items()
+                        if k not in ("status", "values", "config", "result", "sr")
+                    },
+                }
+                for name in WORKFLOW_STAGES
+            },
+            "order_path": "strategy_intent → risk_approval → order_management",
+            "invariant": result.get("invariant"),
             "security": {
                 "live_orders_allowed": sec.live_orders_allowed,
                 "reason": sec.reason,
@@ -245,7 +253,6 @@ class SpotTABot:
             "database": self.db.health(),
             "error": None,
         }
-        # durable + cache persistence
         status["_candles_for_db"] = candles
         db_write = self.db.persist_cycle(status)
         status.pop("_candles_for_db", None)
@@ -258,9 +265,10 @@ class SpotTABot:
         self.running = True
         self.db_startup = self.db.startup()
         logger.info(
-            "starting %s mode=%s backend_engines=%d db_pg=%s db_redis=%s live_allowed=%s",
+            "starting %s mode=%s workflow_stages=%d backend_engines=%d db_pg=%s db_redis=%s live_allowed=%s",
             self.cfg.project_name,
             self._requested_mode,
+            len(WORKFLOW_STAGES),
             len(BACKEND_ENGINES),
             (self.db_startup.get("postgres") or {}).get("ok"),
             (self.db_startup.get("redis") or {}).get("ok"),
@@ -270,13 +278,17 @@ class SpotTABot:
             while self.running:
                 status = self.tick()
                 logger.info(
-                    "cycle=%s px=%s equity=%.2f signal=%s score=%s ws_msgs=%s api_ok=%s",
+                    "cycle=%s px=%s equity=%.2f signal=%s score=%s stages_ok=%s api_ok=%s",
                     status.get("cycle"),
                     status.get("price"),
                     (status.get("capital") or {}).get("equity_usdt") or 0,
                     (status.get("signal") or {}).get("action"),
                     (status.get("signal") or {}).get("score"),
-                    (status.get("websocket") or {}).get("messages"),
+                    sum(
+                        1
+                        for s in (status.get("workflow_stages") or {}).values()
+                        if (s or {}).get("status") == "ok"
+                    ),
                     (status.get("api_monitor") or {}).get("ok"),
                 )
                 time.sleep(max(0.5, float(self.cfg.poll_interval_sec)))
