@@ -3,6 +3,9 @@ services:
     image: postgres:16-alpine
     container_name: spot-ta-postgres
     restart: unless-stopped
+    env_file:
+      - path: .env.ta
+        required: false
     environment:
       POSTGRES_USER: "${POSTGRES_USER:-spotta}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-spotta_change_me}"
@@ -34,6 +37,9 @@ services:
       dockerfile: Dockerfile.ta
     container_name: spot-ta-bot
     restart: unless-stopped
+    env_file:
+      - path: .env.ta
+        required: false
     depends_on:
       postgres:
         condition: service_healthy
