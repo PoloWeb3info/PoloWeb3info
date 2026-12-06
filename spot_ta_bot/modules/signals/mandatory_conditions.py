@@ -11,7 +11,7 @@ import json
 import os
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,10 +47,21 @@ CONDITION_LABELS: dict[str, str] = {
 }
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        return float(default)
+
+
 @dataclass
 class MandatoryConditionsConfig:
-    max_spread_bps: float = 25.0
-    min_liquidity_quote: float = 5_000.0
+    max_spread_bps: float = field(default_factory=lambda: _env_float("MAX_SPREAD_BPS", 40.0))
+    # Live alts often sit under 5k top-of-book; env override for hunting.
+    min_liquidity_quote: float = field(default_factory=lambda: _env_float("MIN_LIQUIDITY_QUOTE", 2_000.0))
     min_rr: float = 1.5
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
@@ -263,7 +274,16 @@ def evaluate_mandatory_buy_conditions(
     quote = float(getattr(portfolio, "quote_usdt", 0) or 0) if portfolio is not None else 0.0
     equity = float(getattr(portfolio, "equity_usdt", quote) or quote) if portfolio is not None else quote
     starting = float(getattr(portfolio, "starting_capital_usdt", equity) or equity) if portfolio is not None else equity
-    position = getattr(portfolio, "position", None) if portfolio is not None else None
+    position = None
+    open_count = 0
+    max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
+    if portfolio is not None:
+        try:
+            position = portfolio.position_for(symbol)  # type: ignore[attr-defined]
+            open_count = int(portfolio.open_position_count())  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            position = getattr(portfolio, "position", None)
+            open_count = 1 if position is not None else 0
     pending = list(getattr(portfolio, "pending_orders", None) or []) if portfolio is not None else []
     fills = list(getattr(portfolio, "fills", None) or []) if portfolio is not None else []
 
@@ -279,6 +299,10 @@ def evaluate_mandatory_buy_conditions(
     direction = mtf.get("direction") if isinstance(mtf.get("direction"), dict) else {}
     confirmation = mtf.get("confirmation") if isinstance(mtf.get("confirmation"), dict) else {}
     conf = mtf.get("confluence") or {}
+    winner_meta = strategy_eval.get("winner") if isinstance(strategy_eval.get("winner"), dict) else {}
+    soft_live = bool(strategy_eval.get("soft_live_winner") or (winner_meta or {}).get("soft_live"))
+    live_mode = str(requested_mode or os.getenv("TRADING_MODE") or "").strip().lower() == "live"
+    soft_htf_on = (os.getenv("LIVE_SOFT_HTF") or "1").strip().lower() in {"1", "true", "yes", "on"}
     h1_ok = True
     h1_detail = "mtf_unavailable"
     if mtf.get("ready"):
@@ -286,8 +310,26 @@ def evaluate_mandatory_buy_conditions(
             h1_ok = False
             h1_detail = f"veto:{conf.get('veto_reason')}"
         elif cfg.require_h1_bullish_for_buy and direction.get("bias") != "bullish":
-            h1_ok = False
-            h1_detail = f"1h_bias={direction.get('bias')}"
+            # Live soft path: allow 1h neutral when 15m is bullish and soft strategy winner
+            # (or 1h EMAs still aligned bullish). Hard veto / 15m bearish still block.
+            m15_bias = str(confirmation.get("bias") or "")
+            h1_ema_ok = bool(direction.get("ema_alignment_bullish"))
+            soft_ok = (
+                soft_htf_on
+                and live_mode
+                and m15_bias == "bullish"
+                and (soft_live or h1_ema_ok)
+                and str(direction.get("bias") or "") in {"neutral", "flat", ""}
+            )
+            if soft_ok:
+                h1_ok = True
+                h1_detail = (
+                    f"soft_live_htf:1h={direction.get('bias')} 15m={m15_bias} "
+                    f"ema_align={h1_ema_ok} soft_winner={soft_live}"
+                )
+            else:
+                h1_ok = False
+                h1_detail = f"1h_bias={direction.get('bias')}"
         elif cfg.require_m15_not_bearish and confirmation.get("bias") == "bearish":
             h1_ok = False
             h1_detail = f"15m_bias={confirmation.get('bias')}"
@@ -375,20 +417,25 @@ def evaluate_mandatory_buy_conditions(
         )
     )
 
-    # 8) No conflicting open position or entry order
+    # 8) No conflicting open position or entry order on THIS symbol;
+    #    also respect max simultaneous positions across the book.
     open_entry = [
         o
         for o in pending
         if getattr(o, "status", "open") == "open"
         and getattr(o, "side", "") == "buy"
-        and getattr(o, "symbol", symbol) == symbol
+        and str(getattr(o, "symbol", symbol) or "").replace("/", "")
+        == str(symbol or "").replace("/", "")
     ]
-    conflict = position is not None or bool(open_entry)
+    same_symbol_conflict = position is not None or bool(open_entry)
+    at_max = open_count >= max_positions and position is None
+    conflict = same_symbol_conflict or at_max
     results.append(
         ConditionResult(
             "no_conflicting_position_or_entry",
             not conflict,
-            f"position={'yes' if position else 'no'} open_buy_orders={len(open_entry)}",
+            f"position={'yes' if position else 'no'} open_buy_orders={len(open_entry)} "
+            f"open_positions={open_count}/{max_positions}",
         )
     )
 

@@ -44,10 +44,10 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
         "timeframes": {
             "direction": "1h",
             "confirmation": "15m",
-            "entry": "5m",
-            "execution_optional": "1m",
+            "entry": "15m",
+            "execution_optional": "5m",
         },
-        "min_signal_score": 70,
+        "min_signal_score": 75,
         "risk_reward": {
             "stop_loss_pct": 1.0,
             "take_profit_pct": 1.5,
@@ -580,23 +580,40 @@ def evaluate_all_strategies(
 
     valid = [r for r in results if r.valid]
     winner: StrategyEval | None = None
+    soft_winner = False
+    priority_index = {sid: i for i, sid in enumerate(STRATEGY_PRIORITY)}
     if valid:
         # Dedupe: highest score_hint, then priority order
-        priority_index = {sid: i for i, sid in enumerate(STRATEGY_PRIORITY)}
         valid.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
         winner = valid[0]
+    else:
+        # Live soft path: allow a near-complete setup (≥ hint floor) so qualified
+        # markets are not stuck waiting for every micro-trigger (e.g. exact 5m pullback).
+        soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "1").strip().lower() in {"1", "true", "yes"}
+        live_mode = (os.getenv("TRADING_MODE") or "").strip().lower() == "live"
+        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 75)
+        if soft_on and live_mode:
+            soft = [r for r in results if r.enabled and float(r.score_hint or 0) >= soft_floor]
+            if soft:
+                soft.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
+                winner = soft[0]
+                soft_winner = True
 
     return {
         "section": "10_strategy_management",
         "evaluations": [r.as_dict() for r in results],
         "valid_strategy_ids": [r.strategy_id for r in valid],
-        "winner": winner.as_dict() if winner else None,
+        "winner": (
+            {**(winner.as_dict()), "soft_live": True} if (winner and soft_winner) else (winner.as_dict() if winner else None)
+        ),
         "dedupe": {
             "mode": "single_winner",
             "suppressed": [r.strategy_id for r in valid[1:]] if len(valid) > 1 else [],
             "note": "Only one primary strategy may generate a BUY for a market event.",
+            "soft_live_winner": soft_winner,
         },
         "any_primary_setup": bool(winner),
+        "soft_live_winner": soft_winner,
     }
 
 
@@ -627,13 +644,16 @@ def build_strategy_submissions(
             "winner": sid == winner_id,
             "suppressed_duplicate": bool(ev.get("valid") and sid != winner_id),
         }
-        if sid == winner_id and ev.get("valid"):
+        soft_live = bool((evaluation.get("winner") or {}).get("soft_live")) or bool(
+            evaluation.get("soft_live_winner")
+        )
+        if sid == winner_id and (ev.get("valid") or soft_live):
             contribs.append(
                 FactorContribution(
                     factor="multi_timeframe_trend" if "ema" in sid or "pullback" in sid else "regression_trend",
                     side="buy",
                     weight=0.85,
-                    code=f"{sid}_setup_valid",
+                    code=f"{sid}_setup_valid" + ("_soft_live" if soft_live and not ev.get("valid") else ""),
                     detail=f"conditions={ev.get('passed_count')}/{ev.get('total_conditions')}",
                 )
             )

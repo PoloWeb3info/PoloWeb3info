@@ -39,6 +39,7 @@ class UniverseBody(BaseModel):
     multi_pair_enabled: bool | None = None
     min_scanner_score_for_route: float | None = None
     deep_scan_top_n: int | None = None
+    max_entry_change_24h_pct: float | None = None
 
 
 @router.get("/")
@@ -94,7 +95,7 @@ async def get_market_scanner(_: None = Depends(require_admin)) -> dict:
             "tradable",
             "market_status",
         ],
-        "note": "Liquid USDT universe sync + multi-pair route: best matching pair gets full TA trade pipeline (score≥70 still required)",
+        "note": "All USDT pairs light-scanned; deep top-N routed for TA. Entries need score≥75; parabolic 24h pumps are skipped.",
     }
 
 

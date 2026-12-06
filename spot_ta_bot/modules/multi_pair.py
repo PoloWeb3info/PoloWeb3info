@@ -1,7 +1,7 @@
 """Multi-pair router — scan liquid USDT universe, trade the matching pair.
 
 Capital protection stays identical to single-pair mode:
-- full TA pipeline still requires score ≥70 + mandatory conditions
+- full TA pipeline still requires score ≥75 + mandatory conditions
 - max simultaneous positions (default 1) blocks stacking
 - live orders remain gated
 """
@@ -16,8 +16,10 @@ from spot_ta_bot.modules.market_scanner import display_symbol, normalize_symbol
 def rank_scanner_candidates(
     rows: list[dict[str, Any]] | None,
     *,
-    min_scanner_score: float = 55.0,
+    min_scanner_score: float = 65.0,
     exclude_symbols: set[str] | None = None,
+    require_deep: bool = False,
+    max_entry_change_24h_pct: float | None = 12.0,
 ) -> list[dict[str, Any]]:
     """Rank filter-passing scanner rows by heuristic signal_score (pre-pipeline)."""
     exclude = {normalize_symbol(s) for s in (exclude_symbols or set())}
@@ -34,8 +36,18 @@ def rank_scanner_candidates(
             continue
         if raw in exclude:
             continue
+        tier = str(row.get("scan_tier") or "lightweight")
+        if require_deep and tier != "deep":
+            continue
         score = float(row.get("signal_score") or 0)
         if score < float(min_scanner_score):
+            continue
+        try:
+            chg = float(row.get("change_24h_pct") or 0)
+        except (TypeError, ValueError):
+            chg = 0.0
+        if max_entry_change_24h_pct is not None and chg > float(max_entry_change_24h_pct):
+            # Parabolic 24h pumps → skip for new entries (still visible in scanner UI).
             continue
         ranked.append(
             {
@@ -48,7 +60,7 @@ def rank_scanner_candidates(
                 "ema_trend": row.get("ema_trend"),
                 "rsi": row.get("rsi"),
                 "strategy_status": row.get("strategy_status"),
-                "scan_tier": row.get("scan_tier") or "lightweight",
+                "scan_tier": tier,
             }
         )
     # Prefer deep-scanned rows, then higher score / volume.
@@ -68,38 +80,102 @@ def select_cycle_symbol(
     scanner_rows: list[dict[str, Any]] | None,
     open_position_symbol: str | None,
     multi_pair_enabled: bool = True,
-    min_scanner_score: float = 55.0,
-    max_candidates: int = 12,
+    min_scanner_score: float = 65.0,
+    max_candidates: int = 20,
     cycle_index: int = 0,
-    rotate_top_n: int = 8,
+    rotate_top_n: int = 12,
     cooldown_symbols: set[str] | None = None,
+    open_position_symbols: list[str] | None = None,
+    max_open_positions: int = 4,
+    pending_entry_symbols: list[str] | None = None,
+    max_entry_change_24h_pct: float = 12.0,
 ) -> dict[str, Any]:
     """Pick which pair gets the full TA + trade pipeline this cycle.
 
     Rules:
-    1. Open position always wins (manage exits / SL-TP on that pair).
-    2. Else rotate through top scanner candidates so we hunt buy setups
-       across many pairs (not stuck on one HOLD forever).
+    0. Prefer symbols with resting/partial live entry orders (fill + protect).
+    1. With open positions: mostly hunt new while under max (manage opens every 5th).
+       At max capacity, rotate among open positions (exits/SL-TP) but still publish
+       deep-scan signal watchlist so other pairs stay analyzed for readiness.
+    2. Else rotate through top *deep* scanner candidates (not lightweight pumps).
     3. Else fall back to configured primary symbol.
     """
     primary = display_symbol(normalize_symbol(primary_symbol) or "BTCUSDT")
     primary_raw = normalize_symbol(primary)
     cool = {normalize_symbol(s) for s in (cooldown_symbols or set())}
+    open_list: list[str] = []
+    for s in list(open_position_symbols or []):
+        disp = display_symbol(normalize_symbol(s))
+        if disp and disp not in open_list:
+            open_list.append(disp)
+    if open_position_symbol and not open_list:
+        open_list = [display_symbol(normalize_symbol(open_position_symbol))]
+    open_raw = {normalize_symbol(s) for s in open_list}
+    max_open = max(1, int(max_open_positions or 4))
+    at_capacity = len(open_list) >= max_open
+    pump_cap = float(max_entry_change_24h_pct)
 
-    if open_position_symbol:
-        open_disp = display_symbol(normalize_symbol(open_position_symbol))
+    def _candidates(*, require_deep: bool, exclude: set[str] | None = None, min_score: float | None = None):
+        return rank_scanner_candidates(
+            scanner_rows,
+            min_scanner_score=float(min_scanner_score if min_score is None else min_score),
+            exclude_symbols=exclude,
+            require_deep=require_deep,
+            max_entry_change_24h_pct=pump_cap,
+        )[: max(1, int(max_candidates))]
+
+    # Always compute a deep-scan watchlist for signal readiness (all pairs with deep TA).
+    signal_watch = _candidates(require_deep=True, min_score=min(float(min_scanner_score), 60.0))
+
+    pending_list: list[str] = []
+    for s in list(pending_entry_symbols or []):
+        disp = display_symbol(normalize_symbol(s))
+        if disp and disp not in pending_list:
+            pending_list.append(disp)
+    if pending_list:
+        pick = pending_list[int(cycle_index) % len(pending_list)]
         return {
             "ok": True,
             "enabled": bool(multi_pair_enabled),
-            "active_symbol": open_disp,
+            "active_symbol": pick,
+            "primary_symbol": primary,
+            "reason": "pending_entry_management",
+            "candidates": signal_watch,
+            "signal_watch": signal_watch,
+            "selected_from": "pending_entry",
+            "pending_entry_symbols": pending_list,
+            "open_positions": open_list,
+            "max_open_positions": max_open,
+            "at_capacity": at_capacity,
+            "capacity_remaining": max(0, max_open - len(open_list)),
+        }
+
+    # At capacity → manage open books. Under capacity → hunt most cycles
+    # (manage opens every 5th cycle so exits still get full pipeline attention).
+    if open_list and (at_capacity or (int(cycle_index) % 5 == 0)):
+        pick = open_list[int(cycle_index) % len(open_list)]
+        return {
+            "ok": True,
+            "enabled": bool(multi_pair_enabled),
+            "active_symbol": pick,
             "primary_symbol": primary,
             "reason": "open_position_management",
-            "candidates": rank_scanner_candidates(
-                scanner_rows,
-                min_scanner_score=min_scanner_score,
-            )[: max(1, int(max_candidates))],
+            "candidates": signal_watch,
+            "signal_watch": signal_watch,
             "selected_from": "open_position",
+            "open_positions": open_list,
+            "max_open_positions": max_open,
+            "at_capacity": at_capacity,
+            "capacity_remaining": max(0, max_open - len(open_list)),
+            "note": (
+                "at_capacity_manage_opens"
+                if at_capacity
+                else "periodic_open_management_tick"
+            ),
         }
+
+    # Exclude already-open symbols from hunt so we can fill up to max concurrently.
+    cool |= open_raw
 
     if not multi_pair_enabled:
         return {
@@ -109,20 +185,25 @@ def select_cycle_symbol(
             "primary_symbol": primary,
             "reason": "multi_pair_disabled",
             "candidates": [],
+            "signal_watch": signal_watch,
             "selected_from": "primary",
         }
 
-    candidates = rank_scanner_candidates(
-        scanner_rows,
-        min_scanner_score=min_scanner_score,
-        exclude_symbols=cool,
-    )[: max(1, int(max_candidates))]
-    # If cooldown emptied the list, ignore cooldown and use full rank.
+    # New entries: deep-scanned only (full indicator/regression), not ticker pumps.
+    candidates = _candidates(require_deep=True, exclude=cool)
     if not candidates and cool:
-        candidates = rank_scanner_candidates(
-            scanner_rows,
-            min_scanner_score=min_scanner_score,
-        )[: max(1, int(max_candidates))]
+        candidates = _candidates(require_deep=True)
+    if not candidates:
+        # Fallback: allow lightweight only if no deep rows exist yet.
+        candidates = _candidates(require_deep=False, exclude=cool, min_score=float(min_scanner_score))
+
+    capacity = {
+        "open_positions": open_list,
+        "max_open_positions": max_open,
+        "at_capacity": at_capacity,
+        "capacity_remaining": max(0, max_open - len(open_list)),
+        "signal_watch": signal_watch,
+    }
 
     if candidates:
         hunt_n = max(1, min(int(rotate_top_n), len(candidates)))
@@ -140,14 +221,19 @@ def select_cycle_symbol(
             "selected_score": pick["signal_score"],
             "rotate_index": idx,
             "rotate_top_n": hunt_n,
+            **capacity,
         }
 
-    soft = rank_scanner_candidates(scanner_rows, min_scanner_score=0.0)[: max(1, int(max_candidates))]
+    soft = rank_scanner_candidates(
+        scanner_rows,
+        min_scanner_score=0.0,
+        require_deep=True,
+        max_entry_change_24h_pct=pump_cap,
+    )[: max(1, int(max_candidates))]
     if soft:
         hunt_n = max(1, min(int(rotate_top_n), len(soft)))
         hunt = soft[:hunt_n]
         idx = int(cycle_index) % len(hunt)
-        # Keep primary in the hunt rotation when present.
         primary_rows = [r for r in soft if r["symbol_raw"] == primary_raw]
         if primary_rows and int(cycle_index) % max(2, hunt_n) == 0:
             return {
@@ -158,6 +244,7 @@ def select_cycle_symbol(
                 "reason": "primary_in_scanner",
                 "candidates": soft,
                 "selected_from": "primary",
+                **capacity,
             }
         pick = hunt[idx]
         return {
@@ -170,6 +257,7 @@ def select_cycle_symbol(
             "selected_from": "scanner_soft",
             "selected_score": pick["signal_score"],
             "rotate_index": idx,
+            **capacity,
         }
 
     return {
@@ -180,4 +268,5 @@ def select_cycle_symbol(
         "reason": "primary_fallback_empty_scanner",
         "candidates": [],
         "selected_from": "primary",
+        **capacity,
     }

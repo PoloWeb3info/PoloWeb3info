@@ -63,7 +63,7 @@ class ScannerFilters:
 class ScannerConfig:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     filters: ScannerFilters = field(default_factory=ScannerFilters)
-    interval: str = "5m"
+    interval: str = "15m"
     kline_limit: int = 120
     # Multi-pair universe: 0 = all Binance spot USDT pairs (excl. stables / leveraged).
     universe_sync_enabled: bool = True
@@ -71,9 +71,12 @@ class ScannerConfig:
     min_universe_quote_volume: float = 0.0  # 0 = no volume floor (all pairs)
     pin_default_watchlist: bool = True
     multi_pair_enabled: bool = True
-    min_scanner_score_for_route: float = 55.0
+    # Pre-pipeline route floor (full trade still needs score ≥75).
+    min_scanner_score_for_route: float = 65.0
     # Full-universe lightweight scan; deep kline/indicator only for top N.
-    deep_scan_top_n: int = 25
+    deep_scan_top_n: int = 40
+    # Skip fresh entries on parabolic 24h pumps (mean-revert / SL risk).
+    max_entry_change_24h_pct: float = 12.0
     updated_at: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -89,6 +92,7 @@ class ScannerConfig:
             "multi_pair_enabled": self.multi_pair_enabled,
             "min_scanner_score_for_route": self.min_scanner_score_for_route,
             "deep_scan_top_n": self.deep_scan_top_n,
+            "max_entry_change_24h_pct": self.max_entry_change_24h_pct,
             "updated_at": self.updated_at,
             "default_watchlist": list(DEFAULT_WATCHLIST),
             "note": "max_universe_pairs=0 means scan all Binance USDT spot pairs",
@@ -137,7 +141,7 @@ def load_config() -> ScannerConfig:
         return ScannerConfig(
             watchlist=wl or list(DEFAULT_WATCHLIST),
             filters=filters,
-            interval=str(raw.get("interval") or "5m"),
+            interval=str(raw.get("interval") or os.getenv("KLINE_INTERVAL") or "15m"),
             kline_limit=int(raw.get("kline_limit") or 120),
             universe_sync_enabled=bool(raw.get("universe_sync_enabled", True)),
             max_universe_pairs=int(raw.get("max_universe_pairs") if raw.get("max_universe_pairs") is not None else 0),
@@ -146,8 +150,17 @@ def load_config() -> ScannerConfig:
             ),
             pin_default_watchlist=bool(raw.get("pin_default_watchlist", True)),
             multi_pair_enabled=bool(raw.get("multi_pair_enabled", True)),
-            min_scanner_score_for_route=float(raw.get("min_scanner_score_for_route") or 55.0),
-            deep_scan_top_n=int(raw.get("deep_scan_top_n") or 25),
+            min_scanner_score_for_route=float(
+                raw.get("min_scanner_score_for_route")
+                if raw.get("min_scanner_score_for_route") is not None
+                else 65.0
+            ),
+            deep_scan_top_n=int(raw.get("deep_scan_top_n") or 40),
+            max_entry_change_24h_pct=float(
+                raw.get("max_entry_change_24h_pct")
+                if raw.get("max_entry_change_24h_pct") is not None
+                else 12.0
+            ),
             updated_at=raw.get("updated_at"),
         )
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -171,6 +184,8 @@ def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
         cfg.min_scanner_score_for_route = max(0.0, min(100.0, float(updates["min_scanner_score_for_route"])))
     if "deep_scan_top_n" in updates and updates["deep_scan_top_n"] is not None:
         cfg.deep_scan_top_n = max(5, min(100, int(updates["deep_scan_top_n"])))
+    if "max_entry_change_24h_pct" in updates and updates["max_entry_change_24h_pct"] is not None:
+        cfg.max_entry_change_24h_pct = max(3.0, min(50.0, float(updates["max_entry_change_24h_pct"])))
     save_config(cfg)
     return cfg
 
@@ -189,12 +204,27 @@ def _exclude_universe_symbol(sym: str) -> bool:
 
 
 def _ticker_route_score(*, change_pct: float, quote_volume: float, max_quote_volume: float) -> float:
-    """Lightweight 0–100 score from 24h ticker only (used to rank ALL pairs)."""
-    chg = max(-25.0, min(25.0, float(change_pct)))
+    """Lightweight 0–100 score from 24h ticker (rank ALL pairs).
+
+    Prefer mild bullish continuation; heavily penalize parabolic 24h pumps
+    that typically mean-revert into SL after entry.
+    """
+    chg = float(change_pct)
+    # Sweet spot ~+1%..+8%; dump and blow-off top both lose points.
+    if chg >= 20.0:
+        chg_term = -12.0
+    elif chg >= 12.0:
+        chg_term = -4.0
+    elif chg >= 1.0:
+        chg_term = min(8.0, chg)
+    elif chg > -3.0:
+        chg_term = chg * 0.5
+    else:
+        chg_term = max(-15.0, chg * 0.6)
     vol_bonus = 0.0
     if max_quote_volume > 0:
-        vol_bonus = 15.0 * (float(quote_volume) / float(max_quote_volume)) ** 0.5
-    score = 50.0 + chg + vol_bonus
+        vol_bonus = 12.0 * (float(quote_volume) / float(max_quote_volume)) ** 0.5
+    score = 52.0 + chg_term + vol_bonus
     return max(0.0, min(100.0, score))
 
 
@@ -351,8 +381,8 @@ def _strategy_status() -> str:
         return "strategies_disabled"
     if not ctrl.signal_strategy_enabled:
         return "signals_disabled"
-    if not ctrl.paper_trading_enabled:
-        return "paper_disabled"
+    if not ctrl.paper_trading_enabled and not ctrl.live_strategy_enabled:
+        return "paper_and_live_disabled"
     return "active"
 
 
@@ -391,9 +421,18 @@ def _deep_enrich_row(
         score += 10
     elif reg_trend in {"down", "bearish"}:
         score -= 10
-    # Blend with lightweight ticker score so strong 24h movers stay visible.
+    # Blend with lightweight ticker score; cut parabolic pumps (profit drain).
     lite = float(row.get("signal_score") or 50)
     score = max(0.0, min(100.0, 0.65 * score + 0.35 * lite))
+    try:
+        chg24 = float(row.get("change_24h_pct") or 0)
+    except (TypeError, ValueError):
+        chg24 = 0.0
+    if chg24 >= 20.0:
+        score -= 18.0
+    elif chg24 >= 12.0:
+        score -= 8.0
+    score = max(0.0, min(100.0, score))
     closes = [c["close"] for c in candles[-20:]] if candles else []
     if len(closes) >= 2:
         rets = [(closes[i] / closes[i - 1] - 1.0) * 100.0 for i in range(1, len(closes))]
@@ -523,7 +562,7 @@ def scan_markets(
         rows.append(row)
 
     # Deep-scan top candidates (plus any pinned majors) for better route quality.
-    deep_n = max(5, int(cfg.deep_scan_top_n or 25))
+    deep_n = max(10, int(cfg.deep_scan_top_n or 40))
     ranked = sorted(
         [r for r in rows if r.get("passed_filters") and r.get("tradable")],
         key=lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0)),

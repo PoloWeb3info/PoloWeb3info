@@ -209,7 +209,7 @@ async def signal_creation_live(_: None = Depends(require_admin)) -> dict:
         symbol=str(st.get("symbol") or "BTC/USDT"),
         scored=scored,
         market_detection=st.get("market_detection") or {},
-        timeframe=str(sig.get("strategy_timeframe") or "5m"),
+        timeframe=str(sig.get("strategy_timeframe") or "15m"),
     )
     return {
         "ok": True,

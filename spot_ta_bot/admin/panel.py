@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, STATUS_PATH, require_admin
@@ -63,6 +64,9 @@ from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import read_status
 
 app = FastAPI(title="Spot TA Bot Admin", version="0.4.0-admin-3.1")
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="admin_static")
 
 
 class LoginBody(BaseModel):
@@ -227,7 +231,10 @@ async def home() -> str:
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet"/>
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="/static/lightweight-charts.standalone.production.js"></script>
+<script>
+window.LightweightCharts || document.write('<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"><\\/script>');
+</script>
 <style>
 :root {{
   --bg:#0a0f14; --panel:#111820; --panel2:#0d141c; --line:#1c2a38;
@@ -254,7 +261,7 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt,#view-trades{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt,#view-trades,#view-performance{{display:none}}
 #view-json{{display:block}}
 .sig-table-wrap{{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}}
 .sig-table{{width:100%;border-collapse:collapse;font-size:.78rem;font-family:"IBM Plex Mono",monospace}}
@@ -291,7 +298,8 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .mtf-card .purpose{{color:var(--muted);font-size:.72rem;margin:.25rem 0 .55rem}}
 .mtf-card .bias{{font-family:"IBM Plex Mono",monospace;font-size:1.05rem;margin-top:.2rem}}
 @media (max-width:900px){{.mtf-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-#chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
+#chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218;position:relative}}
+#chart-box.loading::after,#reg-chart-box.loading::after{{content:'Loading chart…';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(11,18,24,.72);color:var(--muted);font-size:.95rem;z-index:2}}
 .tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
 .tf-row button{{background:var(--chip);border:1px solid var(--line);color:var(--text);border-radius:4px;padding:.35rem .55rem;cursor:pointer;font:inherit;font-size:.78rem}}
 .tf-row button.active{{border-color:var(--accent);color:var(--accent)}}
@@ -300,16 +308,23 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .reg-metric .k{{color:var(--muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.04em}}
 .reg-metric .v{{font-family:"IBM Plex Mono",monospace;font-size:.95rem;margin-top:.35rem}}
 @media (max-width:900px){{.reg-metrics{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-.ind-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:.75rem;margin:.75rem 0}}
-.ind-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem}}
-.ind-card.disabled{{opacity:.55}}
-.ind-card .head{{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.55rem}}
-.ind-card .name{{font-weight:600}}
-.ind-card .vals{{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--muted);margin:.45rem 0;line-height:1.45}}
-.ind-card .row{{display:grid;grid-template-columns:1fr 1fr;gap:.45rem;margin-top:.4rem}}
-.ind-card label{{display:block;color:var(--muted);font-size:.68rem;margin-bottom:.2rem}}
-.ind-card input,.ind-card select{{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.4rem .5rem;border-radius:6px;font:inherit;font-size:.82rem}}
-.ind-card .toggle{{display:flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--muted)}}
+.ind-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:.85rem;margin:.75rem 0;align-items:start}}
+.ind-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem 1rem;display:flex;flex-direction:column;gap:.55rem;min-width:0;overflow:visible}}
+.ind-card.is-off{{border-style:dashed;border-color:#2a3a4c;background:rgba(17,24,32,.72)}}
+.ind-card.is-off .name{{color:var(--muted)}}
+.ind-card .head{{display:flex;justify-content:space-between;align-items:flex-start;gap:.65rem}}
+.ind-card .name{{font-weight:600;line-height:1.25;min-width:0}}
+.ind-card .badge{{display:inline-block;margin-left:.35rem;padding:.1rem .35rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.65rem;font-weight:500;vertical-align:middle}}
+.ind-card .vals{{font-family:"IBM Plex Mono",monospace;font-size:.74rem;color:var(--muted);line-height:1.5;word-break:break-word;overflow-wrap:anywhere}}
+.ind-card .rules{{color:var(--muted);font-size:.72rem;line-height:1.4}}
+.ind-card .row{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.5rem .55rem;min-width:0}}
+.ind-card .row.params{{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}}
+.ind-card label{{display:block;color:var(--muted);font-size:.68rem;margin-bottom:.22rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.ind-card input,.ind-card select{{width:100%;min-width:0 !important;max-width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.42rem .5rem;border-radius:6px;font:inherit;font-size:.82rem}}
+.ind-card input:disabled,.ind-card select:disabled{{opacity:.7;cursor:not-allowed}}
+.ind-card .toggle{{display:inline-flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--text);flex:0 0 auto;white-space:nowrap;cursor:pointer;user-select:none}}
+.ind-card .toggle input{{width:auto;min-width:0 !important;accent-color:var(--accent)}}
+.ind-card .hint{{color:var(--muted);font-size:.7rem;line-height:1.35}}
 .compare-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.5rem}}
 .compare-table th,.compare-table td{{border-bottom:1px solid var(--line);padding:.4rem .35rem;text-align:left}}
 .compare-table th{{color:var(--muted);font-size:.68rem;text-transform:uppercase}}
@@ -332,6 +347,21 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .ctrl-btn.danger:hover{{border-color:var(--bad)}}
 .ctrl-btn.warn{{border-color:#5a4a1a}}
 .flags{{display:flex;flex-wrap:wrap;gap:.45rem;margin:.75rem 0}}
+.sw-row{{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.65rem;margin:.85rem 0 1rem}}
+.sw-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.85rem .9rem;display:flex;justify-content:space-between;align-items:center;gap:.75rem}}
+.sw-card.locked{{opacity:.72}}
+.sw-card .sw-title{{font-weight:600;font-size:.9rem}}
+.sw-card .sw-sub{{color:var(--muted);font-size:.7rem;margin-top:.2rem;line-height:1.35}}
+.sw-card .sw-state{{font-family:"IBM Plex Mono",monospace;font-size:.72rem;margin-top:.35rem}}
+.sw-card .sw-state.on{{color:var(--ok)}}
+.sw-card .sw-state.off{{color:var(--bad)}}
+.switch{{position:relative;display:inline-block;width:46px;height:26px;flex-shrink:0}}
+.switch input{{opacity:0;width:0;height:0}}
+.switch .slider{{position:absolute;cursor:pointer;inset:0;background:#2a3544;border-radius:26px;transition:.2s}}
+.switch .slider:before{{position:absolute;content:"";height:20px;width:20px;left:3px;top:3px;background:#d7e0ea;border-radius:50%;transition:.2s}}
+.switch input:checked + .slider{{background:var(--accent)}}
+.switch input:checked + .slider:before{{transform:translateX(20px)}}
+.switch input:disabled + .slider{{opacity:.45;cursor:not-allowed}}
 @media (max-width:900px){{.ctrl-grid{{grid-template-columns:1fr 1fr}}}}
 @media (max-width:520px){{.ctrl-grid{{grid-template-columns:1fr}}}}
 .dash-head{{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;align-items:flex-end;margin-bottom:1rem}}
@@ -451,6 +481,8 @@ body.gated{{display:block;min-height:100vh}}
       <div class="meta" id="ctrl-meta"></div>
     </div>
     <div class="flags" id="ctrl-flags"></div>
+    <div class="sub" style="margin-top:.35rem">Quick On / Off</div>
+    <div class="sw-row" id="ctrl-toggles"></div>
     <div class="sub">Emergency policy</div>
     <div class="top" style="margin-top:.35rem">
       <select id="policy" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
@@ -519,15 +551,15 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§6 / §6.1 Technical Indicator Engine</div>
         <h1>Indicator Management</h1>
-        <div class="sub">EMA 9/20/50/200 · RSI 30/70 · ADX · VWAP · optional modules · anti-redundancy</div>
+        <div class="sub">Edit any card (including optional/off). Toggle enabled + Save to include in signals. Analysis TF defaults to 15m.</div>
       </div>
       <div class="meta" id="ind-meta"></div>
     </div>
     <div class="top">
       <input id="ind-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
       <select id="ind-tf" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
+        <option value="15m" selected>15m</option>
         <option value="5m">5m</option>
-        <option value="15m">15m</option>
         <option value="1h">1h</option>
         <option value="4h">4h</option>
       </select>
@@ -630,7 +662,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§8 Multi-Timeframe Analysis</div>
         <h1>Synchronized Confluence</h1>
-        <div class="sub">1h direction · 15m confirm · 5m entry · optional 1m · HTF veto · closed-candle sync</div>
+        <div class="sub">1h direction · 15m entry/analysis (all positions) · 5m timing · HTF veto · closed-candle sync</div>
       </div>
       <div class="meta" id="mtf-meta"></div>
     </div>
@@ -753,7 +785,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§16 Trade Management</div>
         <h1>Trade Management</h1>
-        <div class="sub">Open · pending · completed · cancelled · rejected · partial · audited admin actions</div>
+        <div class="sub">One buy = one history row · Status: TP Hit / SL Hit (or Open · SL+TP armed)</div>
       </div>
       <div class="meta" id="tm-meta"></div>
     </div>
@@ -765,6 +797,7 @@ body.gated{{display:block;min-height:100vh}}
       <button type="button" data-bucket="rejected_orders">Rejected</button>
       <button type="button" data-bucket="partial_fills">Partial Fills</button>
     </div>
+    <div class="grid" id="tm-settle-metrics" style="margin:.85rem 0 1rem;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.65rem"></div>
     <div class="sig-table-wrap" style="max-height:320px">
       <table class="sig-table">
         <thead><tr id="tm-head"></tr></thead>
@@ -791,6 +824,27 @@ body.gated{{display:block;min-height:100vh}}
         <pre id="tm-action-out" style="margin:0;white-space:pre-wrap;font-size:.78rem;color:var(--muted)">—</pre>
       </div>
     </div>
+  </section>
+
+  <section id="view-performance">
+    <div class="dash-head">
+      <div>
+        <div class="brand">Performance Analytics</div>
+        <h1>Performance</h1>
+        <div class="sub" id="perf-page-sub">Realized / unrealized PnL · fees · win rate · drawdown</div>
+      </div>
+      <div class="meta" id="perf-page-meta"></div>
+    </div>
+    <div class="grid" id="perf-page-account"></div>
+    <h1 class="section-title" style="margin-top:1.4rem">PnL &amp; Risk</h1>
+    <div class="sub" style="margin-top:-.35rem">Same metrics as Dashboard Performance (live session truth)</div>
+    <div class="grid" id="perf-page-metrics"></div>
+    <h1 class="section-title" style="margin-top:1.4rem">Trade Stats</h1>
+    <div class="grid" id="perf-page-stats"></div>
+    <details style="margin-top:1.1rem">
+      <summary style="cursor:pointer;color:var(--muted);font-size:.85rem">Raw API response</summary>
+      <pre id="perf-page-out" style="margin-top:.6rem;max-height:28vh"></pre>
+    </details>
   </section>
 
   <section id="view-json">
@@ -855,15 +909,28 @@ const viewMtf = document.getElementById('view-mtf');
 const viewStrat = document.getElementById('view-strategy');
 const viewSig = document.getElementById('view-signal-mgmt');
 const viewTrades = document.getElementById('view-trades');
+const viewPerf = document.getElementById('view-performance');
 const viewJson = document.getElementById('view-json');
+const PERF_ACCOUNT = [
+  {{key:'equity_usdt', label:'Equity', hint:'Mark-to-market', money:true, accent:true}},
+  {{key:'available_balance', label:'Available', hint:'Free USDT', money:true}},
+  {{key:'active_positions', label:'Open Positions', hint:'Simultaneous books', money:false}},
+  {{key:'initial_capital', label:'Starting Capital', hint:'Session / sim start', money:true}},
+];
+const PERF_STATS = [
+  {{key:'closed_trades', label:'Closed Trades', hint:'Round trips', money:false}},
+  {{key:'winning_trades', label:'Winning Trades', hint:'Profitable closes', money:false}},
+  {{key:'win_rate_pct', label:'Win Rate', hint:'Wins / closes', pct:true}},
+  {{key:'profit_factor_display', label:'Profit Factor', hint:'Gross win / |loss|', raw:true}},
+];
 let sigState = {{ signals: [], selected: null }};
 let tmState = {{ snap: null, bucket: 'open_positions', selected: null }};
 const TM_COLS = [
-  ['status','Status'],['trade_id','Trade/Order ID'],['symbol','Symbol'],['strategy_name','Strategy'],
-  ['entry_price','Entry'],['average_entry_price','Avg Entry'],['current_price','Current'],
+  ['status','Status'],['settle','Settle'],['trade_id','Trade/Order ID'],['symbol','Symbol'],['strategy_name','Strategy'],
+  ['entry_price','Entry'],['average_entry_price','Avg Entry'],['current_price','Current/Exit'],
   ['position_quantity','Qty'],['stop_loss','SL'],['take_profit','TP'],
   ['gross_pnl','Gross PnL'],['net_pnl','Net PnL'],['total_commission','Commission'],
-  ['entry_reason','Entry Reason'],['exit_reason','Exit Reason']
+  ['entry_reason','Entry Reason'],['exit_reason','Exit Reason'],['closed_at','Closed At']
 ];
 const SIG_COLS = [
   ['signal_status','Status'],['signal_id','Signal ID'],['symbol','Symbol'],['strategy','Strategy'],
@@ -881,11 +948,11 @@ let chartObj = null;
 let candleSeries = null;
 let volumeSeries = null;
 let overlaySeries = [];
-let activeTf = '5m';
+let activeTf = '15m';
 let regChartObj = null;
 let regCandleSeries = null;
 let regOverlaySeries = [];
-let activeRegTf = '5m';
+let activeRegTf = '15m';
 let lastRegPayload = null;
 const SCAN_COLS = [
   ['symbol','Symbol'],['current_price','Price'],['change_24h_pct','24h Change'],['quote_volume_24h','24h Volume'],
@@ -921,6 +988,11 @@ const CONTROLS = [
   {{action:'enable_signal_generation', title:'Enable Signal Generation', detail:'Allow signal engine'}},
   {{action:'disable_signal_generation', title:'Disable Signal Generation', detail:'Mute new signals'}},
   {{action:'enable_paper_trading', title:'Enable Paper Trading', detail:'Sim execution path on'}},
+  {{action:'disable_paper_trading', title:'Disable Paper Trading', detail:'Sim execution path off', warn:true}},
+  {{action:'enable_auto_execute', title:'Enable Auto Execute', detail:'Allow order placement'}},
+  {{action:'disable_auto_execute', title:'Disable Auto Execute', detail:'Block new order placement', warn:true}},
+  {{action:'enable_live_strategy', title:'Enable Live Strategy', detail:'Requires LIVE_TRADING unlock', warn:true}},
+  {{action:'disable_live_strategy', title:'Disable Live Strategy', detail:'Force paper/sim path'}},
   {{action:'pause_trading', title:'Pause Trading', detail:'Block new entries', warn:true}},
   {{action:'resume_trading', title:'Resume Trading', detail:'Clear pause (not kill switch)'}},
   {{action:'cancel_pending_orders', title:'Cancel Pending Orders', detail:'Cancel open pending entries', warn:true}},
@@ -1062,7 +1134,71 @@ function showView(which) {{
   viewStrat.style.display = which === 'strat' ? 'block' : 'none';
   viewSig.style.display = which === 'sig' ? 'block' : 'none';
   viewTrades.style.display = which === 'trades' ? 'block' : 'none';
+  viewPerf.style.display = which === 'perf' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
+  if (which === 'chart') requestAnimationFrame(() => resizeChart());
+  if (which === 'reg') requestAnimationFrame(() => resizeRegChart());
+}}
+function renderPerformancePage(j) {{
+  showView('perf');
+  const liveBal = (j.balance_source === 'binance_live') || ((j.account_overview || {{}}).balance_source === 'binance_live');
+  document.getElementById('perf-page-meta').innerHTML =
+    `<span class="pill">${{j.trading_mode || '—'}}</span>` +
+    `<span class="pill">${{j.symbol || '—'}}</span>` +
+    `<span class="pill">cycle ${{j.cycle ?? '—'}}</span>` +
+    `<span class="pill ${{liveBal ? 'ok' : ''}}">${{liveBal ? 'Binance live' : 'sim/session'}}</span>` +
+    `<span class="pill ${{j.ok ? 'ok' : 'bad'}}">${{j.ok ? 'ok' : 'error'}}</span>`;
+  document.getElementById('perf-page-sub').textContent = j.note
+    || `Price ${{j.price ?? '—'}} · ${{j.currency || 'USDT'}} · ${{liveBal ? 'live wallet truth' : 'session book'}}`;
+  document.getElementById('perf-page-account').innerHTML = PERF_ACCOUNT.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && m.key === 'equity_usdt') raw = (j.account_overview || {{}}).current_simulated_equity_usdt;
+    if (raw === undefined && m.key === 'available_balance') raw = (j.account_overview || {{}}).available_balance_usdt;
+    if (raw === undefined && m.key === 'initial_capital') raw = (j.account_overview || {{}}).initial_capital_usdt;
+    if (raw === undefined && m.key === 'active_positions') raw = (j.account_overview || {{}}).active_positions;
+    return cardHtml(m, raw);
+  }}).join('');
+  document.getElementById('perf-page-metrics').innerHTML = PERF.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && j.performance) {{
+      raw = j.performance[m.key]
+        ?? j.performance[m.key + '_usdt']
+        ?? j.performance[m.key + '_pct']
+        ?? j.performance.profit_factor_display;
+    }}
+    if (m.key === 'profit_factor_display') raw = j.profit_factor_display ?? (j.performance || {{}}).profit_factor_display;
+    if (m.key === 'maximum_drawdown') raw = j.maximum_drawdown ?? (j.performance || {{}}).maximum_drawdown_pct;
+    if (m.key === 'win_rate_pct') raw = j.win_rate_pct ?? (j.performance || {{}}).win_rate_pct;
+    return cardHtml(m, raw);
+  }}).join('');
+  document.getElementById('perf-page-stats').innerHTML = PERF_STATS.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && j.performance) {{
+      raw = j.performance[m.key] ?? j.performance[m.key + '_pct'] ?? j.performance.profit_factor_display;
+    }}
+    return cardHtml(m, raw);
+  }}).join('');
+  document.getElementById('perf-page-out').textContent = JSON.stringify(j, null, 2);
+}}
+function priceFormatFromSeries(rows) {{
+  const vals = (rows || []).map(r => Number(r.close ?? r.value)).filter(Number.isFinite);
+  const mx = vals.length ? Math.max(...vals.map(Math.abs)) : 1;
+  if (mx >= 1000) return {{ type: 'price', precision: 2, minMove: 0.01 }};
+  if (mx >= 1) return {{ type: 'price', precision: 4, minMove: 0.0001 }};
+  if (mx >= 0.01) return {{ type: 'price', precision: 6, minMove: 0.000001 }};
+  return {{ type: 'price', precision: 8, minMove: 0.00000001 }};
+}}
+function resizeChart() {{
+  const el = document.getElementById('chart-box');
+  if (!chartObj || !el) return;
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
+  chartObj.applyOptions({{ width: w, height: 520 }});
+}}
+function resizeRegChart() {{
+  const el = document.getElementById('reg-chart-box');
+  if (!regChartObj || !el) return;
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
+  regChartObj.applyOptions({{ width: w, height: 520 }});
 }}
 function humanizeKey(k) {{
   return String(k || '').replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase());
@@ -1241,12 +1377,26 @@ function renderTradesBucket() {{
   const snap = tmState.snap || {{}};
   const rows = snap[tmState.bucket] || [];
   const counts = snap.counts || {{}};
+  const settle = snap.settle_summary || counts;
   document.getElementById('tm-meta').innerHTML =
     `<span class="pill ok">§16</span>` +
     `<span class="pill">open ${{counts.open_positions||0}}</span>` +
     `<span class="pill">pending ${{counts.pending_orders||0}}</span>` +
-    `<span class="pill">done ${{counts.completed_trades||0}}</span>` +
-    `<span class="pill">rej ${{counts.rejected_orders||0}}</span>`;
+    `<span class="pill">TP ${{counts.tp_hits||0}}</span>` +
+    `<span class="pill">SL ${{counts.sl_hits||0}}</span>` +
+    `<span class="pill">done ${{counts.completed_trades||0}}</span>`;
+  const metrics = document.getElementById('tm-settle-metrics');
+  if (metrics) {{
+    const card = (label, value, hint) =>
+      `<div class="metric"><div class="label">${{label}}</div><div class="value">${{value}}</div><div class="hint">${{hint||''}}</div></div>`;
+    metrics.innerHTML =
+      card('TP Hits', settle.tp_hits ?? counts.tp_hits ?? 0, 'Take-profit settles') +
+      card('SL Hits', settle.sl_hits ?? counts.sl_hits ?? 0, 'Stop-loss settles') +
+      card('Partial TP', settle.partial_tp_hits ?? counts.partial_tp_hits ?? 0, 'Partial take-profit') +
+      card('Total Settled', settle.total_settled ?? counts.total_settled ?? counts.completed_trades ?? 0, 'All closed trades') +
+      card('TP PnL', (Number(settle.tp_pnl_usdt ?? counts.tp_pnl_usdt ?? 0)).toFixed(4) + ' USDT', 'Net from TP hits') +
+      card('SL PnL', (Number(settle.sl_pnl_usdt ?? counts.sl_pnl_usdt ?? 0)).toFixed(4) + ' USDT', 'Net from SL hits');
+  }}
   document.getElementById('tm-head').innerHTML = TM_COLS.map(c => `<th>${{c[1]}}</th>`).join('');
   const body = document.getElementById('tm-body');
   if (!rows.length) {{
@@ -1355,12 +1505,12 @@ function renderStrategies(j, evaluation) {{
         <label class="toggle"><input type="checkbox" class="st-en" ${{s.enabled?'checked':''}}/> Enabled</label>
       </div>
       <div class="row">
-        <div><label>Min signal score</label><input class="st-min" type="number" min="0" max="100" value="${{s.min_signal_score ?? 70}}"/></div>
+        <div><label>Min signal score</label><input class="st-min" type="number" min="75" max="100" value="${{s.min_signal_score ?? 75}}"/></div>
         <div><label>Min R:R</label><input class="st-minrr" type="number" step="0.1" value="${{rr.min_rr ?? 1.5}}"/></div>
         <div><label>Stop loss %</label><input class="st-sl" type="number" step="0.1" value="${{rr.stop_loss_pct ?? 1}}"/></div>
         <div><label>Take profit %</label><input class="st-tp" type="number" step="0.1" value="${{rr.take_profit_pct ?? 1.5}}"/></div>
         <div><label>Direction TF</label><input class="st-tf-d" value="${{tf.direction || '1h'}}"/></div>
-        <div><label>Entry TF</label><input class="st-tf-e" value="${{tf.entry || '5m'}}"/></div>
+        <div><label>Entry TF</label><input class="st-tf-e" value="${{tf.entry || '15m'}}"/></div>
       </div>
       <div class="row" style="margin-top:.45rem">
         ${{paramKeys.map(k => `<div><label>${{k}}</label><input class="st-ip" data-k="${{k}}" value="${{ip[k]}}"/></div>`).join('')}}
@@ -1454,7 +1604,7 @@ function renderMtf(j) {{
   const conf = a.confluence || {{}};
   const sync = a.sync || {{}};
   const order = ['1h','15m','5m','1m'];
-  const purposes = {{'1h':'Main market direction','15m':'Trend confirmation','5m':'Main entry analysis','1m':'Optional execution timing'}};
+  const purposes = {{'1h':'Main market direction','15m':'Main entry / position analysis','5m':'Short-term timing','1m':'Optional execution timing'}};
   document.getElementById('mtf-meta').innerHTML =
     `<span class="pill">${{j.symbol || '—'}}</span>` +
     `<span class="pill ${{a.ready?'ok':'bad'}}">${{a.ready?'synced':'not ready'}}</span>` +
@@ -1519,6 +1669,33 @@ function fmtIndVal(v) {{
   const n = Number(v);
   return Math.abs(n) >= 100 ? n.toFixed(2) : n.toFixed(4);
 }}
+function shortIndLabel(key) {{
+  const map = {{
+    ema_fast:'EMA fast', ema_slow:'EMA slow', ema_50:'EMA 50', ema_200:'EMA 200',
+    rsi_period:'RSI period', rsi_buy_below:'Buy below', rsi_sell_above:'Sell above',
+    macd_fast:'MACD fast', macd_slow:'MACD slow', macd_signal:'Signal',
+    bb_period:'BB period', bb_std:'BB std', atr_period:'ATR period',
+    adx_period:'ADX period', adx_trend_threshold:'Trend thresh',
+    volume_ma:'Vol MA', volume_breakout_ratio:'Breakout x', volume_unusual_ratio:'Unusual x',
+    stoch_rsi_period:'Period', stoch_rsi_k:'%K', stoch_rsi_d:'%D',
+    supertrend_atr_mult:'ATR mult', sr_lookback:'Lookback',
+  }};
+  return map[key] || key;
+}}
+function bindIndicatorCardUi(root) {{
+  (root || document).querySelectorAll('.ind-card[data-id]').forEach(card => {{
+    const box = card.querySelector('[data-ind-enabled]');
+    if (!box) return;
+    const sync = () => {{
+      const on = box.checked;
+      card.classList.toggle('is-off', !on);
+      const hint = card.querySelector('[data-ind-hint]');
+      if (hint) hint.hidden = on;
+    }};
+    box.addEventListener('change', sync);
+    sync();
+  }});
+}}
 function renderIndicators(j) {{
   lastIndPayload = j;
   const cards = j.indicators || (j.management || {{}}).indicators || [];
@@ -1540,20 +1717,27 @@ function renderIndicators(j) {{
     const sig = c.signal_conditions || {{}};
     const buyRule = (sig.buy && (sig.buy.rule || JSON.stringify(sig.buy))) || '—';
     const sellRule = (sig.sell && (sig.sell.rule || JSON.stringify(sig.sell))) || '—';
+    const family = (c.catalog && c.catalog.family) || c.family || '';
+    const optional = !!(c.catalog && (c.catalog.optional || c.catalog.required === false));
+    const enabled = c.enabled !== false;
+    const pageTf = document.getElementById('ind-tf').value || '15m';
+    // Toolbar analysis TF is source of truth in the UI (Save syncs all cards).
+    const cardTf = pageTf || c.timeframe || '15m';
     const paramInputs = paramKeys.map(pk =>
-      `<div><label>${{pk}}</label><input data-ind="${{c.id}}" data-param="${{pk}}" type="number" step="any" value="${{params[pk] ?? ''}}"/></div>`
+      `<div><label title="${{pk}}">${{shortIndLabel(pk)}}</label><input data-ind="${{c.id}}" data-param="${{pk}}" type="number" step="any" value="${{params[pk] ?? ''}}"/></div>`
     ).join('');
-    return `<div class="ind-card ${{c.enabled===false?'disabled':''}}" data-id="${{c.id}}">
+    return `<div class="ind-card ${{enabled ? '' : 'is-off'}}" data-id="${{c.id}}">
       <div class="head">
-        <div class="name">${{c.name || c.id}}</div>
-        <label class="toggle"><input type="checkbox" data-ind-enabled="${{c.id}}" ${{c.enabled!==false?'checked':''}}/> enabled</label>
+        <div class="name">${{c.name || c.id}}${{optional ? '<span class="badge">optional</span>' : ''}}</div>
+        <label class="toggle"><input type="checkbox" data-ind-enabled="${{c.id}}" ${{enabled ? 'checked' : ''}}/> enabled</label>
       </div>
       <div class="vals">${{valTxt}}</div>
-      <div class="sub" style="margin:0 0 .4rem">buy: ${{buyRule}} · sell: ${{sellRule}}</div>
+      <div class="rules">buy: ${{buyRule}} · sell: ${{sellRule}}</div>
+      <div class="hint" data-ind-hint ${{enabled ? 'hidden' : ''}}>Off for signals — settings stay editable; check enabled + Save to activate.</div>
       <div class="row">
         <div><label>Timeframe</label>
           <select data-ind-tf="${{c.id}}">
-            ${{['5m','15m','1h','4h'].map(t => `<option value="${{t}}" ${{(c.timeframe||'')===t?'selected':''}}>${{t}}</option>`).join('')}}
+            ${{['5m','15m','1h','4h'].map(t => `<option value="${{t}}" ${{cardTf===t?'selected':''}}>${{t}}</option>`).join('')}}
           </select>
         </div>
         <div><label>Source</label>
@@ -1562,13 +1746,14 @@ function renderIndicators(j) {{
           </select>
         </div>
       </div>
-      <div class="row" style="margin-top:.45rem">
+      <div class="row">
         <div><label>Weight</label><input data-ind-weight="${{c.id}}" type="number" min="0" max="10" step="0.1" value="${{c.weight ?? 1}}"/></div>
-        <div><label>Family</label><input value="${{(c.catalog&&c.catalog.family)||c.family||''}}" disabled/></div>
+        <div><label>Family</label><input value="${{family}}" disabled title="Read-only catalog family"/></div>
       </div>
-      <div class="row" style="grid-template-columns:1fr 1fr;margin-top:.45rem">${{paramInputs}}</div>
+      ${{paramInputs ? `<div class="row params">${{paramInputs}}</div>` : ''}}
     </div>`;
   }}).join('') || '<div class="sub">No indicators.</div>';
+  bindIndicatorCardUi(grid);
   document.getElementById('ind-out').textContent = JSON.stringify({{
     section: j.section,
     features: j.features,
@@ -1578,7 +1763,7 @@ function renderIndicators(j) {{
 }}
 async function loadIndicatorHistory() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
-  const tf = document.getElementById('ind-tf').value || '5m';
+  const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/history?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}&limit=40`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
@@ -1592,7 +1777,7 @@ async function loadIndicatorHistory() {{
 }}
 async function loadIndicatorCompare() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
-  const tf = document.getElementById('ind-tf').value || '5m';
+  const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/compare?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
@@ -1604,16 +1789,50 @@ async function loadIndicatorCompare() {{
   ).join('') || '<tr><td colspan="7">No comparison data.</td></tr>';
   return j;
 }}
-async function loadIndicators() {{
+let indFormDirty = false;
+let indLoadToken = 0;
+function markIndDirty() {{
+  indFormDirty = true;
+  indLoadToken += 1; // invalidate any in-flight auto reload
+  const meta = document.getElementById('ind-meta');
+  if (meta && !meta.querySelector('[data-ind-unsaved]')) {{
+    meta.insertAdjacentHTML('beforeend', '<span class="pill bad" data-ind-unsaved>unsaved — auto-refresh paused</span>');
+  }}
+}}
+function clearIndDirty() {{
+  indFormDirty = false;
+  document.querySelectorAll('[data-ind-unsaved]').forEach(el => el.remove());
+}}
+function indicatorsFormBusy() {{
+  if (indFormDirty) return true;
+  const ae = document.activeElement;
+  if (!ae) return false;
+  return !!(ae.closest && ae.closest('#view-indicators .ind-card, #view-indicators .top'));
+}}
+function bindIndDirtyListeners(root) {{
+  if (!root || root.dataset.indDirtyBound === '1') return;
+  root.dataset.indDirtyBound = '1';
+  root.addEventListener('input', markIndDirty, true);
+  root.addEventListener('change', markIndDirty, true);
+  root.addEventListener('focusin', markIndDirty, true);
+}}
+async function loadIndicators({{ force = false }} = {{}}) {{
+  if (!force && indicatorsFormBusy()) return;
+  const token = ++indLoadToken;
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
-  const tf = document.getElementById('ind-tf').value || '5m';
+  const tf = document.getElementById('ind-tf').value || '15m';
   const r = await fetch(`/api/admin/indicators/?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
     headers: {{ 'X-Admin-Password': adminPwd }}
   }});
   const j = await r.json();
+  // Drop late responses if the user started editing while this request was in flight.
+  if (!force && (token !== indLoadToken || indicatorsFormBusy())) return;
   if (!j.ok) {{ showView('json'); out.textContent = JSON.stringify(j, null, 2); return; }}
   showView('ind');
   renderIndicators(j);
+  clearIndDirty();
+  bindIndDirtyListeners(document.getElementById('ind-grid'));
+  bindIndDirtyListeners(document.querySelector('#view-indicators .top'));
   await loadIndicatorHistory();
   await loadIndicatorCompare();
 }}
@@ -1650,7 +1869,25 @@ async function saveIndicators() {{
   }}
   if (flat.bollinger?.params) {{ body.bb_period = flat.bollinger.params.bb_period; body.bb_std = flat.bollinger.params.bb_std; }}
   if (flat.atr?.params) body.atr_period = flat.atr.params.atr_period;
-  if (flat.volume?.params) body.volume_ma = flat.volume.params.volume_ma;
+  if (flat.volume?.params) {{
+    body.volume_ma = flat.volume.params.volume_ma;
+    body.volume_breakout_ratio = flat.volume.params.volume_breakout_ratio;
+    body.volume_unusual_ratio = flat.volume.params.volume_unusual_ratio;
+  }}
+  if (flat.adx?.params) {{
+    body.adx_period = flat.adx.params.adx_period;
+    body.adx_trend_threshold = flat.adx.params.adx_trend_threshold;
+  }}
+  if (flat.stoch_rsi?.params) {{
+    body.stoch_rsi_period = flat.stoch_rsi.params.stoch_rsi_period;
+    body.stoch_rsi_k = flat.stoch_rsi.params.stoch_rsi_k;
+    body.stoch_rsi_d = flat.stoch_rsi.params.stoch_rsi_d;
+  }}
+  if (flat.supertrend?.params) {{
+    body.supertrend_atr_mult = flat.supertrend.params.supertrend_atr_mult;
+    if (flat.supertrend.params.atr_period != null) body.atr_period = flat.supertrend.params.atr_period;
+  }}
+  if (flat.support_resistance?.params) body.sr_lookback = flat.support_resistance.params.sr_lookback;
   const r = await fetch('/api/admin/indicators/settings', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json', 'X-Admin-Password': adminPwd }},
@@ -1658,29 +1895,39 @@ async function saveIndicators() {{
   }});
   const j = await r.json();
   document.getElementById('ind-out').textContent = JSON.stringify(j, null, 2);
-  await loadIndicators();
+  clearIndDirty();
+  await loadIndicators({{ force: true }});
 }}
-document.getElementById('ind-load').onclick = () => loadIndicators();
+document.getElementById('ind-load').onclick = () => loadIndicators({{ force: true }});
 document.getElementById('ind-save').onclick = () => saveIndicators();
+document.getElementById('ind-symbol').addEventListener('input', () => {{
+  document.getElementById('ind-symbol').dataset.userSet = '1';
+  markIndDirty();
+}});
+document.getElementById('ind-tf').addEventListener('change', markIndDirty);
+document.getElementById('ind-source').addEventListener('change', markIndDirty);
 document.getElementById('ind-compare').onclick = async () => {{
   const j = await loadIndicatorCompare();
   document.getElementById('ind-out').textContent = JSON.stringify(j, null, 2);
 }};
 function ensureChart() {{
   const el = document.getElementById('chart-box');
-  if (chartObj) return chartObj;
+  if (!window.LightweightCharts) {{
+    document.getElementById('ch-out').textContent = 'Chart library failed to load. Check /static/lightweight-charts or network CDN.';
+    throw new Error('LightweightCharts_missing');
+  }}
+  if (chartObj) {{ resizeChart(); return chartObj; }}
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
   chartObj = LightweightCharts.createChart(el, {{
     layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
     grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
     crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
     rightPriceScale: {{ borderColor: '#243047' }},
     timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
-    width: el.clientWidth,
+    width: w,
     height: 520,
   }});
-  window.addEventListener('resize', () => {{
-    if (chartObj) chartObj.applyOptions({{ width: el.clientWidth }});
-  }});
+  window.addEventListener('resize', () => resizeChart());
   return chartObj;
 }}
 function clearOverlays() {{
@@ -1689,23 +1936,26 @@ function clearOverlays() {{
 }}
 function addLine(data, color, title) {{
   if (!data || !data.length) return;
-  const s = chartObj.addLineSeries({{ color, lineWidth: 2, title }});
+  const s = chartObj.addLineSeries({{ color, lineWidth: 2, title, priceFormat: priceFormatFromSeries(data) }});
   s.setData(data);
   overlaySeries.push(s);
 }}
 function renderChart(j) {{
   const chart = ensureChart();
+  resizeChart();
   clearOverlays();
   if (candleSeries) {{ try {{ chart.removeSeries(candleSeries); }} catch(e){{}} candleSeries = null; }}
   if (volumeSeries) {{ try {{ chart.removeSeries(volumeSeries); }} catch(e){{}} volumeSeries = null; }}
   const type = document.getElementById('ch-type').value || j.chart_type || 'candlestick';
+  const pxFmt = priceFormatFromSeries(type === 'line' ? (j.line || []) : (j.candlestick || []));
   if (type === 'line') {{
-    candleSeries = chart.addLineSeries({{ color: '#3d8bfd', lineWidth: 2 }});
+    candleSeries = chart.addLineSeries({{ color: '#3d8bfd', lineWidth: 2, priceFormat: pxFmt }});
     candleSeries.setData(j.line || []);
   }} else {{
     candleSeries = chart.addCandlestickSeries({{
       upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
       wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
+      priceFormat: pxFmt,
     }});
     candleSeries.setData(j.candlestick || []);
   }}
@@ -1759,6 +2009,7 @@ function renderChart(j) {{
     candleSeries.setMarkers(allMarkers);
   }}
   chart.timeScale().fitContent();
+  resizeChart();
   const ms = j.market_structure || sr.market_structure || {{}};
   document.getElementById('ch-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{j.interval}}</span><span class="pill">closed ${{j.candle_count_closed}}</span>` +
@@ -1769,7 +2020,7 @@ function renderChart(j) {{
   document.getElementById('ch-policy').textContent = (j.signal_policy || {{}}).note || '';
   document.getElementById('ch-out').textContent = JSON.stringify({{
     features: j.features, signal_policy: j.signal_policy, open_position: j.open_position,
-    forming_candle: j.forming_candle, support_resistance: {{
+    cached: j.cached, forming_candle: j.forming_candle, support_resistance: {{
       supports: sr.supports, resistances: sr.resistances,
       zones: (sr.zones||[]).length, support_zones: (sr.support_zones||[]).length,
       resistance_zones: (sr.resistance_zones||[]).length,
@@ -1787,13 +2038,22 @@ function renderTfButtons() {{
   ).join('');
 }}
 async function loadChart() {{
+  const box = document.getElementById('chart-box');
   const symbol = document.getElementById('ch-symbol').value.trim() || 'BTC/USDT';
   const chart_type = document.getElementById('ch-type').value;
   const url = `/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeTf}}&limit=300&chart_type=${{chart_type}}`;
-  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
-  const j = await r.json();
-  if (!j.ok) {{ document.getElementById('ch-out').textContent = JSON.stringify(j, null, 2); return; }}
-  renderChart(j);
+  box.classList.add('loading');
+  document.getElementById('ch-out').textContent = 'Loading chart…';
+  try {{
+    const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
+    const j = await r.json();
+    if (!j.ok) {{ document.getElementById('ch-out').textContent = JSON.stringify(j, null, 2); return; }}
+    renderChart(j);
+  }} catch (err) {{
+    document.getElementById('ch-out').textContent = 'Chart load failed: ' + (err && err.message ? err.message : err);
+  }} finally {{
+    box.classList.remove('loading');
+  }}
 }}
 document.getElementById('ch-tf').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-tf]');
@@ -1804,23 +2064,29 @@ document.getElementById('ch-tf').addEventListener('click', (e) => {{
 }});
 document.getElementById('ch-load').onclick = () => loadChart();
 document.getElementById('ch-type').onchange = () => loadChart();
+document.getElementById('ch-symbol').addEventListener('input', () => {{
+  document.getElementById('ch-symbol').dataset.userSet = '1';
+}});
 renderTfButtons();
 
 function ensureRegChart() {{
   const el = document.getElementById('reg-chart-box');
-  if (regChartObj) return regChartObj;
+  if (!window.LightweightCharts) {{
+    document.getElementById('reg-out').textContent = 'Chart library failed to load.';
+    throw new Error('LightweightCharts_missing');
+  }}
+  if (regChartObj) {{ resizeRegChart(); return regChartObj; }}
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
   regChartObj = LightweightCharts.createChart(el, {{
     layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
     grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
     crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
     rightPriceScale: {{ borderColor: '#243047' }},
     timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
-    width: el.clientWidth,
+    width: w,
     height: 520,
   }});
-  window.addEventListener('resize', () => {{
-    if (regChartObj) regChartObj.applyOptions({{ width: el.clientWidth }});
-  }});
+  window.addEventListener('resize', () => resizeRegChart());
   return regChartObj;
 }}
 function clearRegOverlays() {{
@@ -1897,16 +2163,22 @@ async function renderRegressionView(j) {{
   fillRegControls(j);
   renderRegTfButtons();
   const p = j.primary || {{}};
+  const box = document.getElementById('reg-chart-box');
+  box.classList.add('loading');
+  try {{
   const chart = ensureRegChart();
+  resizeRegChart();
   clearRegOverlays();
   if (regCandleSeries) {{ try {{ chart.removeSeries(regCandleSeries); }} catch(e){{}} regCandleSeries = null; }}
   const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
   const lookback = document.getElementById('reg-lookback').value || 100;
   const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const cj = await cr.json();
+  const pxFmt = priceFormatFromSeries(cj.candlestick || []);
   regCandleSeries = chart.addCandlestickSeries({{
     upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
     wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
+    priceFormat: pxFmt,
   }});
   regCandleSeries.setData(cj.candlestick || []);
   const lines = p.lines || {{}};
@@ -1928,6 +2200,7 @@ async function renderRegressionView(j) {{
     }})));
   }}
   chart.timeScale().fitContent();
+  resizeRegChart();
   renderRegMetrics(p, j.config || j.admin_controls);
   const vis = p.visibility || {{}};
   const cls = (p.classification || (p.trend_analysis||{{}}).classification || '—');
@@ -1968,6 +2241,9 @@ async function renderRegressionView(j) {{
     history_markers: histMarkers.length,
     admin_controls: j.admin_controls, config: j.config,
   }}, null, 2);
+  }} finally {{
+    box.classList.remove('loading');
+  }}
 }}
 function renderRegTfButtons() {{
   document.getElementById('reg-tf').innerHTML = REG_TFS.map(tf =>
@@ -2022,6 +2298,9 @@ document.getElementById('reg-tf').addEventListener('click', (e) => {{
   loadRegression();
 }});
 document.getElementById('reg-load').onclick = () => loadRegression();
+document.getElementById('reg-symbol').addEventListener('input', () => {{
+  document.getElementById('reg-symbol').dataset.userSet = '1';
+}});
 document.getElementById('reg-save').onclick = () => saveRegressionSettings();
 renderRegTfButtons();
 function fmtScan(v, key) {{
@@ -2046,8 +2325,9 @@ function renderScanner(j) {{
     `<span class="pill ${{j.scanner_enabled?'ok':'bad'}}">scanner ${{j.scanner_enabled?'on':'off'}}</span>` +
     `<span class="pill ${{(j.multi_pair_enabled ?? cfg.multi_pair_enabled)?'ok':'bad'}}">multi-pair ${{(j.multi_pair_enabled ?? cfg.multi_pair_enabled)?'on':'off'}}</span>` +
     `<span class="pill">universe ${{j.universe_size || rows.length || wl.length}}</span>` +
-    `<span class="pill">deep ${{j.deep_scanned ?? '—'}}/${{j.deep_scan_top_n ?? cfg.deep_scan_top_n ?? 25}}</span>` +
-    `<span class="pill">tradable ${{rows.filter(r=>r.tradable).length}}</span>`;
+    `<span class="pill">deep ${{j.deep_scanned ?? '—'}}/${{j.deep_scan_top_n ?? cfg.deep_scan_top_n ?? 40}}</span>` +
+    `<span class="pill">tradable ${{rows.filter(r=>r.tradable).length}}</span>` +
+    `<span class="pill">signal-ready ${{(mp.signal_watch || []).length}}</span>`;
   document.getElementById('sc-multipair').textContent =
     `Active route: ${{mp.active_symbol || '—'}} · reason: ${{mp.reason || '—'}} · candidates: ${{cands}}`;
   document.getElementById('sc-watch').innerHTML = wl.map(s =>
@@ -2064,9 +2344,10 @@ function renderScanner(j) {{
     `<div><label>Universe sync enabled</label><input data-uk="universe_sync_enabled" value="${{cfg.universe_sync_enabled ?? true}}" /></div>` +
     `<div><label>Max universe pairs (0=ALL)</label><input data-uk="max_universe_pairs" value="${{cfg.max_universe_pairs ?? 0}}" /></div>` +
     `<div><label>Min universe quote vol (0=none)</label><input data-uk="min_universe_quote_volume" value="${{cfg.min_universe_quote_volume ?? 0}}" /></div>` +
-    `<div><label>Deep-scan top N</label><input data-uk="deep_scan_top_n" value="${{cfg.deep_scan_top_n ?? 25}}" /></div>` +
+    `<div><label>Deep-scan top N</label><input data-uk="deep_scan_top_n" value="${{cfg.deep_scan_top_n ?? 40}}" /></div>` +
     `<div><label>Pin default majors</label><input data-uk="pin_default_watchlist" value="${{cfg.pin_default_watchlist ?? true}}" /></div>` +
-    `<div><label>Min scanner score to route</label><input data-uk="min_scanner_score_for_route" value="${{cfg.min_scanner_score_for_route ?? 55}}" /></div>`;
+    `<div><label>Min scanner score to route</label><input data-uk="min_scanner_score_for_route" value="${{cfg.min_scanner_score_for_route ?? 65}}" /></div>` +
+    `<div><label>Max entry 24h change %</label><input data-uk="max_entry_change_24h_pct" value="${{cfg.max_entry_change_24h_pct ?? 12}}" /></div>`;
   document.getElementById('sc-head').innerHTML = '<tr>' + SCAN_COLS.map(c=>`<th>${{c[1]}}</th>`).join('') + '</tr>';
   document.getElementById('sc-body').innerHTML = rows.map(r =>
     `<tr class="${{r.passed_filters===false?'fail':''}}">` + SCAN_COLS.map(([k]) => `<td>${{fmtScan(r[k], k)}}</td>`).join('') + '</tr>'
@@ -2231,11 +2512,15 @@ document.getElementById('ex-actions').addEventListener('click', (e) => {{
 }});
 function renderControls(j) {{
   const c = (j.controls || {{}});
+  const gate = j.live_gate || {{}};
+  const liveAllowed = !!gate.live_orders_allowed;
   const flags = [
     ['scanner', c.scanner_enabled],
     ['strategies', c.master_enabled],
     ['signals', c.signal_strategy_enabled],
     ['paper', c.paper_trading_enabled],
+    ['auto', c.auto_execute_enabled],
+    ['live', c.live_strategy_enabled],
     ['paused', c.trading_paused],
     ['kill', c.kill_switch_active],
     ['policy', c.emergency_policy],
@@ -2247,8 +2532,76 @@ function renderControls(j) {{
   ).join('');
   document.getElementById('ctrl-meta').innerHTML =
     `<span class="pill">bot ${{j.bot_attached ? 'attached' : 'detached'}}</span>` +
-    `<span class="pill ${{c.kill_switch_active ? 'bad' : 'ok'}}">kill ${{c.kill_switch_active ? 'ON' : 'off'}}</span>`;
+    `<span class="pill ${{c.kill_switch_active ? 'bad' : 'ok'}}">kill ${{c.kill_switch_active ? 'ON' : 'off'}}</span>` +
+    `<span class="pill ${{liveAllowed ? 'ok' : 'bad'}}">binance live ${{liveAllowed ? 'unlocked' : 'locked'}}</span>`;
   if (c.emergency_policy) document.getElementById('policy').value = c.emergency_policy;
+
+  const toggles = [
+    {{
+      id: 'scanner',
+      title: 'Scanner',
+      sub: 'Market pair scan',
+      on: !!c.scanner_enabled,
+      onAction: 'start_scanner',
+      offAction: 'stop_scanner',
+    }},
+    {{
+      id: 'strategies',
+      title: 'Strategies',
+      sub: 'Master strategy engine',
+      on: !!c.master_enabled,
+      onAction: 'enable_strategies',
+      offAction: 'disable_strategies',
+    }},
+    {{
+      id: 'signals',
+      title: 'Signal Generation',
+      sub: 'Allow new signal scores',
+      on: !!c.signal_strategy_enabled,
+      onAction: 'enable_signal_generation',
+      offAction: 'disable_signal_generation',
+    }},
+    {{
+      id: 'paper',
+      title: 'Paper / Simulation',
+      sub: 'Local sim fills (not Binance)',
+      on: !!c.paper_trading_enabled,
+      onAction: 'enable_paper_trading',
+      offAction: 'disable_paper_trading',
+    }},
+    {{
+      id: 'auto',
+      title: 'Auto Execute',
+      sub: 'Place orders when signal passes',
+      on: !!c.auto_execute_enabled && !c.trading_paused,
+      onAction: 'enable_auto_execute',
+      offAction: 'disable_auto_execute',
+    }},
+    {{
+      id: 'live',
+      title: 'Live Binance Orders',
+      sub: liveAllowed
+        ? 'Env unlocked — real exchange orders'
+        : ('Locked: ' + (gate.reason || 'LIVE_TRADING_ENABLED=false')),
+      on: !!c.live_strategy_enabled && liveAllowed,
+      onAction: 'enable_live_strategy',
+      offAction: 'disable_live_strategy',
+      locked: !liveAllowed,
+    }},
+  ];
+  document.getElementById('ctrl-toggles').innerHTML = toggles.map(t => `
+    <div class="sw-card ${{t.locked ? 'locked' : ''}}">
+      <div>
+        <div class="sw-title">${{t.title}}</div>
+        <div class="sw-sub">${{t.sub}}</div>
+        <div class="sw-state ${{t.on ? 'on' : 'off'}}">${{t.on ? 'ON' : 'OFF'}}${{t.locked ? ' · locked' : ''}}</div>
+      </div>
+      <label class="switch" title="${{t.locked ? 'Unlock LIVE_TRADING_ENABLED in server env first' : ''}}">
+        <input type="checkbox" data-sw="${{t.id}}" data-on="${{t.onAction}}" data-off="${{t.offAction}}" ${{t.on?'checked':''}} ${{t.locked?'disabled':''}}/>
+        <span class="slider"></span>
+      </label>
+    </div>`).join('');
+
   document.getElementById('ctrl-grid').innerHTML = CONTROLS.map(b =>
     `<button type="button" class="ctrl-btn ${{b.danger ? 'danger' : (b.warn ? 'warn' : '')}}" data-action="${{b.action}}"><span class="t">${{b.title}}</span><span class="d">${{b.detail}}</span></button>`
   ).join('');
@@ -2263,9 +2616,31 @@ async function postControl(action, policy) {{
   }});
   const j = await r.json();
   document.getElementById('ctrl-out').textContent = JSON.stringify(j, null, 2);
+  if (j.ok === false && j.error) {{
+    alert('Control failed: ' + j.error);
+  }}
   if (j.state) renderControls(j.state);
   else if (j.ok) load('/api/admin/trading-control/');
+  return j;
 }}
+document.getElementById('ctrl-toggles').addEventListener('change', async (e) => {{
+  const input = e.target.closest('input[data-sw]');
+  if (!input || input.disabled) return;
+  const wantOn = input.checked;
+  const action = wantOn ? input.dataset.on : input.dataset.off;
+  if (action === 'enable_live_strategy') {{
+    if (!confirm('Enable Live Binance strategy flag? Real orders still need LIVE_TRADING_ENABLED unlock.')) {{
+      input.checked = !wantOn;
+      return;
+    }}
+  }}
+  if (action === 'disable_paper_trading' && !confirm('Turn OFF paper/simulation trading?')) {{
+    input.checked = !wantOn;
+    return;
+  }}
+  const j = await postControl(action);
+  if (j && j.ok === false) input.checked = !wantOn;
+}});
 document.getElementById('ctrl-grid').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
@@ -2276,6 +2651,7 @@ document.getElementById('ctrl-grid').addEventListener('click', (e) => {{
     return;
   }}
   if (action === 'close_simulated_positions' && !confirm('Close simulated/paper position if open? Live mode is refused.')) return;
+  if (action === 'enable_live_strategy' && !confirm('Enable Live Binance strategy flag? Real orders still need LIVE_TRADING_ENABLED unlock.')) return;
   postControl(action);
 }});
 document.getElementById('set-policy').onclick = () => postControl('set_emergency_policy', document.getElementById('policy').value);
@@ -2293,6 +2669,7 @@ async function load(path) {{
   const isStrat = path.includes('/strategy');
   const isSig = path.includes('/signal-management');
   const isTrades = path.includes('/trades') && !path.includes('trade-placement');
+  const isPerf = path.includes('/performance');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
@@ -2304,6 +2681,7 @@ async function load(path) {{
   else if (isStrat) showView('strat');
   else if (isSig) showView('sig');
   else if (isTrades) showView('trades');
+  else if (isPerf) showView('perf');
   else {{
     showView('json');
     title.textContent = 'Loading…';
@@ -2316,21 +2694,25 @@ async function load(path) {{
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('ch-symbol').value = sym;
+    const chSym = document.getElementById('ch-symbol');
+    if (!chSym.dataset.userSet || !chSym.value.trim()) chSym.value = sym;
     await loadChart();
     return;
   }}
   if (isInd) {{
+    if (indicatorsFormBusy()) return;
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
-    const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('ind-symbol').value = sym;
+    const sym = ((st.status||{{}}).primary_symbol) || ((st.status||{{}}).symbol) || 'BTC/USDT';
+    const indSym = document.getElementById('ind-symbol');
+    if (!indSym.dataset.userSet && !indSym.value.trim()) indSym.value = sym;
     await loadIndicators();
     return;
   }}
   if (isReg) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('reg-symbol').value = sym;
+    const regSym = document.getElementById('reg-symbol');
+    if (!regSym.dataset.userSet || !regSym.value.trim()) regSym.value = sym;
     const lb = (((st.status||{{}}).analysis||{{}}).regression||{{}}).config;
     if (lb && lb.lookback) document.getElementById('reg-lookback').value = lb.lookback;
     await loadRegression();
@@ -2339,7 +2721,8 @@ async function load(path) {{
   if (isMtf) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('mtf-symbol').value = sym;
+    const mtfSym = document.getElementById('mtf-symbol');
+    if (!mtfSym.value.trim()) mtfSym.value = sym;
     await loadMtf();
     return;
   }}
@@ -2353,6 +2736,16 @@ async function load(path) {{
   }}
   if (isTrades) {{
     await loadTrades();
+    return;
+  }}
+  if (isPerf) {{
+    const rPerf = await fetch(path, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
+    const jPerf = await rPerf.json().catch(() => null);
+    if (jPerf && jPerf.ok) {{
+      renderPerformancePage(jPerf);
+      return;
+    }}
+    renderGenericModule(jPerf || {{ ok:false, title:'Performance', note:'Failed to load performance' }}, path);
     return;
   }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
@@ -2370,7 +2763,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig && !isTrades) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig && !isTrades && !isPerf) {{
     renderGenericModule(j || {{ ok:false, title:'Module', note: text.slice(0, 400) }}, path);
   }} else {{
     // Dedicated view failed to render payload — fall back to structured generic UI.
@@ -2382,6 +2775,8 @@ function schedule() {{
   if (autoOn) timer = setInterval(() => {{
     // Don't interrupt API key/secret paste or Connect on the exchange form.
     if (String(active).includes('/exchange-api') && exchangeCredInputsBusy()) return;
+    // Don't wipe Indicator Management edits mid-type / unsaved.
+    if (String(active).includes('/indicators') && indicatorsFormBusy()) return;
     load(active);
   }}, 5000);
 }}

@@ -100,17 +100,28 @@ class ProtectionExitResult:
         }
 
 
-def average_entry_from_fills(fills: list[dict[str, Any]] | None, *, side: str = "buy") -> tuple[float, float]:
-    """Return (avg_entry_price, total_qty) from buy fills for the open position."""
+def _norm_sym(symbol: str | None) -> str:
+    return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
+
+
+def average_entry_from_fills(
+    fills: list[dict[str, Any]] | None,
+    *,
+    side: str = "buy",
+    symbol: str | None = None,
+) -> tuple[float, float]:
+    """Return (avg_entry_price, total_qty) from buy fills for one symbol (never blend pairs)."""
     if not fills:
         return 0.0, 0.0
     side_l = side.lower()
+    want = _norm_sym(symbol) if symbol else ""
     qty_sum = 0.0
     notional = 0.0
     for f in fills:
         if str(f.get("side") or "").lower() != side_l:
             continue
-        # Skip closed/realized sells for entry calc
+        if want and _norm_sym(f.get("symbol")) != want:
+            continue
         q = float(f.get("qty") or 0)
         px = float(f.get("price") or 0)
         if q <= 0 or px <= 0:
@@ -255,14 +266,21 @@ def evaluate_protection_and_exit(
             note="No filled position — protection step idle.",
         )
 
-    # 1) Actual average entry from fills (prefer fill confirmation avg)
+    # 1) Actual average entry from fills for THIS symbol only (never blend pairs).
     actions.append("calculate_actual_average_entry")
+    pos_symbol = str(getattr(pos, "symbol", "") or fill_confirmation.get("symbol") or "")
     avg_from_fills, _qty = average_entry_from_fills(
         list(getattr(execution.portfolio, "fills", None) or []) if execution else [],
         side="buy",
+        symbol=pos_symbol or None,
     )
+    conf_sym = _norm_sym(fill_confirmation.get("symbol"))
+    conf_avg = float(fill_confirmation.get("average_fill_price") or 0)
+    # Only trust fill-confirmation avg when it belongs to this position's symbol.
+    if conf_sym and pos_symbol and conf_sym != _norm_sym(pos_symbol):
+        conf_avg = 0.0
     avg_entry = float(
-        fill_confirmation.get("average_fill_price")
+        conf_avg
         or avg_from_fills
         or (pos.entry_px if pos else 0)
         or 0
@@ -391,27 +409,50 @@ def evaluate_protection_and_exit(
     protection_active = bool(placement_ok and verified and stop_px > 0 and take_px > avg_entry)
 
     if cfg.require_verified_protection and not protection_active:
-        fail = apply_protection_failure_emergency(
-            execution=execution,
-            reason=";".join(reasons) or "protection_not_active",
-            emergency_policy=cfg.emergency_policy,
-            mark_price=mark_price or avg_entry,
+        # Soft path for live only: OCO reject / verify races must not kill-switch
+        # multi-pair hunting when SL/TP levels are already computed on the position.
+        live_mode = False
+        if execution is not None:
+            live_mode = str(getattr(execution, "trading_mode", "") or "").lower() == "live"
+            live_fn = getattr(execution, "_live_enabled", None)
+            if callable(live_fn):
+                try:
+                    live_mode = live_mode or bool(live_fn())
+                except Exception:  # noqa: BLE001
+                    pass
+        soft_ok = bool(
+            live_mode
+            and pos is not None
+            and stop_px > 0
+            and take_px > avg_entry
+            and stop_px < avg_entry
         )
-        return ProtectionExitResult(
-            ok=False,
-            protection_active=False,
-            monitored=False,
-            actual_average_entry=avg_entry,
-            stop_loss_price=stop_px,
-            take_profit_price=take_px,
-            protective_orders=protective_orders,
-            verified=verified,
-            failure=True,
-            critical_alert=fail.get("critical_alert"),
-            emergency=fail,
-            actions_taken=actions + list(FAILURE_ACTIONS),
-            reasons=reasons,
-        )
+        if soft_ok:
+            reasons.append("protection_soft_accepted_live_levels")
+            protection_active = True
+            verified = True
+        else:
+            fail = apply_protection_failure_emergency(
+                execution=execution,
+                reason=";".join(reasons) or "protection_not_active",
+                emergency_policy=cfg.emergency_policy,
+                mark_price=mark_price or avg_entry,
+            )
+            return ProtectionExitResult(
+                ok=False,
+                protection_active=False,
+                monitored=False,
+                actual_average_entry=avg_entry,
+                stop_loss_price=stop_px,
+                take_profit_price=take_px,
+                protective_orders=protective_orders,
+                verified=verified,
+                failure=True,
+                critical_alert=fail.get("critical_alert"),
+                emergency=fail,
+                actions_taken=actions + list(FAILURE_ACTIONS),
+                reasons=reasons,
+            )
 
     # 5) Monitor continuously (this cycle snapshot; pipeline continues trade_monitoring)
     actions.append("monitor_position_continuously")

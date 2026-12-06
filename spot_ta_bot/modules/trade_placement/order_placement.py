@@ -39,20 +39,52 @@ TIMEOUT_ACTIONS: tuple[str, ...] = (
 )
 
 
+def _env_float(name: str, default: float) -> float:
+    import os
+
+    try:
+        return float(os.getenv(name) or default)
+    except ValueError:
+        return float(default)
+
+
+def _default_entry_timeout_sec() -> float:
+    return _env_float("ENTRY_TIMEOUT_SEC", 180.0)
+
+
+def _default_max_spread_bps_for_limit() -> float:
+    # Keep order placement aligned with live mandatory spread gate (MAX_SPREAD_BPS).
+    return _env_float("ORDER_MAX_SPREAD_BPS", _env_float("MAX_SPREAD_BPS", 40.0))
+
+
+def _default_strategy_slippage_limit_bps() -> float:
+    # When book is wider than the preferred post-only band, still allow marketable
+    # limits up to the same live spread ceiling — otherwise qualified buys die as hold_no_chase.
+    return _env_float(
+        "STRATEGY_SLIPPAGE_LIMIT_BPS",
+        _env_float("MAX_SPREAD_BPS", 40.0),
+    )
+
+
 @dataclass
 class OrderPlacementConfig:
     prefer_post_only: bool = True
-    max_spread_bps_for_limit: float = 15.0
+    max_spread_bps_for_limit: float = 40.0
     min_depth_quote_for_limit: float = 500.0
     limit_offset_bps: float = 2.0  # buy below mid/ask
-    strategy_slippage_limit_bps: float = 10.0
+    strategy_slippage_limit_bps: float = 40.0
     allow_marketable_within_slippage: bool = True
     allow_market_within_slippage: bool = False
-    entry_timeout_sec: float = 60.0
+    entry_timeout_sec: float = 180.0
     chase_price: bool = False  # hard off
 
     def normalized(self) -> "OrderPlacementConfig":
-        return OrderPlacementConfig(**{k: getattr(self, k) for k in self.__dataclass_fields__})
+        raw = {k: getattr(self, k) for k in self.__dataclass_fields__}
+        # Env wins so live entries can place under the same spread ceiling as §9.2.
+        raw["entry_timeout_sec"] = _default_entry_timeout_sec()
+        raw["max_spread_bps_for_limit"] = _default_max_spread_bps_for_limit()
+        raw["strategy_slippage_limit_bps"] = _default_strategy_slippage_limit_bps()
+        return OrderPlacementConfig(**raw)
 
 
 @dataclass

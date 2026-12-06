@@ -94,6 +94,10 @@ def _full_indicator_series(candles: list[dict[str, float]], cfg: IndicatorConfig
     values_history: dict[str, list[dict[str, Any]]] = {
         "ema_fast": [],
         "ema_slow": [],
+        "ema_9": [],
+        "ema_20": [],
+        "ema_50": [],
+        "ema_200": [],
         "rsi": [],
         "bb_mid": [],
         "bb_upper": [],
@@ -101,8 +105,19 @@ def _full_indicator_series(candles: list[dict[str, float]], cfg: IndicatorConfig
     }
     # recompute series via compute_indicators internals exposed as series if present
     series = ind.get("series") or {}
+    # Alias map: UI expects ema_9/20 while series may use ema_fast/slow.
+    alias = {
+        "ema_9": ("ema_9", "ema_fast"),
+        "ema_20": ("ema_20", "ema_slow"),
+        "ema_fast": ("ema_fast", "ema_9"),
+        "ema_slow": ("ema_slow", "ema_20"),
+    }
     for key in values_history:
-        arr = series.get(key)
+        arr = None
+        for cand in alias.get(key, (key,)):
+            arr = series.get(cand)
+            if arr:
+                break
         if not arr:
             continue
         for c, v in zip(candles, arr):
@@ -117,8 +132,12 @@ def _full_indicator_series(candles: list[dict[str, float]], cfg: IndicatorConfig
             if vals.get(key) is not None:
                 values_history[key] = [{"time": t, "value": float(vals[key])}]
     return {
-        "ema_fast": values_history["ema_fast"],
-        "ema_slow": values_history["ema_slow"],
+        "ema_fast": values_history["ema_fast"] or values_history["ema_9"],
+        "ema_slow": values_history["ema_slow"] or values_history["ema_20"],
+        "ema_9": values_history["ema_9"] or values_history["ema_fast"],
+        "ema_20": values_history["ema_20"] or values_history["ema_slow"],
+        "ema_50": values_history["ema_50"],
+        "ema_200": values_history["ema_200"],
         "bollinger_mid": values_history["bb_mid"],
         "bollinger_upper": values_history["bb_upper"],
         "bollinger_lower": values_history["bb_lower"],
@@ -210,10 +229,14 @@ def _trade_overlays() -> dict[str, Any]:
     return {"markers": markers, "price_lines": price_lines, "open_position": open_pos}
 
 
+_CHART_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CHART_CACHE_TTL_SEC = float(os.getenv("CHART_CACHE_TTL_SEC") or 20.0)
+
+
 def build_chart(
     *,
     symbol: str,
-    interval: str = "5m",
+    interval: str = "15m",
     limit: int = 300,
     chart_type: str = "candlestick",
     client: BinancePublicClient | None = None,
@@ -225,6 +248,15 @@ def build_chart(
     if chart_type not in CHART_TYPES:
         chart_type = "candlestick"
     limit = max(50, min(int(limit), 1000))
+    cache_key = f"{symbol.upper()}|{interval}|{limit}|{chart_type}"
+    now = time.time()
+    hit = _CHART_CACHE.get(cache_key)
+    if hit and (now - hit[0]) <= max(5.0, _CHART_CACHE_TTL_SEC):
+        cached = dict(hit[1])
+        cached["cached"] = True
+        cached["cache_age_sec"] = round(now - hit[0], 2)
+        return cached
+
     client = client or BinancePublicClient()
     ind_cfg = indicator_cfg or IndicatorConfig()
     reg_cfg = regression_cfg or RegressionConfig()
@@ -312,7 +344,15 @@ def build_chart(
         ],
         "api_monitor": client.monitor.as_dict(),
         "generated_at": time.time(),
+        "cached": False,
     }
+    _CHART_CACHE[cache_key] = (time.time(), dict(payload))
+    # Bound cache size (keep newest-ish by clearing oldest half when huge).
+    if len(_CHART_CACHE) > 64:
+        oldest = sorted(_CHART_CACHE.items(), key=lambda kv: kv[1][0])[:32]
+        for k, _ in oldest:
+            _CHART_CACHE.pop(k, None)
+    return payload
 
 
 def analysis_candles_for_signals(candles: list[dict[str, float]]) -> list[dict[str, float]]:

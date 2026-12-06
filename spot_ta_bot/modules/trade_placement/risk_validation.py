@@ -170,7 +170,23 @@ def evaluate_risk_validation(
     starting = (
         float(getattr(portfolio, "starting_capital_usdt", equity) or equity) if portfolio is not None else equity
     )
-    position = getattr(portfolio, "position", None) if portfolio is not None else None
+    raw_signal = scored.get("signal")
+    if isinstance(raw_signal, dict):
+        signal_symbol = raw_signal.get("symbol")
+    else:
+        signal_symbol = getattr(raw_signal, "symbol", None)
+    symbol = str(
+        scored.get("symbol")
+        or buy_candidate.get("symbol")
+        or signal_symbol
+        or ""
+    )
+    position = None
+    if portfolio is not None:
+        try:
+            position = portfolio.position_for(symbol) if symbol else None  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            position = getattr(portfolio, "position", None)
     fills = list(getattr(portfolio, "fills", None) or []) if portfolio is not None else []
 
     # Prefer strategy R:R from candidate / scored when present
@@ -201,14 +217,15 @@ def evaluate_risk_validation(
     avail_ok = quote >= max(cfg.min_available_usdt, cfg.min_position_usdt)
     checks.append(RiskCheck("available_usdt", avail_ok, f"quote={quote:.4f} min={cfg.min_available_usdt}", quote))
 
-    # 3) Existing positions
+    # 3) Existing positions — block only if THIS symbol already open (or allow_existing).
+    # Other symbols may remain open up to MAX_SIMULTANEOUS_POSITIONS.
     has_pos = position is not None
-    pos_ok = (not has_pos) if not cfg.allow_existing_position else True
+    pos_ok = True if cfg.allow_existing_position else (not has_pos)
     checks.append(
         RiskCheck(
             "existing_positions",
             pos_ok,
-            f"open_position={'yes' if has_pos else 'no'} allow_existing={cfg.allow_existing_position}",
+            f"open_position_this_symbol={'yes' if has_pos else 'no'} allow_existing={cfg.allow_existing_position}",
             has_pos,
         )
     )

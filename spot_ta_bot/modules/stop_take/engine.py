@@ -290,7 +290,10 @@ def evaluate_paper_risk_gates(
         else:
             break
 
-    open_positions = 1 if pos is not None else 0
+    try:
+        open_positions = int(portfolio.open_position_count())  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        open_positions = 1 if pos is not None else 0
     failed: list[str] = []
     if dd >= limits.max_drawdown_pct:
         failed.append("max_drawdown")
@@ -298,7 +301,7 @@ def evaluate_paper_risk_gates(
         failed.append("max_daily_loss")
     if week_loss_pct >= limits.max_weekly_loss_pct:
         failed.append("max_weekly_loss")
-    if open_positions >= limits.max_simultaneous_positions and pos is not None:
+    if open_positions >= limits.max_simultaneous_positions:
         # gate new entries when already at max (caller checks before opening)
         failed.append("max_simultaneous_positions")
     if consecutive >= limits.max_consecutive_losses:

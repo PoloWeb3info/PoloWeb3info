@@ -95,7 +95,7 @@ def _live_compute(symbol: str | None = None, interval: str | None = None) -> dic
     st = current_status()
     sym = symbol or st.get("symbol") or "BTC/USDT"
     cfg = _effective_cfg()
-    tf = interval or cfg.active_timeframe or st.get("kline_interval") or "5m"
+    tf = interval or cfg.active_timeframe or st.get("kline_interval") or "15m"
     candles = _fetch_closed(sym, tf)
     computed = compute_indicators(candles, cfg)
     close_ts = 0

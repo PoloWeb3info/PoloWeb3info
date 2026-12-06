@@ -41,13 +41,26 @@ class AnalyticsEngine:
             "profit_factor": perf["profit_factor"],
             "profit_factor_display": perf["profit_factor_display"],
             "maximum_drawdown_pct": perf["maximum_drawdown_pct"],
-            "open_position": None
-            if not portfolio.position
-            else {
-                "symbol": portfolio.position.symbol,
-                "qty": portfolio.position.qty,
-                "entry_px": portfolio.position.entry_px,
-                "stop_px": portfolio.position.stop_px,
-                "take_px": portfolio.position.take_px,
-            },
+            "open_position": (
+                {
+                    "symbol": portfolio.position.symbol,
+                    "qty": portfolio.position.qty,
+                    "entry_px": portfolio.position.entry_px,
+                    "stop_px": portfolio.position.stop_px,
+                    "take_px": portfolio.position.take_px,
+                }
+                if portfolio.position
+                else None
+            ),
+            "open_positions": [
+                {
+                    "symbol": p.symbol,
+                    "qty": p.qty,
+                    "entry_px": p.entry_px,
+                    "stop_px": p.stop_px,
+                    "take_px": p.take_px,
+                }
+                for p in (getattr(portfolio, "positions", {}) or {}).values()
+            ],
+            "open_position_count": int(getattr(portfolio, "open_position_count", lambda: 0)()),
         }

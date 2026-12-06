@@ -40,10 +40,10 @@ SCORE_CONDITION_LABELS: dict[str, str] = {
     "risk_reward": "Risk/Reward",
 }
 
-# Classification bands (env-overridable). 70+ = qualified.
+# Classification bands (env-overridable). 75+ = qualified (trade floor).
 STRONG_MIN = int(os.getenv("SIGNAL_STRONG_MIN") or 85)
-QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 70)
-# Below QUALIFIED_MIN → Reject
+QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 75)
+# Below QUALIFIED_MIN → Reject (no trade place)
 
 CLASSIFICATION_STRONG = "strong_candidate"
 CLASSIFICATION_QUALIFIED = "qualified_candidate"
@@ -55,8 +55,8 @@ class SignalScoringConfig:
     weights: dict[str, int] = field(default_factory=lambda: dict(SCORE_WEIGHTS))
     strong_min: int = STRONG_MIN
     qualified_min: int = QUALIFIED_MIN
-    max_spread_bps: float = 25.0
-    min_liquidity_quote: float = 5_000.0
+    max_spread_bps: float = float(os.getenv("MAX_SPREAD_BPS") or 40.0)
+    min_liquidity_quote: float = float(os.getenv("MIN_LIQUIDITY_QUOTE") or 2_000.0)
     # Default R:R target for full points (TP/SL)
     target_rr: float = 1.5
     stop_loss_pct: float = 1.0

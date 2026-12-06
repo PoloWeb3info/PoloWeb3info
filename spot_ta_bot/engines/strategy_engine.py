@@ -41,8 +41,9 @@ class StrategyEngine:
             return {**base, "execute": False, "reason": "signal_strategy_disabled"}
         if not ctrl.auto_execute_enabled:
             return {**base, "execute": False, "reason": "auto_execute_disabled"}
-        if not ctrl.paper_trading_enabled:
-            return {**base, "execute": False, "reason": "paper_trading_disabled"}
+        # Paper OR authorized live strategy must be on (live path uses live_strategy_enabled).
+        if not ctrl.paper_trading_enabled and not ctrl.live_strategy_enabled:
+            return {**base, "execute": False, "reason": "paper_and_live_disabled"}
         if not scored_signal.get("allow_trade"):
             return {**base, "execute": False, "reason": "signal_not_actionable"}
         # §9.1 — score never independently authorizes a trade

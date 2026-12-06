@@ -46,6 +46,7 @@ ACTION_LABELS: dict[str, str] = {
 class TradeCompletionResult:
     completed: bool
     idle: bool
+    symbol: str | None = None
     actual_exit_fills: list[dict[str, Any]] = field(default_factory=list)
     exit_quantity: float = 0.0
     exit_average_price: float = 0.0
@@ -73,6 +74,7 @@ class TradeCompletionResult:
             "step": self.step,
             "completed": self.completed,
             "idle": self.idle,
+            "symbol": self.symbol,
             "actual_exit_fills": list(self.actual_exit_fills),
             "exit_quantity": round(self.exit_quantity, 8),
             "exit_average_price": round(self.exit_average_price, 8),
@@ -106,8 +108,15 @@ def _iso(ts: float | None) -> str | None:
         return None
 
 
+def _norm_sym(symbol: str | None) -> str:
+    return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
+
+
 def _pair_round_trip(fills: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None]:
-    """Return (entry_buys, exit_sells_for_last_close, last_sell) for the latest closed trip."""
+    """Return (entry_buys, exit_sells_for_last_close, last_sell) for the latest closed trip.
+
+    Buys/sells are matched for the **same symbol** only — never cross-pair.
+    """
     if not fills:
         return [], [], None
     last_sell: dict[str, Any] | None = None
@@ -118,19 +127,25 @@ def _pair_round_trip(fills: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
     if last_sell is None:
         return [], [], None
 
+    sell_sym = _norm_sym(last_sell.get("symbol"))
     sell_ts = float(last_sell.get("ts") or 0)
-    # Buys before this sell until previous sell
+    # Previous sell on the SAME symbol only.
     prev_sell_ts = 0.0
     for f in reversed(fills):
         if f is last_sell:
             continue
-        if str(f.get("side") or "").lower() == "sell":
-            prev_sell_ts = float(f.get("ts") or 0)
-            break
+        if str(f.get("side") or "").lower() != "sell":
+            continue
+        if sell_sym and _norm_sym(f.get("symbol")) != sell_sym:
+            continue
+        prev_sell_ts = float(f.get("ts") or 0)
+        break
 
     buys: list[dict[str, Any]] = []
     for f in fills:
         if str(f.get("side") or "").lower() != "buy":
+            continue
+        if sell_sym and _norm_sym(f.get("symbol")) != sell_sym:
             continue
         ts = float(f.get("ts") or 0)
         if ts > prev_sell_ts and (sell_ts <= 0 or ts <= sell_ts + 1e-6):
@@ -296,12 +311,24 @@ def evaluate_trade_completion(
     if exit_fill is None:
         exit_fill = last_sell
 
-    pos_open = getattr(getattr(execution, "portfolio", None), "position", None) is not None if execution else False
+    exit_symbol = str((exit_fill or {}).get("symbol") or "") or None
+    # Multi-pair: only block completion if THIS symbol is still open.
+    pos_open = False
+    if execution is not None and exit_symbol:
+        pf = getattr(execution, "portfolio", None)
+        if pf is not None and hasattr(pf, "position_for"):
+            pos_open = pf.position_for(exit_symbol) is not None
+        else:
+            pos = getattr(pf, "position", None)
+            pos_open = pos is not None and _norm_sym(getattr(pos, "symbol", None)) == _norm_sym(exit_symbol)
+    elif execution is not None:
+        pos_open = getattr(getattr(execution, "portfolio", None), "position", None) is not None
 
     if exit_fill is None or pos_open:
         return TradeCompletionResult(
             completed=False,
             idle=True,
+            symbol=exit_symbol,
             reasons=["no_closed_position"] if exit_fill is None else ["position_still_open"],
             note="No closed position this cycle — trade completion idle.",
         )
@@ -389,9 +416,20 @@ def evaluate_trade_completion(
         completion_pnl=pnl_block,
     )
 
+    # Reject cross-contaminated math (entry/exit prices from different markets).
+    if entry_avg > 0 and exit_avg > 0 and (exit_avg > entry_avg * 5.0 or exit_avg < entry_avg * 0.2):
+        return TradeCompletionResult(
+            completed=False,
+            idle=True,
+            symbol=exit_symbol,
+            reasons=["entry_exit_price_mismatch"],
+            note="Ignored contaminated close (entry/exit prices not same market).",
+        )
+
     return TradeCompletionResult(
         completed=True,
         idle=False,
+        symbol=exit_symbol,
         actual_exit_fills=[
             {
                 "qty": float(f.get("qty") or 0),
@@ -403,7 +441,7 @@ def evaluate_trade_completion(
                 "reason": f.get("reason"),
                 "order_id": f.get("order_id"),
                 "side": "sell",
-                "symbol": f.get("symbol"),
+                "symbol": f.get("symbol") or exit_symbol,
             }
             for f in exit_fills
         ],

@@ -38,7 +38,7 @@ def test_defaults() -> None:
     cfg = RegressionConfig()
     assert cfg.source == "close"
     assert cfg.lookback == 100
-    assert cfg.timeframes == DEFAULT_REGRESSION_TIMEFRAMES == ("5m", "15m", "1h")
+    assert cfg.timeframes == DEFAULT_REGRESSION_TIMEFRAMES == ("15m", "1h", "5m")
 
 
 def test_least_squares_perfect_line() -> None:
@@ -164,8 +164,8 @@ def test_admin_regression_api_and_ui(reg_env: Path, monkeypatch: pytest.MonkeyPa
     }
     assert body["defaults"]["lookback"] == 100
     assert body["defaults"]["source"] == "close"
-    assert body["defaults"]["timeframes"] == ["5m", "15m", "1h"]
-    assert "5m" in body["drawings_by_timeframe"]
+    assert body["defaults"]["timeframes"] == ["15m", "1h", "5m"]
+    assert "15m" in body["drawings_by_timeframe"]
     assert "15m" in body["drawings_by_timeframe"]
     assert "1h" in body["drawings_by_timeframe"]
     primary = body["primary"]

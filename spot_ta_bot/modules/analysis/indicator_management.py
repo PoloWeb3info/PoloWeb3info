@@ -304,7 +304,7 @@ def entries_to_config(entries: dict[str, dict[str, Any]], base: IndicatorConfig 
         if preferred in entries and entries[preferred].get("source"):
             src = str(entries[preferred]["source"])
             break
-    active_tf = str((entries.get("ema") or entries.get("rsi") or {}).get("timeframe") or cfg.active_timeframe or "5m")
+    active_tf = str((entries.get("ema") or entries.get("rsi") or {}).get("timeframe") or cfg.active_timeframe or "15m")
     return IndicatorConfig(
         ema_fast=int(params.get("ema_fast", cfg.ema_fast)),
         ema_slow=int(params.get("ema_slow", cfg.ema_slow)),
@@ -724,6 +724,8 @@ def build_management_payload(
                 **entry,
                 "catalog": {
                     "family": meta["family"],
+                    "required": bool(meta.get("required", False)),
+                    "optional": bool(meta.get("optional", False)),
                     "value_keys": list(meta["value_keys"]),
                     "param_keys": list(meta["param_keys"]),
                     "note": meta.get("note"),

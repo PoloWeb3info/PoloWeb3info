@@ -23,6 +23,11 @@ ACTIONS = (
     "enable_signal_generation",
     "disable_signal_generation",
     "enable_paper_trading",
+    "disable_paper_trading",
+    "enable_auto_execute",
+    "disable_auto_execute",
+    "enable_live_strategy",
+    "disable_live_strategy",
     "pause_trading",
     "resume_trading",
     "cancel_pending_orders",
@@ -51,6 +56,9 @@ def control_state() -> dict[str, Any]:
                 "stop_px": pos.stop_px,
                 "take_px": pos.take_px,
             }
+    from spot_ta_bot.security import security_state
+
+    sec = security_state()
     return {
         "controls": ctrl.as_dict(),
         "execution_mode": mode,
@@ -59,6 +67,11 @@ def control_state() -> dict[str, Any]:
         "bot_attached": bot is not None,
         "emergency_policies": list(EMERGENCY_POLICIES),
         "actions": list(ACTIONS),
+        "live_gate": {
+            "live_orders_allowed": bool(sec.live_orders_allowed),
+            "reason": sec.reason,
+            "env_trading_mode": mode,
+        },
     }
 
 
@@ -86,6 +99,36 @@ def apply_action(action: str, *, policy: str | None = None, reason: str = "") ->
     elif action == "enable_paper_trading":
         ctrl.paper_trading_enabled = True
         ctrl.trading_paused = False
+    elif action == "disable_paper_trading":
+        ctrl.paper_trading_enabled = False
+    elif action == "enable_auto_execute":
+        if ctrl.kill_switch_active:
+            return {
+                "ok": False,
+                "error": "kill_switch_active_clear_first",
+                "controls": ctrl.as_dict(),
+            }
+        ctrl.auto_execute_enabled = True
+        ctrl.trading_paused = False
+    elif action == "disable_auto_execute":
+        ctrl.auto_execute_enabled = False
+    elif action == "enable_live_strategy":
+        # Soft flag only — security.py / LIVE_TRADING_ENABLED still hard-gate Binance orders.
+        from spot_ta_bot.security import security_state
+
+        sec = security_state()
+        if not sec.live_orders_allowed:
+            return {
+                "ok": False,
+                "error": f"live_locked:{sec.reason}",
+                "controls": ctrl.as_dict(),
+                "security": {"live_orders_allowed": False, "reason": sec.reason},
+            }
+        ctrl.live_strategy_enabled = True
+        ctrl.paper_trading_enabled = False
+    elif action == "disable_live_strategy":
+        ctrl.live_strategy_enabled = False
+        ctrl.paper_trading_enabled = True
     elif action == "pause_trading":
         ctrl.trading_paused = True
         ctrl.auto_execute_enabled = False

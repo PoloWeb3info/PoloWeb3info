@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 SUPPORTED_REGRESSION_SOURCES = ("close", "open", "hl2", "hlc3", "ohlc4")
-DEFAULT_REGRESSION_TIMEFRAMES = ("5m", "15m", "1h")
+DEFAULT_REGRESSION_TIMEFRAMES = ("15m", "1h", "5m")
 REGRESSION_CLASSIFICATIONS = ("bullish", "bearish", "sideways")
 
 
@@ -33,7 +33,7 @@ class RegressionConfig:
     show_regression_line: bool = True
     show_channel: bool = True
     signals_enabled: bool = True
-    active_timeframe: str = "5m"
+    active_timeframe: str = "15m"
     # §5.3 — never classify on raw slope alone
     slope_normalize: str = "price_bps"  # price_bps | atr
     atr_period: int = 14
