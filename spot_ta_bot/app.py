@@ -432,11 +432,21 @@ class SpotTABot:
                 open_syms = [getattr(open_pos, "symbol", None)]
         open_syms = [s for s in open_syms if s]
         open_sym = open_syms[0] if open_syms else None
+        pending_syms: list[str] = []
+        for o in list(getattr(self.execution.portfolio, "pending_orders", None) or []):
+            if str(getattr(o, "order_type", "") or "") != "entry":
+                continue
+            if str(getattr(o, "status", "") or "") not in {"open", "partial"}:
+                continue
+            sym = str(getattr(o, "symbol", "") or "")
+            if sym and sym not in pending_syms:
+                pending_syms.append(sym)
         multi_pair = select_cycle_symbol(
             primary_symbol=self.cfg.symbol,
             scanner_rows=scanner_snapshot.get("rows") or [],
             open_position_symbol=open_sym,
             open_position_symbols=open_syms,
+            pending_entry_symbols=pending_syms,
             max_open_positions=int(
                 getattr(self.cfg, "max_simultaneous_positions", None)
                 or getattr(self.execution, "max_positions", 4)
@@ -511,14 +521,22 @@ class SpotTABot:
             from spot_ta_bot.modules.market_scanner import normalize_symbol as _norm_sym
 
             raw_active = _norm_sym(active_symbol)
-            authorized = bool(scored.get("score_authorizes_trade")) and bool(
-                getattr(signal, "allow_trade", False)
+            # score_authorizes_trade is always False by design — use actionable buy / executable candidate.
+            authorized = bool(getattr(signal, "allow_trade", False)) and str(
+                getattr(signal, "action", "") or ""
+            ).lower() == "buy"
+            authorized = authorized or bool(scored.get("executable_buy_candidate"))
+            pending_here = any(
+                str(getattr(o, "order_type", "") or "") == "entry"
+                and str(getattr(o, "status", "") or "") in {"open", "partial"}
+                and _norm_sym(getattr(o, "symbol", "")) == raw_active
+                for o in (getattr(self.execution.portfolio, "pending_orders", None) or [])
             )
-            if raw_active and not authorized and open_sym is None:
+            if raw_active and not authorized and not pending_here and open_sym is None:
                 if raw_active not in self._signal_hunt_cooldown:
                     self._signal_hunt_cooldown.append(raw_active)
                 self._signal_hunt_cooldown = self._signal_hunt_cooldown[-20:]
-            elif authorized and raw_active in self._signal_hunt_cooldown:
+            elif (authorized or pending_here) and raw_active in self._signal_hunt_cooldown:
                 self._signal_hunt_cooldown = [s for s in self._signal_hunt_cooldown if s != raw_active]
         except Exception:  # noqa: BLE001
             pass

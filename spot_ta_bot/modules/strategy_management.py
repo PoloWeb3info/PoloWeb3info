@@ -644,13 +644,16 @@ def build_strategy_submissions(
             "winner": sid == winner_id,
             "suppressed_duplicate": bool(ev.get("valid") and sid != winner_id),
         }
-        if sid == winner_id and ev.get("valid"):
+        soft_live = bool((evaluation.get("winner") or {}).get("soft_live")) or bool(
+            evaluation.get("soft_live_winner")
+        )
+        if sid == winner_id and (ev.get("valid") or soft_live):
             contribs.append(
                 FactorContribution(
                     factor="multi_timeframe_trend" if "ema" in sid or "pullback" in sid else "regression_trend",
                     side="buy",
                     weight=0.85,
-                    code=f"{sid}_setup_valid",
+                    code=f"{sid}_setup_valid" + ("_soft_live" if soft_live and not ev.get("valid") else ""),
                     detail=f"conditions={ev.get('passed_count')}/{ev.get('total_conditions')}",
                 )
             )

@@ -39,6 +39,15 @@ TIMEOUT_ACTIONS: tuple[str, ...] = (
 )
 
 
+def _default_entry_timeout_sec() -> float:
+    import os
+
+    try:
+        return float(os.getenv("ENTRY_TIMEOUT_SEC") or 180.0)
+    except ValueError:
+        return 180.0
+
+
 @dataclass
 class OrderPlacementConfig:
     prefer_post_only: bool = True
@@ -48,11 +57,14 @@ class OrderPlacementConfig:
     strategy_slippage_limit_bps: float = 10.0
     allow_marketable_within_slippage: bool = True
     allow_market_within_slippage: bool = False
-    entry_timeout_sec: float = 60.0
+    entry_timeout_sec: float = 180.0
     chase_price: bool = False  # hard off
 
     def normalized(self) -> "OrderPlacementConfig":
-        return OrderPlacementConfig(**{k: getattr(self, k) for k in self.__dataclass_fields__})
+        raw = {k: getattr(self, k) for k in self.__dataclass_fields__}
+        # Env wins so live post-only entries can fill before cancel.
+        raw["entry_timeout_sec"] = _default_entry_timeout_sec()
+        return OrderPlacementConfig(**raw)
 
 
 @dataclass

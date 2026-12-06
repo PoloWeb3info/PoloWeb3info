@@ -531,25 +531,55 @@ class ExecutionEngine:
         now: float,
         reason: str,
         order_status: str = "FILLED",
+        cumulative_filled_qty: float | None = None,
     ) -> dict[str, Any]:
+        """Apply a (possibly incremental) entry fill. Supports live PARTIALLY_FILLED deltas."""
+        qty = float(qty)
+        fill_px = float(fill_px)
+        if qty <= 0 or fill_px <= 0:
+            return {"side": "buy", "symbol": order.symbol, "reason": "invalid_fill_qty", "order_status": "REJECTED"}
         size = qty * fill_px
         stop = fill_px * 0.99
         take = fill_px * 1.015
         if self.trading_mode != "live":
             self.portfolio.quote_usdt = max(0.0, self.portfolio.quote_usdt - size - fee)
-        if not self._can_open_symbol(order.symbol) and self.portfolio.position_for(order.symbol) is None:
+        existing = self.portfolio.position_for(order.symbol)
+        if existing is None and not self._can_open_symbol(order.symbol):
             return {"side": "buy", "symbol": order.symbol, "reason": "max_positions_reached", "order_status": "REJECTED"}
         self.portfolio._context_symbol = order.symbol
-        self.portfolio.position = OpenPosition(
-            symbol=order.symbol,
-            qty=qty,
-            entry_px=fill_px,
-            stop_px=stop,
-            take_px=take,
-            opened_at=now,
-            size_usdt=size,
-        )
+        if existing is not None:
+            # Average into the open book for incremental / partial fills.
+            new_qty = float(existing.qty) + qty
+            if new_qty <= 0:
+                return {"side": "buy", "symbol": order.symbol, "reason": "invalid_aggregate_qty", "order_status": "REJECTED"}
+            avg_px = ((float(existing.entry_px) * float(existing.qty)) + (fill_px * qty)) / new_qty
+            existing.qty = new_qty
+            existing.entry_px = avg_px
+            existing.size_usdt = float(existing.size_usdt or 0.0) + size
+            existing.stop_px = avg_px * 0.99
+            existing.take_px = avg_px * 1.015
+            stop = float(existing.stop_px)
+            take = float(existing.take_px)
+            self.portfolio.position = existing
+        else:
+            self.portfolio.position = OpenPosition(
+                symbol=order.symbol,
+                qty=qty,
+                entry_px=fill_px,
+                stop_px=stop,
+                take_px=take,
+                opened_at=now,
+                size_usdt=size,
+            )
         self.portfolio.fees_usdt += fee
+        filled_cum = float(
+            cumulative_filled_qty
+            if cumulative_filled_qty is not None
+            else (float(order.meta.get("filled_qty") or 0.0) + qty)
+        )
+        order.meta["filled_qty"] = filled_cum
+        status_u = str(order_status or "FILLED").upper()
+        order.status = "filled" if status_u == "FILLED" else "partial"
         fill = {
             "side": "buy",
             "symbol": order.symbol,
@@ -563,13 +593,13 @@ class ExecutionEngine:
             "ts": now,
             "mode": self.trading_mode,
             "order_id": order.order_id,
-            "order_status": order_status,
+            "order_status": status_u,
             "stop_px": stop,
             "take_px": take,
+            "partial": status_u == "PARTIALLY_FILLED",
+            "filled_qty_cumulative": filled_cum,
         }
         self.portfolio.fills.append(fill)
-        order.status = "filled"
-        order.meta["filled_qty"] = qty
         # Protective exits are placed by §11 Step 7 (avoid double OCO → kill-switch).
         return fill
 
@@ -596,7 +626,8 @@ class ExecutionEngine:
             limit_px = float(order.price or 0)
             live_order = bool((order.meta or {}).get("live")) and self._live_enabled()
 
-            if live_order and self.portfolio.position_for(order.symbol) is None:
+            if live_order:
+                # Always poll exchange for live entries (even after a partial opened a position).
                 ex_id = (order.meta or {}).get("exchange_order_id")
                 q = self._api().query_order(
                     self._binance_symbol(order.symbol),
@@ -607,30 +638,40 @@ class ExecutionEngine:
                 raw = (q.get("order") if isinstance(q, dict) else None) or {}
                 status = str(raw.get("status") or "").upper()
                 order.meta["exchange_status"] = status
-                if status == "FILLED":
-                    exec_qty = float(raw.get("executedQty") or order.qty or 0)
-                    avg_px = float(raw.get("price") or limit_px or 0)
-                    # Prefer cumulative quote / qty when present
-                    try:
-                        cumm = float(raw.get("cummulativeQuoteQty") or 0)
-                        if cumm > 0 and exec_qty > 0:
-                            avg_px = cumm / exec_qty
-                    except (TypeError, ValueError):
-                        pass
-                    fee = self._fee(exec_qty * avg_px)
+                already = float(order.meta.get("filled_qty") or 0.0)
+                exec_qty = float(raw.get("executedQty") or 0.0)
+                avg_px = float(raw.get("price") or limit_px or 0)
+                try:
+                    cumm = float(raw.get("cummulativeQuoteQty") or 0)
+                    if cumm > 0 and exec_qty > 0:
+                        avg_px = cumm / exec_qty
+                except (TypeError, ValueError):
+                    pass
+
+                if status in {"FILLED", "PARTIALLY_FILLED"} and exec_qty > already + 1e-12:
+                    delta = exec_qty - already
+                    # Fee on the incremental notional only.
+                    fee = self._fee(delta * (avg_px or limit_px or 0))
                     fill = self._apply_entry_fill(
                         order=order,
-                        qty=exec_qty,
-                        fill_px=avg_px,
+                        qty=delta,
+                        fill_px=float(avg_px or limit_px or 0),
                         fee=fee,
                         now=now,
-                        reason=f"live_pending_entry_fill:{order.meta.get('style') or 'limit'}",
+                        reason=f"live_pending_entry_fill:{order.meta.get('style') or 'limit'}:{status.lower()}",
+                        order_status=status,
+                        cumulative_filled_qty=exec_qty,
                     )
-                    filled.append(fill)
+                    if fill.get("order_status") != "REJECTED":
+                        filled.append(fill)
+
+                if status == "FILLED":
+                    order.status = "filled"
                     still.append(order)
                     continue
                 if status in {"CANCELED", "REJECTED", "EXPIRED"}:
-                    order.status = "canceled"
+                    # Keep any already-applied partial inventory; just close the resting order.
+                    order.status = "canceled" if already <= 1e-12 else "partial_canceled"
                     still.append(order)
                     continue
                 if age >= timeout_sec:
@@ -640,10 +681,44 @@ class ExecutionEngine:
                         orig_client_order_id=str((order.meta or {}).get("client_order_id") or "") or None,
                         force=True,
                     )
+                    # After cancel, harvest any residual fill that landed.
+                    q2 = self._api().query_order(
+                        self._binance_symbol(order.symbol),
+                        order_id=int(ex_id) if ex_id else None,
+                        orig_client_order_id=str((order.meta or {}).get("client_order_id") or "") or None,
+                        force=True,
+                    )
+                    raw2 = (q2.get("order") if isinstance(q2, dict) else None) or {}
+                    exec2 = float(raw2.get("executedQty") or exec_qty or 0.0)
+                    already2 = float(order.meta.get("filled_qty") or already)
+                    if exec2 > already2 + 1e-12:
+                        avg2 = float(raw2.get("price") or avg_px or limit_px or 0)
+                        try:
+                            cum2 = float(raw2.get("cummulativeQuoteQty") or 0)
+                            if cum2 > 0 and exec2 > 0:
+                                avg2 = cum2 / exec2
+                        except (TypeError, ValueError):
+                            pass
+                        delta2 = exec2 - already2
+                        fill2 = self._apply_entry_fill(
+                            order=order,
+                            qty=delta2,
+                            fill_px=float(avg2 or limit_px or 0),
+                            fee=self._fee(delta2 * float(avg2 or limit_px or 0)),
+                            now=now,
+                            reason=f"live_pending_entry_fill_on_timeout:{order.meta.get('style') or 'limit'}",
+                            order_status=str(raw2.get("status") or "CANCELED").upper(),
+                            cumulative_filled_qty=exec2,
+                        )
+                        if fill2.get("order_status") != "REJECTED":
+                            filled.append(fill2)
                     to = handle_unfilled_timeout(order=order, now=now, timeout_sec=timeout_sec, re_evaluate=True)
                     timeouts.append(to.as_dict())
                     still.append(order)
                     continue
+                # Still working (NEW / PARTIALLY_FILLED).
+                if status == "PARTIALLY_FILLED":
+                    order.status = "partial"
                 still.append(order)
                 continue
 
@@ -684,7 +759,9 @@ class ExecutionEngine:
             "ok": True,
             "filled": filled,
             "timeouts": timeouts,
-            "open_entries": sum(1 for o in still if o.order_type == "entry" and o.status == "open"),
+            "open_entries": sum(
+                1 for o in still if o.order_type == "entry" and o.status in {"open", "partial"}
+            ),
             "blindly_resubmitted": False,
             "mode": self.trading_mode,
         }

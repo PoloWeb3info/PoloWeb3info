@@ -75,10 +75,12 @@ def select_cycle_symbol(
     cooldown_symbols: set[str] | None = None,
     open_position_symbols: list[str] | None = None,
     max_open_positions: int = 4,
+    pending_entry_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     """Pick which pair gets the full TA + trade pipeline this cycle.
 
     Rules:
+    0. Prefer symbols with resting/partial live entry orders (fill + protect).
     1. With open positions: alternate manage-open vs hunt-new while under max.
        At max capacity, only rotate among open positions (exits/SL-TP).
     2. Else rotate through top scanner candidates so we hunt buy setups
@@ -98,6 +100,31 @@ def select_cycle_symbol(
     open_raw = {normalize_symbol(s) for s in open_list}
     max_open = max(1, int(max_open_positions or 4))
     at_capacity = len(open_list) >= max_open
+
+    pending_list: list[str] = []
+    for s in list(pending_entry_symbols or []):
+        disp = display_symbol(normalize_symbol(s))
+        if disp and disp not in pending_list:
+            pending_list.append(disp)
+    if pending_list:
+        pick = pending_list[int(cycle_index) % len(pending_list)]
+        return {
+            "ok": True,
+            "enabled": bool(multi_pair_enabled),
+            "active_symbol": pick,
+            "primary_symbol": primary,
+            "reason": "pending_entry_management",
+            "candidates": rank_scanner_candidates(
+                scanner_rows,
+                min_scanner_score=min_scanner_score,
+            )[: max(1, int(max_candidates))],
+            "selected_from": "pending_entry",
+            "pending_entry_symbols": pending_list,
+            "open_positions": open_list,
+            "max_open_positions": max_open,
+            "at_capacity": at_capacity,
+            "capacity_remaining": max(0, max_open - len(open_list)),
+        }
 
     # At capacity → only manage open books. Under capacity → mostly hunt new,
     # with occasional open-position management ticks.

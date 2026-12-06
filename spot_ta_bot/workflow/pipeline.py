@@ -1110,7 +1110,7 @@ class SystemWorkflow:
             open_entries = sum(
                 1
                 for o in self.backend.orders.execution.portfolio.pending_orders
-                if o.order_type == "entry" and o.status == "open"
+                if o.order_type == "entry" and o.status in {"open", "partial"}
             )
             if open_entries > 0:
                 exec_result = {
