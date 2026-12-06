@@ -165,7 +165,7 @@ def load_config() -> SystemConfig:
         max_daily_loss_pct=float(os.getenv("MAX_DAILY_LOSS_PCT") or 1.0),
         max_weekly_loss_pct=float(os.getenv("MAX_WEEKLY_LOSS_PCT") or 2.5),
         max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT") or 5.0),
-        max_simultaneous_positions=int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4),
+        max_simultaneous_positions=int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 6),
         max_consecutive_losses=int(os.getenv("MAX_CONSECUTIVE_LOSSES") or 3),
         paper_limits_validated_for_live=_bool("PAPER_LIMITS_VALIDATED_FOR_LIVE", False),
         max_position_frac=float(os.getenv("MAX_POSITION_FRAC") or 0.25),

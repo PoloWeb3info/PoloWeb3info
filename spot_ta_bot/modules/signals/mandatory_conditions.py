@@ -276,7 +276,7 @@ def evaluate_mandatory_buy_conditions(
     starting = float(getattr(portfolio, "starting_capital_usdt", equity) or equity) if portfolio is not None else equity
     position = None
     open_count = 0
-    max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
+    max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 6))
     if portfolio is not None:
         try:
             position = portfolio.position_for(symbol)  # type: ignore[attr-defined]

@@ -35,20 +35,20 @@ def _risk(size: float = 20.0) -> RiskDecision:
     )
 
 
-def test_can_open_four_distinct_positions(monkeypatch) -> None:
-    monkeypatch.setenv("MAX_SIMULTANEOUS_POSITIONS", "4")
-    ex = ExecutionEngine(starting_capital_usdt=200.0, trading_mode="simulation")
-    assert ex.max_positions == 4
-    symbols = ["AAA/USDT", "BBB/USDT", "CCC/USDT", "DDD/USDT"]
+def test_can_open_six_distinct_positions(monkeypatch) -> None:
+    monkeypatch.setenv("MAX_SIMULTANEOUS_POSITIONS", "6")
+    ex = ExecutionEngine(starting_capital_usdt=300.0, trading_mode="simulation")
+    assert ex.max_positions == 6
+    symbols = ["AAA/USDT", "BBB/USDT", "CCC/USDT", "DDD/USDT", "EEE/USDT", "FFF/USDT"]
     for i, sym in enumerate(symbols):
         out = ex.execute(_buy(sym), _risk(20.0), price=10.0 + i)
         assert out.get("executed") is True, out
-    assert ex.portfolio.open_position_count() == 4
+    assert ex.portfolio.open_position_count() == 6
     assert set(ex.portfolio.open_symbols()) == set(symbols)
-    # Fifth blocked
-    blocked = ex.execute(_buy("EEE/USDT"), _risk(20.0), price=9.0)
+    # Seventh blocked
+    blocked = ex.execute(_buy("GGG/USDT"), _risk(20.0), price=9.0)
     assert blocked.get("executed") is False
-    assert ex.portfolio.open_position_count() == 4
+    assert ex.portfolio.open_position_count() == 6
 
 
 def test_select_hunts_while_under_capacity() -> None:

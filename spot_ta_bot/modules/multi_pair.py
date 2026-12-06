@@ -124,7 +124,7 @@ def select_cycle_symbol(
     rotate_top_n: int = 12,
     cooldown_symbols: set[str] | None = None,
     open_position_symbols: list[str] | None = None,
-    max_open_positions: int = 4,
+    max_open_positions: int = 6,
     pending_entry_symbols: list[str] | None = None,
     max_entry_change_24h_pct: float = 12.0,
 ) -> dict[str, Any]:
@@ -149,7 +149,7 @@ def select_cycle_symbol(
     if open_position_symbol and not open_list:
         open_list = [display_symbol(normalize_symbol(open_position_symbol))]
     open_raw = {normalize_symbol(s) for s in open_list}
-    max_open = max(1, int(max_open_positions or 4))
+    max_open = max(1, int(max_open_positions or 6))
     at_capacity = len(open_list) >= max_open
     pump_cap = float(max_entry_change_24h_pct)
 

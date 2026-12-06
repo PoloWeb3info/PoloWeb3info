@@ -9,7 +9,8 @@ Paper-first upgrade path. Binance Spot only. No profitability promise.
 | Universe | Top **100** USDT by 24h quote volume |
 | Primary strategy | **Volume Breakout + Retest** (`strategy_c_…`) |
 | Position size | **$50 USDT** max |
-| Concurrent opens | **max 2** |
+| Concurrent opens (VBR paper path) | **max 2** |
+| Live multi-pair book (general) | **max 6** via `MAX_SIMULTANEOUS_POSITIONS` |
 | Strong signal | **85+** preferred |
 | Mode | **Paper first** until Phase 4 gates + user unlock |
 

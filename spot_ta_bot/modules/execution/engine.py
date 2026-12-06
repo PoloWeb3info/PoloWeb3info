@@ -130,7 +130,7 @@ class ExecutionEngine:
         )
         self._live_client = None
         self._symbol_filters: dict[str, dict[str, float]] = {}
-        self.max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
+        self.max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 6))
 
     def _fee(self, notional: float) -> float:
         return abs(notional) * self.FEE_RATE

@@ -882,7 +882,7 @@ class SpotTABot:
             pending_entry_symbols=pending_syms,
             max_open_positions=int(
                 getattr(self.cfg, "max_simultaneous_positions", None)
-                or getattr(self.execution, "max_positions", 4)
+                or getattr(self.execution, "max_positions", 6)
                 or 4
             ),
             multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
