@@ -6,6 +6,7 @@ from typing import Any
 
 from spot_ta_bot.db.postgres import PostgresStore
 from spot_ta_bot.db.redis_store import RedisStore
+from spot_ta_bot.modules.database_structure.catalog import REQUIRED_TABLES
 from spot_ta_bot.modules.strategy_controls import load_controls
 
 
@@ -101,11 +102,14 @@ class DatabaseService:
     def health(self) -> dict[str, Any]:
         return {
             "ok": True,
+            "section": "18_database_structure",
             "postgres": self.pg.health(),
             "redis": self.redis.health(),
+            "required_tables": list(REQUIRED_TABLES),
             "objects": [
                 "postgresql",
                 "redis",
+                *REQUIRED_TABLES,
                 "candles",
                 "signals",
                 "orders",

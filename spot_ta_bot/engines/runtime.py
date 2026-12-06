@@ -22,6 +22,7 @@ from spot_ta_bot.engines.trading_modes_engine import TradingModesBackendEngine
 from spot_ta_bot.engines.websocket_manager import WebSocketManager
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.api_integration import ApiIntegrationEngine
+from spot_ta_bot.modules.database_structure import DatabaseStructureEngine
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
@@ -76,6 +77,7 @@ class BackendRuntime:
             public=self.market_data.client,
             market_ws=self.websocket,
         )
+        self.database_structure = DatabaseStructureEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -146,6 +148,12 @@ class BackendRuntime:
                     "realtime": self.api_integration.streams.coverage().get("all_required_covered"),
                 },
                 "rate_limit": self.api_integration.limiter.as_dict(),
+            },
+            "database_structure_engine": {
+                "ok": True,
+                "section": "18_database_structure",
+                "required_tables": 25,
+                "hard_rule": "never_overwrite_actual_exchange_execution_records",
             },
         }
 

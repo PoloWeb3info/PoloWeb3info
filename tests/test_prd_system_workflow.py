@@ -42,13 +42,14 @@ EXPECTED_STAGES = [
     "pnl_calculation",
     "trading_modes",
     "api_integration",
+    "database_structure",
     "admin_dashboard",
 ]
 
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 26
+    assert len(WORKFLOW_STAGES) == 27
 
 
 def test_strategy_has_no_order_handles() -> None:
