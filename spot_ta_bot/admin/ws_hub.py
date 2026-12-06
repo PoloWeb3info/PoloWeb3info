@@ -17,6 +17,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, current_status
+from spot_ta_bot.admin.pusher_fanout import pusher_config, trigger_event_async
 from spot_ta_bot.modules.security_failure.auth import get_session, timing_safe_password_check
 
 
@@ -49,6 +50,7 @@ def ws_settings() -> dict[str, Any]:
     except ValueError:
         push_sec = 1.0
     push_sec = max(0.25, min(push_sec, 30.0))
+    pusher = pusher_config(public=True)
     return {
         "ws_enabled": enabled,
         "ws_path": path,
@@ -56,13 +58,27 @@ def ws_settings() -> dict[str, Any]:
         "ws_push_sec": push_sec,
         "auto_refresh_default": False,
         "positions_channel": True,
+        "pusher": {
+            "configured": bool(pusher.get("configured")),
+            "enabled": bool(pusher.get("enabled")),
+            "cluster": pusher.get("cluster"),
+            "channel": pusher.get("channel"),
+            # Public key only (never secret) — UI may show fanout status.
+            "key": pusher.get("key"),
+            "primary": "native_ws",
+        },
         "env_keys": [
-            "ADMIN_WS_ENABLED|PUSHER_ENABLED",
-            "ADMIN_WS_PATH|PUSHER_WS_PATH",
-            "ADMIN_PUBLIC_WS_URL|PUSHER_WS_URL",
-            "ADMIN_WS_PUSH_SEC|PUSHER_PUSH_SEC",
+            "ADMIN_WS_ENABLED",
+            "ADMIN_WS_PATH",
+            "ADMIN_PUBLIC_WS_URL",
+            "ADMIN_WS_PUSH_SEC",
+            "PUSHER_APP_ID",
+            "PUSHER_KEY",
+            "PUSHER_SECRET",
+            "PUSHER_CLUSTER",
+            "PUSHER_CHANNEL",
         ],
-        "note": "WebSocket push replaces full-page auto-refresh; all open positions stream on this socket.",
+        "note": "Native /ws/admin is primary (no auto-refresh). Optional Pusher fanout when PUSHER_* is set.",
     }
 
 
@@ -115,6 +131,8 @@ class AdminWsHub:
         self._task: asyncio.Task | None = None
         self._last_candle_key: str | None = None
         self._last_pos_fp: str | None = None
+        self._last_status_fp: str | None = None
+        self._pusher_tick: int = 0
 
     @property
     def client_count(self) -> int:
@@ -234,7 +252,35 @@ class AdminWsHub:
             "equity_usdt": snap.get("equity_usdt"),
         }
 
-    async def broadcast(self, message: dict[str, Any]) -> None:
+    async def _fanout_pusher(self, message: dict[str, Any]) -> None:
+        """Optional third-party fanout — never blocks native clients on failure."""
+        cfg = pusher_config(public=True)
+        if not cfg.get("enabled"):
+            return
+        mtype = str(message.get("type") or "event")
+        # Compact payload for Pusher size limits (omit huge nested blobs).
+        data = {
+            "type": mtype,
+            "ts": message.get("ts"),
+            "trading_mode": message.get("trading_mode"),
+            "symbol": message.get("symbol"),
+            "equity_usdt": message.get("equity_usdt"),
+            "active_positions": message.get("active_positions"),
+            "counts": message.get("counts"),
+            "open_positions": message.get("open_positions") or [],
+            "pending_orders": message.get("pending_orders") or [],
+            "allow_trade": message.get("allow_trade"),
+            "signal_action": message.get("signal_action"),
+            "signal_score": message.get("signal_score"),
+            "multi_pair_reason": message.get("multi_pair_reason"),
+            "event": message.get("event"),
+        }
+        try:
+            await trigger_event_async(f"admin_{mtype}", data)
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def broadcast(self, message: dict[str, Any], *, fanout: bool = False) -> None:
         dead: list[WebSocket] = []
         async with self._lock:
             clients = list(self._clients)
@@ -248,29 +294,57 @@ class AdminWsHub:
                 dead.append(ws)
         for ws in dead:
             await self.disconnect(ws)
+        if fanout:
+            await self._fanout_pusher(message)
 
     async def push_loop(self) -> None:
         while True:
             settings = ws_settings()
-            if not settings["ws_enabled"]:
+            pusher_on = bool((settings.get("pusher") or {}).get("enabled"))
+            if not settings["ws_enabled"] and not pusher_on:
                 await asyncio.sleep(1.0)
                 continue
             try:
-                if self.client_count:
-                    snap = self.status_snapshot()
-                    await self.broadcast(snap)
-                    pos_evt = self._positions_event(snap)
-                    if pos_evt:
-                        await self.broadcast(pos_evt)
-                    evt = self._candle_event(snap)
-                    if evt:
-                        await self.broadcast(evt)
+                snap = self.status_snapshot()
+                has_clients = bool(settings["ws_enabled"]) and self.client_count > 0
+                if has_clients:
+                    # Native clients get every tick (super-fast local WS).
+                    await self.broadcast(snap, fanout=False)
+                # Fanout status to Pusher only when changed (or every ~5 ticks) to stay under rate limits.
+                status_fp = _fingerprint(
+                    {
+                        "equity": snap.get("equity_usdt"),
+                        "pos": snap.get("active_positions"),
+                        "mode": snap.get("trading_mode"),
+                        "signal": snap.get("signal_action"),
+                        "score": snap.get("signal_score"),
+                        "reason": snap.get("multi_pair_reason"),
+                    }
+                )
+                self._pusher_tick += 1
+                status_changed = status_fp != self._last_status_fp
+                if status_changed:
+                    self._last_status_fp = status_fp
+                if pusher_on and (status_changed or self._pusher_tick % 5 == 0):
+                    await self._fanout_pusher(snap)
+                pos_evt = self._positions_event(snap)
+                if pos_evt:
+                    if has_clients:
+                        await self.broadcast(pos_evt, fanout=False)
+                    if pusher_on:
+                        await self._fanout_pusher(pos_evt)
+                evt = self._candle_event(snap)
+                if evt and has_clients:
+                    await self.broadcast(evt, fanout=False)
+                if evt and pusher_on:
+                    await self._fanout_pusher(evt)
             except Exception:  # noqa: BLE001
                 pass
             await asyncio.sleep(float(settings["ws_push_sec"]))
 
     def ensure_push_loop(self) -> None:
-        if not ws_settings()["ws_enabled"]:
+        settings = ws_settings()
+        if not settings["ws_enabled"] and not (settings.get("pusher") or {}).get("enabled"):
             return
         try:
             loop = asyncio.get_running_loop()
