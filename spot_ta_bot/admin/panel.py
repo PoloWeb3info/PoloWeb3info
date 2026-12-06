@@ -139,12 +139,17 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression{{display:none}}
 #view-json{{display:block}}
-#chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
+#chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
 .tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
 .tf-row button{{background:var(--chip);border:1px solid var(--line);color:var(--text);border-radius:4px;padding:.35rem .55rem;cursor:pointer;font:inherit;font-size:.78rem}}
 .tf-row button.active{{border-color:var(--accent);color:var(--accent)}}
+.reg-metrics{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin:.75rem 0}}
+.reg-metric{{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.75rem}}
+.reg-metric .k{{color:var(--muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.04em}}
+.reg-metric .v{{font-family:"IBM Plex Mono",monospace;font-size:.95rem;margin-top:.35rem}}
+@media (max-width:900px){{.reg-metrics{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 .scan-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.75rem}}
 .scan-table th,.scan-table td{{border-bottom:1px solid var(--line);padding:.45rem .4rem;text-align:left;white-space:nowrap}}
 .scan-table th{{color:var(--muted);font-weight:500;text-transform:uppercase;letter-spacing:.03em;font-size:.68rem}}
@@ -302,6 +307,27 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="ch-out" style="margin-top:.75rem;max-height:18vh"></pre>
   </section>
 
+  <section id="view-regression">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§5.1 Linear Regression Trendline</div>
+        <h1>Auto Drawing Engine</h1>
+        <div class="sub">Least squares · continuous update · same indexing for chart &amp; signals</div>
+      </div>
+      <div class="meta" id="reg-meta"></div>
+    </div>
+    <div class="top">
+      <input id="reg-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
+      <input id="reg-lookback" type="number" min="10" max="500" value="100" style="min-width:100px" title="Lookback candles"/>
+      <button class="btn" id="reg-load" type="button">Recompute</button>
+    </div>
+    <div class="tf-row" id="reg-tf"></div>
+    <div class="reg-metrics" id="reg-metrics"></div>
+    <div id="reg-chart-box"></div>
+    <div class="sub" id="reg-formula" style="margin-top:.6rem"></div>
+    <pre id="reg-out" style="margin-top:.75rem;max-height:18vh"></pre>
+  </section>
+
   <section id="view-scanner">
     <div class="dash-head">
       <div>
@@ -366,13 +392,20 @@ const viewCtrl = document.getElementById('view-controls');
 const viewEx = document.getElementById('view-exchange');
 const viewScan = document.getElementById('view-scanner');
 const viewChart = document.getElementById('view-chart');
+const viewReg = document.getElementById('view-regression');
 const viewJson = document.getElementById('view-json');
 const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
+const REG_TFS = ['5m','15m','1h'];
 let chartObj = null;
 let candleSeries = null;
 let volumeSeries = null;
 let overlaySeries = [];
 let activeTf = '5m';
+let regChartObj = null;
+let regCandleSeries = null;
+let regOverlaySeries = [];
+let activeRegTf = '5m';
+let lastRegPayload = null;
 const SCAN_COLS = [
   ['symbol','Symbol'],['current_price','Price'],['change_24h_pct','24h Change'],['quote_volume_24h','24h Volume'],
   ['bid_price','Bid'],['ask_price','Ask'],['spread_pct','Spread %'],['market_trend','Trend'],
@@ -503,6 +536,7 @@ function showView(which) {{
   viewEx.style.display = which === 'ex' ? 'block' : 'none';
   viewScan.style.display = which === 'scan' ? 'block' : 'none';
   viewChart.style.display = which === 'chart' ? 'block' : 'none';
+  viewReg.style.display = which === 'reg' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
 function ensureChart() {{
@@ -608,6 +642,116 @@ document.getElementById('ch-tf').addEventListener('click', (e) => {{
 document.getElementById('ch-load').onclick = () => loadChart();
 document.getElementById('ch-type').onchange = () => loadChart();
 renderTfButtons();
+
+function ensureRegChart() {{
+  const el = document.getElementById('reg-chart-box');
+  if (regChartObj) return regChartObj;
+  regChartObj = LightweightCharts.createChart(el, {{
+    layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
+    grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
+    crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
+    rightPriceScale: {{ borderColor: '#243047' }},
+    timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
+    width: el.clientWidth,
+    height: 520,
+  }});
+  window.addEventListener('resize', () => {{
+    if (regChartObj) regChartObj.applyOptions({{ width: el.clientWidth }});
+  }});
+  return regChartObj;
+}}
+function clearRegOverlays() {{
+  regOverlaySeries.forEach(s => {{ try {{ regChartObj.removeSeries(s); }} catch(e){{}} }});
+  regOverlaySeries = [];
+}}
+function fmtNum(v, d) {{
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  return Number(v).toFixed(d);
+}}
+function renderRegMetrics(p) {{
+  const dist = p.distance_to_regression || {{}};
+  const rows = [
+    ['Trend', (p.trend || '—').toUpperCase()],
+    ['Intercept b₀', fmtNum(p.b0, 6)],
+    ['Slope b₁', fmtNum(p.b1, 8)],
+    ['R²', fmtNum(p.r_squared, 6)],
+    ['Residual σ', fmtNum(p.residual_std, 6)],
+    ['Distance', fmtNum(dist.absolute, 4) + ' (' + fmtNum(dist.bps, 1) + ' bps)'],
+    ['Slope bps/bar', fmtNum(p.slope_bps_per_bar, 3)],
+    ['Points', String(((p.regression_line||{{}}).points||[]).length || ((p.lines||{{}}).regression||[]).length)],
+  ];
+  document.getElementById('reg-metrics').innerHTML = rows.map(([k,v]) =>
+    `<div class="reg-metric"><div class="k">${{k}}</div><div class="v">${{v}}</div></div>`
+  ).join('');
+}}
+async function renderRegressionView(j) {{
+  lastRegPayload = j;
+  const p = j.primary || {{}};
+  const chart = ensureRegChart();
+  clearRegOverlays();
+  if (regCandleSeries) {{ try {{ chart.removeSeries(regCandleSeries); }} catch(e){{}} regCandleSeries = null; }}
+  // Load candles for the active TF from chart-analysis (same OHLCV source)
+  const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
+  const lookback = document.getElementById('reg-lookback').value || 100;
+  const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const cj = await cr.json();
+  regCandleSeries = chart.addCandlestickSeries({{
+    upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
+    wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
+  }});
+  regCandleSeries.setData(cj.candlestick || []);
+  const lines = p.lines || {{}};
+  const add = (data, color, title) => {{
+    if (!data || !data.length) return;
+    const s = chart.addLineSeries({{ color, lineWidth: 2, title }});
+    s.setData(data);
+    regOverlaySeries.push(s);
+  }};
+  add(lines.regression, '#3d8bfd', 'Regression ŷ');
+  add(lines.channel_upper, 'rgba(61,139,253,0.45)', 'Channel +');
+  add(lines.channel_lower, 'rgba(61,139,253,0.45)', 'Channel −');
+  chart.timeScale().fitContent();
+  renderRegMetrics(p);
+  document.getElementById('reg-meta').innerHTML =
+    `<span class="pill">${{j.symbol}}</span><span class="pill">${{activeRegTf}}</span>` +
+    `<span class="pill">lookback ${{(j.config||{{}}).lookback || lookback}}</span>` +
+    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'auto-draw live':'not ready'}}</span>` +
+    `<span class="pill">source ${{(j.config||{{}}).source || 'close'}}</span>`;
+  document.getElementById('reg-formula').textContent =
+    (p.formula || 'y_hat = b0 + b1 * x') +
+    ' · continuous recompute each cycle · candle index x = 0…n−1 in lookback window';
+  document.getElementById('reg-out').textContent = JSON.stringify({{
+    section: j.section, config: j.config, defaults: j.defaults,
+    primary_metrics: {{
+      b0: p.b0, b1: p.b1, r_squared: p.r_squared, residual_std: p.residual_std,
+      distance_to_regression: p.distance_to_regression, auto_drawing: p.auto_drawing,
+    }},
+    timeframes: Object.keys(j.drawings_by_timeframe || {{}}),
+  }}, null, 2);
+}}
+function renderRegTfButtons() {{
+  document.getElementById('reg-tf').innerHTML = REG_TFS.map(tf =>
+    `<button type="button" data-rtf="${{tf}}" class="${{tf===activeRegTf?'active':''}}">${{tf}}</button>`
+  ).join('');
+}}
+async function loadRegression() {{
+  const symbol = document.getElementById('reg-symbol').value.trim() || 'BTC/USDT';
+  const lookback = document.getElementById('reg-lookback').value || 100;
+  const url = `/api/admin/regression/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&lookback=${{lookback}}&source=close`;
+  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const j = await r.json();
+  if (!j.ok) {{ document.getElementById('reg-out').textContent = JSON.stringify(j, null, 2); return; }}
+  await renderRegressionView(j);
+}}
+document.getElementById('reg-tf').addEventListener('click', (e) => {{
+  const btn = e.target.closest('button[data-rtf]');
+  if (!btn) return;
+  activeRegTf = btn.dataset.rtf;
+  renderRegTfButtons();
+  loadRegression();
+}});
+document.getElementById('reg-load').onclick = () => loadRegression();
+renderRegTfButtons();
 function fmtScan(v, key) {{
   if (v === null || v === undefined) return '—';
   if (typeof v === 'boolean') return v ? 'yes' : 'no';
@@ -799,17 +943,28 @@ async function load(path) {{
   const isEx = path.includes('/exchange-api');
   const isScan = path.includes('/market-scanner');
   const isChart = path.includes('/chart-analysis');
+  const isReg = path.includes('/regression');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
   else if (isScan) showView('scan');
   else if (isChart) showView('chart');
+  else if (isReg) showView('reg');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
     document.getElementById('ch-symbol').value = sym;
     await loadChart();
+    return;
+  }}
+  if (isReg) {{
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
+    document.getElementById('reg-symbol').value = sym;
+    const lb = (((st.status||{{}}).analysis||{{}}).regression||{{}}).config;
+    if (lb && lb.lookback) document.getElementById('reg-lookback').value = lb.lookback;
+    await loadRegression();
     return;
   }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
@@ -827,7 +982,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isReg) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');

@@ -1,4 +1,4 @@
-"""Regression Analysis Engine (Backend Engine B.4)."""
+"""Regression Analysis Engine (Backend Engine B.4 / PRD §5.1)."""
 
 from __future__ import annotations
 
@@ -15,5 +15,11 @@ class RegressionAnalysisEngine:
         self.config = config or RegressionConfig()
 
     def compute(self, candles: list[dict[str, float]]) -> dict[str, Any]:
+        """Recompute OLS trendline every cycle — continuous auto-drawing source."""
         result = compute_regression(candles, self.config)
-        return {"engine": self.engine_id, "ok": bool(result.get("ready")), **result}
+        return {
+            "engine": self.engine_id,
+            "ok": bool(result.get("ready")),
+            "auto_update": True,
+            **result,
+        }

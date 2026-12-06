@@ -8,7 +8,11 @@ from typing import Any
 
 from spot_ta_bot.market_data.binance_public import BinancePublicClient
 from spot_ta_bot.modules.analysis.indicators import IndicatorConfig, compute_indicators
-from spot_ta_bot.modules.analysis.regression import RegressionConfig, compute_regression
+from spot_ta_bot.modules.analysis.regression import (
+    RegressionConfig,
+    compute_regression,
+    regression_drawing_overlay,
+)
 from spot_ta_bot.modules.market.engine import MarketEngine
 from spot_ta_bot.runtime_registry import get_bot
 
@@ -124,31 +128,8 @@ def _full_indicator_series(candles: list[dict[str, float]], cfg: IndicatorConfig
 
 
 def _regression_overlay(candles: list[dict[str, float]], cfg: RegressionConfig) -> dict[str, Any]:
-    reg = compute_regression(candles, cfg)
-    if not reg.get("ready") or len(candles) < 3:
-        return {"ready": False, "trend": None, "lines": {}}
-    lookback = int(reg.get("lookback") or min(len(candles), cfg.lookback))
-    window = candles[-lookback:]
-    t0 = _ts_sec(window[0])
-    t1 = _ts_sec(window[-1])
-    tl = reg.get("trendline") or {}
-    ch = reg.get("channel") or {}
-    return {
-        "ready": True,
-        "trend": reg.get("trend"),
-        "slope_bps_per_bar": reg.get("slope_bps_per_bar"),
-        "lines": {
-            "regression": [{"time": t0, "value": float(tl.get("start") or 0)}, {"time": t1, "value": float(tl.get("end") or 0)}],
-            "channel_upper": [
-                {"time": t0, "value": float(ch.get("upper_start") or 0)},
-                {"time": t1, "value": float(ch.get("upper_end") or 0)},
-            ],
-            "channel_lower": [
-                {"time": t0, "value": float(ch.get("lower_start") or 0)},
-                {"time": t1, "value": float(ch.get("lower_end") or 0)},
-            ],
-        },
-    }
+    """§5.1 auto-drawing: continuous OLS trendline series (same math as signals)."""
+    return regression_drawing_overlay(candles, cfg)
 
 
 def _support_resistance(candles: list[dict[str, float]]) -> dict[str, Any]:

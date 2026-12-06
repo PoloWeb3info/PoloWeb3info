@@ -91,9 +91,13 @@ def load_config() -> SystemConfig:
         atr_period=int(os.getenv("IND_ATR_PERIOD") or 14),
         volume_ma=int(os.getenv("IND_VOLUME_MA") or 20),
     )
+    reg_tfs_raw = (os.getenv("REG_TIMEFRAMES") or "5m,15m,1h").strip()
+    reg_tfs = tuple(t.strip() for t in reg_tfs_raw.split(",") if t.strip()) or ("5m", "15m", "1h")
     reg = RegressionConfig(
-        lookback=int(os.getenv("REG_LOOKBACK") or 50),
+        source=(os.getenv("REG_SOURCE") or "close").strip().lower(),
+        lookback=int(os.getenv("REG_LOOKBACK") or 100),
         channel_std=float(os.getenv("REG_CHANNEL_STD") or 2),
+        timeframes=reg_tfs,
     )
     cfg = SystemConfig(
         market_type=(os.getenv("MARKET_TYPE") or "spot").strip().lower(),

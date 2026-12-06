@@ -1,59 +1,214 @@
-"""Automatic regression trendline + channel (PRD §2 #3)."""
+"""PRD §5 — Regression Trend Advanced Auto Drawing Engine.
+
+§5.1 Linear Regression Trendline: least-squares fit over a configurable
+historical candle window. Same source, lookback, and candle indexing are used
+for chart drawings and signal generation (deterministic).
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+SUPPORTED_REGRESSION_SOURCES = ("close", "open", "hl2", "hlc3", "ohlc4")
+DEFAULT_REGRESSION_TIMEFRAMES = ("5m", "15m", "1h")
 
 
 @dataclass
 class RegressionConfig:
-    lookback: int = 50
+    """§5.1 defaults: Close source, 100-candle lookback, least squares."""
+
+    source: str = "close"
+    lookback: int = 100
     channel_std: float = 2.0
+    timeframes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_REGRESSION_TIMEFRAMES)
 
 
-def _linreg(ys: list[float]) -> tuple[float, float, float]:
-    """Return slope, intercept, residual std."""
+def _source_series(candles: list[dict[str, float]], source: str) -> list[float]:
+    src = (source or "close").strip().lower()
+    if src not in SUPPORTED_REGRESSION_SOURCES:
+        src = "close"
+    out: list[float] = []
+    for c in candles:
+        o = float(c["open"])
+        h = float(c["high"])
+        l = float(c["low"])
+        cl = float(c["close"])
+        if src == "open":
+            out.append(o)
+        elif src == "hl2":
+            out.append((h + l) / 2.0)
+        elif src == "hlc3":
+            out.append((h + l + cl) / 3.0)
+        elif src == "ohlc4":
+            out.append((o + h + l + cl) / 4.0)
+        else:
+            out.append(cl)
+    return out
+
+
+def _ts_sec(candle: dict[str, float]) -> int:
+    ts = float(candle.get("ts") or 0)
+    return int(ts // 1000) if ts > 1e12 else int(ts)
+
+
+def least_squares_linear_regression(ys: list[float]) -> dict[str, Any]:
+    """Deterministic OLS: ŷ = b₀ + b₁x with x = candle index 0..n-1."""
     n = len(ys)
     if n < 3:
-        return 0.0, ys[-1] if ys else 0.0, 0.0
+        last = ys[-1] if ys else 0.0
+        return {
+            "ok": False,
+            "n": n,
+            "intercept": last,
+            "slope": 0.0,
+            "r_squared": 0.0,
+            "residual_std": 0.0,
+            "predicted": list(ys),
+            "residuals": [0.0] * n,
+        }
+
+    # x_i = i (candle index within window — shared by chart + signals)
     xs = list(range(n))
     mean_x = (n - 1) / 2.0
     mean_y = sum(ys) / n
-    num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
     den = sum((x - mean_x) ** 2 for x in xs) or 1.0
-    slope = num / den
-    intercept = mean_y - slope * mean_x
-    residuals = [y - (slope * x + intercept) for x, y in zip(xs, ys)]
-    var = sum(r * r for r in residuals) / n
-    return slope, intercept, var**0.5
+    num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    slope = num / den  # b₁
+    intercept = mean_y - slope * mean_x  # b₀
+
+    predicted = [intercept + slope * x for x in xs]
+    residuals = [y - yhat for y, yhat in zip(ys, predicted)]
+    ss_res = sum(r * r for r in residuals)
+    ss_tot = sum((y - mean_y) ** 2 for y in ys)
+    r_squared = 1.0 if ss_tot == 0 else max(0.0, min(1.0, 1.0 - (ss_res / ss_tot)))
+    # Population residual std (matches prior channel behavior; deterministic)
+    residual_std = (ss_res / n) ** 0.5
+
+    return {
+        "ok": True,
+        "n": n,
+        "intercept": intercept,
+        "slope": slope,
+        "r_squared": r_squared,
+        "residual_std": residual_std,
+        "predicted": predicted,
+        "residuals": residuals,
+        "mean_y": mean_y,
+        "ss_res": ss_res,
+        "ss_tot": ss_tot,
+    }
+
+
+def _trend_direction(slope: float, *, flat_eps: float = 1e-12) -> str:
+    if slope > flat_eps:
+        return "up"
+    if slope < -flat_eps:
+        return "down"
+    return "flat"
 
 
 def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -> dict[str, Any]:
-    if len(candles) < max(10, cfg.lookback // 2):
-        return {"ready": False, "reason": "insufficient_candles"}
-    window = candles[-cfg.lookback :]
-    closes = [c["close"] for c in window]
-    slope, intercept, resid_std = _linreg(closes)
-    n = len(closes)
-    # endpoints of trendline
-    y0 = intercept
-    y1 = slope * (n - 1) + intercept
+    """§5.1 Linear Regression Trendline (+ channel bands for signal compatibility).
+
+    Candle indexing: within the lookback window, x = 0 .. n-1 from oldest→newest.
+    Chart overlays and signal generation must use this same window and indexing.
+    """
+    need = max(10, min(cfg.lookback, 20))
+    if len(candles) < need:
+        return {
+            "ready": False,
+            "reason": "insufficient_candles",
+            "section": "5.1_linear_regression_trendline",
+            "config": {
+                "source": cfg.source,
+                "lookback": cfg.lookback,
+                "channel_std": cfg.channel_std,
+                "timeframes": list(cfg.timeframes),
+                "method": "least_squares_linear_regression",
+            },
+        }
+
+    lookback = max(3, int(cfg.lookback))
+    window = candles[-lookback:]
+    ys = _source_series(window, cfg.source)
+    fit = least_squares_linear_regression(ys)
+    n = int(fit["n"])
+    b0 = float(fit["intercept"])
+    b1 = float(fit["slope"])
+    predicted = [float(v) for v in fit["predicted"]]
+    resid_std = float(fit["residual_std"])
+    r_squared = float(fit["r_squared"])
+
+    y0 = predicted[0]
+    y1 = predicted[-1]
+    last_price = float(window[-1]["close"])
+    last_source = ys[-1]
+    yhat_last = predicted[-1]
+    distance = last_source - yhat_last
+    distance_pct = (distance / yhat_last * 100.0) if yhat_last else 0.0
+    distance_bps = distance_pct * 100.0
+
     upper0 = y0 + cfg.channel_std * resid_std
     upper1 = y1 + cfg.channel_std * resid_std
     lower0 = y0 - cfg.channel_std * resid_std
     lower1 = y1 - cfg.channel_std * resid_std
-    last = closes[-1]
-    # position inside channel: -1 lower, 0 mid, +1 upper
     half = (cfg.channel_std * resid_std) or 1e-12
-    pos = (last - y1) / half
-    trend = "up" if slope > 0 else "down" if slope < 0 else "flat"
+    pos = (last_source - yhat_last) / half
+    trend = _trend_direction(b1)
+
+    # Full auto-drawing series (one point per candle in window) — not a static 2-point stub
+    drawing_series: list[dict[str, Any]] = []
+    for i, c in enumerate(window):
+        drawing_series.append(
+            {
+                "time": _ts_sec(c),
+                "x": i,
+                "value": predicted[i],
+                "source": ys[i],
+                "residual": ys[i] - predicted[i],
+            }
+        )
+
     return {
         "ready": True,
+        "section": "5.1_linear_regression_trendline",
+        "method": "least_squares_linear_regression",
+        "formula": "y_hat = b0 + b1 * x",
+        "config": {
+            "source": (cfg.source or "close").strip().lower(),
+            "lookback": lookback,
+            "channel_std": cfg.channel_std,
+            "timeframes": list(cfg.timeframes),
+            "method": "least_squares_linear_regression",
+        },
         "lookback": n,
-        "slope": slope,
-        "slope_bps_per_bar": slope / last * 10_000 if last else 0.0,
+        "window_start_ts": _ts_sec(window[0]),
+        "window_end_ts": _ts_sec(window[-1]),
+        # §5.1 core outputs
+        "intercept": b0,  # b₀
+        "slope": b1,  # b₁
+        "b0": b0,
+        "b1": b1,
+        "r_squared": r_squared,
+        "residual_std": resid_std,
+        "regression_line": {
+            "start": y0,
+            "end": y1,
+            "points": drawing_series,
+        },
         "trend": trend,
+        "trend_direction": trend,
+        "distance_to_regression": {
+            "absolute": distance,
+            "pct": distance_pct,
+            "bps": distance_bps,
+            "price": last_price,
+            "source_value": last_source,
+            "predicted": yhat_last,
+        },
+        "slope_bps_per_bar": (b1 / last_source * 10_000) if last_source else 0.0,
+        # Backward-compatible aliases used by signals / workflow / chart
         "trendline": {"start": y0, "end": y1},
         "channel": {
             "upper_start": upper0,
@@ -63,8 +218,62 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
             "std": resid_std,
             "std_mult": cfg.channel_std,
         },
-        "price": last,
-        "channel_position": pos,  # -1..+1 typical
+        "price": last_price,
+        "channel_position": pos,
         "near_lower": pos <= -0.7,
         "near_upper": pos >= 0.7,
+        "auto_drawing": {
+            "continuous": True,
+            "static_line": False,
+            "recomputed_each_cycle": True,
+            "candle_index_basis": "window_0_to_n_minus_1",
+            "point_count": len(drawing_series),
+        },
+    }
+
+
+def regression_drawing_overlay(candles: list[dict[str, float]], cfg: RegressionConfig) -> dict[str, Any]:
+    """Chart-ready overlay built from the same compute_regression path (deterministic)."""
+    reg = compute_regression(candles, cfg)
+    if not reg.get("ready"):
+        return {"ready": False, "trend": None, "lines": {}, "metrics": {}}
+
+    points = (reg.get("regression_line") or {}).get("points") or []
+    line = [{"time": p["time"], "value": p["value"]} for p in points]
+    ch = reg.get("channel") or {}
+    if len(points) >= 2:
+        t0, t1 = points[0]["time"], points[-1]["time"]
+        channel_upper = [
+            {"time": t0, "value": float(ch.get("upper_start") or 0)},
+            {"time": t1, "value": float(ch.get("upper_end") or 0)},
+        ]
+        channel_lower = [
+            {"time": t0, "value": float(ch.get("lower_start") or 0)},
+            {"time": t1, "value": float(ch.get("lower_end") or 0)},
+        ]
+    else:
+        channel_upper, channel_lower = [], []
+
+    return {
+        "ready": True,
+        "section": reg.get("section"),
+        "trend": reg.get("trend"),
+        "slope_bps_per_bar": reg.get("slope_bps_per_bar"),
+        "metrics": {
+            "b0": reg.get("b0"),
+            "b1": reg.get("b1"),
+            "r_squared": reg.get("r_squared"),
+            "residual_std": reg.get("residual_std"),
+            "distance_to_regression": reg.get("distance_to_regression"),
+            "formula": reg.get("formula"),
+            "lookback": reg.get("lookback"),
+            "source": (reg.get("config") or {}).get("source"),
+        },
+        "auto_drawing": reg.get("auto_drawing"),
+        "lines": {
+            "regression": line,
+            "channel_upper": channel_upper,
+            "channel_lower": channel_lower,
+        },
+        "raw": reg,
     }
