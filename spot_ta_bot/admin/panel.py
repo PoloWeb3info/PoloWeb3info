@@ -877,10 +877,10 @@ let sigState = {{ signals: [], selected: null }};
 let tmState = {{ snap: null, bucket: 'open_positions', selected: null }};
 const TM_COLS = [
   ['status','Status'],['trade_id','Trade/Order ID'],['symbol','Symbol'],['strategy_name','Strategy'],
-  ['entry_price','Entry'],['average_entry_price','Avg Entry'],['current_price','Current'],
+  ['entry_price','Entry'],['average_entry_price','Avg Entry'],['current_price','Current/Exit'],
   ['position_quantity','Qty'],['stop_loss','SL'],['take_profit','TP'],
   ['gross_pnl','Gross PnL'],['net_pnl','Net PnL'],['total_commission','Commission'],
-  ['entry_reason','Entry Reason'],['exit_reason','Exit Reason']
+  ['entry_reason','Entry Reason'],['exit_reason','Exit Reason'],['closed_at','Closed At']
 ];
 const SIG_COLS = [
   ['signal_status','Status'],['signal_id','Signal ID'],['symbol','Symbol'],['strategy','Strategy'],

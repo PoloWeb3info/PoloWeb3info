@@ -114,87 +114,163 @@ class TradeManagementEngine:
             "hard_rule": self.cfg.as_dict()["hard_rule"],
         }
 
-    def _open_positions(self, bot: Any, st: dict[str, Any], price: float | None) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        pos = None
-        if bot is not None:
-            pos = bot.execution.portfolio.position
-            if price is None:
-                price = bot.execution.portfolio.mark_px or None
-        if pos is None:
-            op = (st.get("analytics") or {}).get("open_position")
-            if isinstance(op, dict) and op:
-                pos = op
-        if not pos:
-            return rows
-        if hasattr(pos, "symbol"):
-            entry = float(pos.entry_px)
-            qty = float(pos.qty)
-            stop = float(pos.stop_px)
-            take = float(pos.take_px)
-            symbol = pos.symbol
-            size = float(pos.size_usdt)
-            meta = getattr(pos, "protection_meta", None) or {}
-        else:
-            entry = float(pos.get("entry_px") or pos.get("entry_price") or 0)
-            qty = float(pos.get("qty") or pos.get("position_quantity") or 0)
-            stop = float(pos.get("stop_px") or pos.get("stop_loss") or 0)
-            take = float(pos.get("take_px") or pos.get("take_profit") or 0)
-            symbol = pos.get("symbol")
-            size = float(pos.get("size_usdt") or (entry * qty if entry and qty else 0))
-            meta = pos.get("protection_meta") or {}
+    @staticmethod
+    def _norm_sym(symbol: str | None) -> str:
+        return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
 
-        cur = float(price or entry)
+    @staticmethod
+    def _sane_close_row(row: dict[str, Any]) -> bool:
+        """Drop cross-pair contaminated completions (e.g. APT exit priced like ETH)."""
+        try:
+            entry = float(row.get("entry_price") or row.get("average_entry_price") or 0)
+            exit_px = float(row.get("current_price") or row.get("exit_price") or 0)
+            qty = float(row.get("position_quantity") or 0)
+            net = float(row.get("net_pnl") or 0)
+        except (TypeError, ValueError):
+            return False
+        if entry <= 0 or exit_px <= 0 or qty <= 0:
+            return False
+        if exit_px > entry * 5.0 or exit_px < entry * 0.2:
+            return False
+        # Absurd absolute PnL for spot bot size (~$100 book) → junk.
+        if abs(net) > 500:
+            return False
+        return True
+
+    def _row_from_position(
+        self,
+        *,
+        symbol: str,
+        entry: float,
+        qty: float,
+        stop: float,
+        take: float,
+        size: float,
+        cur: float,
+        meta: dict[str, Any],
+        st: dict[str, Any],
+    ) -> dict[str, Any]:
         gross = (cur - entry) * qty if entry and qty else 0.0
-        # Estimate fee drag for display (sim fee rate 0.1% each side not yet paid on exit)
         fee_est = abs(size) * 0.001 + abs(cur * qty) * 0.001
         net = gross - fee_est
         strategy = (st.get("signal") or {}).get("strategy_id") or meta.get("strategy_id") or "default"
-        entry_reason = meta.get("entry_reason") or (st.get("signal") or {}).get("reasons")
+        entry_reason = meta.get("entry_reason")
+        if not entry_reason and meta.get("hydrated_from_exchange"):
+            entry_reason = "hydrated_live"
         if isinstance(entry_reason, list):
             entry_reason = "; ".join(str(x) for x in entry_reason[:6])
-        rows.append(
-            {
-                "trade_id": f"open_{symbol}",
-                "symbol": symbol,
-                "status": "Open",
-                "entry_price": entry,
-                "average_entry_price": entry,
-                "current_price": cur,
-                "position_quantity": qty,
-                "stop_loss": stop,
-                "take_profit": take,
-                "gross_pnl": round(gross, 6),
-                "net_pnl": round(net, 6),
-                "total_commission": round(fee_est / 2, 6),  # entry commission already paid approx
-                "strategy_name": strategy,
-                "entry_reason": entry_reason or "signal_entry",
-                "exit_reason": None,
-            }
-        )
+        return {
+            "trade_id": f"open_{symbol}",
+            "symbol": symbol,
+            "status": "Open",
+            "entry_price": entry,
+            "average_entry_price": entry,
+            "current_price": cur,
+            "position_quantity": qty,
+            "stop_loss": stop,
+            "take_profit": take,
+            "gross_pnl": round(gross, 6),
+            "net_pnl": round(net, 6),
+            "total_commission": round(fee_est / 2, 6),
+            "strategy_name": strategy,
+            "entry_reason": entry_reason or "signal_entry",
+            "exit_reason": None,
+        }
+
+    def _open_positions(self, bot: Any, st: dict[str, Any], price: float | None) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        marks: dict[str, float] = {}
+        positions: list[Any] = []
+
+        if bot is not None:
+            pf = bot.execution.portfolio
+            marks = dict(getattr(pf, "mark_prices", {}) or {})
+            if price is None:
+                price = getattr(pf, "mark_px", None) or None
+            positions = list((getattr(pf, "positions", None) or {}).values())
+            # Compat: older single-position books.
+            if not positions and getattr(pf, "position", None) is not None:
+                positions = [pf.position]
+
+        if not positions:
+            analytics = st.get("analytics") or {}
+            multi = analytics.get("open_positions")
+            if isinstance(multi, list) and multi:
+                positions = multi
+            else:
+                op = analytics.get("open_position")
+                if isinstance(op, dict) and op:
+                    positions = [op]
+
+        for pos in positions:
+            if hasattr(pos, "symbol"):
+                entry = float(pos.entry_px)
+                qty = float(pos.qty)
+                stop = float(pos.stop_px)
+                take = float(pos.take_px)
+                symbol = str(pos.symbol)
+                size = float(pos.size_usdt or (entry * qty))
+                meta = getattr(pos, "protection_meta", None) or {}
+            else:
+                entry = float(pos.get("entry_px") or pos.get("entry_price") or 0)
+                qty = float(pos.get("qty") or pos.get("position_quantity") or 0)
+                stop = float(pos.get("stop_px") or pos.get("stop_loss") or 0)
+                take = float(pos.get("take_px") or pos.get("take_profit") or 0)
+                symbol = str(pos.get("symbol") or "")
+                size = float(pos.get("size_usdt") or (entry * qty if entry and qty else 0))
+                meta = pos.get("protection_meta") or {}
+            if not symbol or qty <= 0 or entry <= 0:
+                continue
+            key = self._norm_sym(symbol)
+            cur = float(marks.get(key) or price or entry)
+            # Contaminated mark (ETH stamped on alt) — fall back to entry.
+            if entry > 0 and cur > 0 and (cur > entry * 5.0 or cur < entry * 0.2):
+                cur = entry
+            rows.append(
+                self._row_from_position(
+                    symbol=symbol,
+                    entry=entry,
+                    qty=qty,
+                    stop=stop,
+                    take=take,
+                    size=size,
+                    cur=cur,
+                    meta=dict(meta) if isinstance(meta, dict) else {},
+                    st=st,
+                )
+            )
         return rows
 
     def _pending_orders(self, bot: Any, st: dict[str, Any]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         orders = []
+        open_syms = {self._norm_sym(r.get("symbol")) for r in self._open_positions(bot, st, st.get("price"))}
         if bot is not None:
             orders = list(bot.execution.portfolio.pending_orders or [])
         for o in orders:
             if getattr(o, "status", None) not in {"open", "partial"}:
                 continue
-            if getattr(o, "order_type", None) not in {"entry", "stop_loss", "take_profit"}:
+            otype = getattr(o, "order_type", None)
+            if otype not in {"entry", "stop_loss", "take_profit"}:
+                continue
+            # Protective legs only for currently open symbols; always keep entry pendings.
+            if otype in {"stop_loss", "take_profit"} and open_syms and self._norm_sym(o.symbol) not in open_syms:
                 continue
             meta = getattr(o, "meta", None) or {}
+            mark = None
+            if bot is not None:
+                marks = getattr(bot.execution.portfolio, "mark_prices", {}) or {}
+                mark = marks.get(self._norm_sym(o.symbol))
             rows.append(
                 {
                     "order_id": o.order_id,
                     "symbol": o.symbol,
                     "side": o.side,
-                    "order_type": o.order_type,
+                    "order_type": otype,
                     "status": "Pending" if o.status == "open" else "Partial",
                     "entry_price": o.price,
                     "average_entry_price": o.price,
-                    "current_price": st.get("price"),
+                    "current_price": mark if mark is not None else st.get("price"),
                     "position_quantity": o.qty,
                     "stop_loss": None,
                     "take_profit": None,
@@ -202,13 +278,85 @@ class TradeManagementEngine:
                     "net_pnl": None,
                     "total_commission": None,
                     "strategy_name": meta.get("strategy_id") or (st.get("signal") or {}).get("strategy_id"),
-                    "entry_reason": meta.get("style") or "pending_entry",
+                    "entry_reason": meta.get("style") or ("protective_" + str(otype) if otype != "entry" else "pending_entry"),
                     "exit_reason": None,
                     "filled_qty": meta.get("filled_qty") or 0,
                     "created_at": o.created_at,
                 }
             )
         return rows
+
+    def _completed_from_binance(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Build completed rows from Binance myTrades FIFO (live truth)."""
+        try:
+            from spot_ta_bot.modules.api_integration.client import SpotApiClient
+            from spot_ta_bot.modules.exchange_credentials import fetch_live_spot_balances
+            from spot_ta_bot.modules.performance_metrics import _fifo_match_trades
+            from spot_ta_bot.security import security_state
+        except Exception:  # noqa: BLE001
+            return []
+        if not security_state().live_orders_allowed:
+            return []
+        try:
+            bal = fetch_live_spot_balances(force=True, quote_asset="USDT", base_asset=None) or {}
+        except Exception:  # noqa: BLE001
+            bal = {}
+        client = SpotApiClient()
+        rows: list[dict[str, Any]] = []
+        # Prefer symbols we actually traded recently: open bases + recent fills in status + common alts from ledger.
+        symbols: set[str] = set()
+        for a in bal.get("assets") or []:
+            asset = str(a.get("asset") or "").upper()
+            if asset and asset not in {"USDT", "USD", "BUSD", "FDUSD", "BFUSD", "BNB", "USDC"}:
+                symbols.add(f"{asset}USDT")
+        # Also scan completions/fills for symbols even after flat.
+        for src in (load_trade_completions(limit=100).get("completions") or []):
+            sym = self._norm_sym(src.get("symbol"))
+            if sym.endswith("USDT") and len(sym) > 4:
+                symbols.add(sym)
+        # Hard-include recent live movers from known fills path.
+        for extra in ("WOOUSDT", "APTUSDT", "JUPUSDT", "AEVOUSDT", "GALAUSDT", "PEPEUSDT", "MUBARAKUSDT"):
+            symbols.add(extra)
+        for sym in sorted(symbols):
+            try:
+                tr = client.query_trades(sym, limit=80, force=True)
+                trades = list(tr.get("trades") or []) if tr.get("ok") else []
+            except Exception:  # noqa: BLE001
+                continue
+            if not trades:
+                continue
+            closed, _, _ = _fifo_match_trades(trades)
+            base = sym[:-4] if sym.endswith("USDT") else sym
+            display = f"{base}/USDT"
+            for c in closed[-20:]:
+                entry = float(c.get("entry_px") or 0)
+                exit_px = float(c.get("price") or 0)
+                qty = float(c.get("qty") or 0)
+                net = float(c.get("pnl") or 0)
+                fee = float(c.get("fee") or 0)
+                row = {
+                    "trade_id": f"bn_{sym}_{int(float(c.get('ts') or 0) * 1000)}_{qty}",
+                    "symbol": display,
+                    "status": "Completed",
+                    "entry_price": entry,
+                    "average_entry_price": entry,
+                    "current_price": exit_px,
+                    "position_quantity": qty,
+                    "stop_loss": None,
+                    "take_profit": None,
+                    "gross_pnl": round(net + fee, 6),
+                    "net_pnl": round(net, 6),
+                    "total_commission": round(fee, 6),
+                    "strategy_name": "live_binance",
+                    "entry_reason": "binance_fifo",
+                    "exit_reason": "exchange_fill",
+                    "closed_at": float(c.get("ts") or 0),
+                    "source": "binance_mytrades",
+                }
+                if self._sane_close_row(row):
+                    rows.append(row)
+        rows.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
+        return rows[:limit]
 
     def _completed_trades(self, st: dict[str, Any]) -> list[dict[str, Any]]:
         data = load_trade_completions(limit=self.cfg.max_history)
@@ -217,60 +365,82 @@ class TradeManagementEngine:
             if not c.get("completed"):
                 continue
             snap = c.get("strategy_snapshot") or {}
-            rows.append(
-                {
-                    "trade_id": c.get("completion_id") or c.get("trade_id") or f"done_{c.get('closed_at')}",
-                    "symbol": c.get("symbol") or snap.get("symbol") or st.get("symbol"),
-                    "status": "Completed",
-                    "entry_price": c.get("entry_average_price"),
-                    "average_entry_price": c.get("entry_average_price"),
-                    "current_price": c.get("exit_average_price"),
-                    "position_quantity": c.get("exit_quantity"),
-                    "stop_loss": snap.get("stop_loss") or snap.get("stop_px"),
-                    "take_profit": snap.get("take_profit") or snap.get("take_px"),
-                    "gross_pnl": c.get("gross_pnl_usdt"),
-                    "net_pnl": c.get("realized_net_pnl_usdt"),
-                    "total_commission": c.get("commissions_usdt"),
-                    "strategy_name": snap.get("strategy_id") or snap.get("strategy_name") or "default",
-                    "entry_reason": (
-                        snap.get("entry_reason")
-                        or (
-                            (snap.get("reasons") or [None])[0]
-                            if isinstance(snap.get("reasons"), list)
-                            else None
-                        )
-                    ),
-                    "exit_reason": c.get("exit_reason"),
-                    "closed_at": c.get("closed_at"),
-                    "signal_id": snap.get("signal_id") or c.get("signal_id"),
-                }
-            )
-        # Fallback: sell fills from analytics if no completions yet
-        if not rows:
-            fills = (st.get("analytics") or {}).get("recent_fills") or []
-            for f in fills:
-                if f.get("side") != "sell":
-                    continue
-                rows.append(
-                    {
-                        "trade_id": f"fill_{f.get('ts')}",
-                        "symbol": f.get("symbol") or st.get("symbol"),
-                        "status": "Completed",
-                        "entry_price": None,
-                        "average_entry_price": None,
-                        "current_price": f.get("price"),
-                        "position_quantity": f.get("qty"),
-                        "stop_loss": None,
-                        "take_profit": None,
-                        "gross_pnl": f.get("pnl"),
-                        "net_pnl": f.get("pnl"),
-                        "total_commission": f.get("fee") or f.get("commission"),
-                        "strategy_name": "default",
-                        "entry_reason": None,
-                        "exit_reason": f.get("reason"),
-                    }
-                )
-        return rows[:100]
+            symbol = c.get("symbol") or snap.get("symbol")
+            # Prefer exit fill symbol when snapshot was polluted by cycle symbol.
+            exits = c.get("actual_exit_fills") or []
+            if exits and isinstance(exits[0], dict) and exits[0].get("symbol"):
+                symbol = exits[0].get("symbol") or symbol
+            row = {
+                "trade_id": c.get("completion_id") or c.get("trade_id") or f"done_{c.get('closed_at')}",
+                "symbol": symbol or st.get("symbol"),
+                "status": "Completed",
+                "entry_price": c.get("entry_average_price"),
+                "average_entry_price": c.get("entry_average_price"),
+                "current_price": c.get("exit_average_price"),
+                "position_quantity": c.get("exit_quantity"),
+                "stop_loss": snap.get("stop_loss") or snap.get("stop_px"),
+                "take_profit": snap.get("take_profit") or snap.get("take_px"),
+                "gross_pnl": c.get("gross_pnl_usdt"),
+                "net_pnl": c.get("realized_net_pnl_usdt"),
+                "total_commission": c.get("commissions_usdt"),
+                "strategy_name": snap.get("strategy_id") or snap.get("strategy_name") or "default",
+                "entry_reason": (
+                    snap.get("entry_reason")
+                    or (
+                        (snap.get("reasons") or [None])[0]
+                        if isinstance(snap.get("reasons"), list)
+                        else None
+                    )
+                ),
+                "exit_reason": c.get("exit_reason"),
+                "closed_at": c.get("closed_at"),
+                "signal_id": snap.get("signal_id") or c.get("signal_id"),
+                "source": "trade_completions",
+            }
+            if self._sane_close_row(row):
+                rows.append(row)
+
+        # Always merge Binance FIFO closes so admin shows real last trades.
+        live_rows = self._completed_from_binance(limit=80)
+        rows = self._merge_unique(rows, live_rows)
+
+        # Also surface sell fills from analytics (symbol-scoped sanity).
+        fills = (st.get("analytics") or {}).get("recent_fills") or []
+        for f in fills:
+            if str(f.get("side") or "").lower() != "sell":
+                continue
+            row = {
+                "trade_id": f"fill_{f.get('symbol')}_{f.get('ts')}",
+                "symbol": f.get("symbol") or st.get("symbol"),
+                "status": "Completed",
+                "entry_price": f.get("entry_px"),
+                "average_entry_price": f.get("entry_px"),
+                "current_price": f.get("price"),
+                "position_quantity": f.get("qty"),
+                "stop_loss": None,
+                "take_profit": None,
+                "gross_pnl": f.get("pnl"),
+                "net_pnl": f.get("pnl"),
+                "total_commission": f.get("fee") or f.get("commission"),
+                "strategy_name": "default",
+                "entry_reason": None,
+                "exit_reason": f.get("reason"),
+                "closed_at": f.get("ts"),
+                "source": "analytics_fill",
+            }
+            # Only keep if entry known and sane, or skip incomplete.
+            if row.get("entry_price") and self._sane_close_row(row):
+                rows.append(row)
+            elif not row.get("entry_price") and float(row.get("current_price") or 0) > 0:
+                # Keep sell-only analytics with modest pnl.
+                try:
+                    if abs(float(row.get("net_pnl") or 0)) <= 500:
+                        rows.append(row)
+                except (TypeError, ValueError):
+                    pass
+
+        rows.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
+        return self._merge_unique(rows, [])[:100]
 
     def _cancelled_orders(self, bot: Any, ledger: dict[str, Any]) -> list[dict[str, Any]]:
         rows = list(ledger.get("cancelled_orders") or [])
@@ -292,10 +462,25 @@ class TradeManagementEngine:
         return self._merge_unique(rows, [])[-100:]
 
     def _partial_fills(self, bot: Any, ledger: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = list(ledger.get("partial_fills") or [])
+        # Prefer live open partials only — ledger history was flooding the admin tab.
+        rows: list[dict[str, Any]] = []
         if bot is not None:
+            for o in bot.execution.portfolio.pending_orders or []:
+                if getattr(o, "status", None) == "partial" and getattr(o, "order_type", None) == "entry":
+                    rows.append(
+                        {
+                            "order_id": o.order_id,
+                            "symbol": o.symbol,
+                            "status": "Partial",
+                            "entry_price": o.price,
+                            "average_entry_price": o.price,
+                            "position_quantity": o.qty,
+                            "filled_qty": (o.meta or {}).get("filled_qty"),
+                            "entry_reason": (o.meta or {}).get("style") or "partial_entry",
+                        }
+                    )
             for f in bot.execution.portfolio.fills or []:
-                if f.get("partial") or f.get("order_status") == "PARTIAL":
+                if f.get("partial") and str(f.get("order_status") or "").upper() == "PARTIALLY_FILLED":
                     rows.append(
                         {
                             "order_id": f.get("order_id"),
@@ -310,19 +495,9 @@ class TradeManagementEngine:
                             "net_pnl": f.get("pnl"),
                         }
                     )
-            for o in bot.execution.portfolio.pending_orders or []:
-                if getattr(o, "status", None) == "partial":
-                    rows.append(
-                        {
-                            "order_id": o.order_id,
-                            "symbol": o.symbol,
-                            "status": "Partial",
-                            "entry_price": o.price,
-                            "position_quantity": o.qty,
-                            "filled_qty": (o.meta or {}).get("filled_qty"),
-                        }
-                    )
-        return self._merge_unique(rows, [])[-100:]
+        if not rows:
+            rows = list(ledger.get("partial_fills") or [])[-20:]
+        return self._merge_unique(rows, [])[-50:]
 
     @staticmethod
     def _merge_unique(base: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[dict[str, Any]]:

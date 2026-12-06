@@ -1,0 +1,127 @@
+"""Admin Trade Management must show all open pairs + sane completed trades."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from spot_ta_bot.modules.execution.engine import ExecutionEngine, OpenPosition, PendingOrder
+from spot_ta_bot.modules.trade_management import TradeManagementConfig, TradeManagementEngine
+from spot_ta_bot.modules.trade_placement.trade_completion import _pair_round_trip
+from spot_ta_bot.runtime_registry import clear_bot, register_bot
+
+
+class _Bot:
+    def __init__(self) -> None:
+        self.execution = ExecutionEngine(starting_capital_usdt=100.0, trading_mode="live")
+        self.backend = None
+
+
+@pytest.fixture()
+def eng(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TRADE_MANAGEMENT_PATH", str(tmp_path / "tm.json"))
+    monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
+    (tmp_path / "status.json").write_text(
+        '{"symbol":"WOO/USDT","price":0.009,"trading_mode":"live",'
+        '"effective_execution_mode":"live","cycle":1,'
+        '"signal":{"strategy_id":"strategy_a"},'
+        '"analytics":{"open_positions":[],"recent_fills":[]}}',
+        encoding="utf-8",
+    )
+    bot = _Bot()
+    bot.execution.portfolio.position = OpenPosition(
+        symbol="APT/USDT", qty=10.0, entry_px=0.37, stop_px=0.366, take_px=0.375, opened_at=1.0, size_usdt=3.7
+    )
+    bot.execution.portfolio.position = OpenPosition(
+        symbol="WOO/USDT", qty=1000.0, entry_px=0.009, stop_px=0.0089, take_px=0.00915, opened_at=2.0, size_usdt=9.0
+    )
+    bot.execution.mark(0.371, symbol="APT/USDT")
+    bot.execution.mark(0.0091, symbol="WOO/USDT")
+    bot.execution.portfolio.pending_orders.extend(
+        [
+            PendingOrder(
+                order_id="sl_apt",
+                symbol="APT/USDT",
+                side="sell",
+                order_type="stop_loss",
+                qty=10.0,
+                price=0.366,
+                status="open",
+                created_at=1.0,
+                meta={"protective": True},
+            ),
+            PendingOrder(
+                order_id="sl_btc_stale",
+                symbol="BTC/USDT",
+                side="sell",
+                order_type="stop_loss",
+                qty=0.001,
+                price=40000.0,
+                status="open",
+                created_at=1.0,
+                meta={"protective": True},
+            ),
+            PendingOrder(
+                order_id="entry_1",
+                symbol="JUP/USDT",
+                side="buy",
+                order_type="entry",
+                qty=50.0,
+                price=0.21,
+                status="open",
+                created_at=3.0,
+                meta={"style": "marketable_limit"},
+            ),
+        ]
+    )
+    register_bot(bot)
+    yield TradeManagementEngine(TradeManagementConfig())
+    clear_bot()
+
+
+def test_open_positions_lists_all_pairs(eng: TradeManagementEngine) -> None:
+    snap = eng.snapshot()
+    symbols = {r["symbol"] for r in snap["open_positions"]}
+    assert symbols == {"APT/USDT", "WOO/USDT"}
+    assert snap["counts"]["open_positions"] == 2
+
+
+def test_pending_drops_stale_protective_keeps_entries(eng: TradeManagementEngine) -> None:
+    snap = eng.snapshot()
+    pending = snap["pending_orders"]
+    ids = {p["order_id"] for p in pending}
+    assert "sl_apt" in ids
+    assert "entry_1" in ids
+    assert "sl_btc_stale" not in ids
+
+
+def test_pair_round_trip_is_symbol_scoped() -> None:
+    fills = [
+        {"side": "buy", "symbol": "BTC/USDT", "qty": 0.001, "price": 50000.0, "ts": 1.0},
+        {"side": "buy", "symbol": "WOO/USDT", "qty": 1000.0, "price": 0.009, "ts": 2.0},
+        {"side": "sell", "symbol": "WOO/USDT", "qty": 1000.0, "price": 0.00915, "ts": 3.0},
+    ]
+    buys, sells, last = _pair_round_trip(fills)
+    assert last is not None
+    assert last["symbol"] == "WOO/USDT"
+    assert len(buys) == 1
+    assert buys[0]["symbol"] == "WOO/USDT"
+    assert sells[0]["price"] == 0.00915
+
+
+def test_sane_close_filters_contaminated(eng: TradeManagementEngine) -> None:
+    bad = {
+        "entry_price": 0.37,
+        "current_price": 1438.0,
+        "position_quantity": 26.0,
+        "net_pnl": 37000.0,
+    }
+    good = {
+        "entry_price": 0.00873,
+        "current_price": 0.00886,
+        "position_quantity": 2243.0,
+        "net_pnl": 0.29,
+    }
+    assert eng._sane_close_row(bad) is False
+    assert eng._sane_close_row(good) is True

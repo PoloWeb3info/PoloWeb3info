@@ -669,6 +669,60 @@ class SpotTABot:
                     qty,
                     notional,
                 )
+                # Record a completion so admin Trade Management shows the closed trade.
+                try:
+                    from spot_ta_bot.modules.trade_placement.trade_completion import (
+                        TradeCompletionResult,
+                        persist_trade_completion,
+                    )
+
+                    entry = float(getattr(pos, "entry_px", 0.0) or 0.0) if pos else 0.0
+                    # Best-effort exit from latest sell trade on this symbol.
+                    exit_px = mid or entry
+                    exit_qty = float(getattr(pos, "qty", 0.0) or 0.0) if pos else 0.0
+                    try:
+                        tr = client.query_trades(f"{base}USDT", limit=5, force=True)
+                        for t in reversed(list(tr.get("trades") or []) if tr.get("ok") else []):
+                            if bool(t.get("isBuyer")):
+                                continue
+                            exit_px = float(t.get("price") or exit_px)
+                            exit_qty = float(t.get("qty") or exit_qty)
+                            break
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if entry > 0 and exit_px > 0 and exit_qty > 0 and not (
+                        exit_px > entry * 5.0 or exit_px < entry * 0.2
+                    ):
+                        gross = (exit_px - entry) * exit_qty
+                        persist_trade_completion(
+                            TradeCompletionResult(
+                                completed=True,
+                                idle=False,
+                                symbol=display,
+                                exit_quantity=exit_qty,
+                                exit_average_price=exit_px,
+                                entry_average_price=entry,
+                                gross_pnl_usdt=gross,
+                                commissions_usdt=0.0,
+                                execution_costs_usdt=0.0,
+                                realized_net_pnl_usdt=gross,
+                                exit_reason="exchange_close_resync",
+                                closed_at=now,
+                                reasons=["resync_closed_position"],
+                                actual_exit_fills=[
+                                    {
+                                        "qty": exit_qty,
+                                        "price": exit_px,
+                                        "side": "sell",
+                                        "symbol": display,
+                                        "reason": "exchange_close_resync",
+                                        "ts": now,
+                                    }
+                                ],
+                            )
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("resync completion persist failed symbol=%s err=%s", display, exc)
                 self.execution.portfolio.pending_orders = [
                     o
                     for o in self.execution.portfolio.pending_orders
