@@ -214,6 +214,8 @@ def test_admin_signals_api(env: Path) -> None:
     assert "spread" in ids
     assert "centralized_signal_engine" in body["features"]
     assert "live_preview" in body["features"]
+    assert "score_does_not_authorize_trade" in body["features"]
+    assert body["score_authorizes_trade"] is False
 
     r2 = client.get("/api/admin/signals/inputs", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200

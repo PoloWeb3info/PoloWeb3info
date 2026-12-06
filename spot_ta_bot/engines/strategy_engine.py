@@ -45,10 +45,33 @@ class StrategyEngine:
             return {**base, "execute": False, "reason": "paper_trading_disabled"}
         if not scored_signal.get("allow_trade"):
             return {**base, "execute": False, "reason": "signal_not_actionable"}
+        # §9.1 — score never independently authorizes a trade
+        if scored_signal.get("score_authorizes_trade") is True:
+            return {
+                **base,
+                "execute": False,
+                "reason": "score_must_not_authorize_trade",
+                "note": "engineering_rule_score_not_authorization",
+            }
+        classification = scored_signal.get("classification") or (scored_signal.get("scoring") or {}).get(
+            "classification"
+        )
+        if classification == "reject":
+            return {
+                **base,
+                "execute": False,
+                "reason": "score_classification_reject",
+                "classification": classification,
+                "score": scored_signal.get("score"),
+            }
+        # Qualified/Strong still require allow_trade from the full engine+controls path above
         return {
             **base,
             "execute": True,
             "reason": "strategy_go",
             "action": scored_signal.get("action"),
-            "note": "strategy_never_sends_orders_to_binance",
+            "classification": classification,
+            "score": scored_signal.get("score"),
+            "score_authorizes_trade": False,
+            "note": "strategy_never_sends_orders_to_binance;score_is_not_authorization",
         }

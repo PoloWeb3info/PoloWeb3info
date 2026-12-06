@@ -37,7 +37,11 @@ class BackendRuntime:
             indicator_cfg=cfg.indicator,
             regression_cfg=cfg.regression,
         )
-        self.signal_scoring = SignalScoringEngine(cfg.indicator, min_confirmations=cfg.min_confirmations)
+        self.signal_scoring = SignalScoringEngine(
+            cfg.indicator,
+            min_confirmations=cfg.min_confirmations,
+            system_cfg=cfg,
+        )
         self.strategy = StrategyEngine()
         self.risk = RiskManagementEngine(core_risk)
         self.fees = FeeCalculationEngine()

@@ -395,12 +395,32 @@ class SystemWorkflow:
             for f in (scored.get("factor_breakdown") or [])
         ):
             scored = self.backend.multi_timeframe.apply_to_scored(scored, mtf)
+            # §9.1 re-assert: score never authorizes; Reject demotes BUY
+            from spot_ta_bot.modules.signals.scoring import CLASSIFICATION_REJECT, apply_score_gate
+
+            gated = apply_score_gate(
+                allow_trade=bool(scored.get("allow_trade")),
+                action=str(scored.get("action") or "hold"),
+                scoring=scored.get("scoring") or {"classification": CLASSIFICATION_REJECT},
+            )
+            scored["allow_trade"] = bool(gated["allow_trade"]) and bool(scored.get("allow_trade"))
+            scored["score_authorizes_trade"] = False
+            if (scored.get("classification") == CLASSIFICATION_REJECT) and scored.get("action") == "buy":
+                scored["allow_trade"] = False
+                scored["action"] = "hold"
+            if scored.get("signal") is not None and hasattr(scored["signal"], "action"):
+                from spot_ta_bot.modules.analysis.multi_timeframe import _rebuild_signal
+
+                scored = _rebuild_signal({**scored, **{k: scored[k] for k in ("action", "allow_trade") if k in scored}})
         signal = scored["signal"]
         mark(
             "signal_generation",
             section="9_signal_generation_engine",
             action=signal.action,
             score=scored.get("score"),
+            classification=scored.get("classification"),
+            classification_label=scored.get("classification_label"),
+            score_authorizes_trade=False,
             confidence=signal.confidence,
             regression_channel_signals=channel_signals.get("active_codes"),
             inputs_used=scored.get("inputs_used"),
@@ -411,13 +431,25 @@ class SystemWorkflow:
             centralized=True,
             spot_only_no_short=True,
         )
-        confirmed = len(signal.confirmations) >= signal.required_confirmations and signal.allow_trade
+        # Confirmation requires engine allow_trade AND non-reject score — score alone never confirms
+        classification = scored.get("classification")
+        confirmed = (
+            len(signal.confirmations) >= signal.required_confirmations
+            and signal.allow_trade
+            and classification in {"strong_candidate", "qualified_candidate"}
+        )
         mark(
             "signal_confirmation",
+            section="9.1_signal_scoring",
             confirmed=confirmed,
             confirmations=list(signal.confirmations),
             required=signal.required_confirmations,
             reasons=list(signal.reasons),
+            score=scored.get("score"),
+            classification=classification,
+            classification_label=scored.get("classification_label"),
+            score_authorizes_trade=False,
+            note="score_is_not_trade_authorization",
         )
 
         # Strategy emits INTENT only — never exchange orders
