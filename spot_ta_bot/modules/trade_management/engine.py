@@ -146,49 +146,65 @@ class TradeManagementEngine:
                 return False
             return abs(a - b) / max(a, b) <= tol
 
-        # Explicit engine / fill reasons win.
+        # Explicit engine / fill reasons win. exit_reason is always a human label.
         if "partial" in reason and ("take" in reason or "tp" in reason):
-            return {
-                "status": "Partial TP Done",
-                "settle": "partial_tp",
-                "exit_reason": exit_reason or "partial_take_profit",
-            }
+            return {"status": "Partial TP Done", "settle": "partial_tp", "exit_reason": "Partial TP Done"}
         if any(k in reason for k in ("take_profit", "take-profit", "tp_hit", "tp_done", "profit_exit")):
-            return {"status": "TP Done", "settle": "tp", "exit_reason": exit_reason or "take_profit"}
+            return {"status": "TP Done", "settle": "tp", "exit_reason": "TP Done"}
         if any(k in reason for k in ("stop_loss", "stop-loss", "sl_hit", "sl_done", "stop_loss_limit", "loss_exit")):
-            return {"status": "SL Done", "settle": "sl", "exit_reason": exit_reason or "stop_loss"}
+            return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
         if "signal_sell" in reason:
-            return {"status": "Manual Exit", "settle": "manual", "exit_reason": exit_reason or "signal_sell"}
+            return {"status": "Manual Exit", "settle": "manual", "exit_reason": "Manual Exit"}
 
         # Match against known protective levels.
         if exit_px > 0 and tp > 0 and _near(exit_px, tp):
             label = "Partial TP Done" if partial else "TP Done"
-            return {"status": label, "settle": "partial_tp" if partial else "tp", "exit_reason": exit_reason or "take_profit"}
+            return {"status": label, "settle": "partial_tp" if partial else "tp", "exit_reason": label}
         if exit_px > 0 and sl > 0 and _near(exit_px, sl):
-            return {"status": "SL Done", "settle": "sl", "exit_reason": exit_reason or "stop_loss"}
+            return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
 
         # Infer from ~bot defaults (±1% SL / +1.5% TP) when reason is generic exchange_fill.
         if entry > 0 and exit_px > 0:
             ret = (exit_px - entry) / entry
             if ret >= 0.008:  # ~ +0.8% or better → treat as TP path
                 label = "Partial TP Done" if partial else "TP Done"
-                return {
-                    "status": label,
-                    "settle": "partial_tp" if partial else "tp",
-                    "exit_reason": exit_reason or "take_profit_inferred",
-                }
+                return {"status": label, "settle": "partial_tp" if partial else "tp", "exit_reason": label}
             if ret <= -0.005:  # ~ -0.5% or worse → SL path
-                return {
-                    "status": "SL Done",
-                    "settle": "sl",
-                    "exit_reason": exit_reason or "stop_loss_inferred",
-                }
+                return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
             if net > 0:
-                return {"status": "TP Done", "settle": "tp", "exit_reason": exit_reason or "profit_exit"}
+                return {"status": "TP Done", "settle": "tp", "exit_reason": "TP Done"}
             if net < 0:
-                return {"status": "SL Done", "settle": "sl", "exit_reason": exit_reason or "loss_exit"}
+                return {"status": "SL Done", "settle": "sl", "exit_reason": "SL Done"}
 
-        return {"status": "Closed", "settle": "closed", "exit_reason": exit_reason or "closed"}
+        return {"status": "Closed", "settle": "closed", "exit_reason": "Closed"}
+
+    @staticmethod
+    def humanize_entry_reason(raw: str | None) -> str:
+        r = str(raw or "").strip().lower()
+        if not r or r in {"-", "none", "null"}:
+            return "Live buy"
+        mapping = {
+            "binance_fifo": "Live buy (Binance)",
+            "signal_entry": "Signal buy",
+            "hydrated_live": "Live position (synced)",
+            "pending_entry": "Pending entry",
+            "marketable_limit": "Marketable buy",
+            "post_only_limit": "Maker buy",
+            "live_immediate_entry_fill:marketable_limit:filled": "Marketable buy filled",
+            "live_pending_entry_fill:marketable_limit:filled": "Limit buy filled",
+            "qualified_buy": "Qualified signal buy",
+        }
+        if r in mapping:
+            return mapping[r]
+        if "marketable" in r:
+            return "Marketable buy"
+        if "pending" in r or "limit" in r:
+            return "Limit buy"
+        if "signal" in r or "strateg" in r:
+            return "Signal buy"
+        if "hydrat" in r or "resync" in r:
+            return "Live position (synced)"
+        return raw if raw and " " in str(raw) else str(raw or "Live buy").replace("_", " ").title()
 
     def _apply_settle(self, row: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
         info = self.classify_settle_status(
@@ -205,8 +221,9 @@ class TradeManagementEngine:
         out = dict(row)
         out["status"] = info["status"]
         out["settle"] = info["settle"]
-        out["exit_reason"] = info["exit_reason"]
+        out["exit_reason"] = info["exit_reason"]  # human: TP Done / SL Done
         out["settle_label"] = info["status"]
+        out["entry_reason"] = self.humanize_entry_reason(out.get("entry_reason"))
         return out
 
     @staticmethod
@@ -272,8 +289,8 @@ class TradeManagementEngine:
             "net_pnl": round(net, 6),
             "total_commission": round(fee_est / 2, 6),
             "strategy_name": strategy,
-            "entry_reason": entry_reason or "signal_entry",
-            "exit_reason": None,
+            "entry_reason": self.humanize_entry_reason(entry_reason or "signal_entry"),
+            "exit_reason": "— (still open)",
         }
 
     def _open_positions(self, bot: Any, st: dict[str, Any], price: float | None) -> list[dict[str, Any]]:

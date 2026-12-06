@@ -132,16 +132,18 @@ def test_classify_tp_sl_done_labels() -> None:
         exit_reason="take_profit", entry_price=0.00873, exit_price=0.00886
     )
     assert tp["status"] == "TP Done"
+    assert tp["exit_reason"] == "TP Done"
     assert tp["settle"] == "tp"
     sl = TradeManagementEngine.classify_settle_status(
         exit_reason="stop_loss", entry_price=0.00876, exit_price=0.00867
     )
     assert sl["status"] == "SL Done"
-    assert sl["settle"] == "sl"
+    assert sl["exit_reason"] == "SL Done"
     inferred_tp = TradeManagementEngine.classify_settle_status(
         exit_reason="exchange_fill", entry_price=0.00873, exit_price=0.00886, net_pnl=0.29
     )
     assert inferred_tp["status"] == "TP Done"
+    assert inferred_tp["exit_reason"] == "TP Done"
     inferred_sl = TradeManagementEngine.classify_settle_status(
         exit_reason="exchange_fill", entry_price=0.00876, exit_price=0.00867, net_pnl=-0.2
     )
@@ -150,3 +152,22 @@ def test_classify_tp_sl_done_labels() -> None:
         exit_reason="partial_take_profit", entry_price=0.37, exit_price=0.376, partial=True
     )
     assert partial["status"] == "Partial TP Done"
+
+
+def test_humanize_entry_and_apply_settle() -> None:
+    eng = TradeManagementEngine()
+    assert eng.humanize_entry_reason("binance_fifo") == "Live buy (Binance)"
+    row = eng._apply_settle(
+        {
+            "entry_reason": "binance_fifo",
+            "exit_reason": "exchange_fill",
+            "entry_price": 0.00873,
+            "current_price": 0.00886,
+            "net_pnl": 0.29,
+            "stop_loss": 0.00864,
+            "take_profit": 0.00886,
+        }
+    )
+    assert row["entry_reason"] == "Live buy (Binance)"
+    assert row["exit_reason"] == "TP Done"
+    assert row["status"] == "TP Done"
