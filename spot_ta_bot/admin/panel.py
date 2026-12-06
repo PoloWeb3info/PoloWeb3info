@@ -1072,14 +1072,43 @@ function softRefreshFromWs(msg) {{
   }}
   if (String(active).includes('/exchange-api') && exchangeCredInputsBusy()) return;
   if (String(active).includes('/indicators') && indicatorsFormBusy()) return;
+  // Trades/positions update from the positions channel — no full HTTP reload.
+  if (String(active).includes('/trades') && !String(active).includes('trade-placement')) return;
   load(active);
+}}
+function applyPositionsLive(msg) {{
+  if (!msg) return;
+  // Patch Trade Management open-positions table without auto page refresh.
+  if (typeof tmState !== 'undefined' && tmState) {{
+    tmState.snap = Object.assign({{}}, tmState.snap || {{}}, {{
+      ok: true,
+      open_positions: msg.open_positions || [],
+      pending_orders: msg.pending_orders || (tmState.snap || {{}}).pending_orders || [],
+      counts: Object.assign({{}}, (tmState.snap || {{}}).counts || {{}}, msg.counts || {{}}),
+      settle_summary: Object.assign({{}}, (tmState.snap || {{}}).settle_summary || {{}}, msg.settle_summary || {{}}),
+    }});
+    if (String(active).includes('/trades') && !String(active).includes('trade-placement')) {{
+      try {{ renderTradesBucket(); }} catch(e) {{}}
+    }}
+  }}
+  const h = document.getElementById('health');
+  if (h && msg.active_positions != null) {{
+    const parts = (h.textContent || '').split(' · ');
+    // Keep mode/eq if present; refresh pos count.
+    if (parts.length >= 3) {{
+      parts[2] = 'pos ' + msg.active_positions;
+      h.textContent = parts.join(' · ');
+    }}
+  }}
 }}
 function applyLiveStatus(msg) {{
   lastLiveStatus = msg;
   const h = document.getElementById('health');
   if (h && msg) {{
     const eq = (msg.equity_usdt != null) ? Number(msg.equity_usdt).toFixed(2) : '—';
-    h.textContent = (msg.trading_mode || 'mode') + ' · eq ' + eq + ' · pos ' + (msg.active_positions ?? '—');
+    const nPos = msg.active_positions != null ? msg.active_positions
+      : ((msg.counts || {{}}).open_positions != null ? msg.counts.open_positions : '—');
+    h.textContent = (msg.trading_mode || 'mode') + ' · eq ' + eq + ' · pos ' + nPos;
     h.className = 'pill' + (msg.running ? ' ok' : '');
   }}
   // Keep dashboard numbers fresh without a full module reload when already on dash.
@@ -1087,6 +1116,7 @@ function applyLiveStatus(msg) {{
     document.getElementById('m-mode').textContent = msg.trading_mode || 'mode';
     if (msg.symbol) document.getElementById('m-symbol').textContent = msg.symbol;
   }}
+  if (msg && (msg.open_positions || msg.counts)) applyPositionsLive(msg);
 }}
 function connectAdminWs() {{
   if (!ADMIN_LIVE || ADMIN_LIVE.ws_enabled === false) {{
@@ -1099,15 +1129,21 @@ function connectAdminWs() {{
     adminWs = new WebSocket(adminWsUrl());
     adminWs.onopen = () => {{
       adminWs.send(JSON.stringify({{ type: 'auth', password: adminPwd || '' }}));
-      adminWs.send(JSON.stringify({{ type: 'subscribe', channels: ['status', 'candle_closed'] }}));
+      adminWs.send(JSON.stringify({{ type: 'subscribe', channels: ['status', 'positions', 'candle_closed'] }}));
       setWsPill('ok', 'ws live');
     }};
     adminWs.onmessage = (ev) => {{
       let msg = null;
       try {{ msg = JSON.parse(ev.data); }} catch(e) {{ return; }}
       if (!msg || !msg.type) return;
-      if (msg.type === 'hello') setWsPill('ok', 'ws live');
+      if (msg.type === 'hello') {{
+        setWsPill('ok', 'ws live');
+        if (msg.config && msg.config.ws_push_sec) {{
+          setWsPill('ok', 'ws live · ' + msg.config.ws_push_sec + 's');
+        }}
+      }}
       if (msg.type === 'status') applyLiveStatus(msg);
+      if (msg.type === 'positions') applyPositionsLive(msg);
       if (msg.type === 'refresh') softRefreshFromWs(msg);
       if (msg.type === 'error') setWsPill('bad', 'ws auth');
     }};

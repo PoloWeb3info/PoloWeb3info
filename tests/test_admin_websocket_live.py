@@ -13,6 +13,7 @@ def test_live_config_defaults() -> None:
     assert cfg["ws_enabled"] is True
     assert cfg["ws_path"] == "/ws/admin"
     assert cfg["auto_refresh_default"] is False
+    assert cfg["positions_channel"] is True
 
 
 def test_admin_ws_auth_and_status_push() -> None:
@@ -26,6 +27,18 @@ def test_admin_ws_auth_and_status_push() -> None:
         status = ws.receive_json()
         assert status["type"] == "status"
         assert "equity_usdt" in status or "trading_mode" in status
+        assert "open_positions" in status
+        # Initial positions frame (all open pairs) follows status.
+        positions = None
+        for _ in range(6):
+            msg = ws.receive_json()
+            if msg.get("type") == "positions":
+                positions = msg
+                break
+            if msg.get("type") == "status":
+                continue
+        assert positions is not None
+        assert isinstance(positions.get("open_positions"), list)
         ws.send_json({"type": "ping"})
         pong = None
         for _ in range(8):

@@ -1,8 +1,14 @@
-"""Admin panel live WebSocket hub — push updates instead of page auto-refresh."""
+"""Admin panel live WebSocket hub — push updates instead of page auto-refresh.
+
+Reads push settings from ENV (ADMIN_WS_* preferred; PUSHER_* aliases supported
+for the same values users add to .env.ta).
+"""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import time
 from typing import Any
@@ -21,21 +27,85 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
-ADMIN_WS_ENABLED = _env_bool("ADMIN_WS_ENABLED", True)
-ADMIN_WS_PATH = (os.getenv("ADMIN_WS_PATH") or "/ws/admin").strip() or "/ws/admin"
-ADMIN_PUBLIC_WS_URL = (os.getenv("ADMIN_PUBLIC_WS_URL") or "").strip()
-ADMIN_WS_PUSH_SEC = max(1.0, float(os.getenv("ADMIN_WS_PUSH_SEC") or 3.0))
+def _env_first(*names: str, default: str = "") -> str:
+    for name in names:
+        raw = os.getenv(name)
+        if raw is not None and str(raw).strip() != "":
+            return str(raw).strip()
+    return default
+
+
+def ws_settings() -> dict[str, Any]:
+    """Live-read ENV so .env.ta values apply after container recreate."""
+    enabled = _env_bool("ADMIN_WS_ENABLED", _env_bool("PUSHER_ENABLED", True))
+    path = _env_first("ADMIN_WS_PATH", "PUSHER_WS_PATH", "PUSHER_PATH", default="/ws/admin") or "/ws/admin"
+    if not path.startswith("/"):
+        path = "/" + path
+    public = _env_first("ADMIN_PUBLIC_WS_URL", "PUSHER_WS_URL", "PUSHER_URL", "PUSHER_PUBLIC_WS_URL", default="")
+    # Super-fast default 1s; allow down to 0.25s via ENV.
+    push_raw = _env_first("ADMIN_WS_PUSH_SEC", "PUSHER_PUSH_SEC", "ADMIN_WS_INTERVAL_SEC", default="1")
+    try:
+        push_sec = float(push_raw)
+    except ValueError:
+        push_sec = 1.0
+    push_sec = max(0.25, min(push_sec, 30.0))
+    return {
+        "ws_enabled": enabled,
+        "ws_path": path,
+        "ws_public_url": public or None,
+        "ws_push_sec": push_sec,
+        "auto_refresh_default": False,
+        "positions_channel": True,
+        "env_keys": [
+            "ADMIN_WS_ENABLED|PUSHER_ENABLED",
+            "ADMIN_WS_PATH|PUSHER_WS_PATH",
+            "ADMIN_PUBLIC_WS_URL|PUSHER_WS_URL",
+            "ADMIN_WS_PUSH_SEC|PUSHER_PUSH_SEC",
+        ],
+        "note": "WebSocket push replaces full-page auto-refresh; all open positions stream on this socket.",
+    }
 
 
 def live_config_for_ui() -> dict[str, Any]:
+    return ws_settings()
+
+
+# Path used by FastAPI route decorator (import-time). Prefer ADMIN_WS_PATH / PUSHER_WS_PATH.
+ADMIN_WS_PATH = ws_settings()["ws_path"]
+ADMIN_WS_ENABLED = bool(ws_settings()["ws_enabled"])
+ADMIN_PUBLIC_WS_URL = ws_settings().get("ws_public_url") or ""
+ADMIN_WS_PUSH_SEC = float(ws_settings()["ws_push_sec"])
+
+
+def _positions_payload() -> dict[str, Any]:
+    """Compact open-position book for realtime admin (all pairs)."""
+    try:
+        from spot_ta_bot.modules.trade_management import TradeManagementConfig, TradeManagementEngine
+
+        snap = TradeManagementEngine(TradeManagementConfig()).snapshot()
+    except Exception:  # noqa: BLE001
+        st = current_status()
+        overview = st.get("account_overview") or {}
+        analytics = st.get("analytics") or {}
+        return {
+            "open_positions": analytics.get("open_positions") or [],
+            "pending_orders": [],
+            "counts": {
+                "open_positions": overview.get("active_positions") or 0,
+                "pending_orders": 0,
+            },
+        }
     return {
-        "ws_enabled": ADMIN_WS_ENABLED,
-        "ws_path": ADMIN_WS_PATH,
-        "ws_public_url": ADMIN_PUBLIC_WS_URL or None,
-        "ws_push_sec": ADMIN_WS_PUSH_SEC,
-        "auto_refresh_default": False,
-        "note": "WebSocket push replaces full-page auto-refresh; charts refresh on closed-candle events or Recompute.",
+        "open_positions": snap.get("open_positions") or [],
+        "pending_orders": snap.get("pending_orders") or [],
+        "counts": snap.get("counts") or {},
+        "settle_summary": snap.get("settle_summary") or {},
     }
+
+
+def _fingerprint(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
 class AdminWsHub:
@@ -44,6 +114,7 @@ class AdminWsHub:
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
         self._last_candle_key: str | None = None
+        self._last_pos_fp: str | None = None
 
     @property
     def client_count(self) -> int:
@@ -82,6 +153,8 @@ class AdminWsHub:
         reg = analysis.get("regression") or {}
         signal = st.get("signal") or {}
         multi = st.get("multi_pair") or {}
+        book = _positions_payload()
+        settings = ws_settings()
         return {
             "type": "status",
             "ts": time.time(),
@@ -90,18 +163,30 @@ class AdminWsHub:
             "symbol": st.get("symbol") or st.get("primary_symbol"),
             "equity_usdt": capital.get("equity_usdt") or overview.get("current_equity_usdt"),
             "available_balance_usdt": overview.get("available_balance_usdt"),
-            "active_positions": overview.get("active_positions"),
+            "active_positions": book.get("counts", {}).get("open_positions")
+            if book.get("counts")
+            else overview.get("active_positions"),
             "allow_trade": bool(st.get("allow_trade")),
             "signal_action": signal.get("action") or (signal.get("decision") or {}).get("action"),
             "signal_score": signal.get("score") or (signal.get("decision") or {}).get("score"),
             "multi_pair_reason": multi.get("reason"),
+            "open_positions": book.get("open_positions") or [],
+            "pending_orders": book.get("pending_orders") or [],
+            "counts": book.get("counts") or {},
+            "settle_summary": book.get("settle_summary") or {},
             "regression": {
-                "classification": reg.get("classification") or (reg.get("trend_analysis") or {}).get("classification"),
+                "classification": reg.get("classification")
+                or (reg.get("trend_analysis") or {}).get("classification"),
                 "trend": reg.get("trend"),
                 "r_squared": reg.get("r_squared"),
                 "ready": reg.get("ready"),
                 "channel_signals": (reg.get("channel_signals") or {}).get("active_codes")
                 or (reg.get("channel_signals") or {}).get("buy_candidates"),
+            },
+            "ws": {
+                "push_sec": settings["ws_push_sec"],
+                "path": settings["ws_path"],
+                "public_url": settings["ws_public_url"],
             },
             "clients": self.client_count,
         }
@@ -109,7 +194,11 @@ class AdminWsHub:
     def _candle_event(self, snap: dict[str, Any]) -> dict[str, Any] | None:
         st = current_status()
         kline = st.get("kline") or st.get("last_closed_candle") or {}
-        key = f"{snap.get('symbol')}|{kline.get('interval') or st.get('kline_interval')}|{kline.get('ts') or kline.get('close_time') or st.get('last_closed_ts')}"
+        key = (
+            f"{snap.get('symbol')}|"
+            f"{kline.get('interval') or st.get('kline_interval')}|"
+            f"{kline.get('ts') or kline.get('close_time') or st.get('last_closed_ts')}"
+        )
         if key and key != self._last_candle_key and (kline or st.get("last_closed_ts")):
             prev = self._last_candle_key
             self._last_candle_key = key
@@ -122,6 +211,28 @@ class AdminWsHub:
                     "ts": time.time(),
                 }
         return None
+
+    def _positions_event(self, snap: dict[str, Any]) -> dict[str, Any] | None:
+        book = {
+            "open_positions": snap.get("open_positions") or [],
+            "pending_orders": snap.get("pending_orders") or [],
+            "counts": snap.get("counts") or {},
+        }
+        fp = _fingerprint(book)
+        changed = fp != self._last_pos_fp
+        self._last_pos_fp = fp
+        if not changed:
+            return None
+        return {
+            "type": "positions",
+            "ts": time.time(),
+            "open_positions": book["open_positions"],
+            "pending_orders": book["pending_orders"],
+            "counts": book["counts"],
+            "settle_summary": snap.get("settle_summary") or {},
+            "active_positions": (book["counts"] or {}).get("open_positions"),
+            "equity_usdt": snap.get("equity_usdt"),
+        }
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         dead: list[WebSocket] = []
@@ -140,19 +251,26 @@ class AdminWsHub:
 
     async def push_loop(self) -> None:
         while True:
+            settings = ws_settings()
+            if not settings["ws_enabled"]:
+                await asyncio.sleep(1.0)
+                continue
             try:
                 if self.client_count:
                     snap = self.status_snapshot()
                     await self.broadcast(snap)
+                    pos_evt = self._positions_event(snap)
+                    if pos_evt:
+                        await self.broadcast(pos_evt)
                     evt = self._candle_event(snap)
                     if evt:
                         await self.broadcast(evt)
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(ADMIN_WS_PUSH_SEC)
+            await asyncio.sleep(float(settings["ws_push_sec"]))
 
     def ensure_push_loop(self) -> None:
-        if not ADMIN_WS_ENABLED:
+        if not ws_settings()["ws_enabled"]:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -166,7 +284,8 @@ hub = AdminWsHub()
 
 
 async def admin_ws_endpoint(websocket: WebSocket) -> None:
-    if not ADMIN_WS_ENABLED:
+    settings = ws_settings()
+    if not settings["ws_enabled"]:
         await websocket.close(code=1008)
         return
     # Accept the socket first, but only register for broadcasts after auth succeeds.
@@ -188,7 +307,21 @@ async def admin_ws_endpoint(websocket: WebSocket) -> None:
         await hub.register(websocket)
         hub.ensure_push_loop()
         await websocket.send_json({"type": "hello", "ok": True, "config": live_config_for_ui()})
-        await websocket.send_json(hub.status_snapshot())
+        snap = hub.status_snapshot()
+        await websocket.send_json(snap)
+        # Always send an initial positions frame so Trade Management paints immediately.
+        await websocket.send_json(
+            {
+                "type": "positions",
+                "ts": time.time(),
+                "open_positions": snap.get("open_positions") or [],
+                "pending_orders": snap.get("pending_orders") or [],
+                "counts": snap.get("counts") or {},
+                "settle_summary": snap.get("settle_summary") or {},
+                "active_positions": snap.get("active_positions"),
+                "equity_usdt": snap.get("equity_usdt"),
+            }
+        )
         while True:
             msg = await websocket.receive_json()
             if not isinstance(msg, dict):
@@ -197,7 +330,12 @@ async def admin_ws_endpoint(websocket: WebSocket) -> None:
             if mtype in {"ping", "heartbeat"}:
                 await websocket.send_json({"type": "pong", "ts": time.time()})
             elif mtype == "subscribe":
-                await websocket.send_json({"type": "subscribed", "channels": msg.get("channels") or ["status"]})
+                await websocket.send_json(
+                    {
+                        "type": "subscribed",
+                        "channels": msg.get("channels") or ["status", "positions", "candle_closed"],
+                    }
+                )
             elif mtype == "auth":
                 await websocket.send_json({"type": "hello", "ok": True, "config": live_config_for_ui()})
     except WebSocketDisconnect:
