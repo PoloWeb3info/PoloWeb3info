@@ -181,54 +181,234 @@ class Session:
 
 
 _SESSIONS: dict[str, Session] = {}
-SESSION_TTL_SEC = int(os.getenv("ADMIN_SESSION_TTL_SEC") or 3600)
+# Default 24h — short TTL + in-memory-only sessions caused "auto logout" on every deploy.
+SESSION_TTL_SEC = int(os.getenv("ADMIN_SESSION_TTL_SEC") or 86400)
+SESSION_SLIDING = (os.getenv("ADMIN_SESSION_SLIDING") or "1").strip().lower() in {"1", "true", "yes", "on"}
+_SESSION_FILE = "admin_sessions.json"
+_REDIS_PREFIX = "admin:session:"
+
+
+def _session_ttl() -> int:
+    try:
+        return max(300, int(os.getenv("ADMIN_SESSION_TTL_SEC") or SESSION_TTL_SEC or 86400))
+    except ValueError:
+        return 86400
+
+
+def _sessions_path() -> Path:
+    return _data_dir() / _SESSION_FILE
+
+
+def _session_to_dict(sess: Session) -> dict[str, Any]:
+    return {
+        "token": sess.token,
+        "role": sess.role,
+        "created_at": sess.created_at,
+        "expires_at": sess.expires_at,
+        "csrf_token": sess.csrf_token,
+        "ip": sess.ip,
+    }
+
+
+def _session_from_dict(raw: dict[str, Any]) -> Session | None:
+    try:
+        return Session(
+            token=str(raw["token"]),
+            role=str(raw.get("role") or "admin"),
+            created_at=float(raw.get("created_at") or 0),
+            expires_at=float(raw.get("expires_at") or 0),
+            csrf_token=str(raw.get("csrf_token") or ""),
+            ip=(str(raw["ip"]) if raw.get("ip") is not None else None),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _redis_client():
+    url = (os.getenv("REDIS_URL") or "").strip()
+    if not url:
+        return None
+    try:
+        import redis
+
+        client = redis.Redis.from_url(url, decode_responses=True)
+        client.ping()
+        return client
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _persist_session(sess: Session) -> None:
+    ttl = max(1, int(sess.expires_at - time.time()))
+    payload = json.dumps(_session_to_dict(sess))
+    client = _redis_client()
+    if client is not None:
+        try:
+            client.setex(f"{_REDIS_PREFIX}{sess.token}", ttl, payload)
+        except Exception:  # noqa: BLE001
+            pass
+    # File fallback (survives container recreate when data volume is mounted).
+    with _LOCK:
+        try:
+            path = _sessions_path()
+            data: dict[str, Any] = {}
+            if path.is_file():
+                try:
+                    loaded = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:  # noqa: BLE001
+                    data = {}
+            now = time.time()
+            # prune expired
+            data = {
+                k: v
+                for k, v in data.items()
+                if isinstance(v, dict) and float(v.get("expires_at") or 0) > now
+            }
+            data[sess.token] = _session_to_dict(sess)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _load_persisted_session(token: str) -> Session | None:
+    client = _redis_client()
+    if client is not None:
+        try:
+            raw = client.get(f"{_REDIS_PREFIX}{token}")
+            if raw:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return _session_from_dict(parsed)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        path = _sessions_path()
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        raw = data.get(token)
+        if isinstance(raw, dict):
+            return _session_from_dict(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _delete_persisted_session(token: str) -> None:
+    client = _redis_client()
+    if client is not None:
+        try:
+            client.delete(f"{_REDIS_PREFIX}{token}")
+        except Exception:  # noqa: BLE001
+            pass
+    with _LOCK:
+        try:
+            path = _sessions_path()
+            if not path.is_file():
+                return
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and token in data:
+                data.pop(token, None)
+                path.write_text(json.dumps(data), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def create_session(*, role: str | None = None, ip: str | None = None) -> dict[str, Any]:
     tok = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(24)
     now = time.time()
+    ttl = _session_ttl()
     sess = Session(
         token=tok,
         role=resolve_role(role),
         created_at=now,
-        expires_at=now + SESSION_TTL_SEC,
+        expires_at=now + ttl,
         csrf_token=csrf,
         ip=ip,
     )
     with _LOCK:
-        # prune
         dead = [k for k, s in _SESSIONS.items() if s.expires_at < now]
         for k in dead:
             _SESSIONS.pop(k, None)
         _SESSIONS[tok] = sess
+    _persist_session(sess)
     return {
         "ok": True,
         "session_token": tok,
         "csrf_token": csrf,
         "role": sess.role,
         "expires_at": sess.expires_at,
-        "ttl_sec": SESSION_TTL_SEC,
+        "ttl_sec": ttl,
+        "persistent": True,
+        "sliding": SESSION_SLIDING,
     }
 
 
 def get_session(token: str | None) -> Session | None:
     if not token:
         return None
+    now = time.time()
     with _LOCK:
         sess = _SESSIONS.get(token)
-        if not sess:
-            return None
-        if sess.expires_at < time.time():
+    if sess is None:
+        sess = _load_persisted_session(token)
+        if sess is not None:
+            with _LOCK:
+                _SESSIONS[token] = sess
+    if sess is None:
+        return None
+    if sess.expires_at < now:
+        with _LOCK:
             _SESSIONS.pop(token, None)
-            return None
-        return sess
+        _delete_persisted_session(token)
+        return None
+    # Sliding expiry — activity keeps the admin panel logged in.
+    if SESSION_SLIDING:
+        ttl = _session_ttl()
+        # Renew when less than half TTL remains (avoid write storm).
+        if sess.expires_at - now < (ttl * 0.5):
+            sess.expires_at = now + ttl
+            with _LOCK:
+                _SESSIONS[token] = sess
+            _persist_session(sess)
+    return sess
+
+
+def refresh_session(token: str | None) -> dict[str, Any]:
+    sess = get_session(token)
+    if sess is None:
+        return {"ok": False, "authenticated": False}
+    ttl = _session_ttl()
+    sess.expires_at = time.time() + ttl
+    with _LOCK:
+        _SESSIONS[sess.token] = sess
+    _persist_session(sess)
+    return {
+        "ok": True,
+        "authenticated": True,
+        "role": sess.role,
+        "csrf_token": sess.csrf_token,
+        "expires_at": sess.expires_at,
+        "ttl_sec": ttl,
+    }
 
 
 def destroy_session(token: str | None) -> dict[str, Any]:
     with _LOCK:
         if token:
             _SESSIONS.pop(token, None)
+    if token:
+        _delete_persisted_session(token)
     return {"ok": True, "destroyed": True}
 
 
@@ -264,9 +444,12 @@ def auth_capabilities() -> dict[str, Any]:
             "enforced_when_nonempty": True,
         },
         "secure_session_management": {
-            "ttl_sec": SESSION_TTL_SEC,
+            "ttl_sec": _session_ttl(),
             "active_sessions": len(_SESSIONS),
             "token_bytes": 32,
+            "persistent_redis_or_file": True,
+            "sliding": SESSION_SLIDING,
+            "survives_container_recreate": True,
         },
         "csrf_protection": {
             "header": "X-CSRF-Token",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,7 @@ from spot_ta_bot.modules.security_failure.auth import (
     create_session,
     destroy_session,
     get_session,
+    refresh_session,
     timing_safe_password_check,
     totp_enabled,
     totp_secret,
@@ -96,13 +98,20 @@ class LoginBody(BaseModel):
     role: str | None = Field(default=None, max_length=32)
 
 
+def _cookie_max_age() -> int:
+    try:
+        return max(300, int(os.getenv("ADMIN_SESSION_TTL_SEC") or SESSION_TTL_SEC or 86400))
+    except ValueError:
+        return 86400
+
+
 def _set_session_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         key=SESSION_COOKIE,
         value=token,
         httponly=True,
         samesite="lax",
-        max_age=SESSION_TTL_SEC,
+        max_age=_cookie_max_age(),
         path="/",
     )
 
@@ -123,6 +132,7 @@ async def api_login(body: LoginBody, request: Request, response: Response) -> di
         "csrf_token": sess["csrf_token"],
         "expires_at": sess["expires_at"],
         "ttl_sec": sess["ttl_sec"],
+        "persistent": sess.get("persistent", True),
         "totp_enabled": totp_enabled(),
     }
 
@@ -135,6 +145,21 @@ async def api_logout(
     destroy_session(spot_ta_session)
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True, "authenticated": False}
+
+
+@app.post("/api/session/refresh")
+async def api_session_refresh(
+    response: Response,
+    spot_ta_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict[str, Any]:
+    """Sliding session renew — keeps admin logged in across activity / deploys."""
+    out = refresh_session(spot_ta_session)
+    if not out.get("ok"):
+        raise HTTPException(status_code=401, detail="session_expired")
+    if spot_ta_session:
+        _set_session_cookie(response, spot_ta_session)
+    out["totp_enabled"] = totp_enabled()
+    return out
 
 
 @app.get("/api/me")
@@ -154,6 +179,7 @@ async def api_me(
         "role": sess.role,
         "csrf_token": sess.csrf_token,
         "expires_at": sess.expires_at,
+        "ttl_sec": _cookie_max_age(),
         "totp_enabled": totp_enabled(),
     }
 
@@ -1049,6 +1075,7 @@ let csrfToken = '';
 let healthTimer = null;
 let adminWs = null;
 let adminWsRetry = null;
+let adminWsManualClose = false;
 let lastLiveStatus = null;
 function setWsPill(state, text) {{
   const el = document.getElementById('ws-pill');
@@ -1118,6 +1145,35 @@ function applyLiveStatus(msg) {{
   }}
   if (msg && (msg.open_positions || msg.counts)) applyPositionsLive(msg);
 }}
+let wsPingTimer = null;
+let sessionRefreshTimer = null;
+let authGateLock = false;
+async function ensureSessionOrLogin() {{
+  if (authGateLock) return false;
+  try {{
+    const me = await fetch('/api/me', {{ credentials: 'include' }}).then(r => r.json()).catch(() => null);
+    if (me && me.authenticated) {{
+      csrfToken = me.csrf_token || csrfToken;
+      return true;
+    }}
+  }} catch (e) {{}}
+  authGateLock = true;
+  disconnectAdminWs();
+  await showLoginGate({{ totp_enabled: false }});
+  authGateLock = false;
+  return false;
+}}
+async function refreshSessionKeepalive() {{
+  try {{
+    const r = await fetch('/api/session/refresh', {{ method: 'POST', credentials: 'include' }});
+    if (r.status === 401) {{
+      await ensureSessionOrLogin();
+      return;
+    }}
+    const j = await r.json().catch(() => ({{}}));
+    if (j && j.csrf_token) csrfToken = j.csrf_token;
+  }} catch (e) {{}}
+}}
 function connectAdminWs() {{
   if (!ADMIN_LIVE || ADMIN_LIVE.ws_enabled === false) {{
     setWsPill('bad', 'ws off');
@@ -1125,11 +1181,19 @@ function connectAdminWs() {{
   }}
   try {{
     if (adminWs && (adminWs.readyState === 0 || adminWs.readyState === 1)) return;
+    adminWsManualClose = false;
     setWsPill('', 'ws…');
     adminWs = new WebSocket(adminWsUrl());
     adminWs.onopen = () => {{
+      // Cookie is sent automatically for same-origin WS; password only as fallback.
       adminWs.send(JSON.stringify({{ type: 'auth', password: adminPwd || '' }}));
       adminWs.send(JSON.stringify({{ type: 'subscribe', channels: ['status', 'positions', 'candle_closed'] }}));
+      if (wsPingTimer) clearInterval(wsPingTimer);
+      wsPingTimer = setInterval(() => {{
+        try {{
+          if (adminWs && adminWs.readyState === 1) adminWs.send(JSON.stringify({{ type: 'ping' }}));
+        }} catch (e) {{}}
+      }}, 20000);
       setWsPill('ok', 'ws live');
     }};
     adminWs.onmessage = (ev) => {{
@@ -1142,15 +1206,25 @@ function connectAdminWs() {{
           setWsPill('ok', 'ws live · ' + msg.config.ws_push_sec + 's');
         }}
       }}
+      if (msg.type === 'pong') return;
       if (msg.type === 'status') applyLiveStatus(msg);
       if (msg.type === 'positions') applyPositionsLive(msg);
       if (msg.type === 'refresh') softRefreshFromWs(msg);
-      if (msg.type === 'error') setWsPill('bad', 'ws auth');
+      if (msg.type === 'error') {{
+        setWsPill('bad', 'ws auth');
+        ensureSessionOrLogin();
+      }}
     }};
     adminWs.onclose = () => {{
+      if (wsPingTimer) {{ clearInterval(wsPingTimer); wsPingTimer = null; }}
+      if (adminWsManualClose) return;
       setWsPill('bad', 'ws reconnect');
+      // Deploy restarts close the socket — reconnect if still logged in.
       if (adminWsRetry) clearTimeout(adminWsRetry);
-      adminWsRetry = setTimeout(connectAdminWs, 2500);
+      adminWsRetry = setTimeout(async () => {{
+        const ok = await ensureSessionOrLogin();
+        if (ok) connectAdminWs();
+      }}, 2500);
     }};
     adminWs.onerror = () => setWsPill('bad', 'ws error');
   }} catch (e) {{
@@ -1158,8 +1232,10 @@ function connectAdminWs() {{
   }}
 }}
 function disconnectAdminWs() {{
+  adminWsManualClose = true;
   if (adminWsRetry) clearTimeout(adminWsRetry);
   adminWsRetry = null;
+  if (wsPingTimer) {{ clearInterval(wsPingTimer); wsPingTimer = null; }}
   try {{ if (adminWs) adminWs.close(); }} catch(e) {{}}
   adminWs = null;
   setWsPill('', 'ws…');
@@ -3020,6 +3096,7 @@ async function enterApp(me) {{
   refreshHealth();
   // Health REST is fallback only; WebSocket carries live status.
   if (!healthTimer) healthTimer = setInterval(refreshHealth, 30000);
+  if (!sessionRefreshTimer) sessionRefreshTimer = setInterval(refreshSessionKeepalive, 5 * 60 * 1000);
   connectAdminWs();
   document.querySelector('nav button')?.classList.add('active');
   await load(active);
@@ -3070,14 +3147,22 @@ async function doLogout() {{
 async function boot() {{
   // Always send cookies on admin API calls (session login).
   const _fetch = window.fetch.bind(window);
-  window.fetch = (input, init = {{}}) => {{
+  window.fetch = async (input, init = {{}}) => {{
     const next = {{ ...init, credentials: init.credentials || 'include' }};
     const headers = new Headers(init.headers || {{}});
     if (csrfToken && !headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', csrfToken);
     // Prefer session cookie; only send password header if still set (API/tools).
     if (adminPwd && !headers.has('X-Admin-Password')) headers.set('X-Admin-Password', adminPwd);
     next.headers = headers;
-    return _fetch(input, next);
+    const resp = await _fetch(input, next);
+    // Session died (deploy wipe / expiry) → show login once instead of silent 401 noise.
+    try {{
+      const url = String(input || '');
+      if (resp.status === 401 && url.includes('/api/admin/')) {{
+        ensureSessionOrLogin();
+      }}
+    }} catch (e) {{}}
+    return resp;
   }};
 
   const me = await fetch('/api/me', {{ credentials: 'include' }}).then(r => r.json()).catch(() => ({{ authenticated: false }}));

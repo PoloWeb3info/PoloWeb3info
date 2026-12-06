@@ -57,6 +57,9 @@ services:
       ADMIN_HOST: "0.0.0.0"
       ADMIN_PORT: "8080"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-change-me}"
+      # Persistent admin sessions (Redis + data-volume file) — survive container recreate.
+      ADMIN_SESSION_TTL_SEC: "${ADMIN_SESSION_TTL_SEC:-86400}"
+      ADMIN_SESSION_SLIDING: "${ADMIN_SESSION_SLIDING:-1}"
       # Admin panel live push (replaces full-page auto-refresh). Optional public URL override for reverse proxies.
       # Code also accepts PUSHER_* aliases from .env.ta for the same settings.
       ADMIN_WS_ENABLED: "${ADMIN_WS_ENABLED:-1}"
