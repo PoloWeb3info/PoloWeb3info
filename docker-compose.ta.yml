@@ -1,0 +1,22 @@
+services:
+  spot-ta-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.ta
+    container_name: spot-ta-bot
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TRADING_MODE: "${TRADING_MODE:-simulation}"
+      STARTING_CAPITAL_USDT: "${STARTING_CAPITAL_USDT:-100}"
+      MARKET_TYPE: "spot"
+      SYMBOL: "${SYMBOL:-BTC/USDT}"
+      STATUS_PATH: /opt/spot-ta-bot/data/status.json
+      ADMIN_ENABLED: "1"
+      ADMIN_HOST: "0.0.0.0"
+      ADMIN_PORT: "8080"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-change-me}"
+      POLL_INTERVAL_SEC: "${POLL_INTERVAL_SEC:-5}"
+    volumes:
+      - ./data/spot_ta:/opt/spot-ta-bot/data

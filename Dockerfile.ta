@@ -1,0 +1,16 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements-ta.txt .
+RUN pip install --no-cache-dir -r requirements-ta.txt
+COPY spot_ta_bot ./spot_ta_bot
+COPY docs/prd ./docs/prd
+RUN mkdir -p /opt/spot-ta-bot/data
+ENV PYTHONUNBUFFERED=1 \
+    TRADING_MODE=simulation \
+    STARTING_CAPITAL_USDT=100 \
+    MARKET_TYPE=spot \
+    STATUS_PATH=/opt/spot-ta-bot/data/status.json \
+    ADMIN_ENABLED=1 \
+    ADMIN_PORT=8080
+EXPOSE 8080
+CMD ["python", "-m", "spot_ta_bot"]
