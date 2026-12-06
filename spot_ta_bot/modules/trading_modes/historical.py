@@ -18,15 +18,17 @@ def _history_months(candles: list[dict[str, float]], interval_minutes: float = 5
     if len(candles) < 2:
         return 0.0
     # Prefer timestamps when present; else approximate from bar count.
-    t0 = candles[0].get("open_time") or candles[0].get("t")
-    t1 = candles[-1].get("open_time") or candles[-1].get("t")
+    t0 = candles[0].get("open_time") or candles[0].get("ts") or candles[0].get("t")
+    t1 = candles[-1].get("open_time") or candles[-1].get("ts") or candles[-1].get("t")
     if t0 is not None and t1 is not None:
         try:
-            span_ms = float(t1) - float(t0)
-            if span_ms > 1e12:  # already ms
-                days = span_ms / (1000.0 * 86400.0)
-            elif span_ms > 1e9:  # seconds
-                days = span_ms / 86400.0
+            t0f, t1f = float(t0), float(t1)
+            span = abs(t1f - t0f)
+            # Absolute epoch: ms ≈ 1e12, seconds ≈ 1e9; span alone is ambiguous
+            if t0f > 1e12 or t1f > 1e12:
+                days = span / (1000.0 * 86400.0)
+            elif t0f > 1e9 or t1f > 1e9:
+                days = span / 86400.0
             else:
                 days = (len(candles) * interval_minutes) / (60.0 * 24.0)
             return round(days / 30.0, 2)
@@ -298,12 +300,12 @@ def run_historical_backtest(
     for f in range(folds):
         start = f * fold_size
         end = n if f == folds - 1 else (f + 1) * fold_size
-        train_end = start + max(60, int((end - start) * (1.0 - cfg.oos_fraction)))
-        if train_end - start < 80 or end - train_end < 40:
+        train_end = start + max(40, int((end - start) * (1.0 - cfg.oos_fraction)))
+        if train_end - start < 40 or end - train_end < 15:
             continue
         train_seg = candles[start:train_end]
         test_seg = candles[train_end:end]
-        wu = min(80, len(train_seg))
+        wu = min(60, len(train_seg))
         test_with_wu = train_seg[-wu:] + test_seg
         fr = _run_window(
             test_with_wu,
