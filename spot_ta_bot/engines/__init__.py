@@ -1,0 +1,18 @@
+"""B. Backend Engine — independent modules (PRD Architecture)."""
+
+from __future__ import annotations
+
+BACKEND_ENGINES: tuple[dict[str, str], ...] = (
+    {"id": "market_data_service", "title": "Binance Market Data Service"},
+    {"id": "websocket_manager", "title": "WebSocket Manager"},
+    {"id": "indicator_engine", "title": "Technical Indicator Engine"},
+    {"id": "regression_engine", "title": "Regression Analysis Engine"},
+    {"id": "market_structure_engine", "title": "Market Structure Engine"},
+    {"id": "signal_scoring_engine", "title": "Signal Scoring Engine"},
+    {"id": "strategy_engine", "title": "Strategy Engine"},
+    {"id": "risk_engine", "title": "Risk Management Engine"},
+    {"id": "fee_engine", "title": "Fee Calculation Engine"},
+    {"id": "order_engine", "title": "Order Management Engine"},
+    {"id": "trade_monitor_engine", "title": "Trade Monitoring Engine"},
+    {"id": "portfolio_pnl_engine", "title": "Portfolio and PnL Engine"},
+)

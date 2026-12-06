@@ -39,7 +39,7 @@ def test_modular_pipeline_holds_capital(tmp_path: Path, monkeypatch: pytest.Monk
     bot = SpotTABot()
     # §1 structural guarantees still hold under §2 runtime (prd_section may be 2)
     status = bot.tick()
-    assert status["prd_section"] in {1, 2}
+    assert status["prd_section"] in {1, 2, "architecture_admin", "architecture_backend"}
     assert status["spot_only"] is True
     assert status["trading_mode"] == "simulation"
     assert status["capital"]["starting_usdt"] == 100.0
@@ -60,18 +60,12 @@ def test_modular_pipeline_holds_capital(tmp_path: Path, monkeypatch: pytest.Monk
 
 def test_single_indicator_dependency_forbidden_by_design() -> None:
     """Signal engine must require multi-factor readiness — not one indicator."""
-    bot = SpotTABot(
-        SystemConfig(
-            trading_mode="simulation",
-            starting_capital_usdt=100.0,
-            status_path="/tmp/spot-ta-unused.json",
-            admin_enabled=False,
-        )
-    )
-    analysis = bot.analysis.evaluate("BTC/USDT")
-    market = bot.market.evaluate("BTC/USDT")
-    # Empty indicators → still hold (no single-indicator shortcut)
-    assert analysis.indicators == {}
-    signal = bot.signals.generate(symbol="BTC/USDT", analysis=analysis, market=market)
+    from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
+    from spot_ta_bot.modules.market.engine import MarketSnapshot
+    from spot_ta_bot.modules.signals.engine import SignalEngine
+
+    analysis = AnalysisSnapshot(symbol="BTC/USDT", indicators={}, ready=False)
+    market = MarketSnapshot(symbol="BTC/USDT", ready=False)
+    signal = SignalEngine().generate(symbol="BTC/USDT", analysis=analysis, market=market)
     assert signal.action == "hold"
     assert signal.allow_trade is False

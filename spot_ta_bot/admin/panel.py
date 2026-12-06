@@ -12,6 +12,7 @@ from spot_ta_bot.admin.deps import require_admin
 from spot_ta_bot.admin.modules import ADMIN_MODULES
 from spot_ta_bot.admin.modules import (
     backtesting,
+    backend_engines,
     chart_analysis,
     dashboard,
     exchange_api,
@@ -29,6 +30,7 @@ from spot_ta_bot.admin.modules import (
     strategy,
     trades,
 )
+from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import read_status
 from spot_ta_bot.admin.deps import STATUS_PATH
@@ -53,6 +55,7 @@ for mod in (
     notifications,
     logs,
     security,
+    backend_engines,
 ):
     app.include_router(mod.router)
 
@@ -79,6 +82,7 @@ async def health() -> dict[str, Any]:
         "live_block_reason": sec.reason,
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
         "admin_modules": len(ADMIN_MODULES),
+        "backend_engines": len(BACKEND_ENGINES),
         "status_present": Path(STATUS_PATH).is_file(),
     }
 

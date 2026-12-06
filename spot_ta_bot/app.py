@@ -1,4 +1,4 @@
-"""Orchestrator — PRD §1 architecture + §2 main requirements."""
+"""Orchestrator — PRD §1/§2 + Architecture B Backend Engines."""
 
 from __future__ import annotations
 
@@ -7,14 +7,11 @@ import time
 from typing import Any
 
 from spot_ta_bot.config import SystemConfig, load_config
-from spot_ta_bot.market_data import BinancePublicClient
-from spot_ta_bot.modules.analysis import AnalysisEngine
-from spot_ta_bot.modules.analytics import AnalyticsEngine
+from spot_ta_bot.engines import BACKEND_ENGINES
+from spot_ta_bot.engines.runtime import BackendRuntime
 from spot_ta_bot.modules.backtest import run_backtest
 from spot_ta_bot.modules.execution import ExecutionEngine
-from spot_ta_bot.modules.market import MarketEngine
 from spot_ta_bot.modules.risk import RiskEngine
-from spot_ta_bot.modules.signals import SignalEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import write_status
@@ -26,39 +23,26 @@ class SpotTABot:
     def __init__(self, cfg: SystemConfig | None = None) -> None:
         self.cfg = cfg or load_config()
         self.cfg.validate()
-        self.client = BinancePublicClient()
-        self.analysis = AnalysisEngine(self.cfg.indicator, self.cfg.regression)
-        self.market = MarketEngine()
-        self.signals = SignalEngine(self.cfg.indicator, min_confirmations=self.cfg.min_confirmations)
-        self.risk = RiskEngine(
-            self.cfg.starting_capital_usdt,
-            stop_loss_pct=self.cfg.stop_loss_pct,
-            take_profit_pct=self.cfg.take_profit_pct,
-            risk_per_trade_pct=self.cfg.risk_per_trade_pct,
-            max_position_frac=self.cfg.max_position_frac,
-        )
         mode = self.cfg.trading_mode
         if mode == "live":
-            # Force paper ledger even if mode says live — live orders blocked by security.
             logger.warning("trading_mode=live requested but live orders gated by PRD §2 #15")
         self.execution = ExecutionEngine(
             starting_capital_usdt=self.cfg.starting_capital_usdt,
             trading_mode=mode if mode != "live" else "simulation",
         )
         self._requested_mode = mode
-        self.analytics = AnalyticsEngine()
+        self.core_risk = RiskEngine(
+            self.cfg.starting_capital_usdt,
+            stop_loss_pct=self.cfg.stop_loss_pct,
+            take_profit_pct=self.cfg.take_profit_pct,
+            risk_per_trade_pct=self.cfg.risk_per_trade_pct,
+            max_position_frac=self.cfg.max_position_frac,
+        )
+        self.backend = BackendRuntime(self.cfg, self.execution, self.core_risk)
         self.cycle = 0
         self.running = False
         self.last_backtest: dict[str, Any] | None = None
         self.last_error: str = ""
-
-    def _fetch_market(self) -> tuple[list[dict[str, float]], dict, dict]:
-        candles = self.client.fetch_klines(
-            self.cfg.symbol, interval=self.cfg.kline_interval, limit=self.cfg.kline_limit
-        )
-        ticker = self.client.fetch_ticker(self.cfg.symbol)
-        book = self.client.fetch_order_book(self.cfg.symbol, limit=20)
-        return candles, ticker, book
 
     def maybe_backtest(self, candles: list[dict[str, float]]) -> None:
         ctrl = load_controls()
@@ -82,14 +66,21 @@ class SpotTABot:
         self.cycle += 1
         ctrl = load_controls()
         sec = security_state()
+        self.backend.ensure_ws(self.cfg.symbol)
+
         try:
-            candles, ticker, book = self._fetch_market()
+            md = self.backend.market_data.snapshot(
+                self.cfg.symbol, interval=self.cfg.kline_interval, limit=self.cfg.kline_limit
+            )
+            candles = md["candles"]
+            ticker = md["ticker"]
+            book = md["order_book"]
             self.last_error = ""
         except Exception as exc:  # noqa: BLE001
             self.last_error = str(exc)
             status = {
                 "project": self.cfg.project_name,
-                "prd_section": 2,
+                "prd_section": "architecture_backend",
                 "running": self.running,
                 "exchange": self.cfg.exchange,
                 "market_type": self.cfg.market_type,
@@ -105,7 +96,9 @@ class SpotTABot:
                 },
                 "signal": {"action": "hold", "allow_trade": False, "reasons": ["market_data_error"]},
                 "error": self.last_error,
-                "api_monitor": self.client.monitor.as_dict(),
+                "api_monitor": self.backend.market_data.monitor.as_dict(),
+                "backend_engines": self.backend.engine_status_block(),
+                "backend_engine_catalog": list(BACKEND_ENGINES),
                 "security": {
                     "live_orders_allowed": sec.live_orders_allowed,
                     "reason": sec.reason,
@@ -120,50 +113,49 @@ class SpotTABot:
 
         self.maybe_backtest(candles)
         price = float(ticker.get("last") or book.get("mid") or 0)
-        analysis = self.analysis.evaluate(self.cfg.symbol, candles)
-        market = self.market.evaluate(
+
+        analysis = self.backend.build_analysis(self.cfg.symbol, candles)
+        market, structure_raw = self.backend.build_market(
             self.cfg.symbol, candles=candles, order_book=book, ticker=ticker
         )
-        strategy_on = ctrl.master_enabled and ctrl.signal_strategy_enabled
-        signal = self.signals.generate(
+        scored = self.backend.signal_scoring.score(
             symbol=self.cfg.symbol,
             analysis=analysis,
             market=market,
-            strategy_enabled=strategy_on,
+            strategy_enabled=ctrl.master_enabled and ctrl.signal_strategy_enabled,
         )
-        risk = self.risk.check(equity_usdt=self.execution.portfolio.equity_usdt, signal=signal)
+        signal = scored["signal"]
+        risk_eval = self.backend.risk.evaluate(
+            equity_usdt=self.execution.portfolio.equity_usdt, signal=signal
+        )
+        risk = risk_eval["decision"]
+        strategy_decision = self.backend.strategy.decide(scored)
 
-        # SL/TP always checked; entries only if auto_execute + paper enabled
-        if ctrl.sl_tp_enabled:
-            self.execution.manage_exits(price)
+        # Fee preview for intended size
+        fee_preview = self.backend.fees.calc(risk.position_size_usdt, is_maker=False)
 
-        exec_result: dict[str, Any]
-        if not ctrl.master_enabled:
-            exec_result = {"executed": False, "reason": "master_disabled"}
-        elif self._requested_mode == "live" or not ctrl.paper_trading_enabled:
-            # live remains disabled; if paper disabled too, no execution
-            if self._requested_mode == "live":
-                exec_result = {
-                    "executed": False,
-                    "reason": f"live_blocked:{sec.reason}",
-                    "security": sec.reason,
-                }
-            elif not ctrl.auto_execute_enabled:
-                exec_result = {"executed": False, "reason": "auto_execute_disabled"}
-            else:
-                exec_result = {"executed": False, "reason": "paper_trading_disabled"}
-        elif not ctrl.auto_execute_enabled:
-            exec_result = {"executed": False, "reason": "auto_execute_disabled", "signal": signal.action}
+        if self._requested_mode == "live":
+            exec_result = {
+                "executed": False,
+                "reason": f"live_blocked:{sec.reason}",
+                "security": sec.reason,
+            }
         else:
-            exec_result = self.execution.execute(signal, risk, price=price)
+            exec_result = self.backend.orders.place(
+                signal,
+                risk,
+                price=price,
+                strategy_execute=bool(strategy_decision.get("execute") and risk.allow),
+                sl_tp_enabled=ctrl.sl_tp_enabled,
+            )
 
-        self.execution.mark(price)
-        perf = self.analytics.snapshot(self.execution.portfolio)
-        perf["recent_fills"] = list(self.execution.portfolio.fills)[-20:]
+        trade_mon = self.backend.trade_monitor.monitor(price)
+        pnl = self.backend.portfolio_pnl.snapshot()
         ind_vals = (analysis.indicators or {}).get("values") or {}
+
         status = {
             "project": self.cfg.project_name,
-            "prd_section": 2,
+            "prd_section": "architecture_backend",
             "running": self.running,
             "exchange": self.cfg.exchange,
             "market_type": self.cfg.market_type,
@@ -174,7 +166,6 @@ class SpotTABot:
             "price": price,
             "modules": list(self.cfg.modules),
             "primary_objective": self.cfg.primary_objective,
-            "requirements_covered": list(range(1, 16)),
             "capital": {
                 "starting_usdt": self.cfg.starting_capital_usdt,
                 "equity_usdt": self.execution.portfolio.equity_usdt,
@@ -184,8 +175,7 @@ class SpotTABot:
                 "ready": analysis.ready,
                 "note": analysis.note,
                 "indicators": {
-                    k: (round(v, 6) if isinstance(v, float) else v)
-                    for k, v in ind_vals.items()
+                    k: (round(v, 6) if isinstance(v, float) else v) for k, v in ind_vals.items()
                 },
                 "regression": {
                     "trend": (analysis.regression or {}).get("trend"),
@@ -210,6 +200,7 @@ class SpotTABot:
                 "action": signal.action,
                 "allow_trade": signal.allow_trade,
                 "confidence": signal.confidence,
+                "score": scored.get("score"),
                 "reasons": list(signal.reasons),
                 "confirmations": list(signal.confirmations),
                 "required_confirmations": signal.required_confirmations,
@@ -222,10 +213,21 @@ class SpotTABot:
                 "stop_loss_pct": risk.stop_loss_pct,
                 "take_profit_pct": risk.take_profit_pct,
             },
+            "fees": fee_preview,
+            "strategy_decision": {
+                "execute": strategy_decision.get("execute"),
+                "reason": strategy_decision.get("reason"),
+            },
             "execution": exec_result,
-            "analytics": perf,
+            "trade_monitor": trade_mon,
+            "analytics": pnl.get("pnl"),
+            "portfolio_pnl": pnl,
             "backtest": self.last_backtest,
-            "api_monitor": self.client.monitor.as_dict(),
+            "api_monitor": self.backend.market_data.monitor.as_dict(),
+            "websocket": self.backend.websocket.status(),
+            "backend_engines": self.backend.engine_status_block(),
+            "backend_engine_catalog": list(BACKEND_ENGINES),
+            "market_structure_engine": structure_raw,
             "security": {
                 "live_orders_allowed": sec.live_orders_allowed,
                 "reason": sec.reason,
@@ -245,29 +247,29 @@ class SpotTABot:
     def run_forever(self) -> None:
         self.running = True
         logger.info(
-            "starting %s mode=%s market=%s capital=%.2f live_allowed=%s",
+            "starting %s mode=%s backend_engines=%d live_allowed=%s",
             self.cfg.project_name,
             self._requested_mode,
-            self.cfg.market_type,
-            self.cfg.starting_capital_usdt,
+            len(BACKEND_ENGINES),
             security_state().live_orders_allowed,
         )
         try:
             while self.running:
                 status = self.tick()
                 logger.info(
-                    "cycle=%s px=%s equity=%.2f signal=%s conf=%s live=%s api_ok=%s",
+                    "cycle=%s px=%s equity=%.2f signal=%s score=%s ws_msgs=%s api_ok=%s",
                     status.get("cycle"),
                     status.get("price"),
                     (status.get("capital") or {}).get("equity_usdt") or 0,
                     (status.get("signal") or {}).get("action"),
-                    (status.get("signal") or {}).get("confidence"),
-                    (status.get("security") or {}).get("live_orders_allowed"),
+                    (status.get("signal") or {}).get("score"),
+                    (status.get("websocket") or {}).get("messages"),
                     (status.get("api_monitor") or {}).get("ok"),
                 )
                 time.sleep(max(0.5, float(self.cfg.poll_interval_sec)))
         finally:
             self.running = False
+            self.backend.websocket.stop()
             try:
                 write_status(self.cfg.status_path, {**self.tick(), "running": False})
             except Exception:  # noqa: BLE001
