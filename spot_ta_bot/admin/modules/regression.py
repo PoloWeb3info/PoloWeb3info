@@ -18,6 +18,8 @@ from spot_ta_bot.modules.analysis.regression import (
     save_regression_settings,
 )
 from spot_ta_bot.modules.charting import analysis_candles_for_signals, split_closed_and_forming
+from spot_ta_bot.modules.analysis.regression_drawing import apply_regression_drawing_rules
+from spot_ta_bot.modules.analysis.regression_history import load_history
 from spot_ta_bot.modules.signals.regression_channel import detect_regression_channel_signals
 from spot_ta_bot.runtime_registry import get_bot
 
@@ -99,7 +101,24 @@ def _build_tf_drawing(
         htf_trend=structure,
         enabled=bool(cfg.signals_enabled),
     )
-    reg = {**reg, "channel_signals": channel_signals}
+    # Detect lookback change vs last persisted drawing frame
+    hist = load_history(limit=50)
+    last_lb = None
+    for fr in reversed(hist.get("drawings") or []):
+        if fr.get("symbol") == symbol and fr.get("interval") == interval:
+            last_lb = fr.get("lookback")
+            break
+    lookback_changed = last_lb is not None and int(last_lb) != int(cfg.lookback)
+    reg = apply_regression_drawing_rules(
+        symbol=symbol,
+        interval=interval,
+        closed_candles=analysis,
+        regression={**reg, "channel_signals": channel_signals},
+        channel_signals=channel_signals,
+        lookback=cfg.lookback,
+        lookback_changed=lookback_changed,
+        persist=True,
+    )
     return {
         "interval": interval,
         "candle_count_raw": len(raw),
@@ -137,7 +156,12 @@ def _build_tf_drawing(
         "metrics": overlay.get("metrics") or {},
         "signals_enabled": reg.get("signals_enabled"),
         "channel_signals": channel_signals,
+        "drawing_rules": reg.get("drawing_rules"),
+        "history_markers": reg.get("history_markers") or [],
+        "history_commit": reg.get("history_commit"),
         "signal_candles_closed_only": True,
+        "no_future_leakage": True,
+        "no_repaint_confirmed_signals": True,
     }
 
 
@@ -159,12 +183,13 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
         "module": "regression",
         "ok": True,
         "title": "Regression Trend — Advanced Auto Drawing Engine",
-        "section": "5.4_regression_channel_trading_signals",
+        "section": "5.5_regression_drawing_rules",
         "sections": [
             "5.1_linear_regression_trendline",
             "5.2_regression_channel",
             "5.3_regression_trend_analysis",
             "5.4_regression_channel_trading_signals",
+            "5.5_regression_drawing_rules",
         ],
         "symbol": sym,
         "primary_interval": primary,
@@ -252,11 +277,21 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "regression_retest",
             "regression_trend_reversal_warning",
             "spot_only_never_opens_short",
+            "regression_drawing_rules",
+            "auto_update_on_closed_candle",
+            "recalculate_on_lookback_change",
+            "breakout_retest_point_markers",
+            "trend_labels_slope_r2_distance",
+            "historical_signal_drawing_store",
+            "no_future_leakage",
+            "no_repaint_confirmed_signals",
         ],
         "trend": primary_payload.get("trend"),
         "classification": primary_payload.get("classification"),
         "trend_analysis": primary_payload.get("trend_analysis"),
         "channel_signals": primary_payload.get("channel_signals"),
+        "drawing_rules": primary_payload.get("drawing_rules"),
+        "history_markers": primary_payload.get("history_markers"),
         "slope_bps_per_bar": primary_payload.get("slope_bps_per_bar"),
         "trendline": primary_payload.get("trendline"),
         "channel": primary_payload.get("channel"),
@@ -327,6 +362,44 @@ async def regression(
         return _payload(symbol=symbol, interval=interval)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+
+
+@router.get("/history")
+async def regression_history(
+    _: None = Depends(require_admin),
+    symbol: str | None = Query(default=None),
+    interval: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=1000),
+) -> dict:
+    """Immutable confirmed signal snapshots + drawing frames for review (§5.5)."""
+    st = current_status()
+    sym = symbol or st.get("symbol") or "BTC/USDT"
+    hist = load_history(limit=limit * 3)
+    snaps = [
+        s
+        for s in hist.get("snapshots") or []
+        if s.get("symbol") == sym and (interval is None or s.get("interval") == interval)
+    ][-limit:]
+    frames = [
+        d
+        for d in hist.get("drawings") or []
+        if d.get("symbol") == sym and (interval is None or d.get("interval") == interval)
+    ][-limit:]
+    return {
+        "ok": True,
+        "module": "regression",
+        "section": "5.5_regression_drawing_rules",
+        "symbol": sym,
+        "interval": interval,
+        "signal_snapshots": snaps,
+        "drawing_frames": frames,
+        "rules": {
+            "no_repaint_confirmed_signals": True,
+            "no_future_data_leakage": True,
+            "rolling_historical_window": True,
+        },
+        "note": "Confirmed snapshots keep original calculation/drawing data even after the rolling window advances",
+    }
 
 
 @router.get("/settings")

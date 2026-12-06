@@ -235,6 +235,8 @@ class SpotTABot:
                     "visibility": (analysis.regression or {}).get("visibility"),
                     "auto_drawing": (analysis.regression or {}).get("auto_drawing"),
                     "channel_signals": (analysis.regression or {}).get("channel_signals"),
+                    "drawing_rules": (analysis.regression or {}).get("drawing_rules"),
+                    "history_markers": (analysis.regression or {}).get("history_markers"),
                     "config": (analysis.regression or {}).get("config"),
                 },
                 "indicator_config": (analysis.indicators or {}).get("config"),

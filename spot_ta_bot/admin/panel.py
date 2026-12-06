@@ -310,9 +310,9 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
   <section id="view-regression">
     <div class="dash-head">
       <div>
-        <div class="brand">§5.1–§5.3 Regression Engine</div>
+        <div class="brand">§5.1–§5.5 Regression Engine</div>
         <h1>Auto Drawing &amp; Trend Analysis</h1>
-        <div class="sub">Channel · bullish/bearish/sideways · normalized slope thresholds</div>
+        <div class="sub">Channel · labels · non-repainting history · closed-candle updates</div>
       </div>
       <div class="meta" id="reg-meta"></div>
     </div>
@@ -722,15 +722,23 @@ function renderRegMetrics(p, cfg) {{
   const dist = p.distance_to_regression || {{}};
   const ch = p.regression_channel || p.channel || {{}};
   const ta = p.trend_analysis || {{}};
+  const dr = p.drawing_rules || {{}};
+  const md = dr.metrics_display || {{}};
+  const label = (dr.labels && dr.labels.text) || (p.classification || ta.classification || '—');
+  const hist = dr.history || {{}};
   const rows = [
-    ['Classification', (p.classification || ta.classification || '—').toUpperCase()],
-    ['Slope norm', fmtNum(ta.slope_normalized, 3) + ' ' + (ta.normalization_unit || '')],
-    ['R² / fit', fmtNum(p.r_squared, 4) + (ta.fit_ok ? ' ✓' : ' ✗')],
+    ['Trend label', label],
+    ['Slope norm', fmtNum(md.slope_normalized_bps ?? ta.slope_normalized_bps ?? p.slope_bps_per_bar, 2) + ' bps'],
+    ['R² / fit', fmtNum(md.r_squared ?? p.r_squared, 4) + (ta.fit_ok ? ' ✓' : ' ✗')],
+    ['Distance', fmtNum(md.distance_bps ?? dist.bps, 1) + ' bps'],
     ['Above baseline', fmtNum(((ta.price_vs_baseline||{{}}).fraction_above)*100, 1) + '%'],
     ['Intercept b₀', fmtNum(p.b0, 4)],
     ['Slope b₁', fmtNum(p.b1, 6)],
     ['±σ channel', fmtNum((cfg||{{}}).upper_deviation ?? ch.upper_deviation, 2) + ' / ' + fmtNum((cfg||{{}}).lower_deviation ?? ch.lower_deviation, 2)],
-    ['Distance', fmtNum(dist.bps, 1) + ' bps'],
+    ['Breakouts', String((dr.breakout_points || []).length)],
+    ['Retests', String((dr.retest_points || []).length)],
+    ['Hist signals', String(hist.signal_snapshots || 0)],
+    ['No-repaint', (dr.rules && dr.rules.no_repaint_confirmed_signals) ? 'on' : '—'],
   ];
   document.getElementById('reg-metrics').innerHTML = rows.map(([k,v]) =>
     `<div class="reg-metric"><div class="k">${{k}}</div><div class="v">${{v}}</div></div>`
@@ -799,43 +807,53 @@ async function renderRegressionView(j) {{
   add(lines.channel_upper, '#d64545', 'Upper Channel', 2);
   add(lines.regression || lines.middle, '#3d8bfd', 'Middle Trendline', 3);
   add(lines.channel_lower, '#2f9e7b', 'Lower Channel', 2);
+  // §5.5 non-repainting history markers + live breakout/retest points
+  const histMarkers = p.history_markers || j.history_markers || [];
+  if (histMarkers.length && regCandleSeries) {{
+    regCandleSeries.setMarkers(histMarkers.map(m => ({{
+      time: m.time, position: m.position, color: m.color, shape: m.shape, text: m.text
+    }})));
+  }}
   chart.timeScale().fitContent();
   renderRegMetrics(p, j.config || j.admin_controls);
   const vis = p.visibility || {{}};
   const cls = (p.classification || (p.trend_analysis||{{}}).classification || '—');
   const csMeta = p.channel_signals || j.channel_signals || {{}};
+  const dr = p.drawing_rules || j.drawing_rules || {{}};
+  const md = dr.metrics_display || {{}};
+  const label = (dr.labels && dr.labels.text) || cls;
   const active5 = (csMeta.active_codes || []).join(',') || 'none';
   document.getElementById('reg-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{activeRegTf}}</span>` +
-    `<span class="pill ${{cls==='bullish'?'ok':(cls==='bearish'?'bad':'warn')}}">${{cls}}</span>` +
+    `<span class="pill ${{cls==='bullish'?'ok':(cls==='bearish'?'bad':'warn')}}">${{label}}</span>` +
+    `<span class="pill">R² ${{fmtNum(md.r_squared ?? p.r_squared, 3)}}</span>` +
+    `<span class="pill">slope ${{fmtNum(md.slope_normalized_bps ?? p.slope_bps_per_bar, 2)}} bps</span>` +
+    `<span class="pill">dist ${{fmtNum(md.distance_bps, 1)}} bps</span>` +
     `<span class="pill">§5.4 ${{active5}}</span>` +
+    `<span class="pill">hist ${{((dr.history||{{}}).signal_snapshots) || 0}}</span>` +
     `<span class="pill">lookback ${{(j.config||{{}}).lookback || lookback}}</span>` +
-    `<span class="pill">±σ ${{(j.config||{{}}).upper_deviation}}/${{(j.config||{{}}).lower_deviation}}</span>` +
-    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'live':'not ready'}}</span>` +
-    `<span class="pill ${{vis.channel?'ok':'warn'}}">channel ${{vis.channel?'on':'off'}}</span>`;
+    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'live':'not ready'}}</span>`;
   document.getElementById('reg-formula').textContent =
     (p.formula || 'y_hat = b0 + b1*x') +
-    ' · classification uses normalized slope + R² + baseline bias (not raw slope alone)';
+    ' · §5.5 rolling window · closed-candle redraw · confirmed signals never repaint';
   const cs = p.channel_signals || j.channel_signals || {{}};
   document.getElementById('reg-out').textContent = JSON.stringify({{
     section: j.section, sections: j.sections, classification: p.classification,
-    trend_analysis: p.trend_analysis,
+    drawing_rules: {{
+      rules: dr.rules, labels: dr.labels, metrics_display: md,
+      breakout_points: dr.breakout_points, retest_points: dr.retest_points,
+      history: dr.history, note: dr.note,
+    }},
     channel_signals_5_4: {{
       active: cs.active_codes || [],
       buy_candidates: cs.buy_candidates || [],
       exit_candidates: cs.exit_candidates || [],
       breakout_candidates: cs.breakout_candidates || [],
       warnings: cs.warnings || [],
-      signals: cs.signals || [],
-      spot_only: true,
-      never_opens_short: true,
+      spot_only: true, never_opens_short: true,
     }},
+    history_markers: histMarkers.length,
     admin_controls: j.admin_controls, config: j.config,
-    channel_points: {{
-      upper: ((p.lines||{{}}).channel_upper||[]).length,
-      middle: ((p.lines||{{}}).regression||[]).length,
-      lower: ((p.lines||{{}}).channel_lower||[]).length,
-    }},
   }}, null, 2);
 }}
 function renderRegTfButtons() {{

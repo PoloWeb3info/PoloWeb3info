@@ -156,7 +156,12 @@ def test_admin_regression_api_and_ui(reg_env: Path, monkeypatch: pytest.MonkeyPa
     assert "5.2_regression_channel" in (body.get("sections") or [body["section"]])
     assert "5.3_regression_trend_analysis" in (body.get("sections") or [body["section"]])
     assert "5.4_regression_channel_trading_signals" in (body.get("sections") or [body["section"]])
-    assert body["section"] in {"5.3_regression_trend_analysis", "5.4_regression_channel_trading_signals"}
+    assert "5.5_regression_drawing_rules" in (body.get("sections") or [body["section"]])
+    assert body["section"] in {
+        "5.3_regression_trend_analysis",
+        "5.4_regression_channel_trading_signals",
+        "5.5_regression_drawing_rules",
+    }
     assert body["defaults"]["lookback"] == 100
     assert body["defaults"]["source"] == "close"
     assert body["defaults"]["timeframes"] == ["5m", "15m", "1h"]

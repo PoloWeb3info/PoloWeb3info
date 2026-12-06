@@ -196,7 +196,33 @@ class SystemWorkflow:
             rsi_buy_below=float((ind.get("config") or {}).get("rsi_buy_below") or 35.0),
             enabled=reg_signals_enabled,
         )
-        reg = {**reg, "channel_signals": channel_signals}
+        # §5.5 drawing rules: closed-candle update, immutable signal snapshots (no repaint)
+        from spot_ta_bot.modules.analysis.regression_drawing import apply_regression_drawing_rules
+
+        interval = str(getattr(getattr(self.backend, "cfg", None), "kline_interval", None) or "5m")
+        # BackendRuntime may not expose cfg — fall back to status/symbol path
+        try:
+            from spot_ta_bot.runtime_registry import get_bot
+
+            bot = get_bot()
+            if bot is not None:
+                interval = str(bot.cfg.kline_interval or interval)
+                lookback = int(bot.cfg.regression.lookback)
+            else:
+                lookback = int((reg.get("lookback") or 100))
+        except Exception:  # noqa: BLE001
+            lookback = int((reg.get("lookback") or 100))
+
+        reg = apply_regression_drawing_rules(
+            symbol=symbol,
+            interval=interval,
+            closed_candles=processed,
+            regression={**reg, "channel_signals": channel_signals},
+            channel_signals=channel_signals,
+            lookback=lookback,
+            lookback_changed=False,
+            persist=True,
+        )
 
         analysis = AnalysisSnapshot(
             symbol=symbol,

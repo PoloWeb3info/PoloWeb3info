@@ -15,6 +15,8 @@ from .regression import (
     regression_drawing_overlay,
     save_regression_settings,
 )
+from .regression_drawing import apply_regression_drawing_rules
+from .regression_history import commit_confirmed_signals, load_history
 
 __all__ = [
     "AnalysisEngine",
@@ -24,10 +26,13 @@ __all__ = [
     "DEFAULT_REGRESSION_TIMEFRAMES",
     "REGRESSION_CLASSIFICATIONS",
     "RegressionConfig",
+    "apply_regression_drawing_rules",
     "apply_regression_settings_to_bot",
     "classify_regression_trend",
+    "commit_confirmed_signals",
     "compute_regression",
     "least_squares_linear_regression",
+    "load_history",
     "load_regression_settings",
     "refine_regression_with_market_regime",
     "regression_drawing_overlay",
