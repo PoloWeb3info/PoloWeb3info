@@ -132,6 +132,21 @@ class SystemWorkflow:
             note_protection_verification,
         )
 
+        def _risk_ok_for_gates(risk_decision: Any) -> bool | None:
+            """Map RiskDecision → §20 risk_ok.
+
+            ``no_trade_signal`` is not a risk-engine failure — it must not trip
+            ``risk_calculation_failed`` and block future entries.
+            """
+            if risk_decision is None:
+                return None
+            if bool(getattr(risk_decision, "allow", False)):
+                return True
+            reason = str(getattr(risk_decision, "reason", "") or "")
+            if reason in {"no_trade_signal"}:
+                return None
+            return False
+
         api_monitor = md.get("api_monitor") if isinstance(md.get("api_monitor"), dict) else {}
         ws_status = self.backend.websocket.status()
         last_price_ts = float(api_monitor.get("last_ok_ts") or time.time())
@@ -1013,7 +1028,7 @@ class SystemWorkflow:
             api_monitor=api_monitor,
             websocket=ws_status,
             last_price_ts=last_price_ts,
-            risk_ok=bool(risk.allow) if risk is not None else None,
+            risk_ok=_risk_ok_for_gates(risk),
             protection_verified=None,
         )
         failure_gates_dict = failure_gates.as_dict()
@@ -1291,7 +1306,7 @@ class SystemWorkflow:
                     api_monitor=api_monitor,
                     websocket=ws_status,
                     last_price_ts=last_price_ts,
-                    risk_ok=bool(risk.allow) if risk is not None else None,
+                    risk_ok=_risk_ok_for_gates(risk),
                     protection_verified=False,
                 )
                 failure_gates_dict = failure_gates.as_dict()
@@ -1639,7 +1654,7 @@ class SystemWorkflow:
                 api_monitor=api_monitor,
                 websocket=ws_status,
                 last_price_ts=last_price_ts,
-                risk_ok=bool(risk.allow) if risk is not None else None,
+                risk_ok=_risk_ok_for_gates(risk),
                 protection_verified=(
                     None
                     if not (fill_confirmation.confirmed or protection.protection_active or protection.failure)
