@@ -863,6 +863,29 @@ class ExecutionEngine:
         if qty <= 0:
             return {"ok": False, "reason": "invalid_qty", "orders": []}
 
+        # Live: never place a stop that is already through the market (instant exit).
+        if self._live_enabled():
+            try:
+                tick = self._api().best_bid_ask(self._binance_symbol(symbol), force=True)
+                bt = tick.get("book_ticker") if isinstance(tick, dict) and isinstance(tick.get("book_ticker"), dict) else tick
+                bid = float((bt or {}).get("bidPrice") or (bt or {}).get("best_bid") or (bt or {}).get("bid") or 0)
+                ask = float((bt or {}).get("askPrice") or (bt or {}).get("best_ask") or (bt or {}).get("ask") or 0)
+            except Exception:  # noqa: BLE001
+                bid, ask = 0.0, 0.0
+            entry = float(pos.entry_px or 0.0)
+            # Keep stop under both entry and current bid with a small buffer.
+            if bid > 0:
+                max_stop = min(entry * 0.99, bid * 0.992) if entry > 0 else bid * 0.992
+                if stop_px >= max_stop:
+                    stop_px = max_stop
+            if ask > 0 and take_px <= ask:
+                take_px = max(take_px, ask * 1.005, entry * 1.015 if entry > 0 else ask * 1.005)
+            if stop_px <= 0 or take_px <= stop_px or (entry > 0 and stop_px >= entry):
+                return {"ok": False, "reason": "protective_levels_unsafe_vs_market", "orders": [], "bid": bid, "ask": ask}
+            # Persist repaired levels on the position.
+            pos.stop_px = float(stop_px)
+            pos.take_px = float(take_px)
+
         # Idempotent: already have protective legs for this symbol.
         existing = [
             o
