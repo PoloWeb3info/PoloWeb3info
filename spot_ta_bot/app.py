@@ -25,6 +25,38 @@ from spot_ta_bot.workflow import WORKFLOW_STAGES, SystemWorkflow
 logger = logging.getLogger(__name__)
 
 
+def _mtf_status_block(mtf: dict[str, Any] | None) -> dict[str, Any]:
+    """Compact PRD §8 payload for status.json (avoid huge candle dumps)."""
+    if not mtf:
+        return {"ready": False, "section": "8_multi_timeframe_analysis"}
+    frames = mtf.get("timeframes") or {}
+    slim_frames = {
+        tf: {
+            "ready": (frames.get(tf) or {}).get("ready"),
+            "bias": (frames.get(tf) or {}).get("bias"),
+            "purpose": (frames.get(tf) or {}).get("purpose"),
+            "candle_count": (frames.get(tf) or {}).get("candle_count"),
+            "structure_trend": ((frames.get(tf) or {}).get("structure") or {}).get("trend"),
+            "regression": (frames.get(tf) or {}).get("regression"),
+        }
+        for tf in frames
+    }
+    return {
+        "ready": bool(mtf.get("ready")),
+        "section": "8_multi_timeframe_analysis",
+        "sync": mtf.get("sync"),
+        "direction": mtf.get("direction"),
+        "confirmation": mtf.get("confirmation"),
+        "entry": mtf.get("entry"),
+        "execution": mtf.get("execution"),
+        "confluence": mtf.get("confluence"),
+        "timeframes": slim_frames,
+        "features": mtf.get("features"),
+        "config": mtf.get("config"),
+        "note": mtf.get("note"),
+    }
+
+
 class SpotTABot:
     def __init__(self, cfg: SystemConfig | None = None) -> None:
         self.cfg = cfg or load_config()
@@ -254,6 +286,7 @@ class SpotTABot:
                 "volatility": market.volatility,
                 "section": "7_automatic_market_structure_analysis",
             },
+            "multi_timeframe": _mtf_status_block(result.get("multi_timeframe")),
             "signal": {
                 "action": signal.action,
                 "allow_trade": signal.allow_trade,
@@ -263,6 +296,8 @@ class SpotTABot:
                 "confirmations": list(signal.confirmations),
                 "required_confirmations": signal.required_confirmations,
                 "regression_channel_signals": (analysis.regression or {}).get("channel_signals"),
+                "mtf": scored.get("mtf"),
+                "mtf_applied": scored.get("mtf_applied"),
                 "spot_only": True,
                 "never_opens_short": True,
             },

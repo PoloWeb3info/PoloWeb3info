@@ -9,6 +9,12 @@ from .indicator_management import (
     load_indicator_settings,
     save_indicator_settings,
 )
+from .multi_timeframe import (
+    MultiTimeframeConfig,
+    analyze_multi_timeframe,
+    apply_mtf_to_signal,
+    synchronize_closed_candles,
+)
 from .regression import (
     DEFAULT_REGRESSION_TIMEFRAMES,
     REGRESSION_CLASSIFICATIONS,
@@ -35,6 +41,10 @@ __all__ = [
     "load_indicator_history",
     "load_indicator_settings",
     "save_indicator_settings",
+    "MultiTimeframeConfig",
+    "analyze_multi_timeframe",
+    "apply_mtf_to_signal",
+    "synchronize_closed_candles",
     "DEFAULT_REGRESSION_TIMEFRAMES",
     "REGRESSION_CLASSIFICATIONS",
     "RegressionConfig",

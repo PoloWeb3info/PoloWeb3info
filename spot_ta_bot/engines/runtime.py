@@ -9,6 +9,7 @@ from spot_ta_bot.engines.fee_engine import FeeCalculationEngine
 from spot_ta_bot.engines.indicator_engine import TechnicalIndicatorEngine
 from spot_ta_bot.engines.market_data_service import BinanceMarketDataService
 from spot_ta_bot.engines.market_structure_engine import MarketStructureEngine
+from spot_ta_bot.engines.multi_timeframe_engine import MultiTimeframeEngine
 from spot_ta_bot.engines.order_engine import OrderManagementEngine
 from spot_ta_bot.engines.portfolio_pnl_engine import PortfolioPnLEngine
 from spot_ta_bot.engines.regression_engine import RegressionAnalysisEngine
@@ -31,6 +32,11 @@ class BackendRuntime:
         self.indicators = TechnicalIndicatorEngine(cfg.indicator)
         self.regression = RegressionAnalysisEngine(cfg.regression)
         self.structure = MarketStructureEngine()
+        self.multi_timeframe = MultiTimeframeEngine(
+            cfg.multi_timeframe,
+            indicator_cfg=cfg.indicator,
+            regression_cfg=cfg.regression,
+        )
         self.signal_scoring = SignalScoringEngine(cfg.indicator, min_confirmations=cfg.min_confirmations)
         self.strategy = StrategyEngine()
         self.risk = RiskManagementEngine(core_risk)
@@ -52,6 +58,10 @@ class BackendRuntime:
             "indicator_engine": {"ok": True, "config": self.indicators.config.__dict__},
             "regression_engine": {"ok": True, "config": self.regression.config.__dict__},
             "market_structure_engine": {"ok": True},
+            "multi_timeframe_engine": {
+                "ok": True,
+                "config": self.multi_timeframe.config.as_dict(),
+            },
             "signal_scoring_engine": {"ok": True, "min_confirmations": self.cfg.min_confirmations},
             "strategy_engine": {"ok": True, "controls": self.strategy.controls().as_dict()},
             "risk_engine": {"ok": True},

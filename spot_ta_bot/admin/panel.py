@@ -21,6 +21,7 @@ from spot_ta_bot.admin.modules import (
     logs,
     market_scanner,
     market_structure,
+    multi_timeframe,
     notifications,
     paper_trading,
     performance,
@@ -48,6 +49,7 @@ for mod in (
     indicators,
     regression,
     market_structure,
+    multi_timeframe,
     strategy,
     signals,
     trades,
@@ -141,8 +143,14 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf{{display:none}}
 #view-json{{display:block}}
+.mtf-grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin:.75rem 0}}
+.mtf-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem}}
+.mtf-card .tf{{font-weight:600;font-size:1rem}}
+.mtf-card .purpose{{color:var(--muted);font-size:.72rem;margin:.25rem 0 .55rem}}
+.mtf-card .bias{{font-family:"IBM Plex Mono",monospace;font-size:1.05rem;margin-top:.2rem}}
+@media (max-width:900px){{.mtf-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 #chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
 .tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
 .tf-row button{{background:var(--chip);border:1px solid var(--line);color:var(--text);border-radius:4px;padding:.35rem .55rem;cursor:pointer;font:inherit;font-size:.78rem}}
@@ -433,6 +441,40 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <pre id="reg-out" style="margin-top:.75rem;max-height:18vh"></pre>
   </section>
 
+  <section id="view-mtf">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§8 Multi-Timeframe Analysis</div>
+        <h1>Synchronized Confluence</h1>
+        <div class="sub">1h direction · 15m confirm · 5m entry · optional 1m · HTF veto · closed-candle sync</div>
+      </div>
+      <div class="meta" id="mtf-meta"></div>
+    </div>
+    <div class="top">
+      <input id="mtf-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
+      <button class="btn" id="mtf-load" type="button">Analyze</button>
+      <button class="btn secondary" id="mtf-save" type="button">Save settings</button>
+    </div>
+    <div class="form-grid">
+      <div>
+        <label>Min BUY confluence</label>
+        <input id="mtf-min-conf" type="number" min="2" max="10" value="4"/>
+      </div>
+      <div>
+        <label>HTF conflict score scale</label>
+        <input id="mtf-scale" type="number" min="0" max="1" step="0.05" value="0.35"/>
+      </div>
+      <div class="full" style="display:flex;flex-wrap:wrap;gap:.85rem;align-items:center;padding-top:.35rem">
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="mtf-block-bear" checked/> Strong 1h bearish blocks BUY</label>
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="mtf-1m-opt" checked/> 1m optional</label>
+      </div>
+    </div>
+    <div class="mtf-grid" id="mtf-frames"></div>
+    <div class="reg-metrics" id="mtf-metrics"></div>
+    <div class="sub" id="mtf-example" style="margin-top:.4rem"></div>
+    <pre id="mtf-out" style="margin-top:.75rem;max-height:28vh"></pre>
+  </section>
+
   <section id="view-scanner">
     <div class="dash-head">
       <div>
@@ -499,6 +541,7 @@ const viewScan = document.getElementById('view-scanner');
 const viewChart = document.getElementById('view-chart');
 const viewInd = document.getElementById('view-indicators');
 const viewReg = document.getElementById('view-regression');
+const viewMtf = document.getElementById('view-mtf');
 const viewJson = document.getElementById('view-json');
 const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
 const REG_TFS = ['5m','15m','1h'];
@@ -645,8 +688,86 @@ function showView(which) {{
   viewChart.style.display = which === 'chart' ? 'block' : 'none';
   viewInd.style.display = which === 'ind' ? 'block' : 'none';
   viewReg.style.display = which === 'reg' ? 'block' : 'none';
+  viewMtf.style.display = which === 'mtf' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function biasClass(b) {{
+  if (!b) return '';
+  if (b === 'bullish' || (b.bias === 'bullish')) return 'ok';
+  if (b === 'bearish' || (b.bias === 'bearish')) return 'bad';
+  return '';
+}}
+function biasText(b) {{
+  if (!b) return '—';
+  if (typeof b === 'string') return b;
+  return `${{b.bias || '—'}} / ${{b.strength || '—'}}`;
+}}
+function renderMtf(j) {{
+  const a = j.analysis || j;
+  const frames = a.timeframes || {{}};
+  const conf = a.confluence || {{}};
+  const sync = a.sync || {{}};
+  const order = ['1h','15m','5m','1m'];
+  const purposes = {{'1h':'Main market direction','15m':'Trend confirmation','5m':'Main entry analysis','1m':'Optional execution timing'}};
+  document.getElementById('mtf-meta').innerHTML =
+    `<span class="pill">${{j.symbol || '—'}}</span>` +
+    `<span class="pill ${{a.ready?'ok':'bad'}}">${{a.ready?'synced':'not ready'}}</span>` +
+    `<span class="pill">sync ${{sync.sync_ts_ms || '—'}}</span>` +
+    `<span class="pill ${{conf.buy_candidate?'ok':''}}">BUY ${{conf.buy_candidate?'candidate':'no'}}</span>` +
+    `<span class="pill ${{conf.veto?'bad':''}}">${{conf.veto?('veto '+ (conf.veto_reason||'')):'no veto'}}</span>`;
+  document.getElementById('mtf-frames').innerHTML = order.map(tf => {{
+    const f = frames[tf] || {{}};
+    const b = f.bias || {{}};
+    return `<div class="mtf-card"><div class="tf">${{tf}}</div><div class="purpose">${{purposes[tf]||f.purpose||''}}</div>` +
+      `<div class="bias ${{biasClass(b)}}">${{biasText(b)}}</div>` +
+      `<div class="sub" style="margin:0.45rem 0 0">candles ${{f.candle_count||0}} · ${{f.ready?'ready':'—'}}</div></div>`;
+  }}).join('');
+  const ex = conf.example_path || {{}};
+  document.getElementById('mtf-metrics').innerHTML = [
+    ['Confluence score', conf.score ?? '—'],
+    ['Hits', `${{conf.confluence_count ?? 0}} / min ${{conf.min_buy_confluence ?? 4}}`],
+    ['Score scale', conf.score_scale ?? 1],
+    ['Action', conf.action_candidate || 'hold'],
+  ].map(([k,v]) => `<div class="reg-metric"><div class="k">${{k}}</div><div class="v">${{v}}</div></div>`).join('');
+  document.getElementById('mtf-example').textContent =
+    `Example path: 1h=${{ex['1h']||'—'}} · 15m=${{ex['15m']||'—'}} · 5m=${{ex['5m']||'—'}} · RSI=${{ex.rsi||'—'}} · EMA=${{ex.ema||'—'}} · Reg=${{ex.regression||'—'}} · Vol=${{ex.volume||'—'}}`;
+  const cfg = j.config || a.config || {{}};
+  if (cfg.min_buy_confluence != null) document.getElementById('mtf-min-conf').value = cfg.min_buy_confluence;
+  if (cfg.htf_conflict_score_scale != null) document.getElementById('mtf-scale').value = cfg.htf_conflict_score_scale;
+  if (cfg.htf_strong_bearish_blocks_buy != null) document.getElementById('mtf-block-bear').checked = !!cfg.htf_strong_bearish_blocks_buy;
+  if (cfg.execution_optional != null) document.getElementById('mtf-1m-opt').checked = !!cfg.execution_optional;
+  document.getElementById('mtf-out').textContent = JSON.stringify({{
+    section: a.section, sync, confluence: conf, features: a.features,
+    checks: conf.checks, direction: a.direction, confirmation: a.confirmation, entry: a.entry,
+  }}, null, 2);
+}}
+async function loadMtf() {{
+  const symbol = document.getElementById('mtf-symbol').value.trim() || 'BTC/USDT';
+  const r = await fetch(`/api/admin/multi-timeframe/?symbol=${{encodeURIComponent(symbol)}}`, {{
+    headers: {{ 'X-Admin-Password': pwd.value }},
+  }});
+  const j = await r.json();
+  if (!j.ok) {{ document.getElementById('mtf-out').textContent = JSON.stringify(j, null, 2); return; }}
+  renderMtf(j);
+}}
+async function saveMtfSettings() {{
+  const body = {{
+    min_buy_confluence: Number(document.getElementById('mtf-min-conf').value),
+    htf_conflict_score_scale: Number(document.getElementById('mtf-scale').value),
+    htf_strong_bearish_blocks_buy: document.getElementById('mtf-block-bear').checked,
+    execution_optional: document.getElementById('mtf-1m-opt').checked,
+  }};
+  const r = await fetch('/api/admin/multi-timeframe/settings', {{
+    method: 'POST',
+    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    body: JSON.stringify(body),
+  }});
+  const j = await r.json();
+  document.getElementById('mtf-out').textContent = JSON.stringify(j, null, 2);
+  if (j.ok) await loadMtf();
+}}
+document.getElementById('mtf-load').onclick = () => loadMtf();
+document.getElementById('mtf-save').onclick = () => saveMtfSettings();
 function fmtIndVal(v) {{
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
   const n = Number(v);
@@ -1349,7 +1470,8 @@ async function load(path) {{
   const isScan = path.includes('/market-scanner');
   const isChart = path.includes('/chart-analysis');
   const isInd = path.includes('/indicators');
-  const isReg = path.includes('/regression');
+  const isReg = path.includes('/regression') && !path.includes('multi-timeframe');
+  const isMtf = path.includes('/multi-timeframe');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
@@ -1357,6 +1479,7 @@ async function load(path) {{
   else if (isChart) showView('chart');
   else if (isInd) showView('ind');
   else if (isReg) showView('reg');
+  else if (isMtf) showView('mtf');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
@@ -1381,6 +1504,13 @@ async function load(path) {{
     await loadRegression();
     return;
   }}
+  if (isMtf) {{
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
+    document.getElementById('mtf-symbol').value = sym;
+    await loadMtf();
+    return;
+  }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
   let j = null;
@@ -1396,7 +1526,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
     showView('json');

@@ -23,6 +23,7 @@ EXPECTED_STAGES = [
     "technical_indicator_calculation",
     "regression_trend_analysis",
     "market_structure_detection",
+    "multi_timeframe_analysis",
     "signal_generation",
     "signal_confirmation",
     "fee_and_risk_calculation",
@@ -36,7 +37,7 @@ EXPECTED_STAGES = [
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 14
+    assert len(WORKFLOW_STAGES) == 15
 
 
 def test_strategy_has_no_order_handles() -> None:

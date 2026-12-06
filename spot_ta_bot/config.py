@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 
 from spot_ta_bot.modules.analysis.indicators import IndicatorConfig
+from spot_ta_bot.modules.analysis.multi_timeframe import MultiTimeframeConfig
 from spot_ta_bot.modules.analysis.regression import RegressionConfig
 
 
@@ -56,6 +57,7 @@ class SystemConfig:
     )
     indicator: IndicatorConfig = field(default_factory=IndicatorConfig)
     regression: RegressionConfig = field(default_factory=RegressionConfig)
+    multi_timeframe: MultiTimeframeConfig = field(default_factory=MultiTimeframeConfig)
 
     def validate(self) -> None:
         if self.market_type.lower() != "spot":
@@ -152,6 +154,18 @@ def load_config() -> SystemConfig:
         run_backtest_on_start=_bool("RUN_BACKTEST_ON_START", True),
         indicator=ind,
         regression=reg,
+        multi_timeframe=MultiTimeframeConfig(
+            timeframes=tuple(
+                t.strip()
+                for t in (os.getenv("MTF_TIMEFRAMES") or "1h,15m,5m,1m").split(",")
+                if t.strip()
+            )
+            or ("1h", "15m", "5m", "1m"),
+            htf_strong_bearish_blocks_buy=_bool("MTF_HTF_BEARISH_BLOCKS_BUY", True),
+            htf_conflict_score_scale=float(os.getenv("MTF_CONFLICT_SCORE_SCALE") or 0.35),
+            min_buy_confluence=int(os.getenv("MTF_MIN_BUY_CONFLUENCE") or 4),
+            execution_optional=_bool("MTF_1M_OPTIONAL", True),
+        ).normalized(),
     )
     cfg.validate()
     return cfg

@@ -18,6 +18,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "technical_indicator_calculation",
     "regression_trend_analysis",
     "market_structure_detection",
+    "multi_timeframe_analysis",
     "signal_generation",
     "signal_confirmation",
     "fee_and_risk_calculation",
@@ -221,6 +222,33 @@ class SystemWorkflow:
             },
         )
 
+        # 6b) Multi-Timeframe Analysis (§8) — synchronized closed candles across 1h/15m/5m/(1m)
+        mtf: dict[str, Any] = {"ready": False, "reason": "not_run"}
+        try:
+            mtf = self.backend.multi_timeframe.fetch_and_analyze(
+                symbol=symbol,
+                fetch_klines=self.backend.market_data.client.fetch_klines,
+                indicator_cfg=getattr(self.backend.indicators, "config", None),
+                regression_cfg=getattr(self.backend.regression, "config", None),
+            )
+        except Exception as exc:  # noqa: BLE001
+            mtf = {"ready": False, "ok": False, "reason": str(exc)[:240], "section": "8_multi_timeframe_analysis"}
+        mark(
+            "multi_timeframe_analysis",
+            section="8_multi_timeframe_analysis",
+            ready=bool(mtf.get("ready")),
+            sync_ts_ms=(mtf.get("sync") or {}).get("sync_ts_ms"),
+            forming_excluded=True,
+            direction=(mtf.get("direction") or {}).get("bias") if isinstance(mtf.get("direction"), dict) else mtf.get("direction"),
+            confirmation=(mtf.get("confirmation") or {}).get("bias") if isinstance(mtf.get("confirmation"), dict) else mtf.get("confirmation"),
+            entry=(mtf.get("entry") or {}).get("bias") if isinstance(mtf.get("entry"), dict) else mtf.get("entry"),
+            buy_candidate=(mtf.get("confluence") or {}).get("buy_candidate"),
+            veto=(mtf.get("confluence") or {}).get("veto"),
+            veto_reason=(mtf.get("confluence") or {}).get("veto_reason"),
+            confluence_score=(mtf.get("confluence") or {}).get("score"),
+            no_mix_completed_ltf_with_incomplete_htf=True,
+        )
+
         # 7–8) Signal Generation + Confirmation (§5.4 regression channel signals)
         from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
         from spot_ta_bot.modules.signals.regression_channel import detect_regression_channel_signals
@@ -289,6 +317,8 @@ class SystemWorkflow:
             market=market_snap,
             strategy_enabled=signals_on,
         )
+        # §8 HTF veto / confluence score adjustment before strategy decision
+        scored = self.backend.multi_timeframe.apply_to_scored(scored, mtf)
         signal = scored["signal"]
         mark(
             "signal_generation",
@@ -296,6 +326,8 @@ class SystemWorkflow:
             score=scored.get("score"),
             confidence=signal.confidence,
             regression_channel_signals=channel_signals.get("active_codes"),
+            mtf_applied=scored.get("mtf_applied"),
+            mtf_veto=(scored.get("mtf") or {}).get("confluence", {}).get("veto") if scored.get("mtf") else None,
             spot_only_no_short=True,
         )
         confirmed = len(signal.confirmations) >= signal.required_confirmations and signal.allow_trade
@@ -424,6 +456,7 @@ class SystemWorkflow:
             "structure_raw": structure_raw,
             "scored": scored,
             "signal": signal,
+            "multi_timeframe": mtf,
             "strategy_decision": strategy_decision,
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,
