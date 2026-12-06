@@ -22,6 +22,7 @@ from spot_ta_bot.engines.trading_modes_engine import TradingModesBackendEngine
 from spot_ta_bot.engines.websocket_manager import WebSocketManager
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.api_integration import ApiIntegrationEngine
+from spot_ta_bot.modules.backend_api import BackendApiEngine
 from spot_ta_bot.modules.database_structure import DatabaseStructureEngine
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
@@ -78,6 +79,7 @@ class BackendRuntime:
             market_ws=self.websocket,
         )
         self.database_structure = DatabaseStructureEngine()
+        self.backend_api = BackendApiEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -155,6 +157,7 @@ class BackendRuntime:
                 "required_tables": 25,
                 "hard_rule": "never_overwrite_actual_exchange_execution_records",
             },
+            "backend_api_engine": self.backend_api.evaluate(),
         }
 
     def build_analysis(self, symbol: str, candles: list[dict[str, float]]) -> AnalysisSnapshot:

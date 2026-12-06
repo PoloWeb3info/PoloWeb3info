@@ -13,6 +13,7 @@ from spot_ta_bot.admin.modules import ADMIN_MODULES
 from spot_ta_bot.admin.modules import (
     api_integration,
     backtesting,
+    backend_api,
     backend_engines,
     chart_analysis,
     dashboard,
@@ -66,6 +67,7 @@ for mod in (
     trades,
     api_integration,
     database_structure,
+    backend_api,
     risk,
     backtesting,
     paper_trading,
@@ -79,6 +81,8 @@ for mod in (
     database,
 ):
     app.include_router(mod.router)
+    if hasattr(mod, "meta_router"):
+        app.include_router(mod.meta_router)
 
 
 @app.get("/api/admin/modules")

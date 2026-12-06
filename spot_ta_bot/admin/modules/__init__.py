@@ -21,6 +21,7 @@ ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "trades", "title": "Trade Management", "path": "/api/admin/trades/"},
     {"id": "api_integration", "title": "API Integration", "path": "/api/admin/api-integration/"},
     {"id": "database_structure", "title": "Database Structure", "path": "/api/admin/database-structure/"},
+    {"id": "backend_api", "title": "Backend and API Design", "path": "/api/admin/backend-api/"},
     {"id": "risk", "title": "Risk Management", "path": "/api/admin/risk/"},
     {"id": "backtesting", "title": "Backtesting", "path": "/api/admin/backtesting/"},
     {"id": "paper_trading", "title": "Paper Trading", "path": "/api/admin/paper-trading/"},

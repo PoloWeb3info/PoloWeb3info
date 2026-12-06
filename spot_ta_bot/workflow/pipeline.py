@@ -38,6 +38,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "trading_modes",  # PRD §14 — Mode 1/2/3 + testing requirements + live hard gate
     "api_integration",  # PRD §17 — official Spot REST/WS catalog + rate-limit policy
     "database_structure",  # PRD §18 — PostgreSQL tables + decimal/UTC/immutability rules
+    "backend_api",  # PRD §19 — secure internal admin API (auth/RBAC/audit/rate-limit)
     "admin_dashboard",
 )
 
@@ -1516,6 +1517,32 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §19 — secure internal backend API surface
+        backend_api_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            backend_api_snap = self.backend.backend_api.evaluate()
+        except Exception as exc:  # noqa: BLE001
+            backend_api_snap = {"ok": False, "error": str(exc)[:200]}
+        mark(
+            "backend_api",
+            section="19_backend_and_api_design",
+            endpoint_count=(
+                backend_api_snap.get("endpoint_count") if isinstance(backend_api_snap, dict) else None
+            ),
+            security_controls=(
+                backend_api_snap.get("security_controls") if isinstance(backend_api_snap, dict) else None
+            ),
+            hard_rules={
+                "internal_application_endpoints_only": True,
+                "not_binance_exchange_endpoints": True,
+                "authentication_required": True,
+                "role_based_permissions": True,
+                "request_validation": True,
+                "audit_logging": True,
+                "appropriate_rate_limiting": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1558,6 +1585,7 @@ class SystemWorkflow:
             "trading_modes": trading_modes_snap,
             "api_integration": api_integration_snap,
             "database_structure": database_structure_snap,
+            "backend_api": backend_api_snap,
             "signal_management": signal_mgmt,
             "invariant": {
                 "strategy_never_sends_orders": True,

@@ -43,13 +43,14 @@ EXPECTED_STAGES = [
     "trading_modes",
     "api_integration",
     "database_structure",
+    "backend_api",
     "admin_dashboard",
 ]
 
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 27
+    assert len(WORKFLOW_STAGES) == 28
 
 
 def test_strategy_has_no_order_handles() -> None:
