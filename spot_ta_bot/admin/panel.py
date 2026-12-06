@@ -358,6 +358,14 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
 @media (max-width:1100px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 @media (max-width:860px){{#app-shell:not([hidden]){{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}} .grid{{grid-template-columns:1fr 1fr}} .status-grid{{grid-template-columns:1fr}}}}
 @media (max-width:520px){{.grid{{grid-template-columns:1fr}}}}
+.gen-list{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:.85rem}}
+.gen-list h2{{font-size:.95rem;margin:0 0 .55rem;font-weight:600}}
+.gen-list ul{{margin:0;padding-left:1.1rem;color:var(--muted);font-size:.85rem;line-height:1.55}}
+.gen-list table{{width:100%;border-collapse:collapse;font-size:.78rem;font-family:"IBM Plex Mono",monospace}}
+.gen-list th,.gen-list td{{text-align:left;padding:.4rem .45rem;border-bottom:1px solid var(--line);vertical-align:top}}
+.gen-list th{{color:var(--muted);font-weight:500}}
+details > summary{{list-style:none}}
+details > summary::-webkit-details-marker{{display:none}}
 #login-gate{{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:1.5rem;
   background:radial-gradient(ellipse at 30% 20%,#143028 0%,transparent 45%),radial-gradient(ellipse at 80% 80%,#122238 0%,transparent 40%),var(--bg)}}
 #login-gate[hidden]{{display:none !important}}
@@ -473,7 +481,10 @@ body.gated{{display:block;min-height:100vh}}
       </div>
       <div class="ctrl-grid" id="ex-actions"></div>
       <div class="sub" style="margin-top:.8rem">Public market data works without private credentials. Live execution stays disabled until legal authorization is verified.</div>
-      <pre id="ex-out" style="margin-top:1rem;max-height:28vh"></pre>
+      <details style="margin-top:1rem">
+        <summary style="cursor:pointer;color:var(--muted);font-size:.85rem">Connection / API details</summary>
+        <pre id="ex-out" style="margin-top:.6rem;max-height:28vh"></pre>
+      </details>
     </div>
   </section>
 
@@ -776,10 +787,24 @@ body.gated{{display:block;min-height:100vh}}
     </div>
   </section>
 
-  <section id="view-json" class="card">
-    <h1 id="title">Module</h1>
-    <div class="sub" id="path">/api/admin/…</div>
-    <pre id="out">Select a module.</pre>
+  <section id="view-json">
+    <div class="dash-head">
+      <div>
+        <div class="brand" id="gen-brand">Admin Module</div>
+        <h1 id="title">Module</h1>
+        <div class="sub" id="path">/api/admin/…</div>
+      </div>
+      <div class="meta" id="gen-meta"></div>
+    </div>
+    <div class="sub" id="gen-note" style="margin-top:-.4rem"></div>
+    <div class="grid" id="gen-metrics"></div>
+    <h1 class="section-title" style="margin-top:1.2rem">Details</h1>
+    <div class="status-grid" id="gen-rows"></div>
+    <div id="gen-lists" style="margin-top:1rem"></div>
+    <details style="margin-top:1.1rem">
+      <summary style="cursor:pointer;color:var(--muted);font-size:.85rem">Raw API response</summary>
+      <pre id="out" style="margin-top:.6rem">Select a module.</pre>
+    </details>
   </section>
 </main>
 <script>
@@ -1020,6 +1045,108 @@ function showView(which) {{
   viewSig.style.display = which === 'sig' ? 'block' : 'none';
   viewTrades.style.display = which === 'trades' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
+}}
+function humanizeKey(k) {{
+  return String(k || '').replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase());
+}}
+function fmtGenericVal(v) {{
+  if (v === null || v === undefined) return '—';
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (typeof v === 'number') {{
+    if (!Number.isFinite(v)) return '—';
+    if (Math.abs(v) >= 1000 || Number.isInteger(v)) return String(v);
+    return v.toLocaleString(undefined, {{ maximumFractionDigits: 6 }});
+  }}
+  if (typeof v === 'string') {{
+    if (/^\\d{{10,13}}(\\.\\d+)?$/.test(v)) {{
+      const n = Number(v);
+      const ms = n > 1e12 ? n : n * 1000;
+      const d = new Date(ms);
+      if (!Number.isNaN(d.getTime())) return d.toLocaleString();
+    }}
+    return v.length > 160 ? v.slice(0, 157) + '…' : v;
+  }}
+  return JSON.stringify(v);
+}}
+function renderGenericModule(j, path) {{
+  showView('json');
+  const brand = j.section || j.module || 'admin_module';
+  document.getElementById('gen-brand').textContent = String(brand).replace(/_/g, ' ');
+  title.textContent = j.title || j.module || 'Module';
+  pathEl.textContent = path || '';
+  document.getElementById('gen-note').textContent = j.note || j.hard_rule || j.rule || '';
+  const meta = document.getElementById('gen-meta');
+  const pills = [];
+  if (j.ok === true) pills.push('<span class="pill ok">ok</span>');
+  if (j.ok === false) pills.push('<span class="pill bad">error</span>');
+  if (j.spot_only) pills.push('<span class="pill">spot only</span>');
+  if (j.live_orders_allowed === false) pills.push('<span class="pill ok">live gated</span>');
+  if (j.live_orders_allowed === true) pills.push('<span class="pill bad">live ON</span>');
+  if (j.completion_pct != null) pills.push(`<span class="pill">completion ${{j.completion_pct}}%</span>`);
+  if (j.priority_count != null) pills.push(`<span class="pill">${{j.priority_count}} priorities</span>`);
+  if (j.criterion_count != null) pills.push(`<span class="pill">${{j.criterion_count}} criteria</span>`);
+  if (j.phase_count != null) pills.push(`<span class="pill">${{j.phase_count}} phases</span>`);
+  meta.innerHTML = pills.join('') || '<span class="pill">module</span>';
+
+  const skip = new Set(['ok','module','title','section','note','hard_rule','rule','path']);
+  const metricsEl = document.getElementById('gen-metrics');
+  const rowsEl = document.getElementById('gen-rows');
+  const listsEl = document.getElementById('gen-lists');
+  const metricCards = [];
+  const detailRows = [];
+  const listBlocks = [];
+
+  Object.keys(j || {{}}).forEach(k => {{
+    if (skip.has(k)) return;
+    const v = j[k];
+    if (v === null || v === undefined) return;
+    if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length < 80)) {{
+      metricCards.push(`<article class="metric"><div class="label">${{humanizeKey(k)}}</div><div class="value">${{fmtGenericVal(v)}}</div><div class="hint">${{typeof v}}</div></article>`);
+      return;
+    }}
+    if (Array.isArray(v)) {{
+      if (!v.length) {{
+        detailRows.push([humanizeKey(k), 'empty']);
+        return;
+      }}
+      if (v.every(x => typeof x !== 'object' || x === null)) {{
+        listBlocks.push(`<div class="gen-list"><h2>${{humanizeKey(k)}}</h2><ul>${{v.map(x => `<li>${{fmtGenericVal(x)}}</li>`).join('')}}</ul></div>`);
+        return;
+      }}
+      // array of objects → compact table from union of keys
+      const cols = [];
+      v.slice(0, 40).forEach(row => {{
+        if (row && typeof row === 'object') Object.keys(row).forEach(ck => {{ if (!cols.includes(ck)) cols.push(ck); }});
+      }});
+      const useCols = cols.slice(0, 6);
+      const head = useCols.map(c => `<th>${{humanizeKey(c)}}</th>`).join('');
+      const body = v.slice(0, 40).map(row => {{
+        const cells = useCols.map(c => `<td>${{fmtGenericVal(row ? row[c] : null)}}</td>`).join('');
+        return `<tr>${{cells}}</tr>`;
+      }}).join('');
+      listBlocks.push(`<div class="gen-list"><h2>${{humanizeKey(k)}} <span class="pill">${{v.length}}</span></h2><div class="sig-table-wrap"><table class="sig-table"><thead><tr>${{head}}</tr></thead><tbody>${{body}}</tbody></table></div></div>`);
+      return;
+    }}
+    if (typeof v === 'object') {{
+      Object.keys(v).slice(0, 24).forEach(sk => {{
+        const sv = v[sk];
+        if (sv !== null && typeof sv === 'object') {{
+          detailRows.push([humanizeKey(k) + ' · ' + humanizeKey(sk), Array.isArray(sv) ? `${{sv.length}} items` : 'object']);
+        }} else {{
+          detailRows.push([humanizeKey(k) + ' · ' + humanizeKey(sk), fmtGenericVal(sv)]);
+        }}
+      }});
+      return;
+    }}
+    detailRows.push([humanizeKey(k), fmtGenericVal(v)]);
+  }});
+
+  metricsEl.innerHTML = metricCards.slice(0, 12).join('') || '<div class="sub">No summary metrics for this module.</div>';
+  rowsEl.innerHTML = detailRows.slice(0, 40).map(([label, val]) =>
+    `<div class="status-row"><div><div class="name">${{label}}</div><div class="detail">${{val}}</div></div><span class="badge info">field</span></div>`
+  ).join('') || '<div class="sub">No detail fields.</div>';
+  listsEl.innerHTML = listBlocks.join('');
+  out.textContent = JSON.stringify(j, null, 2);
 }}
 function fmtSigCell(v) {{
   if (v === null || v === undefined || v === '') return '—';
@@ -2126,7 +2253,15 @@ async function load(path) {{
   else if (isStrat) showView('strat');
   else if (isSig) showView('sig');
   else if (isTrades) showView('trades');
-  else {{ showView('json'); out.textContent = 'Loading…'; }}
+  else {{
+    showView('json');
+    title.textContent = 'Loading…';
+    pathEl.textContent = path;
+    document.getElementById('gen-metrics').innerHTML = '';
+    document.getElementById('gen-rows').innerHTML = '<div class="sub">Loading module…</div>';
+    document.getElementById('gen-lists').innerHTML = '';
+    out.textContent = '';
+  }}
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
@@ -2185,10 +2320,10 @@ async function load(path) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
   }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig && !isTrades) {{
-    out.textContent = j ? JSON.stringify(j, null, 2) : text;
+    renderGenericModule(j || {{ ok:false, title:'Module', note: text.slice(0, 400) }}, path);
   }} else {{
-    showView('json');
-    out.textContent = j ? JSON.stringify(j, null, 2) : text;
+    // Dedicated view failed to render payload — fall back to structured generic UI.
+    renderGenericModule(j || {{ ok:false, title:'Module error', note: text.slice(0, 400) }}, path);
   }}
 }}
 function schedule() {{
