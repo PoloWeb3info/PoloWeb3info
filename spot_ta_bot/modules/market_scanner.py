@@ -351,8 +351,8 @@ def _strategy_status() -> str:
         return "strategies_disabled"
     if not ctrl.signal_strategy_enabled:
         return "signals_disabled"
-    if not ctrl.paper_trading_enabled:
-        return "paper_disabled"
+    if not ctrl.paper_trading_enabled and not ctrl.live_strategy_enabled:
+        return "paper_and_live_disabled"
     return "active"
 
 
