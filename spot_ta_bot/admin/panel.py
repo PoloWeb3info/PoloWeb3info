@@ -699,15 +699,15 @@ body.gated{{display:block;min-height:100vh}}
           </div>
           <div>
             <label>Min slope (norm)</label>
-            <input id="reg-min-slope" type="number" min="0" step="0.05" value="1.5"/>
+            <input id="reg-min-slope" type="number" min="0" step="0.05" value="2.0"/>
           </div>
           <div>
             <label>Sideways slope (norm)</label>
-            <input id="reg-side-slope" type="number" min="0" step="0.05" value="0.75"/>
+            <input id="reg-side-slope" type="number" min="0" step="0.05" value="1.0"/>
           </div>
           <div>
             <label>Min R² (fit)</label>
-            <input id="reg-min-r2" type="number" min="0" max="1" step="0.01" value="0.20"/>
+            <input id="reg-min-r2" type="number" min="0" max="1" step="0.01" value="0.45"/>
           </div>
           <div class="full" style="display:flex;flex-wrap:wrap;gap:.85rem;align-items:center;padding-top:.35rem">
             <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-ch-enabled" checked/> Enable Regression Channel</label>
@@ -2388,9 +2388,9 @@ function readRegControls() {{
     signals_enabled: document.getElementById('reg-signals').checked,
     active_timeframe: activeRegTf,
     slope_normalize: document.getElementById('reg-slope-norm').value || 'price_bps',
-    min_slope_norm: Number(document.getElementById('reg-min-slope').value || 1.5),
-    sideways_slope_norm: Number(document.getElementById('reg-side-slope').value || 0.75),
-    min_r_squared: Number(document.getElementById('reg-min-r2').value || 0.2),
+    min_slope_norm: Number(document.getElementById('reg-min-slope').value || 2.0),
+    sideways_slope_norm: Number(document.getElementById('reg-side-slope').value || 1.0),
+    min_r_squared: Number(document.getElementById('reg-min-r2').value || 0.45),
     block_bullish_on_downtrend_regime: document.getElementById('reg-block-bear').checked,
   }};
 }}

@@ -65,14 +65,18 @@ def _bool_env(name: str, default: bool) -> bool:
 
 
 # Regression Trend Engine codes that authorize a spot BUY (never shorts).
-REGRESSION_BUY_SIGNAL_CODES: frozenset[str] = frozenset(
+# Real channel setups that authorize a BUY (classification alone is not enough under VBR).
+REGRESSION_BUY_SETUP_CODES: frozenset[str] = frozenset(
     {
         "lower_channel_reclaim",
         "regression_breakout_up",
         "regression_retest_support",
         "reg_near_lower_uptrend",
-        "regression_bullish",
     }
+)
+# Legacy alias — includes classification tag used by Signal Engine factor votes.
+REGRESSION_BUY_SIGNAL_CODES: frozenset[str] = frozenset(
+    {*REGRESSION_BUY_SETUP_CODES, "regression_bullish"}
 )
 
 
@@ -394,34 +398,58 @@ def evaluate_mandatory_buy_conditions(
     data_ok = reg_ready and reg_reason not in {"insufficient_candles", "insufficient_data"}
     buy_codes = [str(c) for c in list(channel.get("buy_candidates") or [])]
     active_codes = [str(c) for c in list(channel.get("active_codes") or [])]
-    code_hit = any(
-        c in REGRESSION_BUY_SIGNAL_CODES or c.startswith("reg5_4_") and "down" not in c and "exit" not in c
+    setup_hit = any(
+        c in REGRESSION_BUY_SETUP_CODES
+        or (c.startswith("reg5_4_") and "down" not in c and "exit" not in c and "warn" not in c)
         for c in (buy_codes + active_codes)
     )
     cls = str(reg.get("classification") or "")
     trend = str(reg.get("trend") or "")
     class_buy = cls in {"bullish", "neutral_bullish"} or trend in {"up", "bullish"}
     near_lower = bool(reg.get("near_lower"))
-    # Factor path: Signal Engine may have already tagged regression_trend buy
+    # Factor path: prefer real setup codes over bare "regression_bullish" classification vote
     factors = scored.get("factor_breakdown") or scored.get("factors") or []
-    factor_buy = False
+    factor_setup = False
+    factor_class_only = False
     if isinstance(factors, list):
         for f in factors:
             if not isinstance(f, dict):
                 continue
             if str(f.get("factor") or "") != "regression_trend":
                 continue
-            if str(f.get("side") or "").lower() == "buy":
-                factor_buy = True
-                break
+            if str(f.get("side") or "").lower() != "buy":
+                continue
+            code = str(f.get("code") or "")
+            if code in REGRESSION_BUY_SETUP_CODES or code.startswith("reg5_4_"):
+                factor_setup = True
+            elif code in {"regression_bullish", "reg_near_lower_uptrend"} or "bullish" in code:
+                factor_class_only = True
     struct_buy = bool(near_lower and class_buy)
-    has_reg_buy_signal = bool(code_hit or factor_buy or struct_buy)
+    # VBR strict: classification alone / soft factor_buy is not enough — need a channel setup.
+    import os as _os
+
+    vbr_strict = (_os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    require_setup = vbr_strict or (_os.getenv("REG_REQUIRE_SETUP") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if require_setup:
+        has_reg_buy_signal = bool(setup_hit or factor_setup or struct_buy)
+    else:
+        has_reg_buy_signal = bool(setup_hit or factor_setup or factor_class_only or struct_buy)
     if cfg.require_regression_trend_signal:
         reg_ok = data_ok and has_reg_buy_signal
         reg_detail = (
             f"ready={reg_ready} reason={reg_reason or 'ok'} class={cls} "
-            f"buy_codes={buy_codes} factor_buy={factor_buy} near_lower={near_lower} "
-            f"require_signal=1 signal_ok={has_reg_buy_signal}"
+            f"buy_codes={buy_codes} setup={setup_hit} factor_setup={factor_setup} "
+            f"near_lower={near_lower} require_setup={int(require_setup)} signal_ok={has_reg_buy_signal}"
         )
     else:
         reg_ok = data_ok

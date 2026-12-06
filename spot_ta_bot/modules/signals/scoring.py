@@ -232,8 +232,8 @@ def score_signal(
         elif buys:
             add("regression_channel_setup", cfg.weights["regression_channel_setup"] * 0.7, ",".join(buys))
         elif (classification == "bullish" or legacy == "up") and not reg.get("near_upper"):
-            # Strong bull trends often sit mid-channel — award partial continuation credit.
-            frac = 0.55 if h1_strong_bull else 0.4
+            # Tiny continuation crumb only — mid-channel bullish alone was inflating false scores.
+            frac = 0.25 if h1_strong_bull else 0.1
             add(
                 "regression_channel_setup",
                 cfg.weights["regression_channel_setup"] * frac,
