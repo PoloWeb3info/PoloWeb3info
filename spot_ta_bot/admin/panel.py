@@ -261,7 +261,7 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt,#view-trades{{display:none}}
+#view-dashboard,#view-controls,#view-exchange,#view-scanner,#view-chart,#view-regression,#view-indicators,#view-mtf,#view-strategy,#view-signal-mgmt,#view-trades,#view-performance{{display:none}}
 #view-json{{display:block}}
 .sig-table-wrap{{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}}
 .sig-table{{width:100%;border-collapse:collapse;font-size:.78rem;font-family:"IBM Plex Mono",monospace}}
@@ -826,6 +826,27 @@ body.gated{{display:block;min-height:100vh}}
     </div>
   </section>
 
+  <section id="view-performance">
+    <div class="dash-head">
+      <div>
+        <div class="brand">Performance Analytics</div>
+        <h1>Performance</h1>
+        <div class="sub" id="perf-page-sub">Realized / unrealized PnL · fees · win rate · drawdown</div>
+      </div>
+      <div class="meta" id="perf-page-meta"></div>
+    </div>
+    <div class="grid" id="perf-page-account"></div>
+    <h1 class="section-title" style="margin-top:1.4rem">PnL &amp; Risk</h1>
+    <div class="sub" style="margin-top:-.35rem">Same metrics as Dashboard Performance (live session truth)</div>
+    <div class="grid" id="perf-page-metrics"></div>
+    <h1 class="section-title" style="margin-top:1.4rem">Trade Stats</h1>
+    <div class="grid" id="perf-page-stats"></div>
+    <details style="margin-top:1.1rem">
+      <summary style="cursor:pointer;color:var(--muted);font-size:.85rem">Raw API response</summary>
+      <pre id="perf-page-out" style="margin-top:.6rem;max-height:28vh"></pre>
+    </details>
+  </section>
+
   <section id="view-json">
     <div class="dash-head">
       <div>
@@ -888,7 +909,20 @@ const viewMtf = document.getElementById('view-mtf');
 const viewStrat = document.getElementById('view-strategy');
 const viewSig = document.getElementById('view-signal-mgmt');
 const viewTrades = document.getElementById('view-trades');
+const viewPerf = document.getElementById('view-performance');
 const viewJson = document.getElementById('view-json');
+const PERF_ACCOUNT = [
+  {{key:'equity_usdt', label:'Equity', hint:'Mark-to-market', money:true, accent:true}},
+  {{key:'available_balance', label:'Available', hint:'Free USDT', money:true}},
+  {{key:'active_positions', label:'Open Positions', hint:'Simultaneous books', money:false}},
+  {{key:'initial_capital', label:'Starting Capital', hint:'Session / sim start', money:true}},
+];
+const PERF_STATS = [
+  {{key:'closed_trades', label:'Closed Trades', hint:'Round trips', money:false}},
+  {{key:'winning_trades', label:'Winning Trades', hint:'Profitable closes', money:false}},
+  {{key:'win_rate_pct', label:'Win Rate', hint:'Wins / closes', pct:true}},
+  {{key:'profit_factor_display', label:'Profit Factor', hint:'Gross win / |loss|', raw:true}},
+];
 let sigState = {{ signals: [], selected: null }};
 let tmState = {{ snap: null, bucket: 'open_positions', selected: null }};
 const TM_COLS = [
@@ -1100,9 +1134,51 @@ function showView(which) {{
   viewStrat.style.display = which === 'strat' ? 'block' : 'none';
   viewSig.style.display = which === 'sig' ? 'block' : 'none';
   viewTrades.style.display = which === 'trades' ? 'block' : 'none';
+  viewPerf.style.display = which === 'perf' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
   if (which === 'chart') requestAnimationFrame(() => resizeChart());
   if (which === 'reg') requestAnimationFrame(() => resizeRegChart());
+}}
+function renderPerformancePage(j) {{
+  showView('perf');
+  const liveBal = (j.balance_source === 'binance_live') || ((j.account_overview || {{}}).balance_source === 'binance_live');
+  document.getElementById('perf-page-meta').innerHTML =
+    `<span class="pill">${{j.trading_mode || '—'}}</span>` +
+    `<span class="pill">${{j.symbol || '—'}}</span>` +
+    `<span class="pill">cycle ${{j.cycle ?? '—'}}</span>` +
+    `<span class="pill ${{liveBal ? 'ok' : ''}}">${{liveBal ? 'Binance live' : 'sim/session'}}</span>` +
+    `<span class="pill ${{j.ok ? 'ok' : 'bad'}}">${{j.ok ? 'ok' : 'error'}}</span>`;
+  document.getElementById('perf-page-sub').textContent = j.note
+    || `Price ${{j.price ?? '—'}} · ${{j.currency || 'USDT'}} · ${{liveBal ? 'live wallet truth' : 'session book'}}`;
+  document.getElementById('perf-page-account').innerHTML = PERF_ACCOUNT.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && m.key === 'equity_usdt') raw = (j.account_overview || {{}}).current_simulated_equity_usdt;
+    if (raw === undefined && m.key === 'available_balance') raw = (j.account_overview || {{}}).available_balance_usdt;
+    if (raw === undefined && m.key === 'initial_capital') raw = (j.account_overview || {{}}).initial_capital_usdt;
+    if (raw === undefined && m.key === 'active_positions') raw = (j.account_overview || {{}}).active_positions;
+    return cardHtml(m, raw);
+  }}).join('');
+  document.getElementById('perf-page-metrics').innerHTML = PERF.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && j.performance) {{
+      raw = j.performance[m.key]
+        ?? j.performance[m.key + '_usdt']
+        ?? j.performance[m.key + '_pct']
+        ?? j.performance.profit_factor_display;
+    }}
+    if (m.key === 'profit_factor_display') raw = j.profit_factor_display ?? (j.performance || {{}}).profit_factor_display;
+    if (m.key === 'maximum_drawdown') raw = j.maximum_drawdown ?? (j.performance || {{}}).maximum_drawdown_pct;
+    if (m.key === 'win_rate_pct') raw = j.win_rate_pct ?? (j.performance || {{}}).win_rate_pct;
+    return cardHtml(m, raw);
+  }}).join('');
+  document.getElementById('perf-page-stats').innerHTML = PERF_STATS.map(m => {{
+    let raw = j[m.key];
+    if (raw === undefined && j.performance) {{
+      raw = j.performance[m.key] ?? j.performance[m.key + '_pct'] ?? j.performance.profit_factor_display;
+    }}
+    return cardHtml(m, raw);
+  }}).join('');
+  document.getElementById('perf-page-out').textContent = JSON.stringify(j, null, 2);
 }}
 function priceFormatFromSeries(rows) {{
   const vals = (rows || []).map(r => Number(r.close ?? r.value)).filter(Number.isFinite);
@@ -2593,6 +2669,7 @@ async function load(path) {{
   const isStrat = path.includes('/strategy');
   const isSig = path.includes('/signal-management');
   const isTrades = path.includes('/trades') && !path.includes('trade-placement');
+  const isPerf = path.includes('/performance');
   if (isDash) showView('dash');
   else if (isCtrl) showView('ctrl');
   else if (isEx) showView('ex');
@@ -2604,6 +2681,7 @@ async function load(path) {{
   else if (isStrat) showView('strat');
   else if (isSig) showView('sig');
   else if (isTrades) showView('trades');
+  else if (isPerf) showView('perf');
   else {{
     showView('json');
     title.textContent = 'Loading…';
@@ -2660,6 +2738,16 @@ async function load(path) {{
     await loadTrades();
     return;
   }}
+  if (isPerf) {{
+    const rPerf = await fetch(path, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
+    const jPerf = await rPerf.json().catch(() => null);
+    if (jPerf && jPerf.ok) {{
+      renderPerformancePage(jPerf);
+      return;
+    }}
+    renderGenericModule(jPerf || {{ ok:false, title:'Performance', note:'Failed to load performance' }}, path);
+    return;
+  }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const text = await r.text();
   let j = null;
@@ -2675,7 +2763,7 @@ async function load(path) {{
   }} else if (isScan && j && j.ok) {{
     renderScanner(j);
     document.getElementById('sc-out').textContent = JSON.stringify({{watchlist:j.watchlist, scanned_at:j.scanned_at, filters:j.filters}}, null, 2);
-  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig && !isTrades) {{
+  }} else if (!isDash && !isCtrl && !isEx && !isScan && !isChart && !isInd && !isReg && !isMtf && !isStrat && !isSig && !isTrades && !isPerf) {{
     renderGenericModule(j || {{ ok:false, title:'Module', note: text.slice(0, 400) }}, path);
   }} else {{
     // Dedicated view failed to render payload — fall back to structured generic UI.
