@@ -5,13 +5,22 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
+import json
+
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, STATUS_PATH, require_admin
 from spot_ta_bot.admin.modules import ADMIN_MODULES
+from spot_ta_bot.admin.ws_hub import (
+    ADMIN_WS_ENABLED,
+    ADMIN_WS_PATH,
+    admin_ws_endpoint,
+    hub as admin_ws_hub,
+    live_config_for_ui,
+)
 from spot_ta_bot.admin.modules import (
     api_integration,
     backtesting,
@@ -68,6 +77,17 @@ app = FastAPI(title="Spot TA Bot Admin", version="0.4.0-admin-3.1")
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="admin_static")
+
+
+@app.on_event("startup")
+async def _admin_ws_startup() -> None:
+    if ADMIN_WS_ENABLED:
+        admin_ws_hub.ensure_push_loop()
+
+
+@app.websocket(ADMIN_WS_PATH)
+async def ws_admin(websocket: WebSocket) -> None:
+    await admin_ws_endpoint(websocket)
 
 
 class LoginBody(BaseModel):
@@ -301,15 +321,24 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .mtf-card .bias{{font-family:"IBM Plex Mono",monospace;font-size:1.05rem;margin-top:.2rem}}
 @media (max-width:900px){{.mtf-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 #chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218;position:relative}}
+#reg-chart-box{{height:min(62vh,640px);min-height:420px}}
 #chart-box.loading::after,#reg-chart-box.loading::after{{content:'Loading chart…';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(11,18,24,.72);color:var(--muted);font-size:.95rem;z-index:2}}
 .tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
 .tf-row button{{background:var(--chip);border:1px solid var(--line);color:var(--text);border-radius:4px;padding:.35rem .55rem;cursor:pointer;font:inherit;font-size:.78rem}}
 .tf-row button.active{{border-color:var(--accent);color:var(--accent)}}
+.reg-stage{{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(280px,.95fr);gap:1rem;align-items:start;margin-top:.35rem}}
+.reg-chart-pane{{min-width:0}}
+.reg-settings{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.7rem .9rem}}
+.reg-settings > summary{{cursor:pointer;font-weight:600;margin-bottom:.55rem;list-style:none}}
+.reg-settings > summary::-webkit-details-marker{{display:none}}
+.reg-settings .form-grid{{margin:.35rem 0 0}}
+@media (max-width:1100px){{.reg-stage{{grid-template-columns:1fr}}}}
 .reg-metrics{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin:.75rem 0}}
 .reg-metric{{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.75rem}}
 .reg-metric .k{{color:var(--muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.04em}}
 .reg-metric .v{{font-family:"IBM Plex Mono",monospace;font-size:.95rem;margin-top:.35rem}}
 @media (max-width:900px){{.reg-metrics{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
+#ws-pill.ok{{color:var(--ok)}} #ws-pill.bad{{color:var(--bad)}}
 .ind-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:.85rem;margin:.75rem 0;align-items:start}}
 .ind-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem 1rem;display:flex;flex-direction:column;gap:.55rem;min-width:0;overflow:visible}}
 .ind-card.is-off{{border-style:dashed;border-color:#2a3a4c;background:rgba(17,24,32,.72)}}
@@ -444,9 +473,10 @@ body.gated{{display:block;min-height:100vh}}
 <main>
   <div class="top">
     <button class="btn" id="load" type="button">Refresh</button>
-    <button class="btn secondary" id="auto" type="button">Auto: on</button>
+    <button class="btn secondary" id="auto" type="button">Poll: off</button>
     <button class="btn secondary" id="logout" type="button">Logout</button>
     <span id="health" class="pill">health…</span>
+    <span id="ws-pill" class="pill">ws…</span>
     <span id="auth-role" class="pill">role…</span>
   </div>
 
@@ -593,7 +623,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§5.1–§5.5 Regression Engine</div>
         <h1>Auto Drawing &amp; Trend Analysis</h1>
-        <div class="sub">Channel · labels · non-repainting history · closed-candle updates</div>
+        <div class="sub">Channel · labels · non-repainting history · live WebSocket (no auto page refresh)</div>
       </div>
       <div class="meta" id="reg-meta"></div>
     </div>
@@ -602,60 +632,67 @@ body.gated{{display:block;min-height:100vh}}
       <button class="btn" id="reg-load" type="button">Recompute</button>
       <button class="btn secondary" id="reg-save" type="button">Save settings</button>
     </div>
-    <div class="form-grid" id="reg-controls">
-      <div>
-        <label>Lookback</label>
-        <input id="reg-lookback" type="number" min="10" max="500" value="100"/>
+    <div class="reg-stage">
+      <div class="reg-chart-pane">
+        <div class="tf-row" id="reg-tf"></div>
+        <div id="reg-chart-box"></div>
+        <div class="reg-metrics" id="reg-metrics"></div>
+        <div class="sub" id="reg-formula" style="margin-top:.6rem"></div>
       </div>
-      <div>
-        <label>Source</label>
-        <select id="reg-source" style="width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit">
-          <option value="close">Close</option>
-          <option value="open">Open</option>
-          <option value="hl2">HL2</option>
-          <option value="hlc3">HLC3</option>
-          <option value="ohlc4">OHLC4</option>
-        </select>
-      </div>
-      <div>
-        <label>Upper Deviation (σ)</label>
-        <input id="reg-upper" type="number" min="0" max="10" step="0.1" value="2.0"/>
-      </div>
-      <div>
-        <label>Lower Deviation (σ)</label>
-        <input id="reg-lower" type="number" min="0" max="10" step="0.1" value="2.0"/>
-      </div>
-      <div>
-        <label>Slope normalize</label>
-        <select id="reg-slope-norm" style="width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit">
-          <option value="price_bps">Price (bps/bar)</option>
-          <option value="atr">ATR units</option>
-        </select>
-      </div>
-      <div>
-        <label>Min slope (norm)</label>
-        <input id="reg-min-slope" type="number" min="0" step="0.05" value="1.5"/>
-      </div>
-      <div>
-        <label>Sideways slope (norm)</label>
-        <input id="reg-side-slope" type="number" min="0" step="0.05" value="0.75"/>
-      </div>
-      <div>
-        <label>Min R² (fit)</label>
-        <input id="reg-min-r2" type="number" min="0" max="1" step="0.01" value="0.20"/>
-      </div>
-      <div class="full" style="display:flex;flex-wrap:wrap;gap:.85rem;align-items:center;padding-top:.35rem">
-        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-ch-enabled" checked/> Enable Regression Channel</label>
-        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-line" checked/> Line Visibility</label>
-        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-ch" checked/> Channel Visibility</label>
-        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-signals" checked/> Regression Signals</label>
-        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-block-bear" checked/> Block bullish on bearish regime</label>
-      </div>
+      <details class="reg-settings" open>
+        <summary>Engine settings</summary>
+        <div class="form-grid" id="reg-controls">
+          <div>
+            <label>Lookback</label>
+            <input id="reg-lookback" type="number" min="10" max="500" value="100"/>
+          </div>
+          <div>
+            <label>Source</label>
+            <select id="reg-source" style="width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit">
+              <option value="close">Close</option>
+              <option value="open">Open</option>
+              <option value="hl2">HL2</option>
+              <option value="hlc3">HLC3</option>
+              <option value="ohlc4">OHLC4</option>
+            </select>
+          </div>
+          <div>
+            <label>Upper Deviation (σ)</label>
+            <input id="reg-upper" type="number" min="0" max="10" step="0.1" value="2.0"/>
+          </div>
+          <div>
+            <label>Lower Deviation (σ)</label>
+            <input id="reg-lower" type="number" min="0" max="10" step="0.1" value="2.0"/>
+          </div>
+          <div>
+            <label>Slope normalize</label>
+            <select id="reg-slope-norm" style="width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit">
+              <option value="price_bps">Price (bps/bar)</option>
+              <option value="atr">ATR units</option>
+            </select>
+          </div>
+          <div>
+            <label>Min slope (norm)</label>
+            <input id="reg-min-slope" type="number" min="0" step="0.05" value="1.5"/>
+          </div>
+          <div>
+            <label>Sideways slope (norm)</label>
+            <input id="reg-side-slope" type="number" min="0" step="0.05" value="0.75"/>
+          </div>
+          <div>
+            <label>Min R² (fit)</label>
+            <input id="reg-min-r2" type="number" min="0" max="1" step="0.01" value="0.20"/>
+          </div>
+          <div class="full" style="display:flex;flex-wrap:wrap;gap:.85rem;align-items:center;padding-top:.35rem">
+            <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-ch-enabled" checked/> Enable Regression Channel</label>
+            <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-line" checked/> Line Visibility</label>
+            <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-ch" checked/> Channel Visibility</label>
+            <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-signals" checked/> Regression Signals</label>
+            <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-block-bear" checked/> Block bullish on bearish regime</label>
+          </div>
+        </div>
+      </details>
     </div>
-    <div class="tf-row" id="reg-tf"></div>
-    <div class="reg-metrics" id="reg-metrics"></div>
-    <div id="reg-chart-box"></div>
-    <div class="sub" id="reg-formula" style="margin-top:.6rem"></div>
     <pre id="reg-out" style="margin-top:.75rem;max-height:18vh"></pre>
   </section>
 
@@ -870,6 +907,7 @@ body.gated{{display:block;min-height:100vh}}
   </section>
 </main>
 <script>
+const ADMIN_LIVE = {json.dumps(live_config_for_ui())};
 const METRICS = [
   {{key:'initial_capital', label:'Initial Capital', hint:'Starting sim capital', money:true, simOnly:true}},
   {{key:'current_simulated_equity', label:'Current Equity', hint:'Mark-to-market', money:true, accent:true}},
@@ -1003,11 +1041,93 @@ const CONTROLS = [
   {{action:'clear_kill_switch', title:'Clear Kill Switch', detail:'Re-arm after review'}},
 ];
 let active = '/api/admin/dashboard/';
-let autoOn = true;
+// Polling off by default — live updates come from WebSocket push.
+let autoOn = !!(ADMIN_LIVE && ADMIN_LIVE.auto_refresh_default);
 let timer = null;
 let adminPwd = '';
 let csrfToken = '';
 let healthTimer = null;
+let adminWs = null;
+let adminWsRetry = null;
+let lastLiveStatus = null;
+function setWsPill(state, text) {{
+  const el = document.getElementById('ws-pill');
+  if (!el) return;
+  el.className = 'pill' + (state === 'ok' ? ' ok' : (state === 'bad' ? ' bad' : ''));
+  el.textContent = text;
+}}
+function adminWsUrl() {{
+  if (ADMIN_LIVE && ADMIN_LIVE.ws_public_url) return ADMIN_LIVE.ws_public_url;
+  const path = (ADMIN_LIVE && ADMIN_LIVE.ws_path) || '/ws/admin';
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return proto + '//' + location.host + path;
+}}
+function softRefreshFromWs(msg) {{
+  // Light pages: pull latest; heavy chart/regression only on closed-candle.
+  const heavy = String(active).includes('/chart-analysis')
+    || (String(active).includes('/regression') && !String(active).includes('multi-timeframe'));
+  if (heavy) {{
+    if (msg && msg.event === 'candle_closed') load(active);
+    return;
+  }}
+  if (String(active).includes('/exchange-api') && exchangeCredInputsBusy()) return;
+  if (String(active).includes('/indicators') && indicatorsFormBusy()) return;
+  load(active);
+}}
+function applyLiveStatus(msg) {{
+  lastLiveStatus = msg;
+  const h = document.getElementById('health');
+  if (h && msg) {{
+    const eq = (msg.equity_usdt != null) ? Number(msg.equity_usdt).toFixed(2) : '—';
+    h.textContent = (msg.trading_mode || 'mode') + ' · eq ' + eq + ' · pos ' + (msg.active_positions ?? '—');
+    h.className = 'pill' + (msg.running ? ' ok' : '');
+  }}
+  // Keep dashboard numbers fresh without a full module reload when already on dash.
+  if (String(active).includes('/dashboard') && msg && document.getElementById('m-mode')) {{
+    document.getElementById('m-mode').textContent = msg.trading_mode || 'mode';
+    if (msg.symbol) document.getElementById('m-symbol').textContent = msg.symbol;
+  }}
+}}
+function connectAdminWs() {{
+  if (!ADMIN_LIVE || ADMIN_LIVE.ws_enabled === false) {{
+    setWsPill('bad', 'ws off');
+    return;
+  }}
+  try {{
+    if (adminWs && (adminWs.readyState === 0 || adminWs.readyState === 1)) return;
+    setWsPill('', 'ws…');
+    adminWs = new WebSocket(adminWsUrl());
+    adminWs.onopen = () => {{
+      adminWs.send(JSON.stringify({{ type: 'auth', password: adminPwd || '' }}));
+      adminWs.send(JSON.stringify({{ type: 'subscribe', channels: ['status', 'candle_closed'] }}));
+      setWsPill('ok', 'ws live');
+    }};
+    adminWs.onmessage = (ev) => {{
+      let msg = null;
+      try {{ msg = JSON.parse(ev.data); }} catch(e) {{ return; }}
+      if (!msg || !msg.type) return;
+      if (msg.type === 'hello') setWsPill('ok', 'ws live');
+      if (msg.type === 'status') applyLiveStatus(msg);
+      if (msg.type === 'refresh') softRefreshFromWs(msg);
+      if (msg.type === 'error') setWsPill('bad', 'ws auth');
+    }};
+    adminWs.onclose = () => {{
+      setWsPill('bad', 'ws reconnect');
+      if (adminWsRetry) clearTimeout(adminWsRetry);
+      adminWsRetry = setTimeout(connectAdminWs, 2500);
+    }};
+    adminWs.onerror = () => setWsPill('bad', 'ws error');
+  }} catch (e) {{
+    setWsPill('bad', 'ws fail');
+  }}
+}}
+function disconnectAdminWs() {{
+  if (adminWsRetry) clearTimeout(adminWsRetry);
+  adminWsRetry = null;
+  try {{ if (adminWs) adminWs.close(); }} catch(e) {{}}
+  adminWs = null;
+  setWsPill('', 'ws…');
+}}
 
 function fmtMoney(v, signed=false) {{
   const n = Number(v);
@@ -1200,7 +1320,8 @@ function resizeRegChart() {{
   const el = document.getElementById('reg-chart-box');
   if (!regChartObj || !el) return;
   const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
-  regChartObj.applyOptions({{ width: w, height: 520 }});
+  const h = Math.max(el.clientHeight || el.offsetHeight || 0, 420);
+  regChartObj.applyOptions({{ width: w, height: h }});
 }}
 function humanizeKey(k) {{
   return String(k || '').replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase());
@@ -2079,6 +2200,7 @@ function ensureRegChart() {{
   }}
   if (regChartObj) {{ resizeRegChart(); return regChartObj; }}
   const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
+  const h0 = Math.max(el.clientHeight || el.offsetHeight || 0, 420);
   regChartObj = LightweightCharts.createChart(el, {{
     layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
     grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
@@ -2086,7 +2208,7 @@ function ensureRegChart() {{
     rightPriceScale: {{ borderColor: '#243047' }},
     timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
     width: w,
-    height: 520,
+    height: h0,
   }});
   window.addEventListener('resize', () => resizeRegChart());
   return regChartObj;
@@ -2172,17 +2294,22 @@ async function renderRegressionView(j) {{
   resizeRegChart();
   clearRegOverlays();
   if (regCandleSeries) {{ try {{ chart.removeSeries(regCandleSeries); }} catch(e){{}} regCandleSeries = null; }}
-  const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
   const lookback = document.getElementById('reg-lookback').value || 100;
-  const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
-  const cj = await cr.json();
-  const pxFmt = priceFormatFromSeries(cj.candlestick || []);
+  // Prefer embedded candles from regression payload (avoids second slow chart-analysis call).
+  let candles = j.candlestick || (p.candlestick) || [];
+  if (!candles.length) {{
+    const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
+    const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
+    const cj = await cr.json();
+    candles = cj.candlestick || [];
+  }}
+  const pxFmt = priceFormatFromSeries(candles);
   regCandleSeries = chart.addCandlestickSeries({{
     upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
     wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
     priceFormat: pxFmt,
   }});
-  regCandleSeries.setData(cj.candlestick || []);
+  regCandleSeries.setData(candles);
   const lines = p.lines || {{}};
   const add = (data, color, title, width) => {{
     if (!data || !data.length) return;
@@ -2204,7 +2331,6 @@ async function renderRegressionView(j) {{
   chart.timeScale().fitContent();
   resizeRegChart();
   renderRegMetrics(p, j.config || j.admin_controls);
-  const vis = p.visibility || {{}};
   const cls = (p.classification || (p.trend_analysis||{{}}).classification || '—');
   const csMeta = p.channel_signals || j.channel_signals || {{}};
   const dr = p.drawing_rules || j.drawing_rules || {{}};
@@ -2223,10 +2349,11 @@ async function renderRegressionView(j) {{
     `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'live':'not ready'}}</span>`;
   document.getElementById('reg-formula').textContent =
     (p.formula || 'y_hat = b0 + b1*x') +
-    ' · §5.5 rolling window · closed-candle redraw · confirmed signals never repaint';
+    ' · §5.5 rolling window · closed-candle redraw · WebSocket live · confirmed signals never repaint';
   const cs = p.channel_signals || j.channel_signals || {{}};
   document.getElementById('reg-out').textContent = JSON.stringify({{
     section: j.section, sections: j.sections, classification: p.classification,
+    primary_only: j.primary_only, candlestick_bars: candles.length,
     drawing_rules: {{
       rules: dr.rules, labels: dr.labels, metrics_display: md,
       breakout_points: dr.breakout_points, retest_points: dr.retest_points,
@@ -2262,6 +2389,7 @@ async function loadRegression() {{
     source: ctrls.source,
     upper_deviation: String(ctrls.upper_deviation),
     lower_deviation: String(ctrls.lower_deviation),
+    primary_only: '1',
   }});
   const r = await fetch(`/api/admin/regression/?${{qs}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
@@ -2828,7 +2956,7 @@ document.getElementById('nav').addEventListener('click', (e) => {{
 document.getElementById('load').onclick = () => load(active);
 document.getElementById('auto').onclick = () => {{
   autoOn = !autoOn;
-  document.getElementById('auto').textContent = 'Auto: ' + (autoOn ? 'on' : 'off');
+  document.getElementById('auto').textContent = 'Poll: ' + (autoOn ? 'on' : 'off');
   schedule();
 }};
 document.getElementById('logout').onclick = () => doLogout();
@@ -2839,6 +2967,7 @@ async function showLoginGate(me) {{
   document.getElementById('login-gate').hidden = false;
   document.getElementById('app-shell').hidden = true;
   if (timer) clearInterval(timer);
+  disconnectAdminWs();
   const totpOn = !!(me && me.totp_enabled);
   document.getElementById('totp-wrap').hidden = !totpOn;
   document.getElementById('login-err').textContent = '';
@@ -2850,9 +2979,12 @@ async function enterApp(me) {{
   document.getElementById('login-gate').hidden = true;
   document.getElementById('app-shell').hidden = false;
   document.getElementById('auth-role').textContent = 'role: ' + (me.role || 'admin');
+  document.getElementById('auto').textContent = 'Poll: ' + (autoOn ? 'on' : 'off');
   csrfToken = me.csrf_token || '';
   refreshHealth();
-  if (!healthTimer) healthTimer = setInterval(refreshHealth, 10000);
+  // Health REST is fallback only; WebSocket carries live status.
+  if (!healthTimer) healthTimer = setInterval(refreshHealth, 30000);
+  connectAdminWs();
   document.querySelector('nav button')?.classList.add('active');
   await load(active);
   schedule();
