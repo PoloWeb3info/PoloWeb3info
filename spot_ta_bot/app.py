@@ -124,6 +124,9 @@ class SpotTABot:
                 hydrated = self._hydrate_live_open_positions(bal)
                 if hydrated:
                     logger.info("live positions hydrated count=%s symbols=%s", len(hydrated), hydrated)
+                dropped = self._drop_dust_live_positions(min_notional_usdt=5.0)
+                if dropped:
+                    logger.info("live dust positions dropped symbols=%s", dropped)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("live wallet seed failed: %s", exc)
         # Risk baseline must match seeded live equity (not stale STARTING_CAPITAL_USDT).
@@ -224,7 +227,10 @@ class SpotTABot:
                 except Exception:  # noqa: BLE001
                     mark_guess = 0.0
             # Keep bases ≥ ~$1 notionals; if still unpriced, still recover (main loop re-marks).
-            if mark_guess > 0 and (qty * mark_guess) < 1.0:
+            # Ignore dust leftovers (< $5) so they don't occupy a live slot.
+            if mark_guess > 0 and (qty * mark_guess) < 5.0:
+                continue
+            if mark_guess <= 0:
                 continue
             by_sym.setdefault(sym, [])  # empty legs → unprotected free base
 
@@ -392,6 +398,33 @@ class SpotTABot:
             pass
         return hydrated
 
+    def _drop_dust_live_positions(self, *, min_notional_usdt: float = 5.0) -> list[str]:
+        """Remove junk leftover bases that should not occupy live capacity."""
+        dropped: list[str] = []
+        positions = dict(getattr(self.execution.portfolio, "positions", {}) or {})
+        marks = getattr(self.execution.portfolio, "mark_prices", {}) or {}
+        for key, pos in positions.items():
+            mid = float(marks.get(key) or 0.0)
+            if mid <= 0:
+                mid = float(getattr(pos, "entry_px", 0.0) or 0.0)
+            notional = float(getattr(pos, "qty", 0.0) or 0.0) * mid
+            if notional >= float(min_notional_usdt):
+                continue
+            self.execution.portfolio._context_symbol = getattr(pos, "symbol", None)
+            self.execution.portfolio.position = None
+            dropped.append(str(getattr(pos, "symbol", key)))
+        # Also drop absurd protective levels left by cross-pair contamination.
+        for key, pos in list((getattr(self.execution.portfolio, "positions", {}) or {}).items()):
+            entry = float(getattr(pos, "entry_px", 0.0) or 0.0)
+            stop = float(getattr(pos, "stop_px", 0.0) or 0.0)
+            if entry > 0 and stop > 0 and (stop > entry * 5.0 or stop < entry * 0.2):
+                self.execution.portfolio._context_symbol = getattr(pos, "symbol", None)
+                self.execution.portfolio.position = None
+                sym = str(getattr(pos, "symbol", key))
+                if sym not in dropped:
+                    dropped.append(sym)
+        return dropped
+
     def ensure_security_startup(self) -> dict[str, Any]:
         """PRD §20 rules 7–8: mark restart, reconcile orders/balances, never auto-enable live."""
         from spot_ta_bot.modules.security_failure import mark_restart
@@ -504,6 +537,12 @@ class SpotTABot:
             scanner_snapshot = market_scanner_mod.load_results()
             scanner_snapshot["skipped"] = not ctrl.scanner_enabled
 
+        # Don't let junk leftovers steal capacity / force manage ticks.
+        try:
+            if self.execution.trading_mode == "live":
+                self._drop_dust_live_positions(min_notional_usdt=5.0)
+        except Exception:  # noqa: BLE001
+            pass
         open_syms = []
         try:
             open_syms = list(self.execution.portfolio.open_symbols())

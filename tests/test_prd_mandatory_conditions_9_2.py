@@ -67,15 +67,18 @@ def _bull_mtf() -> dict:
 
 
 def _portfolio(**kwargs) -> Portfolio:
+    pos = kwargs.pop("position", None)
     base = dict(
         quote_usdt=100.0,
         starting_capital_usdt=100.0,
         fills=[],
         pending_orders=[],
-        position=None,
     )
     base.update(kwargs)
-    return Portfolio(**base)
+    portfolio = Portfolio(**base)
+    if pos is not None:
+        portfolio.position = pos
+    return portfolio
 
 
 def _scored_buy() -> dict:
@@ -141,6 +144,44 @@ def test_htf_veto_blocks_executable_buy() -> None:
     )
     assert mandatory["executable_buy_candidate"] is False
     assert "higher_timeframe_confirmation" in mandatory["failed"]
+
+
+def test_live_soft_htf_allows_neutral_1h_with_bullish_15m(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LIVE_SOFT_HTF", "1")
+    monkeypatch.setattr(
+        "spot_ta_bot.modules.signals.mandatory_conditions.security_state",
+        lambda: type(
+            "S",
+            (),
+            {
+                "live_orders_allowed": True,
+                "reason": "authorized",
+                "legal_requirements_verified": True,
+            },
+        )(),
+    )
+    mtf = {
+        "ready": True,
+        "direction": {"bias": "neutral", "ema_alignment_bullish": True},
+        "confirmation": {"bias": "bullish"},
+        "confluence": {"buy_candidate": False, "veto": False},
+    }
+    mandatory = evaluate_mandatory_buy_conditions(
+        symbol="BTC/USDT",
+        analysis=_bull_analysis(),
+        market=_bull_market(),
+        mtf=mtf,
+        scored=_scored_buy(),
+        portfolio=_portfolio(),
+        requested_mode="live",
+        strategy_eval={
+            "soft_live_winner": True,
+            "any_primary_setup": True,
+            "winner": {"strategy_id": "strategy_a_ema_rsi_pullback", "soft_live": True},
+        },
+    )
+    assert "higher_timeframe_confirmation" not in mandatory["failed"]
+    assert mandatory["executable_buy_candidate"] is True
 
 
 def test_insufficient_regression_blocks() -> None:

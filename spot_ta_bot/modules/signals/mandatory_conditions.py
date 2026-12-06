@@ -299,6 +299,10 @@ def evaluate_mandatory_buy_conditions(
     direction = mtf.get("direction") if isinstance(mtf.get("direction"), dict) else {}
     confirmation = mtf.get("confirmation") if isinstance(mtf.get("confirmation"), dict) else {}
     conf = mtf.get("confluence") or {}
+    winner_meta = strategy_eval.get("winner") if isinstance(strategy_eval.get("winner"), dict) else {}
+    soft_live = bool(strategy_eval.get("soft_live_winner") or (winner_meta or {}).get("soft_live"))
+    live_mode = str(requested_mode or os.getenv("TRADING_MODE") or "").strip().lower() == "live"
+    soft_htf_on = (os.getenv("LIVE_SOFT_HTF") or "1").strip().lower() in {"1", "true", "yes", "on"}
     h1_ok = True
     h1_detail = "mtf_unavailable"
     if mtf.get("ready"):
@@ -306,8 +310,26 @@ def evaluate_mandatory_buy_conditions(
             h1_ok = False
             h1_detail = f"veto:{conf.get('veto_reason')}"
         elif cfg.require_h1_bullish_for_buy and direction.get("bias") != "bullish":
-            h1_ok = False
-            h1_detail = f"1h_bias={direction.get('bias')}"
+            # Live soft path: allow 1h neutral when 15m is bullish and soft strategy winner
+            # (or 1h EMAs still aligned bullish). Hard veto / 15m bearish still block.
+            m15_bias = str(confirmation.get("bias") or "")
+            h1_ema_ok = bool(direction.get("ema_alignment_bullish"))
+            soft_ok = (
+                soft_htf_on
+                and live_mode
+                and m15_bias == "bullish"
+                and (soft_live or h1_ema_ok)
+                and str(direction.get("bias") or "") in {"neutral", "flat", ""}
+            )
+            if soft_ok:
+                h1_ok = True
+                h1_detail = (
+                    f"soft_live_htf:1h={direction.get('bias')} 15m={m15_bias} "
+                    f"ema_align={h1_ema_ok} soft_winner={soft_live}"
+                )
+            else:
+                h1_ok = False
+                h1_detail = f"1h_bias={direction.get('bias')}"
         elif cfg.require_m15_not_bearish and confirmation.get("bias") == "bearish":
             h1_ok = False
             h1_detail = f"15m_bias={confirmation.get('bias')}"
