@@ -2588,8 +2588,9 @@ function renderScanner(j) {{
     `<div><label>Min universe quote vol (0=none)</label><input data-uk="min_universe_quote_volume" value="${{cfg.min_universe_quote_volume ?? 0}}" /></div>` +
     `<div><label>Deep-scan top N</label><input data-uk="deep_scan_top_n" value="${{cfg.deep_scan_top_n ?? 40}}" /></div>` +
     `<div><label>Pin default majors</label><input data-uk="pin_default_watchlist" value="${{cfg.pin_default_watchlist ?? true}}" /></div>` +
-    `<div><label>Min scanner score to route</label><input data-uk="min_scanner_score_for_route" value="${{cfg.min_scanner_score_for_route ?? 65}}" /></div>` +
-    `<div><label>Max entry 24h change %</label><input data-uk="max_entry_change_24h_pct" value="${{cfg.max_entry_change_24h_pct ?? 12}}" /></div>`;
+    `<div><label>Min scanner score to route</label><input data-uk="min_scanner_score_for_route" value="${{cfg.min_scanner_score_for_route ?? 80}}" /></div>` +
+    `<div><label>Max entry 24h change %</label><input data-uk="max_entry_change_24h_pct" value="${{cfg.max_entry_change_24h_pct ?? 12}}" /></div>` +
+    `<div><label>Max scan 24h change % (visibility)</label><input data-uk="max_scan_change_24h_pct" value="${{cfg.max_scan_change_24h_pct ?? 28}}" /></div>`;
   document.getElementById('sc-head').innerHTML = '<tr>' + SCAN_COLS.map(c=>`<th>${{c[1]}}</th>`).join('') + '</tr>';
   document.getElementById('sc-body').innerHTML = rows.map(r =>
     `<tr class="${{r.passed_filters===false?'fail':''}}">` + SCAN_COLS.map(([k]) => `<td>${{fmtScan(r[k], k)}}</td>`).join('') + '</tr>'

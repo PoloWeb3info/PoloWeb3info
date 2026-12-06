@@ -16,17 +16,48 @@ def evaluate_entry_rejects(
     expected_net_usdt: float | None = None,
     round_trip_cost_usdt: float | None = None,
     signal_score: float | None = None,
+    extension_atr: float | None = None,
+    retest_ok: bool | None = None,
 ) -> dict[str, Any]:
-    """Return reject reasons. Empty reasons => not rejected by these filters."""
+    """Return reject reasons. Empty reasons => not rejected by these filters.
+
+    Late-pump is split:
+    - absolute chase (> max_chase_change_24h_pct) → hard reject
+    - above soft entry cap without strong volume / with ATR extension → reject
+    - structured VBR (volume surge + retest + not extended) may pass up to chase cap
+    """
     cfg = load_vbr_config()
     reasons: list[str] = []
     details: dict[str, Any] = {}
 
-    if float(volume_ratio or 0) < float(cfg.min_volume_ratio):
+    vol = float(volume_ratio or 0)
+    chg = float(change_24h_pct or 0)
+    min_vol = float(cfg.min_volume_ratio)
+    soft_cap = float(cfg.max_entry_change_24h_pct)
+    chase_cap = float(getattr(cfg, "max_chase_change_24h_pct", 22.0) or 22.0)
+    max_ext = 2.5
+
+    if vol < min_vol:
         reasons.append("no_volume")
         details["volume_ratio"] = volume_ratio
 
-    if float(change_24h_pct or 0) > float(cfg.max_entry_change_24h_pct):
+    late = False
+    if chg > chase_cap:
+        late = True
+        details["late_pump_kind"] = "absolute_chase"
+    elif chg > soft_cap:
+        strong_vol = vol >= (min_vol + 0.5)
+        retest = bool(retest_ok) if retest_ok is not None else False
+        ext = float(extension_atr) if extension_atr is not None else None
+        extended = ext is not None and ext > max_ext
+        # Allow early real pumps only with volume surge and not ATR-extended.
+        if extended or not strong_vol or (retest_ok is False):
+            late = True
+            details["late_pump_kind"] = "soft_cap_without_structure"
+        else:
+            details["late_pump_kind"] = "structured_pump_allowed"
+            details["structured_pump"] = True
+    if late:
         reasons.append("late_pump")
         details["change_24h_pct"] = change_24h_pct
 

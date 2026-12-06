@@ -889,10 +889,14 @@ class SpotTABot:
             min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
             max_candidates=min(40, max(12, int(scan_cfg.deep_scan_top_n or 40))),
             cycle_index=int(self.cycle),
-            rotate_top_n=min(12, max(6, int(scan_cfg.deep_scan_top_n or 40))),
+            # Keep rotate tight — was 6–12 and diluted real volume pumps with junk.
+            rotate_top_n=min(3, max(1, int(getattr(scan_cfg, "rotate_top_n", 3) or 3))),
             cooldown_symbols=set(self._signal_hunt_cooldown[-12:]),
             max_entry_change_24h_pct=float(
                 getattr(scan_cfg, "max_entry_change_24h_pct", None) or 12.0
+            ),
+            max_scan_change_24h_pct=float(
+                getattr(scan_cfg, "max_scan_change_24h_pct", None) or 28.0
             ),
         )
         active_symbol = str(multi_pair.get("active_symbol") or self.cfg.symbol)

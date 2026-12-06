@@ -113,6 +113,11 @@ services:
       LIVE_SOFT_STRATEGY: "${LIVE_SOFT_STRATEGY:-0}"
       VBR_STRICT_STRATEGY: "${VBR_STRICT_STRATEGY:-1}"
       VBR_MIN_VOLUME_RATIO: "${VBR_MIN_VOLUME_RATIO:-1.5}"
+      VBR_MIN_ROUTE_SCORE: "${VBR_MIN_ROUTE_SCORE:-80}"
+      # Scan keeps early pumps visible; soft entry flag vs absolute chase hard reject.
+      VBR_MAX_SCAN_CHANGE_24H: "${VBR_MAX_SCAN_CHANGE_24H:-28}"
+      VBR_MAX_ENTRY_CHANGE_24H: "${VBR_MAX_ENTRY_CHANGE_24H:-12}"
+      VBR_MAX_CHASE_CHANGE_24H: "${VBR_MAX_CHASE_CHANGE_24H:-22}"
       # Regression Trend professional defaults (quality bullish + real channel setups)
       REG_PROFESSIONAL_UPGRADE: "${REG_PROFESSIONAL_UPGRADE:-1}"
       REG_MIN_SLOPE_NORM: "${REG_MIN_SLOPE_NORM:-2.0}"

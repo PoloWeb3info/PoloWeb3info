@@ -16,10 +16,11 @@ from spot_ta_bot.modules.market_scanner import display_symbol, normalize_symbol
 def rank_scanner_candidates(
     rows: list[dict[str, Any]] | None,
     *,
-    min_scanner_score: float = 65.0,
+    min_scanner_score: float = 80.0,
     exclude_symbols: set[str] | None = None,
     require_deep: bool = False,
     max_entry_change_24h_pct: float | None = 12.0,
+    max_scan_change_24h_pct: float | None = 28.0,
 ) -> list[dict[str, Any]]:
     """Rank filter-passing scanner rows (VBR Top 100 readiness when available)."""
     # Prefer Volume Breakout Top 100 ranking hooks when module is present.
@@ -33,11 +34,17 @@ def rank_scanner_candidates(
             exclude_symbols=exclude_symbols,
         )
         if vbr:
+            scan_cap = float(
+                max_scan_change_24h_pct
+                if max_scan_change_24h_pct is not None
+                else (max_entry_change_24h_pct if max_entry_change_24h_pct is not None else 28.0)
+            )
             # Keep original signal_score for route floors; sort already applied by readiness.
             out = []
             for r in vbr:
                 chg = float(r.get("change_24h_pct") or 0)
-                if max_entry_change_24h_pct is not None and chg > float(max_entry_change_24h_pct):
+                # Visibility uses scan cap (wider); entry chase is enforced in rejects/Strategy C.
+                if chg > scan_cap:
                     continue
                 out.append(
                     {
@@ -48,6 +55,8 @@ def rank_scanner_candidates(
                         "strong_signal": r.get("strong_signal"),
                         "change_24h_pct": r.get("change_24h_pct"),
                         "quote_volume_24h": r.get("quote_volume_24h"),
+                        "volume_ratio": r.get("volume_ratio"),
+                        "volume_breakout": r.get("volume_breakout"),
                         "market_trend": r.get("market_trend"),
                         "ema_trend": r.get("ema_trend"),
                         "rsi": r.get("rsi"),
@@ -84,9 +93,19 @@ def rank_scanner_candidates(
             chg = float(row.get("change_24h_pct") or 0)
         except (TypeError, ValueError):
             chg = 0.0
-        if max_entry_change_24h_pct is not None and chg > float(max_entry_change_24h_pct):
-            # Parabolic 24h pumps → skip for new entries (still visible in scanner UI).
+        scan_cap = float(
+            max_scan_change_24h_pct
+            if max_scan_change_24h_pct is not None
+            else (max_entry_change_24h_pct if max_entry_change_24h_pct is not None else 28.0)
+        )
+        if chg > scan_cap:
             continue
+        vol_ratio = float(row.get("volume_ratio") or 0)
+        if not vol_ratio:
+            try:
+                vol_ratio = float(((row.get("indicators") or {}).get("values") or {}).get("volume_ratio") or 0)
+            except (TypeError, ValueError, AttributeError):
+                vol_ratio = 0.0
         ranked.append(
             {
                 "symbol": display_symbol(raw),
@@ -94,6 +113,8 @@ def rank_scanner_candidates(
                 "signal_score": score,
                 "change_24h_pct": row.get("change_24h_pct"),
                 "quote_volume_24h": row.get("quote_volume_24h"),
+                "volume_ratio": vol_ratio,
+                "volume_breakout": row.get("volume_breakout"),
                 "market_trend": row.get("market_trend") or row.get("regression_trend"),
                 "ema_trend": row.get("ema_trend"),
                 "rsi": row.get("rsi"),
@@ -101,10 +122,11 @@ def rank_scanner_candidates(
                 "scan_tier": tier,
             }
         )
-    # Prefer deep-scanned rows, then higher score / volume.
+    # Prefer deep-scanned rows, then volume surge, then score.
     ranked.sort(
         key=lambda r: (
             0 if r.get("scan_tier") == "deep" else 1,
+            -float(r.get("volume_ratio") or 0),
             -float(r["signal_score"]),
             -float(r.get("quote_volume_24h") or 0),
         )
@@ -118,15 +140,16 @@ def select_cycle_symbol(
     scanner_rows: list[dict[str, Any]] | None,
     open_position_symbol: str | None,
     multi_pair_enabled: bool = True,
-    min_scanner_score: float = 65.0,
+    min_scanner_score: float = 80.0,
     max_candidates: int = 20,
     cycle_index: int = 0,
-    rotate_top_n: int = 12,
+    rotate_top_n: int = 3,
     cooldown_symbols: set[str] | None = None,
     open_position_symbols: list[str] | None = None,
     max_open_positions: int = 6,
     pending_entry_symbols: list[str] | None = None,
     max_entry_change_24h_pct: float = 12.0,
+    max_scan_change_24h_pct: float = 28.0,
 ) -> dict[str, Any]:
     """Pick which pair gets the full TA + trade pipeline this cycle.
 
@@ -135,7 +158,7 @@ def select_cycle_symbol(
     1. With open positions: mostly hunt new while under max (manage opens every 5th).
        At max capacity, rotate among open positions (exits/SL-TP) but still publish
        deep-scan signal watchlist so other pairs stay analyzed for readiness.
-    2. Else rotate through top *deep* scanner candidates (not lightweight pumps).
+    2. Else rotate through top *deep* scanner candidates (volume-surge first).
     3. Else fall back to configured primary symbol.
     """
     primary = display_symbol(normalize_symbol(primary_symbol) or "BTCUSDT")
@@ -152,18 +175,21 @@ def select_cycle_symbol(
     max_open = max(1, int(max_open_positions or 6))
     at_capacity = len(open_list) >= max_open
     pump_cap = float(max_entry_change_24h_pct)
+    scan_cap = float(max_scan_change_24h_pct)
+    route_floor = max(80.0, float(min_scanner_score or 80.0))
 
     def _candidates(*, require_deep: bool, exclude: set[str] | None = None, min_score: float | None = None):
         return rank_scanner_candidates(
             scanner_rows,
-            min_scanner_score=float(min_scanner_score if min_score is None else min_score),
+            min_scanner_score=float(route_floor if min_score is None else max(80.0, float(min_score))),
             exclude_symbols=exclude,
             require_deep=require_deep,
             max_entry_change_24h_pct=pump_cap,
+            max_scan_change_24h_pct=scan_cap,
         )[: max(1, int(max_candidates))]
 
-    # Always compute a deep-scan watchlist for signal readiness (all pairs with deep TA).
-    signal_watch = _candidates(require_deep=True, min_score=min(float(min_scanner_score), 60.0))
+    # Deep-scan watchlist still uses route floor (no soft 60 dump of bad coins into UI).
+    signal_watch = _candidates(require_deep=True, min_score=route_floor)
 
     pending_list: list[str] = []
     for s in list(pending_entry_symbols or []):
@@ -262,41 +288,7 @@ def select_cycle_symbol(
             **capacity,
         }
 
-    soft = rank_scanner_candidates(
-        scanner_rows,
-        min_scanner_score=0.0,
-        require_deep=True,
-        max_entry_change_24h_pct=pump_cap,
-    )[: max(1, int(max_candidates))]
-    if soft:
-        hunt_n = max(1, min(int(rotate_top_n), len(soft)))
-        hunt = soft[:hunt_n]
-        idx = int(cycle_index) % len(hunt)
-        primary_rows = [r for r in soft if r["symbol_raw"] == primary_raw]
-        if primary_rows and int(cycle_index) % max(2, hunt_n) == 0:
-            return {
-                "ok": True,
-                "enabled": True,
-                "active_symbol": primary,
-                "primary_symbol": primary,
-                "reason": "primary_in_scanner",
-                "candidates": soft,
-                "selected_from": "primary",
-                **capacity,
-            }
-        pick = hunt[idx]
-        return {
-            "ok": True,
-            "enabled": True,
-            "active_symbol": pick["symbol"],
-            "primary_symbol": primary,
-            "reason": "scanner_soft_rotate",
-            "candidates": soft,
-            "selected_from": "scanner_soft",
-            "selected_score": pick["signal_score"],
-            "rotate_index": idx,
-            **capacity,
-        }
+    # Soft rotate (min_score=0) removed — it was flooding the hunt with bad coins.
 
     return {
         "ok": True,

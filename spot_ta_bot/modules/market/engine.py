@@ -111,7 +111,17 @@ class MarketEngine:
                 )
                 or None,
             },
-            volume={"last": vol_now, "ma20": vol_ma, "ratio": vol_now / vol_ma if vol_ma else 0},
+            volume={
+                "last": vol_now,
+                "ma20": vol_ma,
+                "ratio": vol_now / vol_ma if vol_ma else 0,
+                # 24h change from ticker — Strategy C / VBR late-pump filters need this.
+                "change_24h_pct": float(
+                    ticker.get("price_change_pct")
+                    or ticker.get("change_24h_pct")
+                    or 0
+                ),
+            },
             volatility={"atr_proxy": atr_proxy, "atr_pct": atr_proxy / closes[-1] * 100 if closes[-1] else 0},
             ticker=ticker,
             market_structure=ms if ms.get("ready") else {"ready": False, "reason": ms.get("reason")},

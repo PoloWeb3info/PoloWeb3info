@@ -72,12 +72,13 @@ class ScannerConfig:
     min_universe_quote_volume: float = 0.0  # 0 = no volume floor before Top-N cut
     pin_default_watchlist: bool = True
     multi_pair_enabled: bool = True
-    # Pre-pipeline route floor (full trade still needs score ≥75 / strong 85+ on VBR path).
-    min_scanner_score_for_route: float = 65.0
+    # Pre-pipeline route floor (full trade still needs score ≥80 / strong 85+ on VBR path).
+    min_scanner_score_for_route: float = 80.0
     # Full-universe lightweight scan; deep kline/indicator only for top N.
     deep_scan_top_n: int = 40
-    # Skip fresh entries on parabolic 24h pumps (mean-revert / SL risk).
+    # Soft entry flag vs scan visibility (real pumps often 12–25% before retest).
     max_entry_change_24h_pct: float = 12.0
+    max_scan_change_24h_pct: float = 28.0
     # Ranking mode: classic | volume_breakout_top100
     ranking_mode: str = "volume_breakout_top100"
     updated_at: float | None = None
@@ -96,6 +97,7 @@ class ScannerConfig:
             "min_scanner_score_for_route": self.min_scanner_score_for_route,
             "deep_scan_top_n": self.deep_scan_top_n,
             "max_entry_change_24h_pct": self.max_entry_change_24h_pct,
+            "max_scan_change_24h_pct": self.max_scan_change_24h_pct,
             "ranking_mode": self.ranking_mode,
             "updated_at": self.updated_at,
             "default_watchlist": list(DEFAULT_WATCHLIST),
@@ -142,7 +144,7 @@ def load_config() -> ScannerConfig:
             require_market_status_trading=bool(fraw.get("require_market_status_trading", True)),
         )
         wl = [normalize_symbol(s) for s in (raw.get("watchlist") or DEFAULT_WATCHLIST)]
-        return ScannerConfig(
+        cfg = ScannerConfig(
             watchlist=wl or list(DEFAULT_WATCHLIST),
             filters=filters,
             interval=str(raw.get("interval") or os.getenv("KLINE_INTERVAL") or "15m"),
@@ -159,7 +161,7 @@ def load_config() -> ScannerConfig:
             min_scanner_score_for_route=float(
                 raw.get("min_scanner_score_for_route")
                 if raw.get("min_scanner_score_for_route") is not None
-                else 65.0
+                else 80.0
             ),
             deep_scan_top_n=int(raw.get("deep_scan_top_n") or 40),
             max_entry_change_24h_pct=float(
@@ -167,9 +169,18 @@ def load_config() -> ScannerConfig:
                 if raw.get("max_entry_change_24h_pct") is not None
                 else 12.0
             ),
+            max_scan_change_24h_pct=float(
+                raw.get("max_scan_change_24h_pct")
+                if raw.get("max_scan_change_24h_pct") is not None
+                else 28.0
+            ),
             ranking_mode=str(raw.get("ranking_mode") or "volume_breakout_top100"),
             updated_at=raw.get("updated_at"),
         )
+        # VBR path: never route below 80 even if old JSON had 65.
+        if cfg.ranking_mode == "volume_breakout_top100":
+            cfg.min_scanner_score_for_route = max(80.0, float(cfg.min_scanner_score_for_route or 0))
+        return cfg
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return ScannerConfig()
 
@@ -193,9 +204,14 @@ def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
         cfg.deep_scan_top_n = max(5, min(100, int(updates["deep_scan_top_n"])))
     if "max_entry_change_24h_pct" in updates and updates["max_entry_change_24h_pct"] is not None:
         cfg.max_entry_change_24h_pct = max(3.0, min(50.0, float(updates["max_entry_change_24h_pct"])))
+    if "max_scan_change_24h_pct" in updates and updates["max_scan_change_24h_pct"] is not None:
+        cfg.max_scan_change_24h_pct = max(8.0, min(80.0, float(updates["max_scan_change_24h_pct"])))
     if "ranking_mode" in updates and updates["ranking_mode"] is not None:
         mode = str(updates["ranking_mode"]).strip().lower()
         cfg.ranking_mode = mode if mode in {"classic", "volume_breakout_top100"} else "volume_breakout_top100"
+    # VBR path: never persist a route floor below 80.
+    if cfg.ranking_mode == "volume_breakout_top100":
+        cfg.min_scanner_score_for_route = max(80.0, float(cfg.min_scanner_score_for_route or 0))
     save_config(cfg)
     return cfg
 
@@ -216,25 +232,28 @@ def _exclude_universe_symbol(sym: str) -> bool:
 def _ticker_route_score(*, change_pct: float, quote_volume: float, max_quote_volume: float) -> float:
     """Lightweight 0–100 score from 24h ticker (rank ALL pairs).
 
-    Prefer mild bullish continuation; heavily penalize parabolic 24h pumps
-    that typically mean-revert into SL after entry.
+    Prefer early–mid pumps with liquidity; only crush absolute blow-offs (≥22%).
+    Mild +1…+8 grinders are OK but not preferred over +8…+18 volume leaders.
     """
     chg = float(change_pct)
-    # Sweet spot ~+1%..+8%; dump and blow-off top both lose points.
-    if chg >= 20.0:
-        chg_term = -12.0
+    if chg >= 28.0:
+        chg_term = -18.0
+    elif chg >= 22.0:
+        chg_term = -8.0
     elif chg >= 12.0:
-        chg_term = -4.0
-    elif chg >= 1.0:
-        chg_term = min(8.0, chg)
+        chg_term = 6.0  # real pump zone — keep visible for deep scan
+    elif chg >= 3.0:
+        chg_term = min(10.0, chg)
+    elif chg >= 0.0:
+        chg_term = chg * 0.8
     elif chg > -3.0:
-        chg_term = chg * 0.5
+        chg_term = chg * 0.4
     else:
         chg_term = max(-15.0, chg * 0.6)
     vol_bonus = 0.0
     if max_quote_volume > 0:
-        vol_bonus = 12.0 * (float(quote_volume) / float(max_quote_volume)) ** 0.5
-    score = 52.0 + chg_term + vol_bonus
+        vol_bonus = 16.0 * (float(quote_volume) / float(max_quote_volume)) ** 0.5
+    score = 50.0 + chg_term + vol_bonus
     return max(0.0, min(100.0, score))
 
 
@@ -450,12 +469,24 @@ def _deep_enrich_row(
     if ema_fast is not None and ema_slow is not None:
         ema_trend = "bullish" if ema_fast > ema_slow else "bearish"
     reg_trend = reg.get("trend") or "unknown"
+    vol_ratio = float(vals.get("volume_ratio") or 0)
+    volume_breakout = bool(vals.get("volume_breakout"))
     score = 50.0
+    # VBR: prefer momentum continuation RSI — oversold boost was anti-breakout.
+    vbr_mode = str(getattr(cfg, "ranking_mode", "") or "") == "volume_breakout_top100"
     if rsi is not None:
-        if rsi < 35:
-            score += 15
-        elif rsi > 65:
-            score -= 15
+        if vbr_mode:
+            if 45 <= float(rsi) <= 68:
+                score += 12
+            elif float(rsi) < 35:
+                score -= 6  # dump/oversold ≠ volume breakout entry
+            elif float(rsi) > 78:
+                score -= 10
+        else:
+            if rsi < 35:
+                score += 15
+            elif rsi > 65:
+                score -= 15
     if ema_trend == "bullish":
         score += 10
     elif ema_trend == "bearish":
@@ -464,17 +495,25 @@ def _deep_enrich_row(
         score += 10
     elif reg_trend in {"down", "bearish"}:
         score -= 10
-    # Blend with lightweight ticker score; cut parabolic pumps (profit drain).
+    if volume_breakout or vol_ratio >= 1.5:
+        score += min(18.0, 6.0 + vol_ratio * 4.0)
+    elif vol_ratio >= 1.2:
+        score += 4.0
+    # Blend with lightweight ticker score; only crush absolute blow-offs.
     lite = float(row.get("signal_score") or 50)
     score = max(0.0, min(100.0, 0.65 * score + 0.35 * lite))
     try:
         chg24 = float(row.get("change_24h_pct") or 0)
     except (TypeError, ValueError):
         chg24 = 0.0
-    if chg24 >= 20.0:
-        score -= 18.0
-    elif chg24 >= 12.0:
+    if chg24 >= 28.0:
+        score -= 20.0
+    elif chg24 >= 22.0:
         score -= 8.0
+    elif chg24 >= 12.0 and vol_ratio >= 1.5:
+        score += 4.0  # structured early pump with volume
+    elif chg24 >= 12.0:
+        score -= 4.0
     score = max(0.0, min(100.0, score))
     closes = [c["close"] for c in candles[-20:]] if candles else []
     if len(closes) >= 2:
@@ -505,6 +544,18 @@ def _deep_enrich_row(
             "order_book_depth_quote": round(depth, 4),
             "liquidity_quote": round(depth, 4),
             "trading_volume_24h": base_vol,
+            "volume_ratio": round(vol_ratio, 4) if vol_ratio else 0.0,
+            "volume_breakout": volume_breakout,
+            "indicators": {
+                "values": {
+                    "volume_ratio": vol_ratio,
+                    "volume_breakout": volume_breakout,
+                    "rsi": rsi,
+                    "atr": atr,
+                    "ema_trend": ema_trend,
+                    "change_24h_pct": chg24,
+                }
+            },
             "scan_tier": "deep",
         }
     )
@@ -606,10 +657,29 @@ def scan_markets(
 
     # Deep-scan top candidates (plus any pinned majors) for better route quality.
     deep_n = max(10, int(cfg.deep_scan_top_n or 40))
-    ranked = sorted(
-        [r for r in rows if r.get("passed_filters") and r.get("tradable")],
-        key=lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0)),
-    )
+    scan_cap = float(getattr(cfg, "max_scan_change_24h_pct", 28.0) or 28.0)
+    vbr_mode = str(cfg.ranking_mode or "") == "volume_breakout_top100"
+
+    def _deep_priority(r: dict[str, Any]) -> tuple:
+        chg = float(r.get("change_24h_pct") or 0)
+        # Prefer early–mid pumps inside scan cap; liquidity second.
+        pump_rank = 0 if 3.0 <= chg <= scan_cap else (1 if chg < 3.0 else 2)
+        return (
+            pump_rank,
+            -float(r.get("signal_score") or 0),
+            -float(r.get("quote_volume_24h") or 0),
+        )
+
+    eligible = [
+        r
+        for r in rows
+        if r.get("passed_filters")
+        and r.get("tradable")
+        and float(r.get("change_24h_pct") or 0) <= scan_cap
+    ]
+    ranked = sorted(eligible, key=_deep_priority if vbr_mode else (
+        lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0))
+    ))
     deep_targets = []
     for sym in DEFAULT_WATCHLIST:
         if sym in {r["symbol_raw"] for r in rows}:
@@ -636,8 +706,42 @@ def scan_markets(
             row["filter_fail_reasons"] = list(row.get("filter_fail_reasons") or []) + ["deep_scan_error"]
             row["deep_error"] = str(exc)[:200]
 
-    # Prefer higher deep scores for ordering in UI / router.
-    rows.sort(key=lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0)))
+    # Second-pass: deep-scan extra volume leaders among non-deep rows (catch late ignitions).
+    if vbr_mode:
+        extra_n = min(12, max(0, deep_n // 3))
+        already = {s for s in deep_targets}
+        # Approximate surge via quote volume + 24h change (volume_ratio only after deep).
+        surge_ranked = sorted(
+            [
+                r
+                for r in eligible
+                if r["symbol_raw"] not in already and str(r.get("scan_tier")) != "deep"
+            ],
+            key=lambda r: (
+                -float(r.get("quote_volume_24h") or 0) * (1.0 + max(0.0, float(r.get("change_24h_pct") or 0) / 20.0)),
+            ),
+        )
+        for r in surge_ranked[:extra_n]:
+            sym = r["symbol_raw"]
+            try:
+                _deep_enrich_row(client=client, sym=sym, row=r, cfg=cfg)
+                ok, reasons = _passes_filters(r, cfg.filters)
+                r["passed_filters"] = ok
+                r["filter_fail_reasons"] = reasons
+                deep_ok += 1
+                deep_targets.append(sym)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{sym}:{exc}")
+
+    # Prefer volume surge / deep scores for ordering in UI / router.
+    rows.sort(
+        key=lambda r: (
+            0 if r.get("scan_tier") == "deep" else 1,
+            -float(r.get("volume_ratio") or 0),
+            -float(r.get("signal_score") or 0),
+            -float(r.get("quote_volume_24h") or 0),
+        )
+    )
 
     vbr_rank: list[dict[str, Any]] = []
     try:

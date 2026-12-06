@@ -37,7 +37,10 @@ class VolumeBreakoutTop100Config:
     volume_ma_bars: int = 20
     min_volume_ratio: float = 1.5  # ≥ indicator breakout (1.5× MA20)
     max_spread_bps: float = 25.0
-    max_entry_change_24h_pct: float = 12.0  # late / parabolic pump reject
+    # Scan visibility vs entry chase: real pumps often print 12–25% 24h before retest.
+    max_scan_change_24h_pct: float = 28.0  # keep visible in rank/route
+    max_entry_change_24h_pct: float = 12.0  # soft late flag without volume/structure
+    max_chase_change_24h_pct: float = 22.0  # absolute hard reject (parabolic)
     require_btc_not_weak: bool = True
     btc_weak_change_pct: float = -2.0
     tp1_rr: float = 1.5
@@ -86,6 +89,12 @@ def load_vbr_config() -> VolumeBreakoutTop100Config:
     )
     base.min_strong_signal_score = float(os.getenv("VBR_STRONG_SIGNAL_MIN") or base.min_strong_signal_score)
     base.min_volume_ratio = float(os.getenv("VBR_MIN_VOLUME_RATIO") or base.min_volume_ratio)
+    base.max_scan_change_24h_pct = float(os.getenv("VBR_MAX_SCAN_CHANGE_24H") or base.max_scan_change_24h_pct)
+    base.max_entry_change_24h_pct = float(
+        os.getenv("VBR_MAX_ENTRY_CHANGE_24H") or os.getenv("VBR_MAX_CHANGE_24H") or base.max_entry_change_24h_pct
+    )
+    base.max_chase_change_24h_pct = float(os.getenv("VBR_MAX_CHASE_CHANGE_24H") or base.max_chase_change_24h_pct)
+    base.min_route_score = float(os.getenv("VBR_MIN_ROUTE_SCORE") or base.min_route_score)
     base.paper_trading_required = (os.getenv("VBR_PAPER_FIRST") or "1").strip().lower() in {
         "1",
         "true",
@@ -147,6 +156,7 @@ def apply_upgrade_path_defaults(*, activate: bool = True) -> dict[str, Any]:
             "min_scanner_score_for_route": float(cfg.min_route_score),
             "deep_scan_top_n": int(cfg.deep_scan_top_n),
             "max_entry_change_24h_pct": float(cfg.max_entry_change_24h_pct),
+            "max_scan_change_24h_pct": float(cfg.max_scan_change_24h_pct),
         }
     )
 

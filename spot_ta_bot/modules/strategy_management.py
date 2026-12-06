@@ -127,7 +127,8 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
             "retest_lookback_bars": 12,
             "max_soft_retest_pct": 0.008,  # 0.8% — soft near-level only with structure
             "max_spread_bps": 25.0,
-            "max_entry_change_24h_pct": 12.0,
+            "max_entry_change_24h_pct": 12.0,  # soft late flag; structured pumps may pass
+            "max_chase_change_24h_pct": 22.0,  # absolute parabolic hard reject
         }
         common["risk_reward"] = {
             "stop_loss_pct": 1.0,
@@ -527,18 +528,29 @@ def evaluate_strategy_c(
     )
 
     atr = float(v.get("atr") or 0)
-    chg24 = float(v.get("change_24h_pct") or (market.volume or {}).get("change_24h_pct") or 0)
-    max_chg = float(params.get("max_entry_change_24h_pct", 12.0))
+    tick = market.ticker or {}
+    chg24 = float(
+        v.get("change_24h_pct")
+        or (market.volume or {}).get("change_24h_pct")
+        or tick.get("price_change_pct")
+        or tick.get("change_24h_pct")
+        or 0
+    )
+    soft_chg = float(params.get("max_entry_change_24h_pct", 12.0))
+    chase_chg = float(params.get("max_chase_change_24h_pct", 22.0))
+    extension_atr = None
     ext_ok = True
     if atr > 0 and resistance > 0 and close > 0:
-        ext_ok = (close - resistance) / atr <= float(params.get("max_extension_atr", 2.5))
-    if chg24 > max_chg:
+        extension_atr = (close - resistance) / atr
+        ext_ok = extension_atr <= float(params.get("max_extension_atr", 2.5))
+    # Absolute chase is always extended; soft 12% is handled by structured rejects below.
+    if chg24 > chase_chg:
         ext_ok = False
     checks.append(
         ConditionCheck(
             "breakout_not_excessively_extended",
             ext_ok,
-            f"atr={atr} chg24={chg24} max_chg={max_chg}",
+            f"atr={atr} chg24={chg24} soft={soft_chg} chase={chase_chg} ext_atr={extension_atr}",
         )
     )
 
@@ -596,7 +608,34 @@ def evaluate_strategy_c(
         )
     )
 
-    # Attach reject filter metadata for scanners / journals (non-blocking beyond checks).
+    # BTC 24h from ticker injection, strategy cfg, or latest scanner snapshot.
+    btc_chg = None
+    if tick.get("btc_change_24h_pct") is not None:
+        try:
+            btc_chg = float(tick.get("btc_change_24h_pct"))
+        except (TypeError, ValueError):
+            btc_chg = None
+    if btc_chg is None and cfg.get("_btc_change_24h_pct") is not None:
+        try:
+            btc_chg = float(cfg.get("_btc_change_24h_pct"))
+        except (TypeError, ValueError):
+            btc_chg = None
+    if btc_chg is None:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            if sym_raw == "BTCUSDT":
+                btc_chg = chg24
+            else:
+                for row in (load_results() or {}).get("rows") or []:
+                    if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == "BTCUSDT":
+                        btc_chg = float(row.get("change_24h_pct") or 0)
+                        break
+        except Exception:  # noqa: BLE001
+            btc_chg = None
+
+    # Attach reject filter metadata — late pump / no volume / weak BTC hard-block winner.
     try:
         from spot_ta_bot.modules.volume_breakout_top100.rejects import evaluate_entry_rejects
 
@@ -604,6 +643,9 @@ def evaluate_strategy_c(
             volume_ratio=vol_ratio,
             change_24h_pct=chg24,
             spread_bps=spread_bps,
+            btc_change_24h_pct=btc_chg,
+            extension_atr=extension_atr,
+            retest_ok=bool(retest),
             expected_net_usdt=None,
             round_trip_cost_usdt=None,
             signal_score=None,
