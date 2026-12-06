@@ -308,16 +308,23 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .reg-metric .k{{color:var(--muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.04em}}
 .reg-metric .v{{font-family:"IBM Plex Mono",monospace;font-size:.95rem;margin-top:.35rem}}
 @media (max-width:900px){{.reg-metrics{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-.ind-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:.75rem;margin:.75rem 0}}
-.ind-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem}}
-.ind-card.disabled{{opacity:.55}}
-.ind-card .head{{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.55rem}}
-.ind-card .name{{font-weight:600}}
-.ind-card .vals{{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--muted);margin:.45rem 0;line-height:1.45}}
-.ind-card .row{{display:grid;grid-template-columns:1fr 1fr;gap:.45rem;margin-top:.4rem}}
-.ind-card label{{display:block;color:var(--muted);font-size:.68rem;margin-bottom:.2rem}}
-.ind-card input,.ind-card select{{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.4rem .5rem;border-radius:6px;font:inherit;font-size:.82rem}}
-.ind-card .toggle{{display:flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--muted)}}
+.ind-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:.85rem;margin:.75rem 0;align-items:start}}
+.ind-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem 1rem;display:flex;flex-direction:column;gap:.55rem;min-width:0;overflow:visible}}
+.ind-card.is-off{{border-style:dashed;border-color:#2a3a4c;background:rgba(17,24,32,.72)}}
+.ind-card.is-off .name{{color:var(--muted)}}
+.ind-card .head{{display:flex;justify-content:space-between;align-items:flex-start;gap:.65rem}}
+.ind-card .name{{font-weight:600;line-height:1.25;min-width:0}}
+.ind-card .badge{{display:inline-block;margin-left:.35rem;padding:.1rem .35rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.65rem;font-weight:500;vertical-align:middle}}
+.ind-card .vals{{font-family:"IBM Plex Mono",monospace;font-size:.74rem;color:var(--muted);line-height:1.5;word-break:break-word;overflow-wrap:anywhere}}
+.ind-card .rules{{color:var(--muted);font-size:.72rem;line-height:1.4}}
+.ind-card .row{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.5rem .55rem;min-width:0}}
+.ind-card .row.params{{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}}
+.ind-card label{{display:block;color:var(--muted);font-size:.68rem;margin-bottom:.22rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.ind-card input,.ind-card select{{width:100%;min-width:0 !important;max-width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.42rem .5rem;border-radius:6px;font:inherit;font-size:.82rem}}
+.ind-card input:disabled,.ind-card select:disabled{{opacity:.7;cursor:not-allowed}}
+.ind-card .toggle{{display:inline-flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--text);flex:0 0 auto;white-space:nowrap;cursor:pointer;user-select:none}}
+.ind-card .toggle input{{width:auto;min-width:0 !important;accent-color:var(--accent)}}
+.ind-card .hint{{color:var(--muted);font-size:.7rem;line-height:1.35}}
 .compare-table{{width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.5rem}}
 .compare-table th,.compare-table td{{border-bottom:1px solid var(--line);padding:.4rem .35rem;text-align:left}}
 .compare-table th{{color:var(--muted);font-size:.68rem;text-transform:uppercase}}
@@ -544,7 +551,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§6 / §6.1 Technical Indicator Engine</div>
         <h1>Indicator Management</h1>
-        <div class="sub">EMA 9/20/50/200 · RSI 30/70 · ADX · VWAP · optional modules · anti-redundancy</div>
+        <div class="sub">Edit any card (including optional/off). Toggle enabled + Save to include in signals. Analysis TF defaults to 15m.</div>
       </div>
       <div class="meta" id="ind-meta"></div>
     </div>
@@ -1586,6 +1593,33 @@ function fmtIndVal(v) {{
   const n = Number(v);
   return Math.abs(n) >= 100 ? n.toFixed(2) : n.toFixed(4);
 }}
+function shortIndLabel(key) {{
+  const map = {{
+    ema_fast:'EMA fast', ema_slow:'EMA slow', ema_50:'EMA 50', ema_200:'EMA 200',
+    rsi_period:'RSI period', rsi_buy_below:'Buy below', rsi_sell_above:'Sell above',
+    macd_fast:'MACD fast', macd_slow:'MACD slow', macd_signal:'Signal',
+    bb_period:'BB period', bb_std:'BB std', atr_period:'ATR period',
+    adx_period:'ADX period', adx_trend_threshold:'Trend thresh',
+    volume_ma:'Vol MA', volume_breakout_ratio:'Breakout x', volume_unusual_ratio:'Unusual x',
+    stoch_rsi_period:'Period', stoch_rsi_k:'%K', stoch_rsi_d:'%D',
+    supertrend_atr_mult:'ATR mult', sr_lookback:'Lookback',
+  }};
+  return map[key] || key;
+}}
+function bindIndicatorCardUi(root) {{
+  (root || document).querySelectorAll('.ind-card[data-id]').forEach(card => {{
+    const box = card.querySelector('[data-ind-enabled]');
+    if (!box) return;
+    const sync = () => {{
+      const on = box.checked;
+      card.classList.toggle('is-off', !on);
+      const hint = card.querySelector('[data-ind-hint]');
+      if (hint) hint.hidden = on;
+    }};
+    box.addEventListener('change', sync);
+    sync();
+  }});
+}}
 function renderIndicators(j) {{
   lastIndPayload = j;
   const cards = j.indicators || (j.management || {{}}).indicators || [];
@@ -1607,20 +1641,26 @@ function renderIndicators(j) {{
     const sig = c.signal_conditions || {{}};
     const buyRule = (sig.buy && (sig.buy.rule || JSON.stringify(sig.buy))) || '—';
     const sellRule = (sig.sell && (sig.sell.rule || JSON.stringify(sig.sell))) || '—';
+    const family = (c.catalog && c.catalog.family) || c.family || '';
+    const optional = !!(c.catalog && (c.catalog.optional || c.catalog.required === false));
+    const enabled = c.enabled !== false;
+    const pageTf = document.getElementById('ind-tf').value || '15m';
+    const cardTf = c.timeframe || pageTf;
     const paramInputs = paramKeys.map(pk =>
-      `<div><label>${{pk}}</label><input data-ind="${{c.id}}" data-param="${{pk}}" type="number" step="any" value="${{params[pk] ?? ''}}"/></div>`
+      `<div><label title="${{pk}}">${{shortIndLabel(pk)}}</label><input data-ind="${{c.id}}" data-param="${{pk}}" type="number" step="any" value="${{params[pk] ?? ''}}"/></div>`
     ).join('');
-    return `<div class="ind-card ${{c.enabled===false?'disabled':''}}" data-id="${{c.id}}">
+    return `<div class="ind-card ${{enabled ? '' : 'is-off'}}" data-id="${{c.id}}">
       <div class="head">
-        <div class="name">${{c.name || c.id}}</div>
-        <label class="toggle"><input type="checkbox" data-ind-enabled="${{c.id}}" ${{c.enabled!==false?'checked':''}}/> enabled</label>
+        <div class="name">${{c.name || c.id}}${{optional ? '<span class="badge">optional</span>' : ''}}</div>
+        <label class="toggle"><input type="checkbox" data-ind-enabled="${{c.id}}" ${{enabled ? 'checked' : ''}}/> enabled</label>
       </div>
       <div class="vals">${{valTxt}}</div>
-      <div class="sub" style="margin:0 0 .4rem">buy: ${{buyRule}} · sell: ${{sellRule}}</div>
+      <div class="rules">buy: ${{buyRule}} · sell: ${{sellRule}}</div>
+      <div class="hint" data-ind-hint ${{enabled ? 'hidden' : ''}}>Off for signals — settings stay editable; check enabled + Save to activate.</div>
       <div class="row">
         <div><label>Timeframe</label>
           <select data-ind-tf="${{c.id}}">
-            ${{['5m','15m','1h','4h'].map(t => `<option value="${{t}}" ${{(c.timeframe||'')===t?'selected':''}}>${{t}}</option>`).join('')}}
+            ${{['5m','15m','1h','4h'].map(t => `<option value="${{t}}" ${{cardTf===t?'selected':''}}>${{t}}</option>`).join('')}}
           </select>
         </div>
         <div><label>Source</label>
@@ -1629,13 +1669,14 @@ function renderIndicators(j) {{
           </select>
         </div>
       </div>
-      <div class="row" style="margin-top:.45rem">
+      <div class="row">
         <div><label>Weight</label><input data-ind-weight="${{c.id}}" type="number" min="0" max="10" step="0.1" value="${{c.weight ?? 1}}"/></div>
-        <div><label>Family</label><input value="${{(c.catalog&&c.catalog.family)||c.family||''}}" disabled/></div>
+        <div><label>Family</label><input value="${{family}}" disabled title="Read-only catalog family"/></div>
       </div>
-      <div class="row" style="grid-template-columns:1fr 1fr;margin-top:.45rem">${{paramInputs}}</div>
+      ${{paramInputs ? `<div class="row params">${{paramInputs}}</div>` : ''}}
     </div>`;
   }}).join('') || '<div class="sub">No indicators.</div>';
+  bindIndicatorCardUi(grid);
   document.getElementById('ind-out').textContent = JSON.stringify({{
     section: j.section,
     features: j.features,
@@ -1717,7 +1758,25 @@ async function saveIndicators() {{
   }}
   if (flat.bollinger?.params) {{ body.bb_period = flat.bollinger.params.bb_period; body.bb_std = flat.bollinger.params.bb_std; }}
   if (flat.atr?.params) body.atr_period = flat.atr.params.atr_period;
-  if (flat.volume?.params) body.volume_ma = flat.volume.params.volume_ma;
+  if (flat.volume?.params) {{
+    body.volume_ma = flat.volume.params.volume_ma;
+    body.volume_breakout_ratio = flat.volume.params.volume_breakout_ratio;
+    body.volume_unusual_ratio = flat.volume.params.volume_unusual_ratio;
+  }}
+  if (flat.adx?.params) {{
+    body.adx_period = flat.adx.params.adx_period;
+    body.adx_trend_threshold = flat.adx.params.adx_trend_threshold;
+  }}
+  if (flat.stoch_rsi?.params) {{
+    body.stoch_rsi_period = flat.stoch_rsi.params.stoch_rsi_period;
+    body.stoch_rsi_k = flat.stoch_rsi.params.stoch_rsi_k;
+    body.stoch_rsi_d = flat.stoch_rsi.params.stoch_rsi_d;
+  }}
+  if (flat.supertrend?.params) {{
+    body.supertrend_atr_mult = flat.supertrend.params.supertrend_atr_mult;
+    if (flat.supertrend.params.atr_period != null) body.atr_period = flat.supertrend.params.atr_period;
+  }}
+  if (flat.support_resistance?.params) body.sr_lookback = flat.support_resistance.params.sr_lookback;
   const r = await fetch('/api/admin/indicators/settings', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json', 'X-Admin-Password': adminPwd }},

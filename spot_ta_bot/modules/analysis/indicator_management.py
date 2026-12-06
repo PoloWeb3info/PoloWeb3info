@@ -724,6 +724,8 @@ def build_management_payload(
                 **entry,
                 "catalog": {
                     "family": meta["family"],
+                    "required": bool(meta.get("required", False)),
+                    "optional": bool(meta.get("optional", False)),
                     "value_keys": list(meta["value_keys"]),
                     "param_keys": list(meta["param_keys"]),
                     "note": meta.get("note"),
