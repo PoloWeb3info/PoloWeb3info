@@ -647,11 +647,12 @@ const viewSig = document.getElementById('view-signal-mgmt');
 const viewJson = document.getElementById('view-json');
 let sigState = {{ signals: [], selected: null }};
 const SIG_COLS = [
-  ['signal_id','Signal ID'],['symbol','Symbol'],['strategy','Strategy'],['direction','Direction'],
-  ['timeframe','TF'],['signal_score','Score'],['regression_direction','Reg Dir'],['rsi','RSI'],
+  ['signal_status','Status'],['signal_id','Signal ID'],['symbol','Symbol'],['strategy','Strategy'],
+  ['direction','Direction'],['timeframe','TF'],['signal_score','Score'],
+  ['regression_direction','Reg Dir'],['regression_slope','Slope'],['rsi','RSI'],
   ['ema_status','EMA'],['macd_status','MACD'],['volume_status','Vol'],['market_structure','Structure'],
   ['expected_entry','Entry'],['expected_stop_loss','SL'],['expected_take_profit','TP'],
-  ['expected_net_reward','Net Rew'],['signal_status','Status']
+  ['expected_net_reward','Net Rew'],['signal_created_time','Created'],['signal_expiry','Expiry']
 ];
 let stratState = {{ strategies: [] }};
 const TIMEFRAMES = ['1m','3m','5m','15m','30m','1h','4h','1d'];
