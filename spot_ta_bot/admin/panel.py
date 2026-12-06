@@ -782,6 +782,7 @@ body.gated{{display:block;min-height:100vh}}
       <button type="button" data-bucket="rejected_orders">Rejected</button>
       <button type="button" data-bucket="partial_fills">Partial Fills</button>
     </div>
+    <div class="grid" id="tm-settle-metrics" style="margin:.85rem 0 1rem;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.65rem"></div>
     <div class="sig-table-wrap" style="max-height:320px">
       <table class="sig-table">
         <thead><tr id="tm-head"></tr></thead>
@@ -1263,12 +1264,26 @@ function renderTradesBucket() {{
   const snap = tmState.snap || {{}};
   const rows = snap[tmState.bucket] || [];
   const counts = snap.counts || {{}};
+  const settle = snap.settle_summary || counts;
   document.getElementById('tm-meta').innerHTML =
     `<span class="pill ok">§16</span>` +
     `<span class="pill">open ${{counts.open_positions||0}}</span>` +
     `<span class="pill">pending ${{counts.pending_orders||0}}</span>` +
-    `<span class="pill">done ${{counts.completed_trades||0}}</span>` +
-    `<span class="pill">rej ${{counts.rejected_orders||0}}</span>`;
+    `<span class="pill">TP ${{counts.tp_hits||0}}</span>` +
+    `<span class="pill">SL ${{counts.sl_hits||0}}</span>` +
+    `<span class="pill">done ${{counts.completed_trades||0}}</span>`;
+  const metrics = document.getElementById('tm-settle-metrics');
+  if (metrics) {{
+    const card = (label, value, hint) =>
+      `<div class="metric"><div class="label">${{label}}</div><div class="value">${{value}}</div><div class="hint">${{hint||''}}</div></div>`;
+    metrics.innerHTML =
+      card('TP Hits', settle.tp_hits ?? counts.tp_hits ?? 0, 'Take-profit settles') +
+      card('SL Hits', settle.sl_hits ?? counts.sl_hits ?? 0, 'Stop-loss settles') +
+      card('Partial TP', settle.partial_tp_hits ?? counts.partial_tp_hits ?? 0, 'Partial take-profit') +
+      card('Total Settled', settle.total_settled ?? counts.total_settled ?? counts.completed_trades ?? 0, 'All closed trades') +
+      card('TP PnL', (Number(settle.tp_pnl_usdt ?? counts.tp_pnl_usdt ?? 0)).toFixed(4) + ' USDT', 'Net from TP hits') +
+      card('SL PnL', (Number(settle.sl_pnl_usdt ?? counts.sl_pnl_usdt ?? 0)).toFixed(4) + ' USDT', 'Net from SL hits');
+  }}
   document.getElementById('tm-head').innerHTML = TM_COLS.map(c => `<th>${{c[1]}}</th>`).join('');
   const body = document.getElementById('tm-body');
   if (!rows.length) {{

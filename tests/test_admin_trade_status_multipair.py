@@ -87,6 +87,22 @@ def test_open_positions_lists_all_pairs(eng: TradeManagementEngine) -> None:
     assert snap["counts"]["open_positions"] == 2
 
 
+def test_settle_counts_tp_sl() -> None:
+    rows = [
+        {"settle": "tp", "status": "TP Done", "net_pnl": 0.3},
+        {"settle": "tp", "status": "TP Done", "net_pnl": 0.2},
+        {"settle": "sl", "status": "SL Done", "net_pnl": -0.1},
+        {"settle": "partial_tp", "status": "Partial TP Done", "net_pnl": 0.05},
+    ]
+    s = TradeManagementEngine._settle_counts(rows)
+    assert s["tp_hits"] == 2
+    assert s["sl_hits"] == 1
+    assert s["partial_tp_hits"] == 1
+    assert s["total_settled"] == 4
+    assert abs(s["tp_pnl_usdt"] - 0.55) < 1e-9
+    assert abs(s["sl_pnl_usdt"] - (-0.1)) < 1e-9
+
+
 def test_pending_drops_stale_protective_keeps_entries(eng: TradeManagementEngine) -> None:
     snap = eng.snapshot()
     pending = snap["pending_orders"]

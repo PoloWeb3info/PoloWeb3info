@@ -87,6 +87,7 @@ class TradeManagementEngine:
                 )
         partials = self._partial_fills(bot, ledger)
 
+        settle = self._settle_counts(completed)
         return {
             "ok": True,
             "section": "16_trade_management_page",
@@ -106,12 +107,54 @@ class TradeManagementEngine:
                 "cancelled_orders": len(cancelled),
                 "rejected_orders": len(rejected),
                 "partial_fills": len(partials),
+                "tp_hits": settle["tp_hits"],
+                "sl_hits": settle["sl_hits"],
+                "partial_tp_hits": settle["partial_tp_hits"],
+                "other_closes": settle["other_closes"],
+                "total_settled": settle["total_settled"],
+                "tp_pnl_usdt": settle["tp_pnl_usdt"],
+                "sl_pnl_usdt": settle["sl_pnl_usdt"],
             },
+            "settle_summary": settle,
             "display_fields": list(DISPLAY_FIELDS),
             "sections": list(DISPLAY_SECTIONS),
             "actions": list(ADMIN_ACTIONS),
             "permissions": self.cfg.permissions.as_dict(),
             "hard_rule": self.cfg.as_dict()["hard_rule"],
+        }
+
+    @staticmethod
+    def _settle_counts(completed: list[dict[str, Any]]) -> dict[str, Any]:
+        """Count TP/SL hits from completed trade rows."""
+        tp = sl = partial = other = 0
+        tp_pnl = sl_pnl = 0.0
+        for r in completed or []:
+            settle = str(r.get("settle") or "").lower()
+            status = str(r.get("status") or "").lower()
+            try:
+                net = float(r.get("net_pnl") or 0)
+            except (TypeError, ValueError):
+                net = 0.0
+            if settle == "tp" or status == "tp done":
+                tp += 1
+                tp_pnl += net
+            elif settle == "partial_tp" or "partial tp" in status:
+                partial += 1
+                tp_pnl += net
+            elif settle == "sl" or status == "sl done":
+                sl += 1
+                sl_pnl += net
+            else:
+                other += 1
+        return {
+            "tp_hits": tp,
+            "sl_hits": sl,
+            "partial_tp_hits": partial,
+            "other_closes": other,
+            "total_settled": tp + sl + partial + other,
+            "tp_pnl_usdt": round(tp_pnl, 4),
+            "sl_pnl_usdt": round(sl_pnl, 4),
+            "net_settled_pnl_usdt": round(tp_pnl + sl_pnl, 4),
         }
 
     @staticmethod
