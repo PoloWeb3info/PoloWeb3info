@@ -117,6 +117,7 @@ def select_cycle_symbol(
             "open_positions": open_list,
             "max_open_positions": max_open,
             "at_capacity": at_capacity,
+            "capacity_remaining": max(0, max_open - len(open_list)),
         }
 
     # Exclude already-open symbols from hunt so we can fill up to max concurrently.
