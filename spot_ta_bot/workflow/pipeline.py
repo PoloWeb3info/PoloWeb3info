@@ -43,6 +43,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "admin_permissions",  # PRD §21 — Super Admin / Trading Manager / Viewer + high-risk confirm
     "development_phases",  # PRD §23 — eight phases; live locked unless independently approved
     "acceptance_criteria",  # PRD §24 — final acceptance; live disabled until legal approval
+    "development_instructions",  # PRD §25 — not a simple RSI bot; capital protection first
     "admin_dashboard",
 )
 
@@ -1756,6 +1757,38 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §25 — Important Development Instructions (not a simple RSI bot)
+        development_instructions_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            development_instructions_snap = self.backend.development_instructions.evaluate()
+        except Exception as exc:  # noqa: BLE001
+            development_instructions_snap = {"ok": False, "error": str(exc)[:200]}
+        mark(
+            "development_instructions",
+            section="25_important_development_instructions",
+            not_a_simple_rsi_buy_sell_bot=True,
+            never_promise_profitability=True,
+            priority_count=(
+                development_instructions_snap.get("priority_count")
+                if isinstance(development_instructions_snap, dict)
+                else 10
+            ),
+            instructions_aligned=(
+                development_instructions_snap.get("instructions_aligned")
+                if isinstance(development_instructions_snap, dict)
+                else None
+            ),
+            hard_rules={
+                "not_a_simple_rsi_buy_sell_bot": True,
+                "no_single_indicator_trade_authorization": True,
+                "do_not_promise_profitability": True,
+                "do_not_optimize_only_for_high_win_rate": True,
+                "evaluate_net_expectancy_profit_factor_drawdown_costs_oos": True,
+                "capital_protection_first": True,
+                "live_disabled_until_legal_compliance": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1803,6 +1836,7 @@ class SystemWorkflow:
             "admin_permissions": admin_permissions_snap,
             "development_phases": development_phases_snap,
             "acceptance_criteria": acceptance_criteria_snap,
+            "development_instructions": development_instructions_snap,
             "failure_gates": failure_gates_dict,
             "signal_management": signal_mgmt,
             "invariant": {

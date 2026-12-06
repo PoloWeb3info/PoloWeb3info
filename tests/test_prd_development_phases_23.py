@@ -76,9 +76,9 @@ def test_registry_wiring() -> None:
     assert any(e["id"] == "development_phases_engine" for e in BACKEND_ENGINES)
     assert "development_phases" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("development_phases") < WORKFLOW_STAGES.index("admin_dashboard")
-    assert len(ADMIN_MODULES) == 32
-    assert len(BACKEND_ENGINES) == 22
-    assert len(WORKFLOW_STAGES) == 32
+    assert len(ADMIN_MODULES) == 33
+    assert len(BACKEND_ENGINES) == 23
+    assert len(WORKFLOW_STAGES) == 33
 
 
 def test_admin_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,4 +107,4 @@ def test_admin_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert lock.json()["live_orders_allowed"] is False
     assert lock.json()["hard_rule"] == "live_mode_remains_locked_unless_independently_approved"
 
-    assert client.get("/api/health").json()["admin_modules"] == 32
+    assert client.get("/api/health").json()["admin_modules"] == 33

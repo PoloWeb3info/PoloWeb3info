@@ -60,9 +60,9 @@ def test_registry_wiring() -> None:
     assert any(e["id"] == "acceptance_criteria_engine" for e in BACKEND_ENGINES)
     assert "acceptance_criteria" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("acceptance_criteria") < WORKFLOW_STAGES.index("admin_dashboard")
-    assert len(ADMIN_MODULES) == 32
-    assert len(BACKEND_ENGINES) == 22
-    assert len(WORKFLOW_STAGES) == 32
+    assert len(ADMIN_MODULES) == 33
+    assert len(BACKEND_ENGINES) == 23
+    assert len(WORKFLOW_STAGES) == 33
 
 
 def test_admin_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,4 +91,4 @@ def test_admin_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert gate.json()["live_orders_allowed"] is False
     assert gate.json()["satisfied"] is True
 
-    assert client.get("/api/health").json()["admin_modules"] == 32
+    assert client.get("/api/health").json()["admin_modules"] == 33

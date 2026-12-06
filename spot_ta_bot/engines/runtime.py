@@ -29,6 +29,7 @@ from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
 from spot_ta_bot.modules.acceptance_criteria import AcceptanceCriteriaEngine
 from spot_ta_bot.modules.admin_permissions import AdminPermissionsEngine
+from spot_ta_bot.modules.development_instructions import DevelopmentInstructionsEngine
 from spot_ta_bot.modules.development_phases import DevelopmentPhasesEngine
 from spot_ta_bot.modules.security_failure import SecurityFailureEngine
 from spot_ta_bot.modules.stop_take import PaperRiskLimits, StopTakeConfig
@@ -88,6 +89,7 @@ class BackendRuntime:
         self.admin_permissions = AdminPermissionsEngine()
         self.development_phases = DevelopmentPhasesEngine()
         self.acceptance_criteria = AcceptanceCriteriaEngine()
+        self.development_instructions = DevelopmentInstructionsEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -191,6 +193,13 @@ class BackendRuntime:
                 "section": "24_final_acceptance_criteria",
                 "criteria": 16,
                 "live_trading_disabled_until_legal_and_independent_approval": True,
+            },
+            "development_instructions_engine": {
+                "ok": True,
+                "section": "25_important_development_instructions",
+                "not_a_simple_rsi_buy_sell_bot": True,
+                "never_promise_profitability": True,
+                "priorities": 10,
             },
         }
 
