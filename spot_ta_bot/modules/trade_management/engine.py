@@ -118,6 +118,97 @@ class TradeManagementEngine:
     def _norm_sym(symbol: str | None) -> str:
         return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
 
+    @classmethod
+    def classify_settle_status(
+        cls,
+        *,
+        exit_reason: str | None = None,
+        entry_price: float | None = None,
+        exit_price: float | None = None,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        net_pnl: float | None = None,
+        partial: bool = False,
+    ) -> dict[str, str]:
+        """Human settle labels: TP Done / SL Done / Partial TP / etc."""
+        reason = str(exit_reason or "").lower()
+        try:
+            entry = float(entry_price or 0)
+            exit_px = float(exit_price or 0)
+            sl = float(stop_loss or 0)
+            tp = float(take_profit or 0)
+            net = float(net_pnl if net_pnl is not None else 0)
+        except (TypeError, ValueError):
+            entry, exit_px, sl, tp, net = 0.0, 0.0, 0.0, 0.0, 0.0
+
+        def _near(a: float, b: float, tol: float = 0.004) -> bool:
+            if a <= 0 or b <= 0:
+                return False
+            return abs(a - b) / max(a, b) <= tol
+
+        # Explicit engine / fill reasons win.
+        if "partial" in reason and ("take" in reason or "tp" in reason):
+            return {
+                "status": "Partial TP Done",
+                "settle": "partial_tp",
+                "exit_reason": exit_reason or "partial_take_profit",
+            }
+        if any(k in reason for k in ("take_profit", "take-profit", "tp_hit", "tp_done", "profit_exit")):
+            return {"status": "TP Done", "settle": "tp", "exit_reason": exit_reason or "take_profit"}
+        if any(k in reason for k in ("stop_loss", "stop-loss", "sl_hit", "sl_done", "stop_loss_limit", "loss_exit")):
+            return {"status": "SL Done", "settle": "sl", "exit_reason": exit_reason or "stop_loss"}
+        if "signal_sell" in reason:
+            return {"status": "Manual Exit", "settle": "manual", "exit_reason": exit_reason or "signal_sell"}
+
+        # Match against known protective levels.
+        if exit_px > 0 and tp > 0 and _near(exit_px, tp):
+            label = "Partial TP Done" if partial else "TP Done"
+            return {"status": label, "settle": "partial_tp" if partial else "tp", "exit_reason": exit_reason or "take_profit"}
+        if exit_px > 0 and sl > 0 and _near(exit_px, sl):
+            return {"status": "SL Done", "settle": "sl", "exit_reason": exit_reason or "stop_loss"}
+
+        # Infer from ~bot defaults (±1% SL / +1.5% TP) when reason is generic exchange_fill.
+        if entry > 0 and exit_px > 0:
+            ret = (exit_px - entry) / entry
+            if ret >= 0.008:  # ~ +0.8% or better → treat as TP path
+                label = "Partial TP Done" if partial else "TP Done"
+                return {
+                    "status": label,
+                    "settle": "partial_tp" if partial else "tp",
+                    "exit_reason": exit_reason or "take_profit_inferred",
+                }
+            if ret <= -0.005:  # ~ -0.5% or worse → SL path
+                return {
+                    "status": "SL Done",
+                    "settle": "sl",
+                    "exit_reason": exit_reason or "stop_loss_inferred",
+                }
+            if net > 0:
+                return {"status": "TP Done", "settle": "tp", "exit_reason": exit_reason or "profit_exit"}
+            if net < 0:
+                return {"status": "SL Done", "settle": "sl", "exit_reason": exit_reason or "loss_exit"}
+
+        return {"status": "Closed", "settle": "closed", "exit_reason": exit_reason or "closed"}
+
+    def _apply_settle(self, row: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
+        info = self.classify_settle_status(
+            exit_reason=str(row.get("exit_reason") or ""),
+            entry_price=row.get("entry_price") or row.get("average_entry_price"),
+            exit_price=row.get("current_price") or row.get("exit_price"),
+            stop_loss=row.get("stop_loss"),
+            take_profit=row.get("take_profit"),
+            net_pnl=row.get("net_pnl"),
+            partial=partial
+            or "partial" in str(row.get("exit_reason") or "").lower()
+            or bool(row.get("partial")),
+        )
+        out = dict(row)
+        out["status"] = info["status"]
+        out["settle"] = info["settle"]
+        out["exit_reason"] = info["exit_reason"]
+        out["settle_label"] = info["status"]
+        return out
+
     @staticmethod
     def _sane_close_row(row: dict[str, Any]) -> bool:
         """Drop cross-pair contaminated completions (e.g. APT exit priced like ETH)."""
@@ -159,10 +250,18 @@ class TradeManagementEngine:
             entry_reason = "hydrated_live"
         if isinstance(entry_reason, list):
             entry_reason = "; ".join(str(x) for x in entry_reason[:6])
+        armed = []
+        if stop > 0:
+            armed.append("SL armed")
+        if take > 0:
+            armed.append("TP armed")
+        status = "Open · " + " / ".join(armed) if armed else "Open"
         return {
             "trade_id": f"open_{symbol}",
             "symbol": symbol,
-            "status": "Open",
+            "status": status,
+            "settle": "open",
+            "settle_label": status,
             "entry_price": entry,
             "average_entry_price": entry,
             "current_price": cur,
@@ -261,19 +360,29 @@ class TradeManagementEngine:
             if bot is not None:
                 marks = getattr(bot.execution.portfolio, "mark_prices", {}) or {}
                 mark = marks.get(self._norm_sym(o.symbol))
+            if otype == "stop_loss":
+                status = "SL Pending"
+            elif otype == "take_profit":
+                status = "TP Pending"
+            elif o.status == "partial":
+                status = "Entry Partial"
+            else:
+                status = "Entry Pending"
             rows.append(
                 {
                     "order_id": o.order_id,
                     "symbol": o.symbol,
                     "side": o.side,
                     "order_type": otype,
-                    "status": "Pending" if o.status == "open" else "Partial",
+                    "status": status,
+                    "settle": otype,
+                    "settle_label": status,
                     "entry_price": o.price,
                     "average_entry_price": o.price,
                     "current_price": mark if mark is not None else st.get("price"),
                     "position_quantity": o.qty,
-                    "stop_loss": None,
-                    "take_profit": None,
+                    "stop_loss": o.price if otype == "stop_loss" else None,
+                    "take_profit": o.price if otype == "take_profit" else None,
                     "gross_pnl": None,
                     "net_pnl": None,
                     "total_commission": None,
@@ -342,8 +451,8 @@ class TradeManagementEngine:
                     "average_entry_price": entry,
                     "current_price": exit_px,
                     "position_quantity": qty,
-                    "stop_loss": None,
-                    "take_profit": None,
+                    "stop_loss": round(entry * 0.99, 8) if entry > 0 else None,
+                    "take_profit": round(entry * 1.015, 8) if entry > 0 else None,
                     "gross_pnl": round(net + fee, 6),
                     "net_pnl": round(net, 6),
                     "total_commission": round(fee, 6),
@@ -354,7 +463,7 @@ class TradeManagementEngine:
                     "source": "binance_mytrades",
                 }
                 if self._sane_close_row(row):
-                    rows.append(row)
+                    rows.append(self._apply_settle(row))
         rows.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
         return rows[:limit]
 
@@ -370,6 +479,9 @@ class TradeManagementEngine:
             exits = c.get("actual_exit_fills") or []
             if exits and isinstance(exits[0], dict) and exits[0].get("symbol"):
                 symbol = exits[0].get("symbol") or symbol
+            exit_reason = c.get("exit_reason")
+            if exits and isinstance(exits[0], dict) and exits[0].get("reason"):
+                exit_reason = exits[0].get("reason") or exit_reason
             row = {
                 "trade_id": c.get("completion_id") or c.get("trade_id") or f"done_{c.get('closed_at')}",
                 "symbol": symbol or st.get("symbol"),
@@ -392,13 +504,13 @@ class TradeManagementEngine:
                         else None
                     )
                 ),
-                "exit_reason": c.get("exit_reason"),
+                "exit_reason": exit_reason,
                 "closed_at": c.get("closed_at"),
                 "signal_id": snap.get("signal_id") or c.get("signal_id"),
                 "source": "trade_completions",
             }
             if self._sane_close_row(row):
-                rows.append(row)
+                rows.append(self._apply_settle(row))
 
         # Always merge Binance FIFO closes so admin shows real last trades.
         live_rows = self._completed_from_binance(limit=80)
@@ -417,8 +529,8 @@ class TradeManagementEngine:
                 "average_entry_price": f.get("entry_px"),
                 "current_price": f.get("price"),
                 "position_quantity": f.get("qty"),
-                "stop_loss": None,
-                "take_profit": None,
+                "stop_loss": f.get("stop_px"),
+                "take_profit": f.get("take_px"),
                 "gross_pnl": f.get("pnl"),
                 "net_pnl": f.get("pnl"),
                 "total_commission": f.get("fee") or f.get("commission"),
@@ -427,15 +539,16 @@ class TradeManagementEngine:
                 "exit_reason": f.get("reason"),
                 "closed_at": f.get("ts"),
                 "source": "analytics_fill",
+                "partial": bool(f.get("partial")),
             }
             # Only keep if entry known and sane, or skip incomplete.
             if row.get("entry_price") and self._sane_close_row(row):
-                rows.append(row)
+                rows.append(self._apply_settle(row))
             elif not row.get("entry_price") and float(row.get("current_price") or 0) > 0:
                 # Keep sell-only analytics with modest pnl.
                 try:
                     if abs(float(row.get("net_pnl") or 0)) <= 500:
-                        rows.append(row)
+                        rows.append(self._apply_settle(row))
                 except (TypeError, ValueError):
                     pass
 

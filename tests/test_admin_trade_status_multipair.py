@@ -125,3 +125,28 @@ def test_sane_close_filters_contaminated(eng: TradeManagementEngine) -> None:
     }
     assert eng._sane_close_row(bad) is False
     assert eng._sane_close_row(good) is True
+
+
+def test_classify_tp_sl_done_labels() -> None:
+    tp = TradeManagementEngine.classify_settle_status(
+        exit_reason="take_profit", entry_price=0.00873, exit_price=0.00886
+    )
+    assert tp["status"] == "TP Done"
+    assert tp["settle"] == "tp"
+    sl = TradeManagementEngine.classify_settle_status(
+        exit_reason="stop_loss", entry_price=0.00876, exit_price=0.00867
+    )
+    assert sl["status"] == "SL Done"
+    assert sl["settle"] == "sl"
+    inferred_tp = TradeManagementEngine.classify_settle_status(
+        exit_reason="exchange_fill", entry_price=0.00873, exit_price=0.00886, net_pnl=0.29
+    )
+    assert inferred_tp["status"] == "TP Done"
+    inferred_sl = TradeManagementEngine.classify_settle_status(
+        exit_reason="exchange_fill", entry_price=0.00876, exit_price=0.00867, net_pnl=-0.2
+    )
+    assert inferred_sl["status"] == "SL Done"
+    partial = TradeManagementEngine.classify_settle_status(
+        exit_reason="partial_take_profit", entry_price=0.37, exit_price=0.376, partial=True
+    )
+    assert partial["status"] == "Partial TP Done"

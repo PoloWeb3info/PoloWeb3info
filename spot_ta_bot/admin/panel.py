@@ -770,7 +770,7 @@ body.gated{{display:block;min-height:100vh}}
       <div>
         <div class="brand">§16 Trade Management</div>
         <h1>Trade Management</h1>
-        <div class="sub">Open · pending · completed · cancelled · rejected · partial · audited admin actions</div>
+        <div class="sub">Status shows TP Done / SL Done / Open · SL+TP armed — so you can see how each trade settled</div>
       </div>
       <div class="meta" id="tm-meta"></div>
     </div>
@@ -876,7 +876,7 @@ const viewJson = document.getElementById('view-json');
 let sigState = {{ signals: [], selected: null }};
 let tmState = {{ snap: null, bucket: 'open_positions', selected: null }};
 const TM_COLS = [
-  ['status','Status'],['trade_id','Trade/Order ID'],['symbol','Symbol'],['strategy_name','Strategy'],
+  ['status','Status'],['settle','Settle'],['trade_id','Trade/Order ID'],['symbol','Symbol'],['strategy_name','Strategy'],
   ['entry_price','Entry'],['average_entry_price','Avg Entry'],['current_price','Current/Exit'],
   ['position_quantity','Qty'],['stop_loss','SL'],['take_profit','TP'],
   ['gross_pnl','Gross PnL'],['net_pnl','Net PnL'],['total_commission','Commission'],
