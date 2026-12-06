@@ -972,7 +972,7 @@ async function selectTrade(tid) {{
   document.querySelectorAll('#tm-body tr').forEach(tr => tr.classList.toggle('active', tr.dataset.tid === tid));
   document.getElementById('tm-cancel').disabled = tmState.bucket !== 'pending_orders' || !tid;
   if (!tid) return;
-  const r = await fetch(`/api/admin/trades/details/${{encodeURIComponent(tid)}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch(`/api/admin/trades/details/${{tid.split('/').map(encodeURIComponent).join('/')}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const j = await r.json();
   document.getElementById('tm-detail-summary').textContent = (j.bucket || '') + ' · ' + tid;
   document.getElementById('tm-detail-out').textContent = JSON.stringify(j.trade || j, null, 2);
@@ -996,7 +996,15 @@ async function tmAction(action, extra = {{}}) {{
     body: JSON.stringify(body),
   }});
   const j = await r.json();
-  document.getElementById('tm-action-out').textContent = JSON.stringify(j, null, 2);
+  // Prefer compact action result (omit bulky catalogs in the pane)
+  const compact = {{
+    ok: j.ok, action: j.action, reason: j.reason, error: j.error,
+    chart_path: j.chart_path, signal_id: j.signal_id, format: j.format,
+    filename: j.filename, count: j.count, content: j.content,
+    canceled_ids: j.canceled_ids, trade: j.trade, snapshot: j.snapshot,
+    audit: j.audit, state: j.state, effects: j.effects,
+  }};
+  document.getElementById('tm-action-out').textContent = JSON.stringify(compact, null, 2);
   if (!j.ok) alert(j.reason || j.error || 'action_failed');
   if (action === 'view_chart' && j.chart_path) {{
     // Jump to chart module

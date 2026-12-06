@@ -55,8 +55,9 @@ async def trades_catalog(_: None = Depends(require_admin)) -> dict:
     return {"module": "trades", **_eng().catalog()}
 
 
-@router.get("/details/{trade_id}")
+@router.get("/details/{trade_id:path}")
 async def trade_details(trade_id: str, _: None = Depends(require_admin)) -> dict:
+    """``:path`` allows ids that embed symbols with ``/`` (e.g. reject_BTC/USDT_…)."""
     return {"module": "trades", **_eng().trade_details(trade_id)}
 
 

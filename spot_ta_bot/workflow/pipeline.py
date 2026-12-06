@@ -1376,10 +1376,11 @@ class SystemWorkflow:
                     k in reason.lower()
                     for k in ("reject", "blocked", "refused", "risk", "fee", "kill", "pause")
                 ):
+                    safe_sym = str(symbol or "SYM").replace("/", "")
                     tm_eng.record_rejection(
                         {
                             "order_id": exec_result.get("order_id")
-                            or f"reject_{symbol}_{int(time.time())}",
+                            or f"reject_{safe_sym}_{int(time.time())}",
                             "symbol": symbol,
                             "status": "Rejected",
                             "reason": reason,

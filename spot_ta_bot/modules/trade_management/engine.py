@@ -73,7 +73,8 @@ class TradeManagementEngine:
                     rejected,
                     [
                         {
-                            "order_id": ex.get("order_id") or f"reject_cycle_{st.get('cycle')}",
+                            "order_id": ex.get("order_id")
+                            or f"reject_cycle_{st.get('cycle')}",
                             "symbol": st.get("symbol"),
                             "status": "Rejected",
                             "reason": reason,
