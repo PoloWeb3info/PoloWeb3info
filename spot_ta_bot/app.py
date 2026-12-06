@@ -184,13 +184,38 @@ class SpotTABot:
                 continue
             by_sym.setdefault(sym, []).append(o)
 
+        # Also recover free bases left by PARTIALLY_FILLED entries that lost protection.
+        skip_assets = {"USDT", "USD", "BUSD", "FDUSD", "BFUSD", "USDC", "BNB", "TUSD", "DAI"}
+        for base, info in assets.items():
+            if base in skip_assets:
+                continue
+            sym = f"{base}USDT"
+            if sym in by_sym:
+                continue
+            qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
+            if qty <= 0:
+                continue
+            # Need a mark to filter dust; skip tiny leftovers.
+            try:
+                tick = client.best_bid_ask(sym, force=True) if hasattr(client, "best_bid_ask") else None
+                bt = tick.get("book_ticker") if isinstance(tick, dict) and isinstance(tick.get("book_ticker"), dict) else tick
+                bid = float((bt or {}).get("bidPrice") or (bt or {}).get("bid") or 0)
+                ask = float((bt or {}).get("askPrice") or (bt or {}).get("ask") or 0)
+                mark_guess = ((bid + ask) / 2.0) if bid > 0 and ask > 0 else (ask or bid)
+            except Exception:  # noqa: BLE001
+                mark_guess = 0.0
+            if mark_guess <= 0 or (qty * mark_guess) < 1.0:
+                continue
+            by_sym.setdefault(sym, [])  # empty legs → unprotected free base
+
         hydrated: list[str] = []
+        need_protection: list[str] = []
         now = time.time()
         for sym, legs in by_sym.items():
             if not sym.endswith("USDT"):
                 continue
             base = sym[:-4]
-            if base in {"USDT", "BNB", "USDC", "FDUSD", "BFUSD"}:
+            if base in skip_assets:
                 continue
             info = assets.get(base) or {}
             qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
@@ -232,21 +257,27 @@ class SpotTABot:
             if mark <= 0:
                 mark = float(stop_px or take_px or 0) or 1.0
             entry = mark
-            # Prefer symbol-scoped average buy from myTrades (never blend pairs).
+            # Prefer latest unmatched buys from myTrades for THIS symbol only.
             try:
                 tr = client.query_trades(sym, limit=50, force=True)
                 trades = list(tr.get("trades") or []) if tr.get("ok") else []
+                # Walk newest→oldest buys until covering current qty.
                 buy_qty = 0.0
                 buy_notional = 0.0
-                for t in trades:
+                for t in sorted(trades, key=lambda x: int(x.get("time") or 0), reverse=True):
                     if not bool(t.get("isBuyer")):
                         continue
                     q = float(t.get("qty") or 0.0)
                     p = float(t.get("price") or 0.0)
                     if q <= 0 or p <= 0:
                         continue
-                    buy_qty += q
-                    buy_notional += q * p
+                    take = min(q, max(0.0, qty - buy_qty))
+                    if take <= 0:
+                        break
+                    buy_qty += take
+                    buy_notional += take * p
+                    if buy_qty + 1e-12 >= qty:
+                        break
                 if buy_qty > 0:
                     entry = buy_notional / buy_qty
             except Exception:  # noqa: BLE001
@@ -271,7 +302,7 @@ class SpotTABot:
                 take_px=float(take_px),
                 opened_at=now,
                 size_usdt=float(qty) * float(entry),
-                protection_meta={"hydrated_from_exchange": True, "legs": len(legs)},
+                protection_meta={"hydrated_from_exchange": True, "legs": len(legs), "unprotected": len(legs) == 0},
             )
             self.execution.portfolio.position = pos
             self.execution.portfolio.mark_prices[self.execution.portfolio._key(display)] = float(mark)
@@ -298,7 +329,16 @@ class SpotTABot:
                         meta={"protective": True, "hydrated": True, "exchange_type": typ},
                     )
                 )
+            if not legs:
+                need_protection.append(display)
             hydrated.append(display)
+        # Place missing protective exits for free bases recovered without open sells.
+        for display in need_protection:
+            try:
+                placed = self.execution.place_protective_exits(symbol=display)
+                logger.info("hydrate protection placed symbol=%s ok=%s", display, placed.get("ok"))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("hydrate protection failed symbol=%s err=%s", display, exc)
         # Raise risk/start baseline to include open notionals so DD is not fake.
         try:
             eq = float(self.execution.portfolio.equity_usdt)
