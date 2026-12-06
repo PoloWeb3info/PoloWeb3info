@@ -332,6 +332,21 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .ctrl-btn.danger:hover{{border-color:var(--bad)}}
 .ctrl-btn.warn{{border-color:#5a4a1a}}
 .flags{{display:flex;flex-wrap:wrap;gap:.45rem;margin:.75rem 0}}
+.sw-row{{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.65rem;margin:.85rem 0 1rem}}
+.sw-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.85rem .9rem;display:flex;justify-content:space-between;align-items:center;gap:.75rem}}
+.sw-card.locked{{opacity:.72}}
+.sw-card .sw-title{{font-weight:600;font-size:.9rem}}
+.sw-card .sw-sub{{color:var(--muted);font-size:.7rem;margin-top:.2rem;line-height:1.35}}
+.sw-card .sw-state{{font-family:"IBM Plex Mono",monospace;font-size:.72rem;margin-top:.35rem}}
+.sw-card .sw-state.on{{color:var(--ok)}}
+.sw-card .sw-state.off{{color:var(--bad)}}
+.switch{{position:relative;display:inline-block;width:46px;height:26px;flex-shrink:0}}
+.switch input{{opacity:0;width:0;height:0}}
+.switch .slider{{position:absolute;cursor:pointer;inset:0;background:#2a3544;border-radius:26px;transition:.2s}}
+.switch .slider:before{{position:absolute;content:"";height:20px;width:20px;left:3px;top:3px;background:#d7e0ea;border-radius:50%;transition:.2s}}
+.switch input:checked + .slider{{background:var(--accent)}}
+.switch input:checked + .slider:before{{transform:translateX(20px)}}
+.switch input:disabled + .slider{{opacity:.45;cursor:not-allowed}}
 @media (max-width:900px){{.ctrl-grid{{grid-template-columns:1fr 1fr}}}}
 @media (max-width:520px){{.ctrl-grid{{grid-template-columns:1fr}}}}
 .dash-head{{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;align-items:flex-end;margin-bottom:1rem}}
@@ -451,6 +466,8 @@ body.gated{{display:block;min-height:100vh}}
       <div class="meta" id="ctrl-meta"></div>
     </div>
     <div class="flags" id="ctrl-flags"></div>
+    <div class="sub" style="margin-top:.35rem">Quick On / Off</div>
+    <div class="sw-row" id="ctrl-toggles"></div>
     <div class="sub">Emergency policy</div>
     <div class="top" style="margin-top:.35rem">
       <select id="policy" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
@@ -921,6 +938,11 @@ const CONTROLS = [
   {{action:'enable_signal_generation', title:'Enable Signal Generation', detail:'Allow signal engine'}},
   {{action:'disable_signal_generation', title:'Disable Signal Generation', detail:'Mute new signals'}},
   {{action:'enable_paper_trading', title:'Enable Paper Trading', detail:'Sim execution path on'}},
+  {{action:'disable_paper_trading', title:'Disable Paper Trading', detail:'Sim execution path off', warn:true}},
+  {{action:'enable_auto_execute', title:'Enable Auto Execute', detail:'Allow order placement'}},
+  {{action:'disable_auto_execute', title:'Disable Auto Execute', detail:'Block new order placement', warn:true}},
+  {{action:'enable_live_strategy', title:'Enable Live Strategy', detail:'Requires LIVE_TRADING unlock', warn:true}},
+  {{action:'disable_live_strategy', title:'Disable Live Strategy', detail:'Force paper/sim path'}},
   {{action:'pause_trading', title:'Pause Trading', detail:'Block new entries', warn:true}},
   {{action:'resume_trading', title:'Resume Trading', detail:'Clear pause (not kill switch)'}},
   {{action:'cancel_pending_orders', title:'Cancel Pending Orders', detail:'Cancel open pending entries', warn:true}},
@@ -2231,11 +2253,15 @@ document.getElementById('ex-actions').addEventListener('click', (e) => {{
 }});
 function renderControls(j) {{
   const c = (j.controls || {{}});
+  const gate = j.live_gate || {{}};
+  const liveAllowed = !!gate.live_orders_allowed;
   const flags = [
     ['scanner', c.scanner_enabled],
     ['strategies', c.master_enabled],
     ['signals', c.signal_strategy_enabled],
     ['paper', c.paper_trading_enabled],
+    ['auto', c.auto_execute_enabled],
+    ['live', c.live_strategy_enabled],
     ['paused', c.trading_paused],
     ['kill', c.kill_switch_active],
     ['policy', c.emergency_policy],
@@ -2247,8 +2273,76 @@ function renderControls(j) {{
   ).join('');
   document.getElementById('ctrl-meta').innerHTML =
     `<span class="pill">bot ${{j.bot_attached ? 'attached' : 'detached'}}</span>` +
-    `<span class="pill ${{c.kill_switch_active ? 'bad' : 'ok'}}">kill ${{c.kill_switch_active ? 'ON' : 'off'}}</span>`;
+    `<span class="pill ${{c.kill_switch_active ? 'bad' : 'ok'}}">kill ${{c.kill_switch_active ? 'ON' : 'off'}}</span>` +
+    `<span class="pill ${{liveAllowed ? 'ok' : 'bad'}}">binance live ${{liveAllowed ? 'unlocked' : 'locked'}}</span>`;
   if (c.emergency_policy) document.getElementById('policy').value = c.emergency_policy;
+
+  const toggles = [
+    {{
+      id: 'scanner',
+      title: 'Scanner',
+      sub: 'Market pair scan',
+      on: !!c.scanner_enabled,
+      onAction: 'start_scanner',
+      offAction: 'stop_scanner',
+    }},
+    {{
+      id: 'strategies',
+      title: 'Strategies',
+      sub: 'Master strategy engine',
+      on: !!c.master_enabled,
+      onAction: 'enable_strategies',
+      offAction: 'disable_strategies',
+    }},
+    {{
+      id: 'signals',
+      title: 'Signal Generation',
+      sub: 'Allow new signal scores',
+      on: !!c.signal_strategy_enabled,
+      onAction: 'enable_signal_generation',
+      offAction: 'disable_signal_generation',
+    }},
+    {{
+      id: 'paper',
+      title: 'Paper / Simulation',
+      sub: 'Local sim fills (not Binance)',
+      on: !!c.paper_trading_enabled,
+      onAction: 'enable_paper_trading',
+      offAction: 'disable_paper_trading',
+    }},
+    {{
+      id: 'auto',
+      title: 'Auto Execute',
+      sub: 'Place orders when signal passes',
+      on: !!c.auto_execute_enabled && !c.trading_paused,
+      onAction: 'enable_auto_execute',
+      offAction: 'disable_auto_execute',
+    }},
+    {{
+      id: 'live',
+      title: 'Live Binance Orders',
+      sub: liveAllowed
+        ? 'Env unlocked — real exchange orders'
+        : ('Locked: ' + (gate.reason || 'LIVE_TRADING_ENABLED=false')),
+      on: !!c.live_strategy_enabled && liveAllowed,
+      onAction: 'enable_live_strategy',
+      offAction: 'disable_live_strategy',
+      locked: !liveAllowed,
+    }},
+  ];
+  document.getElementById('ctrl-toggles').innerHTML = toggles.map(t => `
+    <div class="sw-card ${{t.locked ? 'locked' : ''}}">
+      <div>
+        <div class="sw-title">${{t.title}}</div>
+        <div class="sw-sub">${{t.sub}}</div>
+        <div class="sw-state ${{t.on ? 'on' : 'off'}}">${{t.on ? 'ON' : 'OFF'}}${{t.locked ? ' · locked' : ''}}</div>
+      </div>
+      <label class="switch" title="${{t.locked ? 'Unlock LIVE_TRADING_ENABLED in server env first' : ''}}">
+        <input type="checkbox" data-sw="${{t.id}}" data-on="${{t.onAction}}" data-off="${{t.offAction}}" ${{t.on?'checked':''}} ${{t.locked?'disabled':''}}/>
+        <span class="slider"></span>
+      </label>
+    </div>`).join('');
+
   document.getElementById('ctrl-grid').innerHTML = CONTROLS.map(b =>
     `<button type="button" class="ctrl-btn ${{b.danger ? 'danger' : (b.warn ? 'warn' : '')}}" data-action="${{b.action}}"><span class="t">${{b.title}}</span><span class="d">${{b.detail}}</span></button>`
   ).join('');
@@ -2263,9 +2357,31 @@ async function postControl(action, policy) {{
   }});
   const j = await r.json();
   document.getElementById('ctrl-out').textContent = JSON.stringify(j, null, 2);
+  if (j.ok === false && j.error) {{
+    alert('Control failed: ' + j.error);
+  }}
   if (j.state) renderControls(j.state);
   else if (j.ok) load('/api/admin/trading-control/');
+  return j;
 }}
+document.getElementById('ctrl-toggles').addEventListener('change', async (e) => {{
+  const input = e.target.closest('input[data-sw]');
+  if (!input || input.disabled) return;
+  const wantOn = input.checked;
+  const action = wantOn ? input.dataset.on : input.dataset.off;
+  if (action === 'enable_live_strategy') {{
+    if (!confirm('Enable Live Binance strategy flag? Real orders still need LIVE_TRADING_ENABLED unlock.')) {{
+      input.checked = !wantOn;
+      return;
+    }}
+  }}
+  if (action === 'disable_paper_trading' && !confirm('Turn OFF paper/simulation trading?')) {{
+    input.checked = !wantOn;
+    return;
+  }}
+  const j = await postControl(action);
+  if (j && j.ok === false) input.checked = !wantOn;
+}});
 document.getElementById('ctrl-grid').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
@@ -2276,6 +2392,7 @@ document.getElementById('ctrl-grid').addEventListener('click', (e) => {{
     return;
   }}
   if (action === 'close_simulated_positions' && !confirm('Close simulated/paper position if open? Live mode is refused.')) return;
+  if (action === 'enable_live_strategy' && !confirm('Enable Live Binance strategy flag? Real orders still need LIVE_TRADING_ENABLED unlock.')) return;
   postControl(action);
 }});
 document.getElementById('set-policy').onclick = () => postControl('set_emergency_policy', document.getElementById('policy').value);
