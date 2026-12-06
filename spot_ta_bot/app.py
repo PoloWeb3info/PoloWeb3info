@@ -272,6 +272,18 @@ class SpotTABot:
 
         self.backend.ensure_ws(active_symbol)
 
+        # Live: refresh signed balance verification every cycle so §20 Rule 4
+        # does not stale-block entries after startup reconcile ages out.
+        if sec.live_orders_allowed:
+            try:
+                from spot_ta_bot.modules.api_integration import SpotApiClient
+                from spot_ta_bot.modules.security_failure.failure import note_balance_verification
+
+                acct = SpotApiClient().account_information(force=True)
+                note_balance_verification(bool(acct.get("ok")), detail={"source": "cycle_balance", "ok": acct.get("ok")})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("cycle balance verify failed: %s", exc)
+
         result = self.workflow.run(
             symbol=active_symbol,
             interval=self.cfg.kline_interval,

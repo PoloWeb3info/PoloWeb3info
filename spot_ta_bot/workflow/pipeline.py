@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -950,7 +951,9 @@ class SystemWorkflow:
                 ),
                 prefer_maker=True,
                 min_net_to_cost_ratio=float(
-                    getattr(sys_cfg, "min_net_to_cost_ratio", 3.0) or 3.0
+                    os.getenv("MIN_NET_TO_COST_RATIO")
+                    or getattr(sys_cfg, "min_net_to_cost_ratio", 3.0)
+                    or 3.0
                 ),
             ),
         )
