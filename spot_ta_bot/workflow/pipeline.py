@@ -108,13 +108,24 @@ class SystemWorkflow:
 
         # 2) Market Scanner
         price = float(ticker.get("last") or book.get("mid") or 0)
-        mark(
-            "market_scanner",
-            symbol=symbol,
-            price=price,
-            spread_bps=book.get("spread_bps"),
-            structure_hint="scanned",
-        )
+        if not ctrl.scanner_enabled:
+            mark(
+                "market_scanner",
+                status="ok",
+                symbol=symbol,
+                price=price,
+                structure_hint="scanner_stopped",
+                scanner_enabled=False,
+            )
+        else:
+            mark(
+                "market_scanner",
+                symbol=symbol,
+                price=price,
+                spread_bps=book.get("spread_bps"),
+                structure_hint="scanned",
+                scanner_enabled=True,
+            )
 
         # 3) Candle Processing
         if len(candles) < 60:
@@ -157,11 +168,18 @@ class SystemWorkflow:
             ready=True,
             note="ok",
         )
+        signals_on = (
+            ctrl.scanner_enabled
+            and ctrl.master_enabled
+            and ctrl.signal_strategy_enabled
+            and not ctrl.kill_switch_active
+            and not ctrl.trading_paused
+        )
         scored = self.backend.signal_scoring.score(
             symbol=symbol,
             analysis=analysis,
             market=market_snap,
-            strategy_enabled=ctrl.master_enabled and ctrl.signal_strategy_enabled,
+            strategy_enabled=signals_on,
         )
         signal = scored["signal"]
         mark(
@@ -234,7 +252,22 @@ class SystemWorkflow:
         mark("risk_approval", **approval.as_dict())
 
         # 11) Paper Trading / Authorized Execution — ONLY via Order Management Engine
-        if requested_mode == "live" and not sec.live_orders_allowed:
+        if ctrl.kill_switch_active:
+            exec_result = {
+                "engine": "order_engine",
+                "executed": False,
+                "reason": "kill_switch_active",
+                "gate": "kill_switch",
+                "policy": ctrl.emergency_policy,
+            }
+        elif ctrl.trading_paused:
+            exec_result = {
+                "engine": "order_engine",
+                "executed": False,
+                "reason": "trading_paused",
+                "gate": "pause",
+            }
+        elif requested_mode == "live" and not sec.live_orders_allowed:
             exec_result = {
                 "engine": "order_engine",
                 "executed": False,
@@ -248,7 +281,7 @@ class SystemWorkflow:
                 intent=intent,
                 approval=approval,
                 price=price,
-                sl_tp_enabled=ctrl.sl_tp_enabled,
+                sl_tp_enabled=ctrl.sl_tp_enabled and not ctrl.kill_switch_active,
             )
         mark("paper_or_authorized_execution", result=exec_result, mode=requested_mode)
 

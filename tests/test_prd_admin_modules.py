@@ -12,6 +12,7 @@ from spot_ta_bot.admin.panel import app
 
 EXPECTED_TITLES = [
     "Dashboard",
+    "Trading Control Center",
     "Exchange API Management",
     "Market Scanner",
     "Chart Analysis",
@@ -31,8 +32,8 @@ EXPECTED_TITLES = [
 ]
 
 
-def test_admin_module_registry_has_exactly_17_named_modules() -> None:
-    assert len(ADMIN_MODULES) == 17
+def test_admin_module_registry_has_named_modules() -> None:
+    assert len(ADMIN_MODULES) == 18
     titles = [m["title"] for m in ADMIN_MODULES]
     assert titles == EXPECTED_TITLES
 
@@ -53,7 +54,7 @@ def test_admin_modules_via_testclient() -> None:
     from fastapi.testclient import TestClient
 
     client = TestClient(app)
-    assert client.get("/api/health").json()["admin_modules"] == 17
+    assert client.get("/api/health").json()["admin_modules"] == 18
     for mod in ADMIN_MODULES:
         assert client.get(mod["path"]).status_code == 401
         r = client.get(mod["path"], headers={"X-Admin-Password": "change-me"})
@@ -78,5 +79,5 @@ def test_health_handler_reports_module_count() -> None:
 
     data = asyncio.run(health())
     assert data["ok"] is True
-    assert data["admin_modules"] == 17
+    assert data["admin_modules"] == 18
     assert data["spot_only"] is True

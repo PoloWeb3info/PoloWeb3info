@@ -30,6 +30,7 @@ from spot_ta_bot.admin.modules import (
     signals,
     strategy,
     trades,
+    trading_control,
 )
 from spot_ta_bot.engines import BACKEND_ENGINES
 from spot_ta_bot.security import security_state
@@ -39,6 +40,7 @@ app = FastAPI(title="Spot TA Bot Admin", version="0.4.0-admin-3.1")
 
 for mod in (
     dashboard,
+    trading_control,
     exchange_api,
     market_scanner,
     chart_analysis,
@@ -136,8 +138,19 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .btn.secondary{{background:transparent;color:var(--text);border:1px solid var(--line)}}
 .pill{{display:inline-block;padding:.2rem .55rem;border-radius:4px;background:var(--chip);color:var(--muted);font-size:.75rem;font-family:"IBM Plex Mono",monospace}}
 .pill.ok{{color:var(--ok)}} .pill.bad{{color:var(--bad)}}
-#view-dashboard{{display:none}}
+#view-dashboard,#view-controls{{display:none}}
 #view-json{{display:block}}
+.ctrl-grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;margin-top:.75rem}}
+.ctrl-btn{{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:.85rem .7rem;cursor:pointer;font:inherit;text-align:left}}
+.ctrl-btn:hover{{border-color:#3a5168}}
+.ctrl-btn .t{{font-weight:600;font-size:.92rem;display:block}}
+.ctrl-btn .d{{color:var(--muted);font-size:.72rem;margin-top:.25rem;display:block}}
+.ctrl-btn.danger{{border-color:#5a2a2a;background:#1a1010}}
+.ctrl-btn.danger:hover{{border-color:var(--bad)}}
+.ctrl-btn.warn{{border-color:#5a4a1a}}
+.flags{{display:flex;flex-wrap:wrap;gap:.45rem;margin:.75rem 0}}
+@media (max-width:900px){{.ctrl-grid{{grid-template-columns:1fr 1fr}}}}
+@media (max-width:520px){{.ctrl-grid{{grid-template-columns:1fr}}}}
 .dash-head{{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;align-items:flex-end;margin-bottom:1rem}}
 .meta{{display:flex;gap:.5rem;flex-wrap:wrap}}
 .grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem}}
@@ -204,6 +217,29 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
     <div class="status-grid" id="sys-status"></div>
   </section>
 
+  <section id="view-controls">
+    <div class="dash-head">
+      <div>
+        <div class="brand">§3.2 Trading Control Center</div>
+        <h1>Engine Controls</h1>
+        <div class="sub">Complete control without changing source code</div>
+      </div>
+      <div class="meta" id="ctrl-meta"></div>
+    </div>
+    <div class="flags" id="ctrl-flags"></div>
+    <div class="sub">Emergency policy</div>
+    <div class="top" style="margin-top:.35rem">
+      <select id="policy" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.5rem .7rem;border-radius:6px;font:inherit">
+        <option value="block_entries">block_entries (default — keep positions)</option>
+        <option value="protect_with_stops">protect_with_stops</option>
+        <option value="close_simulated">close_simulated (sim/paper only)</option>
+      </select>
+      <button class="btn secondary" id="set-policy" type="button">Set policy</button>
+    </div>
+    <div class="ctrl-grid" id="ctrl-grid"></div>
+    <pre id="ctrl-out" style="margin-top:1rem;max-height:28vh"></pre>
+  </section>
+
   <section id="view-json" class="card">
     <h1 id="title">Module</h1>
     <div class="sub" id="path">/api/admin/…</div>
@@ -243,10 +279,26 @@ const title = document.getElementById('title');
 const pathEl = document.getElementById('path');
 const health = document.getElementById('health');
 const viewDash = document.getElementById('view-dashboard');
+const viewCtrl = document.getElementById('view-controls');
 const viewJson = document.getElementById('view-json');
 const metricsEl = document.getElementById('metrics');
 const perfEl = document.getElementById('perf-metrics');
 const sysEl = document.getElementById('sys-status');
+const CONTROLS = [
+  {{action:'start_scanner', title:'Start Scanner', detail:'Resume market scanning'}},
+  {{action:'stop_scanner', title:'Stop Scanner', detail:'Halt scanner stage'}},
+  {{action:'enable_strategies', title:'Enable Strategies', detail:'Master strategy on'}},
+  {{action:'disable_strategies', title:'Disable Strategies', detail:'Master strategy off'}},
+  {{action:'enable_signal_generation', title:'Enable Signal Generation', detail:'Allow signal engine'}},
+  {{action:'disable_signal_generation', title:'Disable Signal Generation', detail:'Mute new signals'}},
+  {{action:'enable_paper_trading', title:'Enable Paper Trading', detail:'Sim execution path on'}},
+  {{action:'pause_trading', title:'Pause Trading', detail:'Block new entries', warn:true}},
+  {{action:'resume_trading', title:'Resume Trading', detail:'Clear pause (not kill switch)'}},
+  {{action:'cancel_pending_orders', title:'Cancel Pending Orders', detail:'Cancel open pending entries', warn:true}},
+  {{action:'close_simulated_positions', title:'Close Simulated Positions', detail:'Sim/paper only — checks mode', warn:true}},
+  {{action:'emergency_kill_switch', title:'Emergency Kill Switch', detail:'Disable entries + safety policy', danger:true}},
+  {{action:'clear_kill_switch', title:'Clear Kill Switch', detail:'Re-arm after review'}},
+];
 let active = '/api/admin/dashboard/';
 let autoOn = true;
 let timer = null;
@@ -330,26 +382,82 @@ async function refreshHealth() {{
     health.className = 'pill ' + (j.ok && j.live_orders_allowed === false ? 'ok' : 'bad');
   }} catch (e) {{ health.textContent = 'health error'; health.className = 'pill bad'; }}
 }}
-function showDashboard(show) {{
-  viewDash.style.display = show ? 'block' : 'none';
-  viewJson.style.display = show ? 'none' : 'block';
+function showView(which) {{
+  viewDash.style.display = which === 'dash' ? 'block' : 'none';
+  viewCtrl.style.display = which === 'ctrl' ? 'block' : 'none';
+  viewJson.style.display = which === 'json' ? 'block' : 'none';
 }}
+function renderControls(j) {{
+  const c = (j.controls || {{}});
+  const flags = [
+    ['scanner', c.scanner_enabled],
+    ['strategies', c.master_enabled],
+    ['signals', c.signal_strategy_enabled],
+    ['paper', c.paper_trading_enabled],
+    ['paused', c.trading_paused],
+    ['kill', c.kill_switch_active],
+    ['policy', c.emergency_policy],
+    ['mode', j.execution_mode || '—'],
+    ['pending', j.pending_orders_open],
+  ];
+  document.getElementById('ctrl-flags').innerHTML = flags.map(([k,v]) =>
+    `<span class="pill ${{v === true ? 'ok' : (v === false || k==='kill' && v ? 'bad' : '')}}">${{k}}=${{v}}</span>`
+  ).join('');
+  document.getElementById('ctrl-meta').innerHTML =
+    `<span class="pill">bot ${{j.bot_attached ? 'attached' : 'detached'}}</span>` +
+    `<span class="pill ${{c.kill_switch_active ? 'bad' : 'ok'}}">kill ${{c.kill_switch_active ? 'ON' : 'off'}}</span>`;
+  if (c.emergency_policy) document.getElementById('policy').value = c.emergency_policy;
+  document.getElementById('ctrl-grid').innerHTML = CONTROLS.map(b =>
+    `<button type="button" class="ctrl-btn ${{b.danger ? 'danger' : (b.warn ? 'warn' : '')}}" data-action="${{b.action}}"><span class="t">${{b.title}}</span><span class="d">${{b.detail}}</span></button>`
+  ).join('');
+}}
+async function postControl(action, policy) {{
+  const body = {{ action, reason: 'admin_ui' }};
+  if (policy) body.policy = policy;
+  const r = await fetch('/api/admin/trading-control/', {{
+    method: 'POST',
+    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    body: JSON.stringify(body),
+  }});
+  const j = await r.json();
+  document.getElementById('ctrl-out').textContent = JSON.stringify(j, null, 2);
+  if (j.state) renderControls(j.state);
+  else if (j.ok) load('/api/admin/trading-control/');
+}}
+document.getElementById('ctrl-grid').addEventListener('click', (e) => {{
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === 'emergency_kill_switch') {{
+    if (!confirm('Activate Emergency Kill Switch? New entries stop immediately. Position handling follows the selected emergency policy (default does NOT liquidate all positions).')) return;
+    postControl(action, document.getElementById('policy').value);
+    return;
+  }}
+  if (action === 'close_simulated_positions' && !confirm('Close simulated/paper position if open? Live mode is refused.')) return;
+  postControl(action);
+}});
+document.getElementById('set-policy').onclick = () => postControl('set_emergency_policy', document.getElementById('policy').value);
 async function load(path) {{
   active = path;
   pathEl.textContent = path;
   const isDash = path.includes('/dashboard');
-  showDashboard(isDash);
-  if (!isDash) out.textContent = 'Loading…';
+  const isCtrl = path.includes('/trading-control');
+  if (isDash) showView('dash');
+  else if (isCtrl) showView('ctrl');
+  else {{ showView('json'); out.textContent = 'Loading…'; }}
   const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const text = await r.text();
   let j = null;
   try {{ j = JSON.parse(text); }} catch {{}}
   if (isDash && j && j.ok) {{
     renderOverview(j);
-  }} else if (!isDash) {{
+  }} else if (isCtrl && j && j.ok) {{
+    renderControls(j);
+    document.getElementById('ctrl-out').textContent = JSON.stringify(j, null, 2);
+  }} else if (!isDash && !isCtrl) {{
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }} else {{
-    showDashboard(false);
+    showView('json');
     out.textContent = j ? JSON.stringify(j, null, 2) : text;
   }}
 }}

@@ -7,6 +7,7 @@ Develop the application using **independent modules**.
 | # | Module | Route / API |
 |---|---|---|
 | 1 | Dashboard | `/` · `/api/admin/dashboard` |
+| — | Trading Control Center (§3.2) | `/api/admin/trading-control` |
 | 2 | Exchange API Management | `/api/admin/exchange-api` |
 | 3 | Market Scanner | `/api/admin/market-scanner` |
 | 4 | Chart Analysis | `/api/admin/chart-analysis` |

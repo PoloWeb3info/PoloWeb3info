@@ -4,6 +4,7 @@ from __future__ import annotations
 
 ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "dashboard", "title": "Dashboard", "path": "/api/admin/dashboard/"},
+    {"id": "trading_control", "title": "Trading Control Center", "path": "/api/admin/trading-control/"},
     {"id": "exchange_api", "title": "Exchange API Management", "path": "/api/admin/exchange-api/"},
     {"id": "market_scanner", "title": "Market Scanner", "path": "/api/admin/market-scanner/"},
     {"id": "chart_analysis", "title": "Chart Analysis", "path": "/api/admin/chart-analysis/"},

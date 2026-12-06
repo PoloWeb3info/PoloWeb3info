@@ -23,6 +23,19 @@ class OpenPosition:
 
 
 @dataclass
+class PendingOrder:
+    order_id: str
+    symbol: str
+    side: str  # buy | sell
+    order_type: str  # limit | market | entry
+    qty: float
+    price: float | None
+    status: str = "open"  # open | canceled | filled
+    created_at: float = 0.0
+    meta: dict = field(default_factory=dict)
+
+
+@dataclass
 class Portfolio:
     quote_usdt: float
     base_qty: float = 0.0
@@ -32,6 +45,7 @@ class Portfolio:
     fees_usdt: float = 0.0
     position: OpenPosition | None = None
     mark_px: float = 0.0
+    pending_orders: list[PendingOrder] = field(default_factory=list)
 
     @property
     def equity_usdt(self) -> float:
@@ -171,3 +185,52 @@ class ExecutionEngine:
             "reason": "no_actionable_fill",
             "action": signal.action,
         }
+
+    def cancel_pending_orders(self, *, kinds: tuple[str, ...] | None = None) -> dict[str, Any]:
+        """Cancel open pending orders. kinds filters by order_type (e.g. entry)."""
+        canceled: list[str] = []
+        remaining: list[PendingOrder] = []
+        for order in self.portfolio.pending_orders:
+            if order.status != "open":
+                remaining.append(order)
+                continue
+            if kinds is not None and order.order_type not in kinds:
+                remaining.append(order)
+                continue
+            order.status = "canceled"
+            canceled.append(order.order_id)
+            remaining.append(order)
+        self.portfolio.pending_orders = remaining
+        return {
+            "ok": True,
+            "canceled_count": len(canceled),
+            "canceled_ids": canceled,
+            "open_remaining": sum(1 for o in remaining if o.status == "open"),
+            "mode": self.trading_mode,
+        }
+
+    def close_simulated_position(self, *, price: float | None = None, reason: str = "admin_close") -> dict[str, Any]:
+        """Close open position only in simulation/paper/backtest modes."""
+        if self.trading_mode == "live":
+            return {
+                "ok": False,
+                "executed": False,
+                "reason": "live_close_requires_explicit_live_path",
+                "mode": self.trading_mode,
+            }
+        if self.portfolio.position is None:
+            return {"ok": True, "executed": False, "reason": "no_open_position", "mode": self.trading_mode}
+        px = float(price or self.portfolio.mark_px or self.portfolio.position.entry_px)
+        result = self._close(px, reason=reason)
+        return {"ok": True, "mode": self.trading_mode, **result}
+
+    def ensure_stop_protection(self) -> dict[str, Any]:
+        """Position-safety: ensure open position has a stop (no forced liquidation)."""
+        pos = self.portfolio.position
+        if not pos:
+            return {"ok": True, "adjusted": False, "reason": "no_open_position"}
+        if pos.stop_px and pos.stop_px > 0:
+            return {"ok": True, "adjusted": False, "stop_px": pos.stop_px, "reason": "stop_already_set"}
+        # default 1% protective stop below entry if missing
+        pos.stop_px = pos.entry_px * 0.99
+        return {"ok": True, "adjusted": True, "stop_px": pos.stop_px, "reason": "protective_stop_applied"}

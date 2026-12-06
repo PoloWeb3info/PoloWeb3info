@@ -18,6 +18,9 @@ def main() -> int:
     )
     cfg = load_config()
     bot = SpotTABot(cfg)
+    from spot_ta_bot.runtime_registry import register_bot
+
+    register_bot(bot)
 
     if cfg.admin_enabled:
         def _serve() -> None:

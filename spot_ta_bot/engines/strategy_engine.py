@@ -25,58 +25,30 @@ class StrategyEngine:
     def decide(self, scored_signal: dict[str, Any]) -> dict[str, Any]:
         """Return execute intent flag only — never places an order."""
         ctrl = self.controls()
-        if not ctrl.master_enabled:
-            return {
-                "engine": self.engine_id,
-                "ok": True,
-                "execute": False,
-                "reason": "master_disabled",
-                "controls": ctrl.as_dict(),
-                "emits": "order_intent_only",
-            }
-        if not ctrl.signal_strategy_enabled:
-            return {
-                "engine": self.engine_id,
-                "ok": True,
-                "execute": False,
-                "reason": "signal_strategy_disabled",
-                "controls": ctrl.as_dict(),
-                "emits": "order_intent_only",
-            }
-        if not ctrl.auto_execute_enabled:
-            return {
-                "engine": self.engine_id,
-                "ok": True,
-                "execute": False,
-                "reason": "auto_execute_disabled",
-                "controls": ctrl.as_dict(),
-                "emits": "order_intent_only",
-            }
-        if not ctrl.paper_trading_enabled:
-            return {
-                "engine": self.engine_id,
-                "ok": True,
-                "execute": False,
-                "reason": "paper_trading_disabled",
-                "controls": ctrl.as_dict(),
-                "emits": "order_intent_only",
-            }
-        if not scored_signal.get("allow_trade"):
-            return {
-                "engine": self.engine_id,
-                "ok": True,
-                "execute": False,
-                "reason": "signal_not_actionable",
-                "controls": ctrl.as_dict(),
-                "emits": "order_intent_only",
-            }
-        return {
+        base = {
             "engine": self.engine_id,
             "ok": True,
+            "controls": ctrl.as_dict(),
+            "emits": "order_intent_only",
+        }
+        if ctrl.kill_switch_active:
+            return {**base, "execute": False, "reason": "kill_switch_active"}
+        if ctrl.trading_paused:
+            return {**base, "execute": False, "reason": "trading_paused"}
+        if not ctrl.master_enabled:
+            return {**base, "execute": False, "reason": "master_disabled"}
+        if not ctrl.signal_strategy_enabled:
+            return {**base, "execute": False, "reason": "signal_strategy_disabled"}
+        if not ctrl.auto_execute_enabled:
+            return {**base, "execute": False, "reason": "auto_execute_disabled"}
+        if not ctrl.paper_trading_enabled:
+            return {**base, "execute": False, "reason": "paper_trading_disabled"}
+        if not scored_signal.get("allow_trade"):
+            return {**base, "execute": False, "reason": "signal_not_actionable"}
+        return {
+            **base,
             "execute": True,
             "reason": "strategy_go",
             "action": scored_signal.get("action"),
-            "controls": ctrl.as_dict(),
-            "emits": "order_intent_only",
             "note": "strategy_never_sends_orders_to_binance",
         }
