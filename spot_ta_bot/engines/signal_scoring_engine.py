@@ -29,6 +29,7 @@ class SignalScoringEngine:
             symbol=symbol, analysis=analysis, market=market, strategy_enabled=strategy_enabled
         )
         score = round(float(sig.confidence) * 100.0, 2)
+        channel_signals = (analysis.regression or {}).get("channel_signals") or {}
         return {
             "engine": self.engine_id,
             "ok": True,
@@ -40,5 +41,8 @@ class SignalScoringEngine:
             "confirmation_count": len(sig.confirmations),
             "required_confirmations": sig.required_confirmations,
             "reasons": list(sig.reasons),
+            "regression_channel_signals": channel_signals,
+            "spot_only": True,
+            "never_opens_short": True,
             "signal": sig,
         }

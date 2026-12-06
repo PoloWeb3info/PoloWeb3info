@@ -170,7 +170,8 @@ def test_admin_settings_and_channel_api(reg_env: Path, monkeypatch: pytest.Monke
     body = r.json()
     assert body["ok"] is True
     assert "5.3_regression_trend_analysis" in (body.get("sections") or [body["section"]])
-    assert body["section"] == "5.3_regression_trend_analysis"
+    assert "5.4_regression_channel_trading_signals" in (body.get("sections") or [body["section"]])
+    assert body["section"] in {"5.3_regression_trend_analysis", "5.4_regression_channel_trading_signals"}
     assert body["defaults"]["upper_deviation"] == 2.0
     assert body["defaults"]["lower_deviation"] == 2.0
     assert "channel_enabled" in body["admin_controls"]

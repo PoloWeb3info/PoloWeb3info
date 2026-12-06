@@ -234,6 +234,7 @@ class SpotTABot:
                     "signals_enabled": (analysis.regression or {}).get("signals_enabled"),
                     "visibility": (analysis.regression or {}).get("visibility"),
                     "auto_drawing": (analysis.regression or {}).get("auto_drawing"),
+                    "channel_signals": (analysis.regression or {}).get("channel_signals"),
                     "config": (analysis.regression or {}).get("config"),
                 },
                 "indicator_config": (analysis.indicators or {}).get("config"),
@@ -254,6 +255,9 @@ class SpotTABot:
                 "reasons": list(signal.reasons),
                 "confirmations": list(signal.confirmations),
                 "required_confirmations": signal.required_confirmations,
+                "regression_channel_signals": (analysis.regression or {}).get("channel_signals"),
+                "spot_only": True,
+                "never_opens_short": True,
             },
             "risk": {
                 "allow": risk.allow,

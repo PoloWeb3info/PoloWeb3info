@@ -495,8 +495,12 @@ def compute_regression(
 
     up_w = cfg.upper_deviation
     lo_w = cfg.lower_deviation
-    upper_series = [yhat + up_w * resid_std for yhat in predicted]
-    lower_series = [yhat - lo_w * resid_std for yhat in predicted]
+    # Effective σ for channel width: never collapse to a flat line on near-perfect fits
+    atr_win = _atr_value(window, cfg.atr_period)
+    last_yhat = predicted[-1] if predicted else 0.0
+    resid_std_channel = max(resid_std, atr_win * 0.25, abs(last_yhat) * 0.0005)
+    upper_series = [yhat + up_w * resid_std_channel for yhat in predicted]
+    lower_series = [yhat - lo_w * resid_std_channel for yhat in predicted]
 
     y0, y1 = predicted[0], predicted[-1]
     upper0, upper1 = upper_series[0], upper_series[-1]
@@ -550,6 +554,7 @@ def compute_regression(
         "upper_deviation": up_w,
         "lower_deviation": lo_w,
         "residual_std": resid_std,
+        "residual_std_channel": resid_std_channel,
         "upper_start": upper0,
         "upper_end": upper1,
         "lower_start": lower0,

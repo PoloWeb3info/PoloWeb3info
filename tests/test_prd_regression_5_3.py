@@ -157,7 +157,8 @@ def test_admin_exposes_classification(reg_env: Path, monkeypatch: pytest.MonkeyP
     )
     assert r.status_code == 200
     body = r.json()
-    assert body["section"] == "5.3_regression_trend_analysis"
+    assert "5.3_regression_trend_analysis" in (body.get("sections") or [])
+    assert body["section"] in {"5.3_regression_trend_analysis", "5.4_regression_channel_trading_signals"}
     assert "automatic_regression_trend_analysis" in body["features"]
     assert "normalized_slope_price_or_atr" in body["features"]
     assert body["primary"]["classification"] in {"bullish", "bearish", "sideways"}

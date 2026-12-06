@@ -18,6 +18,7 @@ from spot_ta_bot.modules.analysis.regression import (
     save_regression_settings,
 )
 from spot_ta_bot.modules.charting import analysis_candles_for_signals, split_closed_and_forming
+from spot_ta_bot.modules.signals.regression_channel import detect_regression_channel_signals
 from spot_ta_bot.runtime_registry import get_bot
 
 router = APIRouter(prefix="/api/admin/regression", tags=["Admin: Regression Trend Engine"])
@@ -70,6 +71,35 @@ def _build_tf_drawing(
     analysis = analysis_candles_for_signals(raw)
     overlay = regression_drawing_overlay(analysis, cfg)
     reg = overlay.get("raw") or compute_regression(analysis, cfg)
+    # Lightweight market stub for §5.4 volume/structure context
+    vols = [float(c.get("volume") or 0) for c in analysis]
+    vol_ma = sum(vols[-20:]) / max(1, min(20, len(vols))) if vols else 0
+    vol_ratio = (vols[-1] / vol_ma) if vol_ma else 0
+    closes = [float(c["close"]) for c in analysis]
+    structure = "range"
+    if len(closes) >= 30:
+        third = max(1, len(closes) // 3)
+        m1 = sum(closes[:third]) / third
+        m2 = sum(closes[third : 2 * third]) / max(1, len(closes[third : 2 * third]))
+        m3 = sum(closes[2 * third :]) / max(1, len(closes[2 * third :]))
+        if m3 > m2 > m1:
+            structure = "uptrend"
+        elif m3 < m2 < m1:
+            structure = "downtrend"
+    from spot_ta_bot.modules.analysis.indicators import IndicatorConfig, compute_indicators
+
+    bot = get_bot()
+    ind_cfg = bot.cfg.indicator if bot is not None else IndicatorConfig()
+    ind = compute_indicators(analysis, ind_cfg)
+    channel_signals = detect_regression_channel_signals(
+        candles=analysis,
+        regression=reg,
+        indicators=ind,
+        market={"structure": {"trend": structure}, "volume": {"ratio": vol_ratio, "ma20": vol_ma}},
+        htf_trend=structure,
+        enabled=bool(cfg.signals_enabled),
+    )
+    reg = {**reg, "channel_signals": channel_signals}
     return {
         "interval": interval,
         "candle_count_raw": len(raw),
@@ -106,6 +136,7 @@ def _build_tf_drawing(
         "auto_drawing": reg.get("auto_drawing"),
         "metrics": overlay.get("metrics") or {},
         "signals_enabled": reg.get("signals_enabled"),
+        "channel_signals": channel_signals,
         "signal_candles_closed_only": True,
     }
 
@@ -128,11 +159,12 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
         "module": "regression",
         "ok": True,
         "title": "Regression Trend — Advanced Auto Drawing Engine",
-        "section": "5.3_regression_trend_analysis",
+        "section": "5.4_regression_channel_trading_signals",
         "sections": [
             "5.1_linear_regression_trendline",
             "5.2_regression_channel",
             "5.3_regression_trend_analysis",
+            "5.4_regression_channel_trading_signals",
         ],
         "symbol": sym,
         "primary_interval": primary,
@@ -213,10 +245,18 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "bullish_bearish_sideways",
             "normalized_slope_price_or_atr",
             "configurable_classification_thresholds",
+            "regression_channel_trading_signals",
+            "lower_channel_reclaim_buy",
+            "upper_channel_rejection_exit",
+            "regression_breakout",
+            "regression_retest",
+            "regression_trend_reversal_warning",
+            "spot_only_never_opens_short",
         ],
         "trend": primary_payload.get("trend"),
         "classification": primary_payload.get("classification"),
         "trend_analysis": primary_payload.get("trend_analysis"),
+        "channel_signals": primary_payload.get("channel_signals"),
         "slope_bps_per_bar": primary_payload.get("slope_bps_per_bar"),
         "trendline": primary_payload.get("trendline"),
         "channel": primary_payload.get("channel"),

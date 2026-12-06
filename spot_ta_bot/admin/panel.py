@@ -803,9 +803,12 @@ async function renderRegressionView(j) {{
   renderRegMetrics(p, j.config || j.admin_controls);
   const vis = p.visibility || {{}};
   const cls = (p.classification || (p.trend_analysis||{{}}).classification || '—');
+  const csMeta = p.channel_signals || j.channel_signals || {{}};
+  const active5 = (csMeta.active_codes || []).join(',') || 'none';
   document.getElementById('reg-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{activeRegTf}}</span>` +
     `<span class="pill ${{cls==='bullish'?'ok':(cls==='bearish'?'bad':'warn')}}">${{cls}}</span>` +
+    `<span class="pill">§5.4 ${{active5}}</span>` +
     `<span class="pill">lookback ${{(j.config||{{}}).lookback || lookback}}</span>` +
     `<span class="pill">±σ ${{(j.config||{{}}).upper_deviation}}/${{(j.config||{{}}).lower_deviation}}</span>` +
     `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'live':'not ready'}}</span>` +
@@ -813,9 +816,21 @@ async function renderRegressionView(j) {{
   document.getElementById('reg-formula').textContent =
     (p.formula || 'y_hat = b0 + b1*x') +
     ' · classification uses normalized slope + R² + baseline bias (not raw slope alone)';
+  const cs = p.channel_signals || j.channel_signals || {{}};
   document.getElementById('reg-out').textContent = JSON.stringify({{
     section: j.section, sections: j.sections, classification: p.classification,
-    trend_analysis: p.trend_analysis, admin_controls: j.admin_controls, config: j.config,
+    trend_analysis: p.trend_analysis,
+    channel_signals_5_4: {{
+      active: cs.active_codes || [],
+      buy_candidates: cs.buy_candidates || [],
+      exit_candidates: cs.exit_candidates || [],
+      breakout_candidates: cs.breakout_candidates || [],
+      warnings: cs.warnings || [],
+      signals: cs.signals || [],
+      spot_only: true,
+      never_opens_short: true,
+    }},
+    admin_controls: j.admin_controls, config: j.config,
     channel_points: {{
       upper: ((p.lines||{{}}).channel_upper||[]).length,
       middle: ((p.lines||{{}}).regression||[]).length,

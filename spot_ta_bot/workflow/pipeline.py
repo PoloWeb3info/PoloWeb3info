@@ -176,8 +176,27 @@ class SystemWorkflow:
         )
         mark("market_structure_detection", structure=market_snap.structure, sr=market_snap.support_resistance)
 
-        # 7–8) Signal Generation + Confirmation
+        # 7–8) Signal Generation + Confirmation (§5.4 regression channel signals)
         from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
+        from spot_ta_bot.modules.signals.regression_channel import detect_regression_channel_signals
+
+        reg_signals_enabled = (reg.get("signals_enabled", True) is not False) and (
+            (reg.get("config") or {}).get("signals_enabled", True) is not False
+        )
+        channel_signals = detect_regression_channel_signals(
+            candles=processed,
+            regression=reg,
+            indicators=ind,
+            market={
+                "structure": market_snap.structure,
+                "volume": market_snap.volume,
+                "order_book": market_snap.order_book,
+            },
+            htf_trend=(market_snap.structure or {}).get("trend"),
+            rsi_buy_below=float((ind.get("config") or {}).get("rsi_buy_below") or 35.0),
+            enabled=reg_signals_enabled,
+        )
+        reg = {**reg, "channel_signals": channel_signals}
 
         analysis = AnalysisSnapshot(
             symbol=symbol,
@@ -205,6 +224,8 @@ class SystemWorkflow:
             action=signal.action,
             score=scored.get("score"),
             confidence=signal.confidence,
+            regression_channel_signals=channel_signals.get("active_codes"),
+            spot_only_no_short=True,
         )
         confirmed = len(signal.confirmations) >= signal.required_confirmations and signal.allow_trade
         mark(

@@ -81,8 +81,9 @@ class SignalEngine:
             elif hist < 0:
                 sell_votes.append("macd_hist_neg")
 
-        # §5.2/§5.3 admin can disable regression signals; use classified regime
+        # §5.2–§5.4 regression signals (Spot-only: exits never open shorts)
         reg_signals_on = reg.get("signals_enabled", True)
+        channel_signals = reg.get("channel_signals") or {}
         if reg_signals_on is not False:
             classification = (reg.get("classification") or (reg.get("trend_analysis") or {}).get("classification") or "")
             legacy = reg.get("trend")
@@ -92,6 +93,19 @@ class SignalEngine:
                 buy_votes.append("reg_near_lower_uptrend")
             if bearish and reg.get("near_upper"):
                 sell_votes.append("reg_near_upper_downtrend")
+
+            for code in channel_signals.get("buy_candidates") or []:
+                buy_votes.append(f"reg5_4_{code}")
+            for code in channel_signals.get("exit_candidates") or []:
+                # Spot EXIT / risk-off only — never a short-entry vote
+                sell_votes.append(f"reg5_4_{code}")
+            for code in channel_signals.get("breakout_candidates") or []:
+                if code.endswith("_up") or "breakout_up" in code:
+                    buy_votes.append(f"reg5_4_{code}")
+                else:
+                    sell_votes.append(f"reg5_4_{code}")
+            for code in channel_signals.get("warnings") or []:
+                sell_votes.append(f"reg5_4_{code}")
 
         structure = (market.structure or {}).get("trend")
         if structure == "uptrend":
