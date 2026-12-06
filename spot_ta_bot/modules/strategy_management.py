@@ -580,23 +580,40 @@ def evaluate_all_strategies(
 
     valid = [r for r in results if r.valid]
     winner: StrategyEval | None = None
+    soft_winner = False
+    priority_index = {sid: i for i, sid in enumerate(STRATEGY_PRIORITY)}
     if valid:
         # Dedupe: highest score_hint, then priority order
-        priority_index = {sid: i for i, sid in enumerate(STRATEGY_PRIORITY)}
         valid.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
         winner = valid[0]
+    else:
+        # Live soft path: allow a near-complete setup (≥ hint floor) so qualified
+        # markets are not stuck waiting for every micro-trigger (e.g. exact 5m pullback).
+        soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "1").strip().lower() in {"1", "true", "yes"}
+        live_mode = (os.getenv("TRADING_MODE") or "").strip().lower() == "live"
+        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 70)
+        if soft_on and live_mode:
+            soft = [r for r in results if r.enabled and float(r.score_hint or 0) >= soft_floor]
+            if soft:
+                soft.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
+                winner = soft[0]
+                soft_winner = True
 
     return {
         "section": "10_strategy_management",
         "evaluations": [r.as_dict() for r in results],
         "valid_strategy_ids": [r.strategy_id for r in valid],
-        "winner": winner.as_dict() if winner else None,
+        "winner": (
+            {**(winner.as_dict()), "soft_live": True} if (winner and soft_winner) else (winner.as_dict() if winner else None)
+        ),
         "dedupe": {
             "mode": "single_winner",
             "suppressed": [r.strategy_id for r in valid[1:]] if len(valid) > 1 else [],
             "note": "Only one primary strategy may generate a BUY for a market event.",
+            "soft_live_winner": soft_winner,
         },
         "any_primary_setup": bool(winner),
+        "soft_live_winner": soft_winner,
     }
 
 
