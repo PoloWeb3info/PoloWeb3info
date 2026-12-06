@@ -36,7 +36,7 @@ MANDATORY_CONDITIONS: tuple[str, ...] = (
 CONDITION_LABELS: dict[str, str] = {
     "higher_timeframe_confirmation": "Required higher timeframe confirmation",
     "primary_strategy_setup": "At least one primary strategy setup valid",
-    "regression_valid": "Regression analysis valid / sufficient data",
+    "regression_valid": "Regression Trend Engine buy signal required (ready + bullish setup)",
     "spread_and_liquidity": "Spread and liquidity filters",
     "expected_net_profit_positive": "Expected net profit positive after fees & slippage",
     "risk_reward_minimum": "Risk/Reward meets configured minimum",
@@ -57,6 +57,25 @@ def _env_float(name: str, default: float) -> float:
         return float(default)
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return bool(default)
+    return raw in {"1", "true", "yes", "on"}
+
+
+# Regression Trend Engine codes that authorize a spot BUY (never shorts).
+REGRESSION_BUY_SIGNAL_CODES: frozenset[str] = frozenset(
+    {
+        "lower_channel_reclaim",
+        "regression_breakout_up",
+        "regression_retest_support",
+        "reg_near_lower_uptrend",
+        "regression_bullish",
+    }
+)
+
+
 @dataclass
 class MandatoryConditionsConfig:
     max_spread_bps: float = field(default_factory=lambda: _env_float("MAX_SPREAD_BPS", 40.0))
@@ -72,6 +91,10 @@ class MandatoryConditionsConfig:
     max_daily_loss_usdt: float | None = None
     require_h1_bullish_for_buy: bool = True
     require_m15_not_bearish: bool = True
+    # Hard rule: every BUY needs a Regression Trend Engine buy signal.
+    require_regression_trend_signal: bool = field(
+        default_factory=lambda: _bool_env("REQUIRE_REGRESSION_TREND_SIGNAL", True)
+    )
 
     def normalized(self) -> "MandatoryConditionsConfig":
         return MandatoryConditionsConfig(
@@ -89,6 +112,7 @@ class MandatoryConditionsConfig:
             ),
             require_h1_bullish_for_buy=bool(self.require_h1_bullish_for_buy),
             require_m15_not_bearish=bool(self.require_m15_not_bearish),
+            require_regression_trend_signal=bool(self.require_regression_trend_signal),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -106,6 +130,8 @@ class MandatoryConditionsConfig:
             "max_daily_loss_usdt": c.max_daily_loss_usdt,
             "require_h1_bullish_for_buy": c.require_h1_bullish_for_buy,
             "require_m15_not_bearish": c.require_m15_not_bearish,
+            "require_regression_trend_signal": c.require_regression_trend_signal,
+            "regression_buy_signal_codes": sorted(REGRESSION_BUY_SIGNAL_CODES),
             "conditions": list(MANDATORY_CONDITIONS),
             "section": "9.2_mandatory_signal_conditions",
         }
@@ -362,17 +388,45 @@ def evaluate_mandatory_buy_conditions(
         )
     )
 
-    # 3) Regression valid
+    # 3) Regression Trend Engine — data ready AND buy signal (hard gate for all trades)
     reg_ready = bool(reg.get("ready"))
     reg_reason = str(reg.get("reason") or "")
-    reg_ok = reg_ready and reg_reason not in {"insufficient_candles", "insufficient_data"}
-    results.append(
-        ConditionResult(
-            "regression_valid",
-            reg_ok,
-            f"ready={reg_ready} reason={reg_reason or 'ok'} classification={reg.get('classification')}",
-        )
+    data_ok = reg_ready and reg_reason not in {"insufficient_candles", "insufficient_data"}
+    buy_codes = [str(c) for c in list(channel.get("buy_candidates") or [])]
+    active_codes = [str(c) for c in list(channel.get("active_codes") or [])]
+    code_hit = any(
+        c in REGRESSION_BUY_SIGNAL_CODES or c.startswith("reg5_4_") and "down" not in c and "exit" not in c
+        for c in (buy_codes + active_codes)
     )
+    cls = str(reg.get("classification") or "")
+    trend = str(reg.get("trend") or "")
+    class_buy = cls in {"bullish", "neutral_bullish"} or trend in {"up", "bullish"}
+    near_lower = bool(reg.get("near_lower"))
+    # Factor path: Signal Engine may have already tagged regression_trend buy
+    factors = scored.get("factor_breakdown") or scored.get("factors") or []
+    factor_buy = False
+    if isinstance(factors, list):
+        for f in factors:
+            if not isinstance(f, dict):
+                continue
+            if str(f.get("factor") or "") != "regression_trend":
+                continue
+            if str(f.get("side") or "").lower() == "buy":
+                factor_buy = True
+                break
+    struct_buy = bool(near_lower and class_buy)
+    has_reg_buy_signal = bool(code_hit or factor_buy or struct_buy)
+    if cfg.require_regression_trend_signal:
+        reg_ok = data_ok and has_reg_buy_signal
+        reg_detail = (
+            f"ready={reg_ready} reason={reg_reason or 'ok'} class={cls} "
+            f"buy_codes={buy_codes} factor_buy={factor_buy} near_lower={near_lower} "
+            f"require_signal=1 signal_ok={has_reg_buy_signal}"
+        )
+    else:
+        reg_ok = data_ok
+        reg_detail = f"ready={reg_ready} reason={reg_reason or 'ok'} classification={cls} require_signal=0"
+    results.append(ConditionResult("regression_valid", reg_ok, reg_detail))
 
     # 4) Spread and liquidity
     spread = float(book.get("spread_bps") or 0)

@@ -80,6 +80,8 @@ services:
       MTF_ENTRY_TIMEFRAME: "${MTF_ENTRY_TIMEFRAME:-15m}"
       SIGNAL_QUALIFIED_MIN: "${SIGNAL_QUALIFIED_MIN:-75}"
       SIGNAL_STRONG_MIN: "${SIGNAL_STRONG_MIN:-85}"
+      # Every BUY must include a Regression Trend Engine buy/setup signal (not just ready).
+      REQUIRE_REGRESSION_TREND_SIGNAL: "${REQUIRE_REGRESSION_TREND_SIGNAL:-1}"
       POSTGRES_USER: "${POSTGRES_USER:-spotta}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-spotta_change_me}"
       POSTGRES_DB: "${POSTGRES_DB:-spot_ta}"
