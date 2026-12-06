@@ -213,7 +213,13 @@ class SpotTABot:
             try:
                 tick = client.best_bid_ask(sym, force=True) if hasattr(client, "best_bid_ask") else None
                 if isinstance(tick, dict):
-                    mark = float(tick.get("mid") or tick.get("ask") or tick.get("bid") or 0)
+                    bt = tick.get("book_ticker") if isinstance(tick.get("book_ticker"), dict) else tick
+                    bid = float(bt.get("bidPrice") or bt.get("bid") or 0)
+                    ask = float(bt.get("askPrice") or bt.get("ask") or 0)
+                    if bid > 0 and ask > 0:
+                        mark = (bid + ask) / 2.0
+                    else:
+                        mark = ask or bid
             except Exception:  # noqa: BLE001
                 mark = 0.0
             if mark <= 0:
