@@ -100,17 +100,28 @@ class ProtectionExitResult:
         }
 
 
-def average_entry_from_fills(fills: list[dict[str, Any]] | None, *, side: str = "buy") -> tuple[float, float]:
-    """Return (avg_entry_price, total_qty) from buy fills for the open position."""
+def _norm_sym(symbol: str | None) -> str:
+    return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
+
+
+def average_entry_from_fills(
+    fills: list[dict[str, Any]] | None,
+    *,
+    side: str = "buy",
+    symbol: str | None = None,
+) -> tuple[float, float]:
+    """Return (avg_entry_price, total_qty) from buy fills for one symbol (never blend pairs)."""
     if not fills:
         return 0.0, 0.0
     side_l = side.lower()
+    want = _norm_sym(symbol) if symbol else ""
     qty_sum = 0.0
     notional = 0.0
     for f in fills:
         if str(f.get("side") or "").lower() != side_l:
             continue
-        # Skip closed/realized sells for entry calc
+        if want and _norm_sym(f.get("symbol")) != want:
+            continue
         q = float(f.get("qty") or 0)
         px = float(f.get("price") or 0)
         if q <= 0 or px <= 0:
@@ -255,14 +266,21 @@ def evaluate_protection_and_exit(
             note="No filled position — protection step idle.",
         )
 
-    # 1) Actual average entry from fills (prefer fill confirmation avg)
+    # 1) Actual average entry from fills for THIS symbol only (never blend pairs).
     actions.append("calculate_actual_average_entry")
+    pos_symbol = str(getattr(pos, "symbol", "") or fill_confirmation.get("symbol") or "")
     avg_from_fills, _qty = average_entry_from_fills(
         list(getattr(execution.portfolio, "fills", None) or []) if execution else [],
         side="buy",
+        symbol=pos_symbol or None,
     )
+    conf_sym = _norm_sym(fill_confirmation.get("symbol"))
+    conf_avg = float(fill_confirmation.get("average_fill_price") or 0)
+    # Only trust fill-confirmation avg when it belongs to this position's symbol.
+    if conf_sym and pos_symbol and conf_sym != _norm_sym(pos_symbol):
+        conf_avg = 0.0
     avg_entry = float(
-        fill_confirmation.get("average_fill_price")
+        conf_avg
         or avg_from_fills
         or (pos.entry_px if pos else 0)
         or 0

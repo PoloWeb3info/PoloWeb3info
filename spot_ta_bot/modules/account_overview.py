@@ -12,13 +12,23 @@ def account_overview_from_portfolio(portfolio: Portfolio) -> dict[str, Any]:
     fills = list(portfolio.fills)
     buys = [f for f in fills if f.get("side") == "buy"]
     sells = [f for f in fills if f.get("side") == "sell"]
-    pos = portfolio.position
-    mark = float(portfolio.mark_px or 0.0)
+    positions = getattr(portfolio, "positions", None) or {}
     locked = 0.0
     active_positions = 0
-    if pos is not None:
-        active_positions = 1
-        locked = float(pos.qty) * mark if mark > 0 else float(pos.size_usdt)
+    if positions:
+        active_positions = len(positions)
+        marks = getattr(portfolio, "mark_prices", None) or {}
+        for key, pos in positions.items():
+            mid = float(marks.get(key) or 0.0)
+            if mid <= 0:
+                mid = float(getattr(portfolio, "mark_px", 0.0) or 0.0)
+            locked += float(pos.qty) * mid if mid > 0 else float(pos.size_usdt or 0.0)
+    else:
+        pos = portfolio.position
+        mark = float(portfolio.mark_px or 0.0)
+        if pos is not None:
+            active_positions = 1
+            locked = float(pos.qty) * mark if mark > 0 else float(pos.size_usdt)
     available = float(portfolio.quote_usdt)
     equity = float(portfolio.equity_usdt)
     initial = float(portfolio.starting_capital_usdt)
@@ -92,14 +102,22 @@ def account_overview_from_status(st: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
+_STABLE_ASSETS = frozenset({"USDT", "USD", "BUSD", "FDUSD", "BFUSD", "USDC", "TUSD", "DAI"})
+
+
 def merge_live_binance_overview(
     sim_overview: dict[str, Any],
     live: dict[str, Any],
     *,
     price: Any = None,
     symbol: str | None = None,
+    asset_mids: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Overlay Binance spot balances onto Account Overview (display only; orders stay gated)."""
+    """Overlay Binance spot balances onto Account Overview (display only; orders stay gated).
+
+    Equity = all free+locked USDT + MTM of every non-stable asset we can price.
+    Auto-buy reducing free USDT must not look like a loss when the bought coin is valued.
+    """
     out = dict(sim_overview)
     if not live.get("ok"):
         out["balance_source"] = "simulation"
@@ -110,12 +128,45 @@ def merge_live_binance_overview(
     usdt_locked = float(live.get("usdt_locked") or live.get("quote_locked") or 0.0)
     usdt_total = float(live.get("usdt_total") or live.get("quote_total") or (usdt_free + usdt_locked))
     base_total = float(live.get("base_total") or 0.0)
+    base_asset = str(live.get("base_asset") or "").upper()
     try:
         px = float(price) if price is not None else 0.0
     except (TypeError, ValueError):
         px = 0.0
-    base_value = base_total * px if px > 0 else 0.0
-    equity = usdt_total + base_value
+    if not base_asset and symbol:
+        base_asset = str(symbol).split("/")[0].replace("-", "").upper()
+        if base_asset.endswith("USDT") and "/" not in str(symbol):
+            base_asset = base_asset[:-4]
+
+    mids = {str(k).upper(): float(v) for k, v in (asset_mids or {}).items() if float(v) > 0}
+    if base_asset and px > 0:
+        mids.setdefault(base_asset, px)
+
+    holdings_value = 0.0
+    priced_assets = 0
+    for row in live.get("assets") or []:
+        if not isinstance(row, dict):
+            continue
+        asset = str(row.get("asset") or "").upper()
+        if not asset or asset in _STABLE_ASSETS:
+            continue
+        qty = float(row.get("total") or 0.0)
+        if qty <= 0:
+            continue
+        mid = float(mids.get(asset) or 0.0)
+        if mid <= 0 and asset == base_asset and px > 0:
+            mid = px
+        if mid <= 0:
+            continue
+        holdings_value += qty * mid
+        priced_assets += 1
+
+    # Fallback when assets list empty/missing prices: legacy single-base valuation.
+    if holdings_value <= 0 and base_total > 0 and px > 0:
+        holdings_value = base_total * px
+        priced_assets = 1
+
+    equity = usdt_total + holdings_value
 
     out["balance_source"] = "binance_live"
     out["available_balance_usdt"] = round(usdt_free, 4)
@@ -123,8 +174,10 @@ def merge_live_binance_overview(
     out["current_simulated_equity_usdt"] = round(equity, 4)  # field name kept for API compat
     out["current_equity_usdt"] = round(equity, 4)
     out["binance_usdt_total"] = round(usdt_total, 4)
+    out["binance_holdings_usdt"] = round(holdings_value, 4)
+    out["binance_priced_assets"] = priced_assets
     out["binance_base_total"] = round(base_total, 8)
-    out["binance_base_asset"] = live.get("base_asset")
+    out["binance_base_asset"] = live.get("base_asset") or base_asset or None
     out["binance_non_zero_assets"] = live.get("non_zero_asset_count")
     out["binance_assets"] = live.get("assets") or []
     out["binance_fetched_at"] = live.get("fetched_at")

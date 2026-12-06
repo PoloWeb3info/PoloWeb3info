@@ -224,6 +224,11 @@ class ExecutionEngine:
             key = self._norm_sym(symbol)
             self.portfolio.mark_prices[key] = px
             self.portfolio._context_symbol = symbol
+        elif self.portfolio._context_symbol:
+            self.portfolio.mark_prices[self._norm_sym(self.portfolio._context_symbol)] = px
+        elif len(self.portfolio.positions) == 1:
+            only_key = next(iter(self.portfolio.positions))
+            self.portfolio.mark_prices[only_key] = px
 
     def manage_exits(self, price: float, *, symbol: str | None = None) -> dict[str, Any] | None:
         """Automatic SL/TP management (PRD §2 #9).

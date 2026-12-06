@@ -19,7 +19,10 @@ from spot_ta_bot.modules.execution import ExecutionEngine
 from spot_ta_bot.modules import market_scanner as market_scanner_mod
 from spot_ta_bot.modules.exchange_credentials import credentials_present, fetch_live_spot_balances
 from spot_ta_bot.modules.multi_pair import select_cycle_symbol
-from spot_ta_bot.modules.performance_metrics import performance_from_portfolio
+from spot_ta_bot.modules.performance_metrics import (
+    performance_from_live_binance,
+    performance_from_portfolio,
+)
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
 from spot_ta_bot.modules.system_status import system_status_from_runtime
@@ -114,6 +117,10 @@ class SpotTABot:
                     self.execution.portfolio.quote_usdt = free
                     self.execution.portfolio.starting_capital_usdt = free
                     logger.info("live wallet seeded quote_usdt=%.4f", free)
+                # Never carry a corrupted local fill book into live Performance.
+                self.execution.portfolio.fills = []
+                self.execution.portfolio.realized_pnl_usdt = 0.0
+                self.execution.portfolio.fees_usdt = 0.0
                 hydrated = self._hydrate_live_open_positions(bal)
                 if hydrated:
                     logger.info("live positions hydrated count=%s symbols=%s", len(hydrated), hydrated)
@@ -138,6 +145,7 @@ class SpotTABot:
         self.last_backtest: dict[str, Any] | None = None
         self.last_error: str = ""
         self._restart_marked = False
+        self._session_started_at = time.time()
         # Recently evaluated symbols that rejected — rotate away briefly to hunt setups.
         self._signal_hunt_cooldown: list[str] = []
         # PRD §14 Mode 3: restart never promotes live — execution stays sim until gates pass.
@@ -224,6 +232,25 @@ class SpotTABot:
             if mark <= 0:
                 mark = float(stop_px or take_px or 0) or 1.0
             entry = mark
+            # Prefer symbol-scoped average buy from myTrades (never blend pairs).
+            try:
+                tr = client.query_trades(sym, limit=50, force=True)
+                trades = list(tr.get("trades") or []) if tr.get("ok") else []
+                buy_qty = 0.0
+                buy_notional = 0.0
+                for t in trades:
+                    if not bool(t.get("isBuyer")):
+                        continue
+                    q = float(t.get("qty") or 0.0)
+                    p = float(t.get("price") or 0.0)
+                    if q <= 0 or p <= 0:
+                        continue
+                    buy_qty += q
+                    buy_notional += q * p
+                if buy_qty > 0:
+                    entry = buy_notional / buy_qty
+            except Exception:  # noqa: BLE001
+                pass
             # Long-only book: SL must sit below entry, TP above. Exchange legs can
             # look inverted vs mark after a move — normalize for local risk math.
             if stop_px <= 0 or stop_px >= entry:
@@ -499,6 +526,20 @@ class SpotTABot:
         self.execution.mark(price, symbol=active_symbol)
         overview = account_overview_from_portfolio(self.execution.portfolio)
         live_binance = None
+        asset_mids: dict[str, float] = {}
+        for key, mid in (getattr(self.execution.portfolio, "mark_prices", {}) or {}).items():
+            try:
+                m = float(mid)
+            except (TypeError, ValueError):
+                continue
+            if m <= 0:
+                continue
+            asset = str(key).upper()
+            if asset.endswith("USDT"):
+                asset = asset[:-4]
+            asset_mids[asset] = m
+        if "/" in str(active_symbol) and price > 0:
+            asset_mids[str(active_symbol).split("/")[0].upper()] = float(price)
         if credentials_present():
             base = active_symbol.split("/")[0] if "/" in active_symbol else None
             live_binance = fetch_live_spot_balances(
@@ -511,8 +552,29 @@ class SpotTABot:
                 live_binance,
                 price=price,
                 symbol=active_symbol,
+                asset_mids=asset_mids,
             )
-        performance = performance_from_portfolio(self.execution.portfolio)
+            # Keep local free quote aligned to Binance so buys don't look like equity loss.
+            if self.execution.trading_mode == "live" and isinstance(live_binance, dict) and live_binance.get("ok"):
+                free = float(
+                    live_binance.get("usdt_free")
+                    or live_binance.get("quote_free")
+                    or live_binance.get("available_usdt")
+                    or 0.0
+                )
+                if free >= 0:
+                    self.execution.portfolio.quote_usdt = free
+        if self.execution.trading_mode == "live" and credentials_present():
+            try:
+                performance = performance_from_live_binance(
+                    portfolio=self.execution.portfolio,
+                    session_started_at=float(self._session_started_at),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("live Binance performance failed: %s", exc)
+                performance = performance_from_portfolio(self.execution.portfolio)
+        else:
+            performance = performance_from_portfolio(self.execution.portfolio)
         ind_vals = (analysis.indicators or {}).get("values") or {}
 
         status = {
@@ -704,7 +766,23 @@ class SpotTABot:
             "risk_approval": result.get("approval"),
             "execution": exec_result,
             "trade_monitor": trade_mon,
-            "analytics": pnl.get("pnl"),
+            "analytics": {
+                **(pnl.get("pnl") or {}),
+                # Keep analytics cards aligned with Binance-real Performance in live.
+                "realized_net_profit_usdt": performance.get("total_realized_net_pnl_usdt"),
+                "unrealized_pnl_usdt": performance.get("unrealized_pnl_usdt"),
+                "daily_pnl_usdt": performance.get("daily_pnl_usdt"),
+                "weekly_pnl_usdt": performance.get("weekly_pnl_usdt"),
+                "monthly_pnl_usdt": performance.get("monthly_pnl_usdt"),
+                "fees_usdt": performance.get("total_trading_fees_usdt"),
+                "win_rate": performance.get("win_rate"),
+                "profit_factor": performance.get("profit_factor"),
+                "profit_factor_display": performance.get("profit_factor_display"),
+                "maximum_drawdown_pct": performance.get("maximum_drawdown_pct"),
+                "equity_usdt": performance.get("equity_usdt")
+                or overview.get("current_simulated_equity_usdt"),
+                "balance_source": performance.get("balance_source") or overview.get("balance_source"),
+            },
             "portfolio_pnl": pnl,
             "backtest": self.last_backtest,
             "api_monitor": self.backend.market_data.monitor.as_dict(),
