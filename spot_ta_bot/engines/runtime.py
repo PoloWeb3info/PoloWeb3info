@@ -28,6 +28,7 @@ from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
 from spot_ta_bot.modules.admin_permissions import AdminPermissionsEngine
+from spot_ta_bot.modules.development_phases import DevelopmentPhasesEngine
 from spot_ta_bot.modules.security_failure import SecurityFailureEngine
 from spot_ta_bot.modules.stop_take import PaperRiskLimits, StopTakeConfig
 
@@ -84,6 +85,7 @@ class BackendRuntime:
         self.backend_api = BackendApiEngine()
         self.security_failure = SecurityFailureEngine()
         self.admin_permissions = AdminPermissionsEngine()
+        self.development_phases = DevelopmentPhasesEngine()
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
@@ -175,6 +177,12 @@ class BackendRuntime:
                 "section": "21_admin_permissions",
                 "roles": 3,
                 "high_risk_requires_super_admin_and_confirmation": True,
+            },
+            "development_phases_engine": {
+                "ok": True,
+                "section": "23_development_phases",
+                "phases": 8,
+                "live_mode_locked_unless_independently_approved": True,
             },
         }
 

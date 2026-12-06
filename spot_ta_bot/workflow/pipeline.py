@@ -41,6 +41,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "backend_api",  # PRD §19 — secure internal admin API (auth/RBAC/audit/rate-limit)
     "security_failure",  # PRD §20 — mandatory security + critical failure gates
     "admin_permissions",  # PRD §21 — Super Admin / Trading Manager / Viewer + high-risk confirm
+    "development_phases",  # PRD §23 — eight phases; live locked unless independently approved
     "admin_dashboard",
 )
 
@@ -1694,6 +1695,31 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §23 — Development Phases (live remains locked unless independently approved)
+        development_phases_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            development_phases_snap = self.backend.development_phases.evaluate()
+        except Exception as exc:  # noqa: BLE001
+            development_phases_snap = {"ok": False, "error": str(exc)[:200]}
+        mark(
+            "development_phases",
+            section="23_development_phases",
+            phase_count=(
+                development_phases_snap.get("phase_count") if isinstance(development_phases_snap, dict) else 8
+            ),
+            completion_pct=(
+                development_phases_snap.get("completion_pct") if isinstance(development_phases_snap, dict) else None
+            ),
+            live_mode_locked_unless_independently_approved=True,
+            live_orders_allowed=sec.live_orders_allowed,
+            hard_rules={
+                "phases_are_sequential_guidance_not_live_unlock": True,
+                "live_mode_remains_locked_unless_independently_approved": True,
+                "never_auto_enable_live_after_restart": True,
+                "paper_and_backtest_before_any_live_consideration": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1739,6 +1765,7 @@ class SystemWorkflow:
             "backend_api": backend_api_snap,
             "security_failure": security_failure_snap,
             "admin_permissions": admin_permissions_snap,
+            "development_phases": development_phases_snap,
             "failure_gates": failure_gates_dict,
             "signal_management": signal_mgmt,
             "invariant": {
