@@ -84,13 +84,38 @@ class SpotTABot:
         self.cfg = cfg or load_config()
         self.cfg.validate()
         mode = self.cfg.trading_mode
-        if mode == "live":
-            logger.warning("trading_mode=live requested but live orders gated by PRD §2 #15")
+        from spot_ta_bot.security import security_state
+
+        sec = security_state()
+        if mode == "live" and not sec.live_orders_allowed:
+            logger.warning(
+                "trading_mode=live requested but live orders gated by PRD §2 #15 (%s)",
+                sec.reason,
+            )
+            effective_mode = "simulation"
+        elif mode == "live" and sec.live_orders_allowed:
+            logger.warning("LIVE TRADING AUTHORIZED — real Binance spot orders enabled")
+            effective_mode = "live"
+        else:
+            effective_mode = mode if mode in {"simulation", "paper", "backtest", "live"} else "simulation"
         self.execution = ExecutionEngine(
             starting_capital_usdt=self.cfg.starting_capital_usdt,
-            trading_mode=mode if mode != "live" else "simulation",
+            trading_mode=effective_mode,
         )
         self._requested_mode = mode
+        # Live: seed quote from Binance free USDT so sizing matches the real wallet.
+        if effective_mode == "live":
+            try:
+                from spot_ta_bot.modules.exchange_credentials import fetch_live_spot_balances
+
+                bal = fetch_live_spot_balances(force=True, quote_asset="USDT", base_asset=None) or {}
+                free = float(bal.get("quote_free") or bal.get("usdt_free") or bal.get("available_usdt") or 0)
+                if free > 0:
+                    self.execution.portfolio.quote_usdt = free
+                    self.execution.portfolio.starting_capital_usdt = free
+                    logger.info("live wallet seeded quote_usdt=%.4f", free)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("live wallet seed failed: %s", exc)
         self.core_risk = RiskEngine(
             self.cfg.starting_capital_usdt,
             stop_loss_pct=self.cfg.stop_loss_pct,

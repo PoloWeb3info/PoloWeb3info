@@ -1,7 +1,9 @@
-"""Paper/sim spot execution + SL/TP; live hard-disabled (PRD §2 #8 #9 #11 #15)."""
+"""Paper/sim spot execution + SL/TP; live Binance Spot when legally unlocked (PRD §2 #8 #9 #11 #15)."""
 
 from __future__ import annotations
 
+import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -71,9 +73,89 @@ class ExecutionEngine:
             quote_usdt=float(starting_capital_usdt),
             starting_capital_usdt=float(starting_capital_usdt),
         )
+        self._live_client = None
+        self._symbol_filters: dict[str, dict[str, float]] = {}
 
     def _fee(self, notional: float) -> float:
         return abs(notional) * self.FEE_RATE
+
+    def _live_enabled(self) -> bool:
+        return self.trading_mode == "live" and bool(security_state().live_orders_allowed)
+
+    def _api(self) -> Any:
+        if self._live_client is None:
+            from spot_ta_bot.modules.api_integration.client import SpotApiClient
+
+            self._live_client = SpotApiClient()
+        return self._live_client
+
+    @staticmethod
+    def _binance_symbol(symbol: str) -> str:
+        return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
+
+    def _max_live_size(self, requested: float) -> float:
+        cap = float(os.getenv("LIVE_MAX_POSITION_USDT") or 25.0)
+        return max(0.0, min(float(requested), cap))
+
+    def _filters_for(self, symbol: str) -> dict[str, float]:
+        key = self._binance_symbol(symbol)
+        if key in self._symbol_filters:
+            return self._symbol_filters[key]
+        step = 1e-6
+        tick = 1e-6
+        min_qty = 0.0
+        min_notional = 5.0
+        try:
+            info = self._api().exchange_information(symbols=[key], force=True)
+            rows = info.get("symbols") if isinstance(info, dict) else None
+            row = None
+            if isinstance(rows, dict):
+                row = rows.get(key)
+            elif isinstance(rows, list):
+                for r in rows:
+                    if str((r or {}).get("symbol") or "").upper() == key:
+                        row = r
+                        break
+            filters = (row or {}).get("filters") if isinstance(row, dict) else None
+            # Normalized shape from BinancePublicClient.fetch_exchange_info
+            if isinstance(filters, dict) and "step_size" in filters:
+                step = float(filters.get("step_size") or step) or step
+                tick = float(filters.get("tick_size") or tick) or tick
+                min_qty = float(filters.get("min_qty") or min_qty)
+                min_notional = float(filters.get("min_notional") or min_notional) or min_notional
+            elif isinstance(filters, list):
+                for f in filters:
+                    fid = str(f.get("filterType") or "")
+                    if fid == "LOT_SIZE":
+                        step = float(f.get("stepSize") or step)
+                        min_qty = float(f.get("minQty") or min_qty)
+                    elif fid == "PRICE_FILTER":
+                        tick = float(f.get("tickSize") or tick)
+                    elif fid in {"NOTIONAL", "MIN_NOTIONAL"}:
+                        min_notional = float(f.get("minNotional") or f.get("notional") or min_notional)
+        except Exception:  # noqa: BLE001
+            pass
+        out = {"step": step, "tick": tick, "min_qty": min_qty, "min_notional": min_notional}
+        self._symbol_filters[key] = out
+        return out
+
+    @staticmethod
+    def _floor_to_step(value: float, step: float) -> float:
+        if step <= 0:
+            return float(value)
+        precision = max(0, int(round(-math.log10(step)))) if step < 1 else 0
+        floored = math.floor(float(value) / step + 1e-12) * step
+        return float(f"{floored:.{precision}f}")
+
+    def _round_order(self, *, symbol: str, qty: float, price: float) -> tuple[float, float]:
+        f = self._filters_for(symbol)
+        px = self._floor_to_step(price, f["tick"])
+        q = self._floor_to_step(qty, f["step"])
+        if q < f["min_qty"]:
+            q = 0.0
+        if px * q < f["min_notional"]:
+            q = 0.0
+        return q, px
 
     @staticmethod
     def _norm_sym(symbol: str | None) -> str:
@@ -92,11 +174,15 @@ class ExecutionEngine:
 
         Multi-pair hard rule: never evaluate exits with another symbol's price.
         That previously false-triggered stops (e.g. RAY SL hit by a ~$0.09 alt print).
+
+        Live mode: exchange OCO owns exits — do not sim-close from local mark.
         """
         pos = self.portfolio.position
         if not pos or price <= 0:
             return None
         if symbol is not None and self._norm_sym(symbol) != self._norm_sym(pos.symbol):
+            return None
+        if self._live_enabled():
             return None
         # Extra sanity: ignore absurd marks far beyond configured stop/take band.
         if pos.entry_px > 0:
@@ -271,12 +357,61 @@ class ExecutionEngine:
         entry_timeout_sec: float = 60.0,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Park a limit/post-only entry — does not chase; fill only if price trades to limit."""
+        """Park a limit/post-only entry — does not chase; fill only if price trades to limit.
+
+        Live mode: POST signed LIMIT BUY to Binance Spot (gated by security_state).
+        """
         if qty <= 0 or limit_price <= 0:
             return {"ok": False, "executed": False, "reason": "invalid_pending_entry"}
+        # Cap live notional for safety
+        if self._live_enabled():
+            notional = float(qty) * float(limit_price)
+            capped = self._max_live_size(notional)
+            if capped < 5:
+                return {"ok": False, "executed": False, "reason": "live_size_below_min", "mode": "live"}
+            qty = capped / float(limit_price)
+            qty, limit_price = self._round_order(symbol=symbol, qty=qty, price=float(limit_price))
+            if qty <= 0 or limit_price <= 0:
+                return {"ok": False, "executed": False, "reason": "live_qty_round_failed", "mode": "live"}
+
         order_id = f"entry_{int(time.time() * 1000)}_{len(self.portfolio.pending_orders)}"
+        exchange_order_id: int | None = None
+        client_order_id = order_id[:32]
+        live_submit: dict[str, Any] | None = None
+
+        if self._live_enabled():
+            params: dict[str, Any] = {
+                "symbol": self._binance_symbol(symbol),
+                "side": "BUY",
+                "type": "LIMIT",
+                "timeInForce": "GTC",
+                "quantity": f"{qty:.8f}".rstrip("0").rstrip(".") if qty >= 1 else f"{qty:.8f}",
+                "price": f"{limit_price:.8f}".rstrip("0").rstrip("."),
+                "newClientOrderId": client_order_id,
+            }
+            if post_only:
+                # Binance Spot LIMIT_MAKER = post-only
+                params["type"] = "LIMIT_MAKER"
+                params.pop("timeInForce", None)
+            live_submit = self._api().new_order(params, force=True)
+            if not live_submit.get("ok"):
+                return {
+                    "ok": False,
+                    "executed": False,
+                    "pending": False,
+                    "reason": "live_new_order_rejected",
+                    "mode": "live",
+                    "exchange": live_submit,
+                }
+            raw = live_submit.get("order") or {}
+            try:
+                exchange_order_id = int(raw.get("orderId"))
+            except (TypeError, ValueError):
+                exchange_order_id = None
+            order_id = str(exchange_order_id or order_id)
+
         order = PendingOrder(
-            order_id=order_id,
+            order_id=str(order_id),
             symbol=symbol,
             side="buy",
             order_type="entry",
@@ -290,6 +425,15 @@ class ExecutionEngine:
                 "entry_timeout_sec": float(entry_timeout_sec),
                 "chase_price": False,
                 "filled_qty": 0.0,
+                "live": self._live_enabled(),
+                "exchange_order_id": exchange_order_id,
+                "client_order_id": client_order_id,
+                "exchange_submit": {
+                    "ok": bool((live_submit or {}).get("ok")),
+                    "status": (live_submit or {}).get("order", {}).get("status") if live_submit else None,
+                }
+                if live_submit
+                else None,
                 **(meta or {}),
             },
         )
@@ -298,17 +442,85 @@ class ExecutionEngine:
             "ok": True,
             "executed": False,
             "pending": True,
-            "order_id": order_id,
+            "order_id": order.order_id,
             "style": style,
             "post_only": bool(post_only),
             "limit_price": float(limit_price),
             "qty": float(qty),
             "mode": self.trading_mode,
             "chase_price": False,
+            "live": self._live_enabled(),
+            "exchange_order_id": exchange_order_id,
         }
 
+    def _apply_entry_fill(
+        self,
+        *,
+        order: PendingOrder,
+        qty: float,
+        fill_px: float,
+        fee: float,
+        now: float,
+        reason: str,
+        order_status: str = "FILLED",
+    ) -> dict[str, Any]:
+        size = qty * fill_px
+        stop = fill_px * 0.99
+        take = fill_px * 1.015
+        if self.trading_mode != "live":
+            self.portfolio.quote_usdt = max(0.0, self.portfolio.quote_usdt - size - fee)
+        self.portfolio.position = OpenPosition(
+            symbol=order.symbol,
+            qty=qty,
+            entry_px=fill_px,
+            stop_px=stop,
+            take_px=take,
+            opened_at=now,
+            size_usdt=size,
+        )
+        self.portfolio.base_qty = qty
+        self.portfolio.fees_usdt += fee
+        fill = {
+            "side": "buy",
+            "symbol": order.symbol,
+            "qty": qty,
+            "price": fill_px,
+            "fee": fee,
+            "commission": fee,
+            "commission_asset": "USDT",
+            "pnl": 0.0,
+            "reason": reason,
+            "ts": now,
+            "mode": self.trading_mode,
+            "order_id": order.order_id,
+            "order_status": order_status,
+            "stop_px": stop,
+            "take_px": take,
+        }
+        self.portfolio.fills.append(fill)
+        order.status = "filled"
+        order.meta["filled_qty"] = qty
+        # Live: park protective OCO on exchange after entry fill
+        if self._live_enabled() and qty > 0 and fill_px > 0:
+            try:
+                prot = self.place_protective_exits(
+                    stop_px=stop,
+                    take_px=take,
+                    qty=qty,
+                    symbol=order.symbol,
+                    oco=True,
+                )
+                fill["protection"] = {"ok": bool(prot.get("ok")), "reason": prot.get("reason")}
+                order.meta["protection"] = prot
+            except Exception as exc:  # noqa: BLE001
+                fill["protection"] = {"ok": False, "error": str(exc)[:200]}
+        return fill
+
     def process_pending_entries(self, price: float, *, now: float | None = None) -> dict[str, Any]:
-        """Fill resting entries if price reaches limit; timeout → cancel/verify/reconcile (no resubmit)."""
+        """Fill resting entries if price reaches limit; timeout → cancel/verify/reconcile (no resubmit).
+
+        Live mode polls Binance order status instead of simulating a fill from mark price.
+        """
         from spot_ta_bot.modules.trade_placement.order_placement import handle_unfilled_timeout
 
         now = float(now if now is not None else time.time())
@@ -325,47 +537,79 @@ class ExecutionEngine:
             timeout_sec = float((order.meta or {}).get("entry_timeout_sec") or 60.0)
             age = now - float(order.created_at or 0)
             limit_px = float(order.price or 0)
+            live_order = bool((order.meta or {}).get("live")) and self._live_enabled()
+
+            if live_order and self.portfolio.position is None:
+                ex_id = (order.meta or {}).get("exchange_order_id")
+                q = self._api().query_order(
+                    self._binance_symbol(order.symbol),
+                    order_id=int(ex_id) if ex_id else None,
+                    orig_client_order_id=str((order.meta or {}).get("client_order_id") or "") or None,
+                    force=True,
+                )
+                raw = (q.get("order") if isinstance(q, dict) else None) or {}
+                status = str(raw.get("status") or "").upper()
+                order.meta["exchange_status"] = status
+                if status == "FILLED":
+                    exec_qty = float(raw.get("executedQty") or order.qty or 0)
+                    avg_px = float(raw.get("price") or limit_px or 0)
+                    # Prefer cumulative quote / qty when present
+                    try:
+                        cumm = float(raw.get("cummulativeQuoteQty") or 0)
+                        if cumm > 0 and exec_qty > 0:
+                            avg_px = cumm / exec_qty
+                    except (TypeError, ValueError):
+                        pass
+                    fee = self._fee(exec_qty * avg_px)
+                    fill = self._apply_entry_fill(
+                        order=order,
+                        qty=exec_qty,
+                        fill_px=avg_px,
+                        fee=fee,
+                        now=now,
+                        reason=f"live_pending_entry_fill:{order.meta.get('style') or 'limit'}",
+                    )
+                    filled.append(fill)
+                    still.append(order)
+                    continue
+                if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                    order.status = "canceled"
+                    still.append(order)
+                    continue
+                if age >= timeout_sec:
+                    self._api().cancel_order(
+                        self._binance_symbol(order.symbol),
+                        order_id=int(ex_id) if ex_id else None,
+                        orig_client_order_id=str((order.meta or {}).get("client_order_id") or "") or None,
+                        force=True,
+                    )
+                    to = handle_unfilled_timeout(order=order, now=now, timeout_sec=timeout_sec, re_evaluate=True)
+                    timeouts.append(to.as_dict())
+                    still.append(order)
+                    continue
+                still.append(order)
+                continue
 
             # Resting buy fills when market trades down to/through limit (never chase up)
-            if limit_px > 0 and price > 0 and price <= limit_px and self.portfolio.position is None:
+            if (
+                not live_order
+                and limit_px > 0
+                and price > 0
+                and price <= limit_px
+                and self.portfolio.position is None
+            ):
                 size = min(order.qty * limit_px, self.portfolio.quote_usdt)
                 if size >= 5:
                     fee = self._fee(size)
                     qty = (size - fee) / limit_px
-                    self.portfolio.quote_usdt -= size
-                    stop = limit_px * 0.99
-                    take = limit_px * 1.015
-                    self.portfolio.position = OpenPosition(
-                        symbol=order.symbol,
+                    fill = self._apply_entry_fill(
+                        order=order,
                         qty=qty,
-                        entry_px=limit_px,
-                        stop_px=stop,
-                        take_px=take,
-                        opened_at=now,
-                        size_usdt=size,
+                        fill_px=limit_px,
+                        fee=fee,
+                        now=now,
+                        reason=f"pending_entry_fill:{order.meta.get('style') or 'limit'}",
                     )
-                    self.portfolio.base_qty = qty
-                    self.portfolio.fees_usdt += fee
-                    fill = {
-                        "side": "buy",
-                        "symbol": order.symbol,
-                        "qty": qty,
-                        "price": limit_px,
-                        "fee": fee,
-                        "commission": fee,
-                        "commission_asset": "USDT",
-                        "pnl": 0.0,
-                        "reason": f"pending_entry_fill:{order.meta.get('style') or 'limit'}",
-                        "ts": now,
-                        "mode": self.trading_mode,
-                        "order_id": order.order_id,
-                        "order_status": "FILLED",
-                        "stop_px": stop,
-                        "take_px": take,
-                    }
-                    self.portfolio.fills.append(fill)
-                    order.status = "filled"
-                    order.meta["filled_qty"] = qty
                     filled.append(fill)
                     still.append(order)
                     continue
@@ -399,6 +643,17 @@ class ExecutionEngine:
             if kinds is not None and order.order_type not in kinds:
                 remaining.append(order)
                 continue
+            if bool((order.meta or {}).get("live")) and self._live_enabled():
+                ex_id = (order.meta or {}).get("exchange_order_id")
+                try:
+                    self._api().cancel_order(
+                        self._binance_symbol(order.symbol),
+                        order_id=int(ex_id) if ex_id else None,
+                        orig_client_order_id=str((order.meta or {}).get("client_order_id") or "") or None,
+                        force=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             order.status = "canceled"
             canceled.append(order.order_id)
             remaining.append(order)
@@ -446,7 +701,7 @@ class ExecutionEngine:
         symbol: str,
         oco: bool = True,
     ) -> dict[str, Any]:
-        """Place sim protective stop + take-profit (OCO-linked when supported). Spot sell only."""
+        """Place protective stop + take-profit (OCO). Live posts to Binance Spot."""
         pos = self.portfolio.position
         if pos is None:
             return {"ok": False, "reason": "no_open_position", "orders": []}
@@ -454,6 +709,13 @@ class ExecutionEngine:
             return {"ok": False, "reason": "invalid_protective_levels", "orders": []}
         if qty <= 0:
             return {"ok": False, "reason": "invalid_qty", "orders": []}
+
+        qty_r, stop_r = self._round_order(symbol=symbol, qty=qty, price=stop_px)
+        _, take_r = self._round_order(symbol=symbol, qty=qty, price=take_px)
+        if qty_r <= 0:
+            qty_r = float(qty)
+            stop_r = float(stop_px)
+            take_r = float(take_px)
 
         # Cancel prior protective exits for this symbol
         kept: list[PendingOrder] = []
@@ -467,13 +729,39 @@ class ExecutionEngine:
         oco_id = f"oco_{int(now * 1000)}" if oco else None
         stop_id = f"sl_{int(now * 1000)}"
         take_id = f"tp_{int(now * 1000)}"
+        exchange_oco: dict[str, Any] | None = None
+
+        if self._live_enabled() and oco:
+            # Binance OCO: above = take-profit LIMIT, below = stop-loss LIMIT
+            qty_s = f"{qty_r:.8f}".rstrip("0").rstrip(".")
+            params = {
+                "symbol": self._binance_symbol(symbol),
+                "side": "SELL",
+                "quantity": qty_s,
+                "price": f"{take_r:.8f}".rstrip("0").rstrip("."),
+                "stopPrice": f"{stop_r:.8f}".rstrip("0").rstrip("."),
+                "stopLimitPrice": f"{stop_r:.8f}".rstrip("0").rstrip("."),
+                "stopLimitTimeInForce": "GTC",
+            }
+            exchange_oco = self._api().place_protective_oco(params, force=True)
+            if not exchange_oco.get("ok"):
+                return {
+                    "ok": False,
+                    "reason": "live_oco_rejected",
+                    "exchange": exchange_oco,
+                    "mode": "live",
+                    "orders": [],
+                }
+            raw = exchange_oco.get("order") or {}
+            oco_id = str(raw.get("orderListId") or oco_id)
+
         stop_ord = PendingOrder(
             order_id=stop_id,
             symbol=symbol,
             side="sell",
             order_type="stop_loss",
-            qty=float(qty),
-            price=float(stop_px),
+            qty=float(qty_r),
+            price=float(stop_r),
             status="open",
             created_at=now,
             meta={
@@ -483,6 +771,7 @@ class ExecutionEngine:
                 "oco_group_id": oco_id,
                 "spot_only": True,
                 "never_short": True,
+                "live": self._live_enabled(),
             },
         )
         take_ord = PendingOrder(
@@ -490,8 +779,8 @@ class ExecutionEngine:
             symbol=symbol,
             side="sell",
             order_type="take_profit",
-            qty=float(qty),
-            price=float(take_px),
+            qty=float(qty_r),
+            price=float(take_r),
             status="open",
             created_at=now,
             meta={
@@ -501,11 +790,12 @@ class ExecutionEngine:
                 "oco_group_id": oco_id,
                 "spot_only": True,
                 "never_short": True,
+                "live": self._live_enabled(),
             },
         )
         self.portfolio.pending_orders.extend([stop_ord, take_ord])
-        pos.stop_px = float(stop_px)
-        pos.take_px = float(take_px)
+        pos.stop_px = float(stop_r)
+        pos.take_px = float(take_r)
         return {
             "ok": True,
             "oco": bool(oco),
@@ -515,8 +805,8 @@ class ExecutionEngine:
                     "order_id": stop_id,
                     "order_type": "stop_loss",
                     "side": "sell",
-                    "qty": float(qty),
-                    "price": float(stop_px),
+                    "qty": float(qty_r),
+                    "price": float(stop_r),
                     "status": "open",
                     "oco_group_id": oco_id,
                 },
@@ -524,8 +814,8 @@ class ExecutionEngine:
                     "order_id": take_id,
                     "order_type": "take_profit",
                     "side": "sell",
-                    "qty": float(qty),
-                    "price": float(take_px),
+                    "qty": float(qty_r),
+                    "price": float(take_r),
                     "status": "open",
                     "oco_group_id": oco_id,
                 },
@@ -533,6 +823,8 @@ class ExecutionEngine:
             "mode": self.trading_mode,
             "spot_only": True,
             "never_open_short": True,
+            "live": self._live_enabled(),
+            "exchange": exchange_oco,
         }
 
     def verify_protection_active(self) -> dict[str, Any]:
