@@ -454,14 +454,18 @@ class TradeManagementEngine:
             closed, _, _ = _fifo_match_trades(trades)
             base = sym[:-4] if sym.endswith("USDT") else sym
             display = f"{base}/USDT"
-            for c in closed[-20:]:
+            # One sell can match multiple FIFO buy lots → collapse to one row per exit ts.
+            for c in self._aggregate_fifo_lots(closed)[-20:]:
                 entry = float(c.get("entry_px") or 0)
                 exit_px = float(c.get("price") or 0)
                 qty = float(c.get("qty") or 0)
                 net = float(c.get("pnl") or 0)
                 fee = float(c.get("fee") or 0)
+                # Skip dust fragments (< ~$1 notional).
+                if entry > 0 and qty * entry < 1.0:
+                    continue
                 row = {
-                    "trade_id": f"bn_{sym}_{int(float(c.get('ts') or 0) * 1000)}_{qty}",
+                    "trade_id": f"bn_{sym}_{int(float(c.get('ts') or 0) * 1000)}",
                     "symbol": display,
                     "status": "Completed",
                     "entry_price": entry,
@@ -483,6 +487,91 @@ class TradeManagementEngine:
                     rows.append(self._apply_settle(row))
         rows.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
         return rows[:limit]
+
+    @staticmethod
+    def _aggregate_fifo_lots(closed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Merge FIFO fragments from the same sell timestamp into one round-trip."""
+        groups: dict[int, dict[str, Any]] = {}
+        order: list[int] = []
+        for c in closed:
+            ts = float(c.get("ts") or 0)
+            # Bucket by 2-second window so one exchange sell = one row.
+            key = int(ts // 2)
+            qty = float(c.get("qty") or 0)
+            entry = float(c.get("entry_px") or 0)
+            exit_px = float(c.get("price") or 0)
+            pnl = float(c.get("pnl") or 0)
+            fee = float(c.get("fee") or 0)
+            if key not in groups:
+                groups[key] = {
+                    "qty": 0.0,
+                    "entry_notional": 0.0,
+                    "price": exit_px,
+                    "pnl": 0.0,
+                    "fee": 0.0,
+                    "ts": ts,
+                }
+                order.append(key)
+            g = groups[key]
+            g["qty"] += qty
+            g["entry_notional"] += entry * qty
+            g["pnl"] += pnl
+            g["fee"] += fee
+            g["price"] = exit_px or g["price"]
+            g["ts"] = max(float(g["ts"]), ts)
+        out: list[dict[str, Any]] = []
+        for key in order:
+            g = groups[key]
+            qty = float(g["qty"])
+            entry = (float(g["entry_notional"]) / qty) if qty > 0 else 0.0
+            out.append(
+                {
+                    "qty": qty,
+                    "entry_px": entry,
+                    "price": float(g["price"]),
+                    "pnl": float(g["pnl"]),
+                    "fee": float(g["fee"]),
+                    "ts": float(g["ts"]),
+                }
+            )
+        return out
+
+    def _dedupe_completed_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep one row per logical close (same symbol ≈ same time). Prefer fuller qty."""
+        ranked = sorted(
+            rows,
+            key=lambda r: (
+                float(r.get("closed_at") or 0),
+                float(r.get("position_quantity") or 0),
+                1 if str(r.get("source") or "") == "trade_completions" else 0,
+            ),
+            reverse=True,
+        )
+        kept: list[dict[str, Any]] = []
+        for row in ranked:
+            sym = self._norm_sym(row.get("symbol"))
+            ts = float(row.get("closed_at") or 0)
+            qty = float(row.get("position_quantity") or 0)
+            entry = float(row.get("entry_price") or row.get("average_entry_price") or 0)
+            # Drop dust.
+            if entry > 0 and qty * entry < 1.0:
+                continue
+            dup = False
+            for prev in kept:
+                if self._norm_sym(prev.get("symbol")) != sym:
+                    continue
+                pts = float(prev.get("closed_at") or 0)
+                pqty = float(prev.get("position_quantity") or 0)
+                # Same close window (~2 min) → duplicate of one settle.
+                if abs(ts - pts) <= 120.0:
+                    # Overlapping size (fragment vs full) or nearly equal.
+                    if pqty <= 0 or qty <= 0 or min(qty, pqty) / max(qty, pqty) >= 0.15:
+                        dup = True
+                        break
+            if not dup:
+                kept.append(row)
+        kept.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
+        return kept
 
     def _completed_trades(self, st: dict[str, Any]) -> list[dict[str, Any]]:
         data = load_trade_completions(limit=self.cfg.max_history)
@@ -570,7 +659,8 @@ class TradeManagementEngine:
                     pass
 
         rows.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
-        return self._merge_unique(rows, [])[:100]
+        # Collapse completion + Binance FIFO + analytics duplicates of the same settle.
+        return self._dedupe_completed_rows(self._merge_unique(rows, []))[:100]
 
     def _cancelled_orders(self, bot: Any, ledger: dict[str, Any]) -> list[dict[str, Any]]:
         rows = list(ledger.get("cancelled_orders") or [])

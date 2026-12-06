@@ -171,3 +171,50 @@ def test_humanize_entry_and_apply_settle() -> None:
     assert row["entry_reason"] == "Live buy (Binance)"
     assert row["exit_reason"] == "TP Done"
     assert row["status"] == "TP Done"
+
+
+def test_aggregate_fifo_and_dedupe_same_pair() -> None:
+    eng = TradeManagementEngine()
+    lots = [
+        {"qty": 701.0, "entry_px": 0.02433, "price": 0.02469, "pnl": 0.25, "fee": 0.01, "ts": 1000.0},
+        {"qty": 115.9, "entry_px": 0.02433, "price": 0.02469, "pnl": 0.04, "fee": 0.002, "ts": 1000.5},
+    ]
+    agg = eng._aggregate_fifo_lots(lots)
+    assert len(agg) == 1
+    assert abs(agg[0]["qty"] - 816.9) < 1e-9
+    rows = [
+        {
+            "symbol": "MUBARAK/USDT",
+            "position_quantity": 816.9,
+            "entry_price": 0.02433,
+            "current_price": 0.02469,
+            "net_pnl": 0.29,
+            "closed_at": 1000.0,
+            "source": "trade_completions",
+            "trade_id": "done_1",
+        },
+        {
+            "symbol": "MUBARAK/USDT",
+            "position_quantity": 816.9,
+            "entry_price": 0.02433,
+            "current_price": 0.02469,
+            "net_pnl": 0.29,
+            "closed_at": 1001.0,
+            "source": "binance_mytrades",
+            "trade_id": "bn_1",
+        },
+        {
+            "symbol": "WOO/USDT",
+            "position_quantity": 2243.0,
+            "entry_price": 0.00873,
+            "current_price": 0.00886,
+            "net_pnl": 0.29,
+            "closed_at": 2000.0,
+            "source": "binance_mytrades",
+            "trade_id": "bn_2",
+        },
+    ]
+    out = eng._dedupe_completed_rows(rows)
+    assert len(out) == 2
+    symbols = {r["symbol"] for r in out}
+    assert symbols == {"MUBARAK/USDT", "WOO/USDT"}
