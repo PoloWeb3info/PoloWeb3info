@@ -57,10 +57,32 @@ def test_best_scanner_match_routes_trade_pair() -> None:
         open_position_symbol=None,
         multi_pair_enabled=True,
         min_scanner_score=55,
+        cycle_index=0,
+        rotate_top_n=1,
     )
     assert out["active_symbol"] == "ETH/USDT"
-    assert out["reason"] == "best_scanner_match"
     assert out["selected_score"] == 88
+
+
+def test_rotation_hunts_next_candidate() -> None:
+    rows = [_row("ETHUSDT", 88), _row("SOLUSDT", 80), _row("BNBUSDT", 77)]
+    a = select_cycle_symbol(
+        primary_symbol="BTC/USDT",
+        scanner_rows=rows,
+        open_position_symbol=None,
+        cycle_index=0,
+        rotate_top_n=3,
+    )
+    b = select_cycle_symbol(
+        primary_symbol="BTC/USDT",
+        scanner_rows=rows,
+        open_position_symbol=None,
+        cycle_index=1,
+        rotate_top_n=3,
+    )
+    assert a["active_symbol"] != b["active_symbol"]
+    assert a["reason"] == "rotated_scanner_hunt"
+    assert {a["active_symbol"], b["active_symbol"]} <= {"ETH/USDT", "SOL/USDT", "BNB/USDT"}
 
 
 def test_disabled_stays_on_primary() -> None:

@@ -109,6 +109,8 @@ class SpotTABot:
         self.last_backtest: dict[str, Any] | None = None
         self.last_error: str = ""
         self._restart_marked = False
+        # Recently evaluated symbols that rejected — rotate away briefly to hunt setups.
+        self._signal_hunt_cooldown: list[str] = []
         # PRD §14 Mode 3: restart never promotes live — execution stays sim until gates pass.
         if self._requested_mode == "live" and not security_state().live_orders_allowed:
             logger.warning(
@@ -237,6 +239,9 @@ class SpotTABot:
             multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
             min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
             max_candidates=min(30, max(8, int(scan_cfg.deep_scan_top_n or 25))),
+            cycle_index=int(self.cycle),
+            rotate_top_n=min(10, max(5, int(scan_cfg.deep_scan_top_n or 25))),
+            cooldown_symbols=set(self._signal_hunt_cooldown[-12:]),
         )
         active_symbol = str(multi_pair.get("active_symbol") or self.cfg.symbol)
 
@@ -283,6 +288,22 @@ class SpotTABot:
         trade_mon = result["trade_monitor"]
         pnl = result["portfolio_pnl"]
         price = float(result["price"])
+        # If this pair did not authorize a buy, cool it briefly so rotation can hunt others.
+        try:
+            from spot_ta_bot.modules.market_scanner import normalize_symbol as _norm_sym
+
+            raw_active = _norm_sym(active_symbol)
+            authorized = bool(scored.get("score_authorizes_trade")) and bool(
+                getattr(signal, "allow_trade", False)
+            )
+            if raw_active and not authorized and open_sym is None:
+                if raw_active not in self._signal_hunt_cooldown:
+                    self._signal_hunt_cooldown.append(raw_active)
+                self._signal_hunt_cooldown = self._signal_hunt_cooldown[-20:]
+            elif authorized and raw_active in self._signal_hunt_cooldown:
+                self._signal_hunt_cooldown = [s for s in self._signal_hunt_cooldown if s != raw_active]
+        except Exception:  # noqa: BLE001
+            pass
         self.execution.mark(price)
         overview = account_overview_from_portfolio(self.execution.portfolio)
         live_binance = None
@@ -325,6 +346,7 @@ class SpotTABot:
                 "max_simultaneous_positions": self.cfg.max_simultaneous_positions,
                 "universe_sync": scanner_snapshot.get("universe_sync"),
                 "watchlist_size": len(scanner_snapshot.get("watchlist") or scan_cfg.watchlist or []),
+                "hunt_cooldown": list(self._signal_hunt_cooldown[-12:]),
             },
             "market_scanner": {
                 "ok": scanner_snapshot.get("ok"),

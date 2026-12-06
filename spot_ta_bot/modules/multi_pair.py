@@ -48,9 +48,17 @@ def rank_scanner_candidates(
                 "ema_trend": row.get("ema_trend"),
                 "rsi": row.get("rsi"),
                 "strategy_status": row.get("strategy_status"),
+                "scan_tier": row.get("scan_tier") or "lightweight",
             }
         )
-    ranked.sort(key=lambda r: (-float(r["signal_score"]), -float(r.get("quote_volume_24h") or 0)))
+    # Prefer deep-scanned rows, then higher score / volume.
+    ranked.sort(
+        key=lambda r: (
+            0 if r.get("scan_tier") == "deep" else 1,
+            -float(r["signal_score"]),
+            -float(r.get("quote_volume_24h") or 0),
+        )
+    )
     return ranked
 
 
@@ -62,16 +70,21 @@ def select_cycle_symbol(
     multi_pair_enabled: bool = True,
     min_scanner_score: float = 55.0,
     max_candidates: int = 12,
+    cycle_index: int = 0,
+    rotate_top_n: int = 8,
+    cooldown_symbols: set[str] | None = None,
 ) -> dict[str, Any]:
     """Pick which pair gets the full TA + trade pipeline this cycle.
 
     Rules:
     1. Open position always wins (manage exits / SL-TP on that pair).
-    2. Else best scanner candidate by score (liquid watchlist / universe).
+    2. Else rotate through top scanner candidates so we hunt buy setups
+       across many pairs (not stuck on one HOLD forever).
     3. Else fall back to configured primary symbol.
     """
     primary = display_symbol(normalize_symbol(primary_symbol) or "BTCUSDT")
     primary_raw = normalize_symbol(primary)
+    cool = {normalize_symbol(s) for s in (cooldown_symbols or set())}
 
     if open_position_symbol:
         open_disp = display_symbol(normalize_symbol(open_position_symbol))
@@ -102,47 +115,61 @@ def select_cycle_symbol(
     candidates = rank_scanner_candidates(
         scanner_rows,
         min_scanner_score=min_scanner_score,
+        exclude_symbols=cool,
     )[: max(1, int(max_candidates))]
+    # If cooldown emptied the list, ignore cooldown and use full rank.
+    if not candidates and cool:
+        candidates = rank_scanner_candidates(
+            scanner_rows,
+            min_scanner_score=min_scanner_score,
+        )[: max(1, int(max_candidates))]
 
     if candidates:
-        best = candidates[0]
-        return {
-            "ok": True,
-            "enabled": True,
-            "active_symbol": best["symbol"],
-            "primary_symbol": primary,
-            "reason": "best_scanner_match",
-            "candidates": candidates,
-            "selected_from": "scanner",
-            "selected_score": best["signal_score"],
-        }
-
-    # No strong scanner hit — still rotate through filter-passing rows if any,
-    # else stay on primary so the bot keeps evaluating.
-    soft = rank_scanner_candidates(scanner_rows, min_scanner_score=0.0)[: max(1, int(max_candidates))]
-    if soft:
-        # Prefer primary if it passed filters; else first soft row.
-        for row in soft:
-            if row["symbol_raw"] == primary_raw:
-                return {
-                    "ok": True,
-                    "enabled": True,
-                    "active_symbol": primary,
-                    "primary_symbol": primary,
-                    "reason": "primary_in_scanner",
-                    "candidates": soft,
-                    "selected_from": "primary",
-                }
-        pick = soft[0]
+        hunt_n = max(1, min(int(rotate_top_n), len(candidates)))
+        hunt = candidates[:hunt_n]
+        idx = int(cycle_index) % len(hunt)
+        pick = hunt[idx]
         return {
             "ok": True,
             "enabled": True,
             "active_symbol": pick["symbol"],
             "primary_symbol": primary,
-            "reason": "scanner_soft_fallback",
+            "reason": "rotated_scanner_hunt" if hunt_n > 1 else "best_scanner_match",
+            "candidates": candidates,
+            "selected_from": "scanner_rotate",
+            "selected_score": pick["signal_score"],
+            "rotate_index": idx,
+            "rotate_top_n": hunt_n,
+        }
+
+    soft = rank_scanner_candidates(scanner_rows, min_scanner_score=0.0)[: max(1, int(max_candidates))]
+    if soft:
+        hunt_n = max(1, min(int(rotate_top_n), len(soft)))
+        hunt = soft[:hunt_n]
+        idx = int(cycle_index) % len(hunt)
+        # Keep primary in the hunt rotation when present.
+        primary_rows = [r for r in soft if r["symbol_raw"] == primary_raw]
+        if primary_rows and int(cycle_index) % max(2, hunt_n) == 0:
+            return {
+                "ok": True,
+                "enabled": True,
+                "active_symbol": primary,
+                "primary_symbol": primary,
+                "reason": "primary_in_scanner",
+                "candidates": soft,
+                "selected_from": "primary",
+            }
+        pick = hunt[idx]
+        return {
+            "ok": True,
+            "enabled": True,
+            "active_symbol": pick["symbol"],
+            "primary_symbol": primary,
+            "reason": "scanner_soft_rotate",
             "candidates": soft,
             "selected_from": "scanner_soft",
             "selected_score": pick["signal_score"],
+            "rotate_index": idx,
         }
 
     return {
