@@ -81,7 +81,7 @@ def test_registry_wiring() -> None:
     assert any(e["id"] == "development_instructions_engine" for e in BACKEND_ENGINES)
     assert "development_instructions" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("development_instructions") < WORKFLOW_STAGES.index("admin_dashboard")
-    assert len(ADMIN_MODULES) == 33
+    assert len(ADMIN_MODULES) == 34
     assert len(BACKEND_ENGINES) == 23
     assert len(WORKFLOW_STAGES) == 33
 
@@ -118,4 +118,4 @@ def test_admin_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert evaluate.status_code == 200
     assert evaluate.json()["instructions_aligned"] is True
 
-    assert client.get("/api/health").json()["admin_modules"] == 33
+    assert client.get("/api/health").json()["admin_modules"] == 34

@@ -173,15 +173,19 @@ def test_excluded_stable_bases_defined() -> None:
     assert "BTC" not in EXCLUDED_UNIVERSE_BASES
 
 
-def test_unlimited_universe_default_and_cap_zero() -> None:
+def test_top100_universe_default_and_unlimited_cap() -> None:
     from spot_ta_bot.modules.market_scanner import ScannerConfig
 
     cfg = ScannerConfig()
-    assert cfg.max_universe_pairs == 0
+    # Phase 1 default: Top 100 by quote volume (0 still means unlimited when set).
+    assert cfg.max_universe_pairs == 100
+    assert cfg.ranking_mode == "volume_breakout_top100"
     assert cfg.min_universe_quote_volume == 0.0
     assert cfg.deep_scan_top_n == 40
     assert cfg.min_scanner_score_for_route == 65.0
     assert cfg.max_entry_change_24h_pct == 12.0
+    unlimited = ScannerConfig(max_universe_pairs=0)
+    assert unlimited.max_universe_pairs == 0
 
 
 def test_ticker_route_score_bounds() -> None:

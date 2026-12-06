@@ -32,8 +32,13 @@ STRATEGY_LABELS: dict[str, str] = {
     "strategy_d_bollinger_mean_reversion": "Strategy D — Bollinger Mean Reversion",
 }
 
-# Evaluation priority when multiple fire (lower index = preferred)
-STRATEGY_PRIORITY: tuple[str, ...] = STRATEGY_IDS
+# Volume Breakout + Retest is primary for the Top 100 upgrade path.
+STRATEGY_PRIORITY: tuple[str, ...] = (
+    "strategy_c_volume_breakout_retest",
+    "strategy_a_ema_rsi_pullback",
+    "strategy_b_regression_channel_reclaim",
+    "strategy_d_bollinger_mean_reversion",
+)
 
 
 def _default_strategy(strategy_id: str) -> dict[str, Any]:
@@ -112,17 +117,34 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
             "volume_and_structure_confirm",
         ]
     elif strategy_id == "strategy_c_volume_breakout_retest":
+        # Primary upgrade-path strategy — user VBR rules (15m break, vol>20avg, retest, 5m).
+        common["enabled"] = True
+        common["min_signal_score"] = 85
         common["indicator_parameters"] = {
-            "min_volume_ratio": 1.5,
+            "min_volume_ratio": 1.0,  # must exceed 20-candle average
+            "volume_ma_bars": 20,
             "max_extension_atr": 2.5,
             "retest_lookback_bars": 12,
+            "max_spread_bps": 25.0,
+            "max_entry_change_24h_pct": 12.0,
+        }
+        common["risk_reward"] = {
+            "stop_loss_pct": 1.0,
+            "take_profit_pct": 2.5,  # TP2 = 2.5R (pct path proxy when R unknown)
+            "min_rr": 1.5,
+            "tp1_rr": 1.5,
+            "tp2_rr": 2.5,
+            "partial_take_fraction": 0.5,
+            "stop_mode": "swing_low_based",
         }
         common["entry_conditions"] = [
-            "close_above_confirmed_resistance",
-            "volume_exceeds_average",
-            "breakout_not_excessively_extended",
-            "retest_confirms_support",
-            "regression_and_htf_agree",
+            "close_above_confirmed_resistance",  # 15m close above resistance
+            "volume_exceeds_average",  # volume > 20-candle avg
+            "breakout_not_excessively_extended",  # reject late pump / chase
+            "retest_confirms_support",  # retest holds as support
+            "five_m_bullish_confirm",  # 5m bullish confirmation
+            "regression_and_htf_agree",  # reject weak BTC / HTF disagreement
+            "spread_and_enp_ok",  # reject wide spread / ENP < costs
         ]
     else:  # strategy_d
         common["indicator_parameters"] = {
@@ -150,10 +172,21 @@ def default_catalog() -> dict[str, Any]:
         "updated_at": None,
         "dedupe": {
             "mode": "single_winner",
-            "note": "Strategies must not duplicate the same signal / multiple orders for one market event.",
+            "note": (
+                "Strategies must not duplicate the same signal / multiple orders for one market event. "
+                "Volume Breakout + Retest is primary for the Top 100 upgrade path."
+            ),
             "priority": list(STRATEGY_PRIORITY),
         },
         "strategies": {sid: _default_strategy(sid) for sid in STRATEGY_IDS},
+        "upgrade_path": {
+            "id": "volume_breakout_top100",
+            "primary_strategy": "strategy_c_volume_breakout_retest",
+            "paper_first": True,
+            "max_position_usdt": 50.0,
+            "max_simultaneous_positions": 2,
+            "strong_signal_min": 85,
+        },
     }
 
 
@@ -433,45 +466,104 @@ def evaluate_strategy_c(
     mtf: dict[str, Any] | None,
     cfg: dict[str, Any],
 ) -> StrategyEval:
+    """Volume Breakout + Retest — primary Top 100 strategy.
+
+    Rules: 15m close above resistance; volume > 20-candle avg; retest holds as support;
+    5m bullish confirm; reject late pump / wide spread / weak HTF; ENP must cover costs.
+    SL planned below retest swing low; TP1 1.5R / TP2 2.5R wired via risk_reward.
+    """
     params = cfg.get("indicator_parameters") or {}
     v = _vals(analysis)
     reg = analysis.regression or {}
     channel = reg.get("channel_signals") or {}
     direction = (mtf or {}).get("direction") or {}
+    confirmation = (mtf or {}).get("confirmation") or {}
+    execution = (mtf or {}).get("execution") or (mtf or {}).get("entry") or {}
     sr = market.support_resistance or {}
     structure = market.market_structure or {}
+    br = (structure.get("breakout_retest") or structure.get("breakout_retest_fake") or {}) if isinstance(
+        structure, dict
+    ) else {}
     checks: list[ConditionCheck] = []
 
     close = float(v.get("close") or 0)
-    resistance = float((sr.get("resistance") or [0])[0] if isinstance(sr.get("resistance"), list) else (sr.get("resistance") or 0) or 0)
+    resistance = float(
+        (sr.get("resistance") or [0])[0]
+        if isinstance(sr.get("resistance"), list)
+        else (sr.get("resistance") or 0) or 0
+    )
     bos_up = any((b or {}).get("direction") == "bullish" for b in (structure.get("bos") or []))
-    breakout_code = "regression_breakout_up" in list(channel.get("active_codes") or channel.get("buy_candidates") or [])
-    above = (resistance > 0 and close > resistance) or bos_up or breakout_code
+    breakout_code = "regression_breakout_up" in list(
+        channel.get("active_codes") or channel.get("buy_candidates") or []
+    )
+    struct_break = any(
+        (b or {}).get("code") in {"breakout_resistance", "breakout_up"}
+        or (b or {}).get("direction") == "up"
+        for b in (br.get("breakouts") or [])
+    )
+    # Prefer confirmed 15m-style close above resistance (confirmation bias helps).
+    m15_ok = confirmation.get("bias") in {None, "bullish"} or confirmation.get("bias") == "bullish"
+    above = ((resistance > 0 and close > resistance) or bos_up or breakout_code or struct_break) and (
+        m15_ok or confirmation.get("bias") is None
+    )
     checks.append(
         ConditionCheck(
             "close_above_confirmed_resistance",
             above,
-            f"close={close} res={resistance} bos_up={bos_up} breakout={breakout_code}",
+            f"close={close} res={resistance} bos_up={bos_up} breakout={breakout_code} m15={confirmation.get('bias')}",
         )
     )
 
     vol_ratio = float(v.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
-    vol_ok = vol_ratio >= float(params.get("min_volume_ratio", 1.5)) or bool(v.get("volume_breakout"))
-    checks.append(ConditionCheck("volume_exceeds_average", vol_ok, f"vol_ratio={vol_ratio}"))
+    min_vol = float(params.get("min_volume_ratio", 1.0))
+    vol_ok = vol_ratio > min_vol or bool(v.get("volume_breakout"))
+    checks.append(
+        ConditionCheck(
+            "volume_exceeds_average",
+            vol_ok,
+            f"vol_ratio={vol_ratio} min={min_vol} ma_bars={params.get('volume_ma_bars', 20)}",
+        )
+    )
 
     atr = float(v.get("atr") or 0)
+    chg24 = float(v.get("change_24h_pct") or (market.volume or {}).get("change_24h_pct") or 0)
+    max_chg = float(params.get("max_entry_change_24h_pct", 12.0))
     ext_ok = True
     if atr > 0 and resistance > 0 and close > 0:
         ext_ok = (close - resistance) / atr <= float(params.get("max_extension_atr", 2.5))
-    checks.append(ConditionCheck("breakout_not_excessively_extended", ext_ok, f"atr={atr}"))
+    if chg24 > max_chg:
+        ext_ok = False
+    checks.append(
+        ConditionCheck(
+            "breakout_not_excessively_extended",
+            ext_ok,
+            f"atr={atr} chg24={chg24} max_chg={max_chg}",
+        )
+    )
 
     retest = "regression_retest_support" in list(
         channel.get("buy_candidates") or channel.get("active_codes") or []
     ) or bool(v.get("retest_support"))
-    # Soft: near prior resistance after breakout
+    retest = retest or any(
+        (r or {}).get("code") == "retest_resistance_as_support" for r in (br.get("retests") or [])
+    )
+    # Soft: near prior resistance after breakout (holds as support)
     if not retest and resistance > 0 and close > 0:
         retest = above and abs(close - resistance) / max(resistance, 1e-9) <= 0.012
     checks.append(ConditionCheck("retest_confirms_support", retest, f"retest={retest}"))
+
+    five_m = (
+        execution.get("bias") == "bullish"
+        or bool(v.get("bullish_candle"))
+        or (v.get("macd_hist") is not None and float(v.get("macd_hist") or 0) > 0)
+    )
+    checks.append(
+        ConditionCheck(
+            "five_m_bullish_confirm",
+            five_m,
+            f"exec={execution.get('bias')} candle={v.get('bullish_candle')} macd_hist={v.get('macd_hist')}",
+        )
+    )
 
     htf_ok = direction.get("bias") == "bullish"
     reg_ok = str(reg.get("classification") or "") in {"bullish", "neutral_bullish"} or reg.get("trend") == "up"
@@ -483,7 +575,41 @@ def evaluate_strategy_c(
         )
     )
 
-    valid = all(c.passed for c in checks)
+    spread_bps = float((market.order_book or {}).get("spread_bps") or 0)
+    max_spread = float(params.get("max_spread_bps", 25.0))
+    spread_ok = spread_bps <= 0 or spread_bps <= max_spread
+    # ENP gate: reuse fee-adjusted expected reward when equity provided
+    rr = cfg.get("risk_reward") or {}
+    net_ok, net_detail = _expected_net_ok(
+        equity=float(cfg.get("_equity_usdt") or 100.0),
+        stop_loss_pct=float(rr.get("stop_loss_pct", 1.0)),
+        take_profit_pct=float(rr.get("tp1_rr") or rr.get("min_rr") or rr.get("take_profit_pct") or 1.5),
+        min_net=float(params.get("min_expected_net_usdt", 0.05)),
+    )
+    checks.append(
+        ConditionCheck(
+            "spread_and_enp_ok",
+            spread_ok and net_ok,
+            f"spread_bps={spread_bps} max={max_spread} {net_detail}",
+        )
+    )
+
+    # Attach reject filter metadata for scanners / journals (non-blocking beyond checks).
+    try:
+        from spot_ta_bot.modules.volume_breakout_top100.rejects import evaluate_entry_rejects
+
+        rejects = evaluate_entry_rejects(
+            volume_ratio=vol_ratio,
+            change_24h_pct=chg24,
+            spread_bps=spread_bps,
+            expected_net_usdt=None,
+            round_trip_cost_usdt=None,
+            signal_score=None,
+        )
+    except Exception:  # noqa: BLE001
+        rejects = {"rejected": False, "reasons": []}
+
+    valid = all(c.passed for c in checks) and not bool(rejects.get("rejected"))
     hint = 100.0 * sum(1 for c in checks if c.passed) / max(len(checks), 1)
     return StrategyEval(
         strategy_id="strategy_c_volume_breakout_retest",
@@ -491,7 +617,7 @@ def evaluate_strategy_c(
         valid=valid and bool(cfg.get("enabled", True)),
         score_hint=hint,
         conditions=checks,
-        reasons=[c.id for c in checks if c.passed],
+        reasons=[c.id for c in checks if c.passed] + ([f"reject:{r}" for r in (rejects.get("reasons") or [])]),
     )
 
 

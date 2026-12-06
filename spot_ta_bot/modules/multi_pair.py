@@ -21,7 +21,45 @@ def rank_scanner_candidates(
     require_deep: bool = False,
     max_entry_change_24h_pct: float | None = 12.0,
 ) -> list[dict[str, Any]]:
-    """Rank filter-passing scanner rows by heuristic signal_score (pre-pipeline)."""
+    """Rank filter-passing scanner rows (VBR Top 100 readiness when available)."""
+    # Prefer Volume Breakout Top 100 ranking hooks when module is present.
+    try:
+        from spot_ta_bot.modules.volume_breakout_top100.ranking import rank_top100_candidates
+
+        vbr = rank_top100_candidates(
+            rows,
+            min_score=float(min_scanner_score),
+            require_deep=require_deep,
+            exclude_symbols=exclude_symbols,
+        )
+        if vbr:
+            # Keep original signal_score for route floors; sort already applied by readiness.
+            out = []
+            for r in vbr:
+                chg = float(r.get("change_24h_pct") or 0)
+                if max_entry_change_24h_pct is not None and chg > float(max_entry_change_24h_pct):
+                    continue
+                out.append(
+                    {
+                        "symbol": r["symbol"],
+                        "symbol_raw": r["symbol_raw"],
+                        "signal_score": float(r.get("signal_score") or 0),
+                        "vbr_readiness_score": r.get("vbr_readiness_score"),
+                        "strong_signal": r.get("strong_signal"),
+                        "change_24h_pct": r.get("change_24h_pct"),
+                        "quote_volume_24h": r.get("quote_volume_24h"),
+                        "market_trend": r.get("market_trend"),
+                        "ema_trend": r.get("ema_trend"),
+                        "rsi": r.get("rsi"),
+                        "strategy_status": r.get("strategy_status"),
+                        "scan_tier": r.get("scan_tier"),
+                        "primary_strategy": r.get("primary_strategy"),
+                    }
+                )
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+
     exclude = {normalize_symbol(s) for s in (exclude_symbols or set())}
     ranked: list[dict[str, Any]] = []
     for row in rows or []:

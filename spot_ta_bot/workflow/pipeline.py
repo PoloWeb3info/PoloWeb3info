@@ -780,9 +780,17 @@ class SystemWorkflow:
             evaluate_position_sizing,
         )
 
+        import os as _os
+
+        _max_pos_usdt = float(
+            _os.getenv("VBR_MAX_POSITION_USDT")
+            or _os.getenv("LIVE_MAX_POSITION_USDT")
+            or 50.0
+        )
         sizing_cfg = PositionSizingConfig(
             risk_per_trade_pct=float(getattr(sys_cfg, "risk_per_trade_pct", 1.0) or 1.0),
             max_position_frac=float(getattr(sys_cfg, "max_position_frac", 0.25) or 0.25),
+            max_position_usdt=_max_pos_usdt,
             stop_loss_pct=float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0),
             take_profit_pct=float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5),
         )

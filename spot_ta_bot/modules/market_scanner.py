@@ -66,17 +66,20 @@ class ScannerConfig:
     interval: str = "15m"
     kline_limit: int = 120
     # Multi-pair universe: 0 = all Binance spot USDT pairs (excl. stables / leveraged).
+    # Volume Breakout Top 100 path defaults to 100 (quote-volume ranked).
     universe_sync_enabled: bool = True
-    max_universe_pairs: int = 0  # 0 = unlimited
-    min_universe_quote_volume: float = 0.0  # 0 = no volume floor (all pairs)
+    max_universe_pairs: int = 100
+    min_universe_quote_volume: float = 0.0  # 0 = no volume floor before Top-N cut
     pin_default_watchlist: bool = True
     multi_pair_enabled: bool = True
-    # Pre-pipeline route floor (full trade still needs score ≥75).
+    # Pre-pipeline route floor (full trade still needs score ≥75 / strong 85+ on VBR path).
     min_scanner_score_for_route: float = 65.0
     # Full-universe lightweight scan; deep kline/indicator only for top N.
     deep_scan_top_n: int = 40
     # Skip fresh entries on parabolic 24h pumps (mean-revert / SL risk).
     max_entry_change_24h_pct: float = 12.0
+    # Ranking mode: classic | volume_breakout_top100
+    ranking_mode: str = "volume_breakout_top100"
     updated_at: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -93,9 +96,10 @@ class ScannerConfig:
             "min_scanner_score_for_route": self.min_scanner_score_for_route,
             "deep_scan_top_n": self.deep_scan_top_n,
             "max_entry_change_24h_pct": self.max_entry_change_24h_pct,
+            "ranking_mode": self.ranking_mode,
             "updated_at": self.updated_at,
             "default_watchlist": list(DEFAULT_WATCHLIST),
-            "note": "max_universe_pairs=0 means scan all Binance USDT spot pairs",
+            "note": "max_universe_pairs=0 means all USDT pairs; default 100 = Top 100 by quote volume",
         }
 
 
@@ -144,7 +148,9 @@ def load_config() -> ScannerConfig:
             interval=str(raw.get("interval") or os.getenv("KLINE_INTERVAL") or "15m"),
             kline_limit=int(raw.get("kline_limit") or 120),
             universe_sync_enabled=bool(raw.get("universe_sync_enabled", True)),
-            max_universe_pairs=int(raw.get("max_universe_pairs") if raw.get("max_universe_pairs") is not None else 0),
+            max_universe_pairs=int(
+                raw.get("max_universe_pairs") if raw.get("max_universe_pairs") is not None else 100
+            ),
             min_universe_quote_volume=float(
                 raw.get("min_universe_quote_volume") if raw.get("min_universe_quote_volume") is not None else 0.0
             ),
@@ -161,6 +167,7 @@ def load_config() -> ScannerConfig:
                 if raw.get("max_entry_change_24h_pct") is not None
                 else 12.0
             ),
+            ranking_mode=str(raw.get("ranking_mode") or "volume_breakout_top100"),
             updated_at=raw.get("updated_at"),
         )
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -186,6 +193,9 @@ def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
         cfg.deep_scan_top_n = max(5, min(100, int(updates["deep_scan_top_n"])))
     if "max_entry_change_24h_pct" in updates and updates["max_entry_change_24h_pct"] is not None:
         cfg.max_entry_change_24h_pct = max(3.0, min(50.0, float(updates["max_entry_change_24h_pct"])))
+    if "ranking_mode" in updates and updates["ranking_mode"] is not None:
+        mode = str(updates["ranking_mode"]).strip().lower()
+        cfg.ranking_mode = mode if mode in {"classic", "volume_breakout_top100"} else "volume_breakout_top100"
     save_config(cfg)
     return cfg
 
@@ -229,7 +239,7 @@ def _ticker_route_score(*, change_pct: float, quote_volume: float, max_quote_vol
 
 
 def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str, Any]:
-    """Sync watchlist to Binance spot USDT pairs (all by default; 0 = unlimited)."""
+    """Sync watchlist to Top-N Binance spot USDT pairs by 24h quote volume (0 = unlimited)."""
     cfg = load_config()
     if not cfg.universe_sync_enabled:
         return {
@@ -240,16 +250,47 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
         }
     client = client or BinancePublicClient()
     tickers = client.fetch_all_usdt_tickers_24h()
-    liquid: list[str] = []
+    # Prefer Top 100 path helper when ranking_mode is volume_breakout_top100.
+    if str(cfg.ranking_mode or "") == "volume_breakout_top100" and int(cfg.max_universe_pairs) > 0:
+        from spot_ta_bot.modules.volume_breakout_top100.universe import select_top100_usdt_universe
+
+        selected = select_top100_usdt_universe(
+            tickers,
+            limit=int(cfg.max_universe_pairs),
+            pin_defaults=bool(cfg.pin_default_watchlist),
+            min_quote_volume=float(cfg.min_universe_quote_volume),
+        )
+        cfg.watchlist = list(selected.get("watchlist") or DEFAULT_WATCHLIST)
+        save_config(cfg)
+        return {
+            "ok": True,
+            "skipped": False,
+            "unlimited": False,
+            "mode": "top100_quote_volume",
+            "watchlist": list(cfg.watchlist),
+            "universe_size": len(cfg.watchlist),
+            "min_universe_quote_volume": cfg.min_universe_quote_volume,
+            "max_universe_pairs": cfg.max_universe_pairs,
+            "deep_scan_top_n": cfg.deep_scan_top_n,
+            "ranking_mode": cfg.ranking_mode,
+            "source_tickers": len(tickers),
+            "top_rows": list(selected.get("rows") or [])[:20],
+        }
+
+    # Classic path: still rank by quote volume before optional cap.
+    ranked: list[tuple[float, str]] = []
     for t in tickers:
-        if float(t.get("quote_volume") or 0) < float(cfg.min_universe_quote_volume):
+        qv = float(t.get("quote_volume") or 0)
+        if qv < float(cfg.min_universe_quote_volume):
             continue
         sym = normalize_symbol(str(t.get("symbol") or ""))
         if _exclude_universe_symbol(sym):
             continue
-        liquid.append(sym)
-        if int(cfg.max_universe_pairs) > 0 and len(liquid) >= int(cfg.max_universe_pairs):
-            break
+        ranked.append((qv, sym))
+    ranked.sort(key=lambda x: -x[0])
+    liquid = [sym for _, sym in ranked]
+    if int(cfg.max_universe_pairs) > 0:
+        liquid = liquid[: int(cfg.max_universe_pairs)]
     if cfg.pin_default_watchlist:
         pinned = [normalize_symbol(s) for s in DEFAULT_WATCHLIST]
         merged: list[str] = []
@@ -268,11 +309,13 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
         "ok": True,
         "skipped": False,
         "unlimited": int(cfg.max_universe_pairs) <= 0,
+        "mode": "classic_quote_volume_ranked",
         "watchlist": list(cfg.watchlist),
         "universe_size": len(cfg.watchlist),
         "min_universe_quote_volume": cfg.min_universe_quote_volume,
         "max_universe_pairs": cfg.max_universe_pairs,
         "deep_scan_top_n": cfg.deep_scan_top_n,
+        "ranking_mode": cfg.ranking_mode,
         "source_tickers": len(tickers),
     }
 
@@ -596,6 +639,22 @@ def scan_markets(
     # Prefer higher deep scores for ordering in UI / router.
     rows.sort(key=lambda r: (-float(r.get("signal_score") or 0), -float(r.get("quote_volume_24h") or 0)))
 
+    vbr_rank: list[dict[str, Any]] = []
+    try:
+        from spot_ta_bot.modules.volume_breakout_top100.ranking import rank_top100_candidates
+
+        vbr_rank = rank_top100_candidates(rows, require_deep=False)[:40]
+        for row in rows:
+            readiness = next(
+                (r.get("vbr_readiness_score") for r in vbr_rank if r.get("symbol_raw") == row.get("symbol_raw")),
+                None,
+            )
+            if readiness is not None:
+                row["vbr_readiness_score"] = readiness
+                row["strong_signal"] = float(readiness) >= 85.0
+    except Exception:  # noqa: BLE001
+        vbr_rank = []
+
     payload = {
         "ok": True,
         "section": "3.4_market_scanner",
@@ -605,17 +664,24 @@ def scan_markets(
         "config": cfg.as_dict(),
         "universe_sync": universe_sync,
         "multi_pair_enabled": cfg.multi_pair_enabled,
-        "scan_mode": "full_universe_lightweight_plus_deep_top",
+        "scan_mode": "top100_lightweight_plus_deep_top"
+        if int(cfg.max_universe_pairs or 0) > 0
+        else "full_universe_lightweight_plus_deep_top",
+        "ranking_mode": cfg.ranking_mode,
         "universe_size": len(cfg.watchlist),
         "lightweight_scanned": len(rows),
         "deep_scanned": deep_ok,
         "deep_scan_top_n": deep_n,
         "rows": rows,
+        "vbr_ranked": vbr_rank,
         "tradable_count": sum(1 for r in rows if r.get("tradable")),
         "passed_filter_count": sum(1 for r in rows if r.get("passed_filters")),
         "errors": errors,
         "api_monitor": client.monitor.as_dict(),
-        "note": "All Binance USDT pairs scanned via 24h ticker; top candidates deep-scanned for trade routing",
+        "note": (
+            "Top-N USDT pairs (default 100) via 24h quote-volume rank; "
+            "deep-scan top candidates; Volume Breakout readiness ranking attached"
+        ),
     }
     save_results(payload)
     return payload

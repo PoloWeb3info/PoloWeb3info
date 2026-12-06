@@ -155,7 +155,8 @@ class ExecutionEngine:
         return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
 
     def _max_live_size(self, requested: float) -> float:
-        cap = float(os.getenv("LIVE_MAX_POSITION_USDT") or 25.0)
+        # VBR Top 100 path prefers $50; fall back to LIVE_MAX_POSITION_USDT then 50.
+        cap = float(os.getenv("VBR_MAX_POSITION_USDT") or os.getenv("LIVE_MAX_POSITION_USDT") or 50.0)
         return max(0.0, min(float(requested), cap))
 
     def _filters_for(self, symbol: str) -> dict[str, float]:

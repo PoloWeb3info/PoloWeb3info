@@ -7,6 +7,11 @@ ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "trading_control", "title": "Trading Control Center", "path": "/api/admin/trading-control/"},
     {"id": "exchange_api", "title": "Exchange API Management", "path": "/api/admin/exchange-api/"},
     {"id": "market_scanner", "title": "Market Scanner", "path": "/api/admin/market-scanner/"},
+    {
+        "id": "volume_breakout_top100",
+        "title": "Volume Breakout Top 100",
+        "path": "/api/admin/volume-breakout-top100/",
+    },
     {"id": "chart_analysis", "title": "Professional Charting", "path": "/api/admin/chart-analysis/"},
     {"id": "indicators", "title": "Indicator Management", "path": "/api/admin/indicators/"},
     {"id": "regression", "title": "Regression Trend Engine", "path": "/api/admin/regression/"},
