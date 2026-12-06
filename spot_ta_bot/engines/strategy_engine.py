@@ -64,6 +64,22 @@ class StrategyEngine:
                 "classification": classification,
                 "score": scored_signal.get("score"),
             }
+        # §11 — BUY needs market opportunity and/or §10 strategy winner (never single-indicator)
+        if scored_signal.get("action") == "buy":
+            md = scored_signal.get("market_detection") or {}
+            has_opp = bool(md.get("opportunity_detected"))
+            has_strat = bool(
+                scored_signal.get("strategy_id")
+                or ((scored_signal.get("strategy_evaluation") or {}).get("winner") or {}).get("strategy_id")
+            )
+            if not has_opp and not has_strat:
+                return {
+                    **base,
+                    "execute": False,
+                    "reason": "section_11_market_detection_required",
+                    "market_detection": md,
+                    "note": "complete_signal_to_execution_workflow_required",
+                }
         # §9.2 — executable BUY requires all mandatory conditions
         if scored_signal.get("action") == "buy" and not scored_signal.get("executable_buy_candidate"):
             return {

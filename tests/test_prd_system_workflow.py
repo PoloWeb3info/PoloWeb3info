@@ -24,6 +24,7 @@ EXPECTED_STAGES = [
     "regression_trend_analysis",
     "market_structure_detection",
     "multi_timeframe_analysis",
+    "market_detection",
     "signal_generation",
     "signal_confirmation",
     "fee_and_risk_calculation",
@@ -37,7 +38,7 @@ EXPECTED_STAGES = [
 
 def test_workflow_stage_catalog() -> None:
     assert list(WORKFLOW_STAGES) == EXPECTED_STAGES
-    assert len(WORKFLOW_STAGES) == 15
+    assert len(WORKFLOW_STAGES) == 16
 
 
 def test_strategy_has_no_order_handles() -> None:
@@ -47,7 +48,10 @@ def test_strategy_has_no_order_handles() -> None:
     blocked = strat.decide({"allow_trade": True, "action": "buy"})
     assert blocked["emits"] == "order_intent_only"
     assert blocked["execute"] is False
-    assert blocked["reason"] == "mandatory_conditions_not_met"
+    assert blocked["reason"] in {
+        "section_11_market_detection_required",
+        "mandatory_conditions_not_met",
+    }
     decision = strat.decide(
         {
             "allow_trade": True,
@@ -55,6 +59,8 @@ def test_strategy_has_no_order_handles() -> None:
             "classification": "qualified_candidate",
             "score_authorizes_trade": False,
             "executable_buy_candidate": True,
+            "market_detection": {"opportunity_detected": True},
+            "strategy_id": "strategy_a_ema_rsi_pullback",
         }
     )
     assert decision["emits"] == "order_intent_only"

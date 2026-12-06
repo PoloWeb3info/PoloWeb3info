@@ -305,6 +305,13 @@ class SpotTABot:
             },
             "multi_timeframe": _mtf_status_block(result.get("multi_timeframe")),
             "strategies": _strategies_status_block(result.get("strategies"), scored),
+            "market_detection": result.get("market_detection"),
+            "trade_placement": result.get("trade_placement")
+            or {
+                "section": "11_how_the_bot_should_place_a_trade",
+                "current_step": "market_detection",
+                "hard_rule": "no_immediate_buy_on_single_indicator",
+            },
             "signal": {
                 "section": "9_signal_generation_engine",
                 "sections": [

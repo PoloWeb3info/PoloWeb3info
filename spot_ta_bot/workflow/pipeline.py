@@ -19,6 +19,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "regression_trend_analysis",
     "market_structure_detection",
     "multi_timeframe_analysis",
+    "market_detection",  # PRD §11 Step 1 — opportunity only, never an order
     "signal_generation",
     "signal_confirmation",
     "fee_and_risk_calculation",
@@ -304,6 +305,64 @@ class SystemWorkflow:
             ready=True,
             note="ok",
         )
+
+        # §11 Step 1 — Market Detection (possible opportunity; never places an order)
+        from spot_ta_bot.modules.trade_placement import (
+            TradePlacementState,
+            evaluate_market_detection,
+            persist_market_detection,
+        )
+
+        scanner_hit = None
+        try:
+            from spot_ta_bot.modules import market_scanner as _scan_mod
+
+            _scan = _scan_mod.load_results() or {}
+            for row in (_scan.get("rows") or _scan.get("watchlist") or []):
+                if not isinstance(row, dict):
+                    continue
+                sym = str(row.get("symbol") or row.get("display_symbol") or "").upper().replace("/", "")
+                if sym and sym in symbol.upper().replace("/", ""):
+                    scanner_hit = row
+                    break
+        except Exception:  # noqa: BLE001
+            scanner_hit = None
+
+        market_detection = evaluate_market_detection(
+            symbol=symbol,
+            analysis=analysis,
+            market=market_snap,
+            mtf=mtf,
+            scanner_hit=scanner_hit,
+        )
+        try:
+            persist_market_detection(market_detection)
+        except Exception:  # noqa: BLE001
+            pass
+        trade_placement = TradePlacementState(
+            current_step="market_detection",
+            market_detection=market_detection.as_dict(),
+            opportunity_detected=bool(market_detection.opportunity_detected),
+            may_proceed_to_signal=True,  # assembly may run; BUY still gated later
+            order_placed=False,
+            blocked_reason=""
+            if market_detection.opportunity_detected
+            else "opportunity_incomplete:" + ",".join(market_detection.failed),
+        )
+        mark(
+            "market_detection",
+            section="11_how_the_bot_should_place_a_trade",
+            step="1_market_detection",
+            opportunity_id=market_detection.opportunity_id,
+            opportunity_detected=market_detection.opportunity_detected,
+            failed=market_detection.failed,
+            passed_count=sum(1 for c in market_detection.checks if c.passed),
+            total_checks=len(market_detection.checks),
+            places_order=False,
+            hard_rule="no_immediate_buy_on_single_indicator",
+            scanner_linked=bool(scanner_hit),
+        )
+
         signals_on = (
             ctrl.scanner_enabled
             and ctrl.master_enabled
@@ -494,6 +553,7 @@ class SystemWorkflow:
             max_position_frac=float(getattr(sys_cfg, "max_position_frac", 0.25) or 0.25),
             price=price,
             strategy_eval=strategy_eval,
+            market_detection=market_detection.as_dict(),
         )
         scored = apply_mandatory_gate_to_scored(scored, mandatory)
         scored["strategy_evaluation"] = {
@@ -501,6 +561,21 @@ class SystemWorkflow:
             "valid_strategy_ids": (strategy_eval or {}).get("valid_strategy_ids"),
             "dedupe": (strategy_eval or {}).get("dedupe"),
         }
+        scored["market_detection"] = market_detection.as_dict()
+        scored["trade_placement"] = trade_placement.as_dict()
+        # §11: BUY without detected opportunity / strategy still blocked by mandatory;
+        # also demote if somehow buy with neither
+        if (
+            scored.get("action") == "buy"
+            and not market_detection.opportunity_detected
+            and not (strategy_eval or {}).get("winner")
+        ):
+            scored["allow_trade"] = False
+            scored["action"] = "hold"
+            reasons = list(scored.get("reasons") or [])
+            reasons.append("section_11_no_market_opportunity")
+            scored["reasons"] = reasons
+            scored["executable_buy_candidate"] = False
         try:
             persist_signal_snapshot(mandatory)
         except Exception:  # noqa: BLE001
@@ -681,6 +756,8 @@ class SystemWorkflow:
             "multi_timeframe": mtf,
             "strategy_decision": strategy_decision,
             "strategies": strategy_eval,
+            "market_detection": market_detection.as_dict(),
+            "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,
             "risk": risk,

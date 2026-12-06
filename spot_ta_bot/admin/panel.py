@@ -31,6 +31,7 @@ from spot_ta_bot.admin.modules import (
     security,
     signals,
     strategy,
+    trade_placement,
     trades,
     trading_control,
 )
@@ -52,6 +53,7 @@ for mod in (
     multi_timeframe,
     strategy,
     signals,
+    trade_placement,
     trades,
     risk,
     backtesting,

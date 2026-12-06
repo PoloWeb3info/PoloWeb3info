@@ -279,6 +279,8 @@ def test_strategy_requires_executable_buy_candidate() -> None:
             "score": 80,
             "score_authorizes_trade": False,
             "executable_buy_candidate": False,
+            "market_detection": {"opportunity_detected": True},
+            "strategy_id": "strategy_a_ema_rsi_pullback",
         }
     )
     assert blocked["execute"] is False
@@ -293,6 +295,8 @@ def test_strategy_requires_executable_buy_candidate() -> None:
             "score_authorizes_trade": False,
             "executable_buy_candidate": True,
             "signal_id": "sig_ok",
+            "market_detection": {"opportunity_detected": True},
+            "strategy_id": "strategy_a_ema_rsi_pullback",
         }
     )
     assert ok["execute"] is True

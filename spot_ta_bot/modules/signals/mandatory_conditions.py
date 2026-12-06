@@ -245,6 +245,7 @@ def evaluate_mandatory_buy_conditions(
     price: float | None = None,
     signal_id: str | None = None,
     strategy_eval: dict[str, Any] | None = None,
+    market_detection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate all §9.2 gates for an executable BUY candidate."""
     cfg = (cfg or MandatoryConditionsConfig()).normalized()
@@ -256,6 +257,7 @@ def evaluate_mandatory_buy_conditions(
     book = market.order_book or {}
     sec = security_state()
     strategy_eval = strategy_eval or {}
+    market_detection = market_detection or {}
 
     # Portfolio context
     quote = float(getattr(portfolio, "quote_usdt", 0) or 0) if portfolio is not None else 0.0
@@ -296,21 +298,25 @@ def evaluate_mandatory_buy_conditions(
         h1_detail = "mtf_not_ready"
     results.append(ConditionResult("higher_timeframe_confirmation", h1_ok, h1_detail))
 
-    # 2) Primary strategy setup (§10 A–D winner or legacy channel/MTF setup)
+    # 2) Primary strategy setup — §11 Step 1 opportunity and/or §10 winner (never RSI-alone)
     buy_codes = list(channel.get("buy_candidates") or [])
     winner = strategy_eval.get("winner") if isinstance(strategy_eval, dict) else None
+    opp = bool(market_detection.get("opportunity_detected"))
     setup_ok = bool(
-        (winner and winner.get("strategy_id"))
+        opp
+        or (winner and winner.get("strategy_id"))
         or strategy_eval.get("any_primary_setup")
-        or buy_codes
-        or conf.get("buy_candidate")
-        or (reg.get("near_lower") and (reg.get("classification") == "bullish" or reg.get("trend") == "up"))
+        or (
+            buy_codes
+            and conf.get("buy_candidate")
+            and (reg.get("near_lower") or "lower_channel_reclaim" in buy_codes)
+        )
     )
     results.append(
         ConditionResult(
             "primary_strategy_setup",
             setup_ok,
-            f"winner={(winner or {}).get('strategy_id')} channel={buy_codes} mtf_buy={bool(conf.get('buy_candidate'))} near_lower={reg.get('near_lower')}",
+            f"opp={opp} winner={(winner or {}).get('strategy_id')} channel={buy_codes} mtf_buy={bool(conf.get('buy_candidate'))}",
         )
     )
 

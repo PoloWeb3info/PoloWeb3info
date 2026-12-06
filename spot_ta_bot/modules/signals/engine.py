@@ -224,13 +224,20 @@ class SignalEngine:
                 add("ema", "buy", "ema_pullback_support", 0.8, iid="ema")
 
         # ── RSI ────────────────────────────────────────────────────────
+        # PRD §11: RSI crossing oversold alone must NOT authorize a BUY.
         rsi = vals.get("rsi")
         if self._enabled("rsi") and rsi is not None:
             if rsi <= cfg.rsi_buy_below:
-                add("rsi", "buy", "rsi_oversold", detail=f"rsi={rsi:.2f}")
+                add(
+                    "rsi",
+                    "neutral",
+                    "rsi_oversold_context_only",
+                    0.3,
+                    detail=f"rsi={rsi:.2f};not_a_buy_alone",
+                )
             elif rsi >= cfg.rsi_sell_above:
                 add("rsi", "sell", "rsi_overbought", detail=f"rsi={rsi:.2f}")
-            # Bullish recovery zone (PRD §8 confluence style)
+            # Bullish recovery zone (PRD §8 / §11 — recovery, not raw cross)
             elif 30 < float(rsi) <= 55 and float(vals.get("macd_hist") or 0) >= 0:
                 add("rsi", "buy", "rsi_bullish_recovery", 0.85, detail=f"rsi={rsi:.2f}")
         if self._enabled("rsi") and vals.get("rsi_divergence") == "bullish":

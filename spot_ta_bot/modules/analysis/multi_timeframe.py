@@ -593,17 +593,16 @@ def apply_mtf_to_signal(
             out["action"] = "hold"
             reasons.append("mtf_scaled_score_too_low")
 
-    # Boost when confluence buy and base signal already buy-leaning
+    # Soft boost on confluence — §11: do not authorize BUY / allow_trade from MTF alone
     if conf.get("buy_candidate") and out.get("action") in {"buy", "hold"}:
         boost = min(100.0, float(out.get("score") or 0) * 0.25 + float(conf.get("score") or 0) * 0.35)
         blended = round(min(100.0, max(float(out.get("score") or 0), boost)), 2)
         if conf.get("buy_candidate") and blended >= 40 and not conf.get("veto"):
-            out["action"] = "buy"
-            out["allow_trade"] = True
             out["score"] = blended
             out["confidence"] = max(float(out.get("confidence") or 0), blended / 100.0)
-            reasons.append("mtf_buy_confluence")
+            reasons.append("mtf_buy_confluence_score_only")
             out["mtf_example"] = conf.get("example_path")
+            # Keep existing action/allow_trade; full §11 workflow + §9.2 must authorize
             confs = list(out.get("confirmations") or [])
             if "mtf_confluence" not in confs:
                 confs.append("mtf_confluence")
