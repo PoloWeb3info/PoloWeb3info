@@ -12,7 +12,11 @@ from spot_ta_bot.engines.strategy_engine import StrategyEngine
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
-from spot_ta_bot.modules.trade_placement import TRADE_PLACEMENT_STEPS, evaluate_market_detection
+from spot_ta_bot.modules.trade_placement import (
+    TRADE_PLACEMENT_STEPS,
+    create_buy_candidate,
+    evaluate_market_detection,
+)
 from spot_ta_bot.modules.trade_placement.market_detection import MARKET_DETECTION_CHECKS
 from spot_ta_bot.workflow import WORKFLOW_STAGES
 
@@ -21,11 +25,16 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert "market_detection" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("market_detection") > WORKFLOW_STAGES.index("multi_timeframe_analysis")
     assert WORKFLOW_STAGES.index("market_detection") < WORKFLOW_STAGES.index("signal_generation")
+    assert "signal_creation" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("signal_creation") > WORKFLOW_STAGES.index("signal_generation")
+    assert WORKFLOW_STAGES.index("signal_creation") < WORKFLOW_STAGES.index("signal_confirmation")
 
 
 def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[0]["id"] == "market_detection"
     assert TRADE_PLACEMENT_STEPS[0]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[1]["id"] == "signal_creation"
+    assert TRADE_PLACEMENT_STEPS[1]["status"] == "implemented"
     assert len(MARKET_DETECTION_CHECKS) == 6
 
 
@@ -159,6 +168,33 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return tmp_path
 
 
+def test_buy_candidate_shape_is_prd_example() -> None:
+    scored = {
+        "action": "buy",
+        "score": 86,
+        "classification": "qualified_candidate",
+        "classification_label": "Qualified Candidate",
+        "signal_id": "sig_demo",
+        "strategy_id": "strategy_b_regression_channel_reclaim",
+        "allow_trade": True,
+        "executable_buy_candidate": False,  # still a candidate; not an order
+        "strategy_timeframe": "5m",
+        "market_detection": {"opportunity_detected": True, "opportunity_id": "opp_1"},
+    }
+    cand = create_buy_candidate(symbol="BTC/USDT", scored=scored)
+    assert cand is not None
+    d = cand.as_dict()
+    assert d["places_order"] is False
+    assert d["symbol"] == "BTCUSDT"
+    assert d["direction"] == "BUY"
+    assert d["strategy"] == "Regression Pullback"
+    assert d["score_display"] == "86/100"
+    assert d["timeframe"] == "5m"
+    assert d["signal_status"] == "Qualified"
+    assert d["meta"]["example_shape"]["Signal Status"] == "Qualified"
+    assert "illustrative" in d["illustrative_note"].lower()
+
+
 def test_admin_trade_placement(env: Path) -> None:
     client = TestClient(app)
     r = client.get("/api/admin/trade-placement/", headers={"X-Admin-Password": "change-me"})
@@ -169,8 +205,16 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["hard_rule"] == "no_immediate_buy_on_single_indicator"
     assert len(body["step_1_checks"]) == 6
     assert body["steps"][0]["id"] == "market_detection"
+    assert body["steps"][1]["id"] == "signal_creation"
+    assert "signal_creation_step_2" in body["features"]
+    assert body["step_2_example_shape"]["Signal Score"] == "86/100"
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200
     assert r2.json()["places_order"] is False
     assert r2.json()["step"] == "1_market_detection"
+
+    r3 = client.get("/api/admin/trade-placement/signal-creation", headers={"X-Admin-Password": "change-me"})
+    assert r3.status_code == 200
+    assert r3.json()["step"] == "2_signal_creation"
+    assert r3.json()["places_order"] is False

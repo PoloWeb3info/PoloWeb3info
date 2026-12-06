@@ -21,6 +21,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "multi_timeframe_analysis",
     "market_detection",  # PRD §11 Step 1 — opportunity only, never an order
     "signal_generation",
+    "signal_creation",  # PRD §11 Step 2 — BUY candidate assembly (not an order)
     "signal_confirmation",
     "fee_and_risk_calculation",
     "risk_approval",
@@ -529,6 +530,9 @@ class SystemWorkflow:
                 min_score = float(_scfg.get("min_signal_score") or 75)
                 scored["strategy_id"] = _sid
                 scored["strategy_min_signal_score"] = min_score
+                scored["strategy_timeframe"] = str(
+                    ((_scfg.get("timeframes") or {}).get("entry")) or getattr(sys_cfg, "kline_interval", None) or "5m"
+                )
                 if float(scored.get("score") or 0) < min_score and scored.get("action") == "buy":
                     scored["allow_trade"] = False
                     scored["action"] = "hold"
@@ -603,6 +607,48 @@ class SystemWorkflow:
             centralized=True,
             spot_only_no_short=True,
         )
+
+        # §11 Step 2 — Signal Creation (BUY candidate assembly; never an order)
+        from spot_ta_bot.modules.trade_placement import create_buy_candidate, persist_buy_candidate
+
+        if not scored.get("strategy_timeframe"):
+            scored["strategy_timeframe"] = str(getattr(sys_cfg, "kline_interval", None) or "5m")
+        buy_candidate = create_buy_candidate(
+            symbol=symbol,
+            scored=scored,
+            market_detection=market_detection.as_dict(),
+            timeframe=str(scored.get("strategy_timeframe") or "5m"),
+        )
+        buy_candidate_dict = buy_candidate.as_dict() if buy_candidate is not None else None
+        if buy_candidate is not None:
+            try:
+                persist_buy_candidate(buy_candidate)
+            except Exception:  # noqa: BLE001
+                pass
+        scored["buy_candidate"] = buy_candidate_dict
+        trade_placement.buy_candidate = buy_candidate_dict
+        trade_placement.signal_created = buy_candidate is not None
+        trade_placement.current_step = "signal_creation" if buy_candidate is not None else "market_detection"
+        trade_placement.may_proceed_to_signal = True
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "signal_creation",
+            section="11_how_the_bot_should_place_a_trade",
+            step="2_signal_creation",
+            places_order=False,
+            candidate_id=(buy_candidate_dict or {}).get("candidate_id"),
+            symbol=(buy_candidate_dict or {}).get("symbol"),
+            direction=(buy_candidate_dict or {}).get("direction"),
+            strategy=(buy_candidate_dict or {}).get("strategy"),
+            signal_score=(buy_candidate_dict or {}).get("signal_score"),
+            score_display=(buy_candidate_dict or {}).get("score_display"),
+            timeframe=(buy_candidate_dict or {}).get("timeframe"),
+            signal_status=(buy_candidate_dict or {}).get("signal_status"),
+            created=buy_candidate is not None,
+            hard_rule="no_immediate_buy_on_single_indicator",
+            illustrative_note="PRD example scores are illustrative, not live market signals.",
+        )
+
         # Confirmation: engine allow + non-reject score; BUY also needs §9.2 gates
         classification = scored.get("classification")
         buy_ok = signal.action != "buy" or bool(scored.get("executable_buy_candidate"))
@@ -757,6 +803,7 @@ class SystemWorkflow:
             "strategy_decision": strategy_decision,
             "strategies": strategy_eval,
             "market_detection": market_detection.as_dict(),
+            "buy_candidate": buy_candidate_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,

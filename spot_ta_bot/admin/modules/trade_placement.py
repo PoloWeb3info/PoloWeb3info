@@ -7,7 +7,12 @@ from fastapi import APIRouter, Depends
 from spot_ta_bot.admin.deps import current_status, require_admin
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.market.engine import MarketSnapshot
-from spot_ta_bot.modules.trade_placement import TRADE_PLACEMENT_STEPS, evaluate_market_detection
+from spot_ta_bot.modules.trade_placement import (
+    TRADE_PLACEMENT_STEPS,
+    create_buy_candidate,
+    evaluate_market_detection,
+    load_buy_candidates,
+)
 from spot_ta_bot.modules.trade_placement.market_detection import (
     MARKET_DETECTION_CHECKS,
     CHECK_LABELS,
@@ -35,8 +40,20 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         ],
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
+        "buy_candidate": st.get("buy_candidate"),
+        "step_2_example_shape": {
+            "Symbol": "BTCUSDT",
+            "Direction": "BUY",
+            "Strategy": "Regression Pullback",
+            "Signal Score": "86/100",
+            "Timeframe": "5m",
+            "Signal Status": "Qualified",
+            "note": "Illustrative example — not an actual market signal.",
+        },
         "features": [
             "market_detection_step_1",
+            "signal_creation_step_2",
+            "buy_candidate_not_order",
             "opportunity_not_order",
             "rsi_oversold_not_buy_alone",
             "complete_workflow_required",
@@ -93,5 +110,65 @@ async def detection_history(_: None = Depends(require_admin), limit: int = 50) -
         "section": "11_how_the_bot_should_place_a_trade",
         "count": len(data.get("detections") or []),
         "detections": data.get("detections") or [],
+        "path": data.get("path"),
+    }
+
+
+@router.get("/signal-creation")
+async def signal_creation_live(_: None = Depends(require_admin)) -> dict:
+    """Return latest BUY candidate from status, or assemble from live signal block."""
+    st = current_status()
+    existing = st.get("buy_candidate")
+    if existing:
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "2_signal_creation",
+            "candidate": existing,
+            "places_order": False,
+            "illustrative_note": "PRD example scores are illustrative, not live market signals.",
+        }
+    sig = st.get("signal") or {}
+    scored = {
+        "action": sig.get("action"),
+        "score": sig.get("score"),
+        "classification": sig.get("classification"),
+        "classification_label": sig.get("classification_label"),
+        "signal_id": sig.get("signal_id"),
+        "strategy_id": sig.get("strategy_id"),
+        "allow_trade": sig.get("allow_trade"),
+        "executable_buy_candidate": sig.get("executable_buy_candidate"),
+        "market_detection": st.get("market_detection") or {},
+        "strategy_evaluation": ((st.get("strategies") or {}).get("evaluation") or {}),
+        "reasons": sig.get("reasons") or [],
+    }
+    cand = create_buy_candidate(
+        symbol=str(st.get("symbol") or "BTC/USDT"),
+        scored=scored,
+        market_detection=st.get("market_detection") or {},
+        timeframe=str(sig.get("strategy_timeframe") or "5m"),
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "2_signal_creation",
+        "candidate": None if cand is None else cand.as_dict(),
+        "places_order": False,
+        "illustrative_note": "PRD example scores are illustrative, not live market signals.",
+    }
+
+
+@router.get("/candidates")
+async def candidate_history(_: None = Depends(require_admin), limit: int = 50) -> dict:
+    data = load_buy_candidates(limit=max(1, min(int(limit), 500)))
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "2_signal_creation",
+        "count": len(data.get("candidates") or []),
+        "candidates": data.get("candidates") or [],
         "path": data.get("path"),
     }

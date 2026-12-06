@@ -18,11 +18,11 @@ TRADE_PLACEMENT_STEPS: tuple[dict[str, str], ...] = (
         "note": "Scanner/MTF detects a possible trading opportunity — no order yet.",
     },
     {
-        "id": "signal_assembly",
+        "id": "signal_creation",
         "step": "2",
-        "title": "Signal Assembly",
-        "status": "pending_prd",
-        "note": "Awaiting next PRD subsection.",
+        "title": "Signal Creation",
+        "status": "implemented",
+        "note": "Signal Engine creates a BUY candidate (symbol, direction, strategy, score, timeframe, status) — not an order.",
     },
     {
         "id": "mandatory_gates",
@@ -55,8 +55,10 @@ class TradePlacementState:
     section: str = "11_how_the_bot_should_place_a_trade"
     current_step: str = "market_detection"
     market_detection: dict[str, Any] | None = None
+    buy_candidate: dict[str, Any] | None = None
     opportunity_detected: bool = False
     may_proceed_to_signal: bool = False
+    signal_created: bool = False
     order_placed: bool = False
     blocked_reason: str = ""
     note: str = (
@@ -70,8 +72,10 @@ class TradePlacementState:
             "steps": list(TRADE_PLACEMENT_STEPS),
             "current_step": self.current_step,
             "market_detection": self.market_detection,
+            "buy_candidate": self.buy_candidate,
             "opportunity_detected": self.opportunity_detected,
             "may_proceed_to_signal": self.may_proceed_to_signal,
+            "signal_created": self.signal_created,
             "order_placed": self.order_placed,
             "blocked_reason": self.blocked_reason,
             "note": self.note,

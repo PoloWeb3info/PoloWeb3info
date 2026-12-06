@@ -306,10 +306,11 @@ class SpotTABot:
             "multi_timeframe": _mtf_status_block(result.get("multi_timeframe")),
             "strategies": _strategies_status_block(result.get("strategies"), scored),
             "market_detection": result.get("market_detection"),
+            "buy_candidate": result.get("buy_candidate") or scored.get("buy_candidate"),
             "trade_placement": result.get("trade_placement")
             or {
                 "section": "11_how_the_bot_should_place_a_trade",
-                "current_step": "market_detection",
+                "current_step": "signal_creation",
                 "hard_rule": "no_immediate_buy_on_single_indicator",
             },
             "signal": {
@@ -322,6 +323,7 @@ class SpotTABot:
                 "signal_id": scored.get("signal_id") or getattr(signal, "signal_id", ""),
                 "strategy_id": scored.get("strategy_id"),
                 "strategy_min_signal_score": scored.get("strategy_min_signal_score"),
+                "buy_candidate": scored.get("buy_candidate"),
                 "action": signal.action,
                 "allow_trade": signal.allow_trade,
                 "confidence": signal.confidence,

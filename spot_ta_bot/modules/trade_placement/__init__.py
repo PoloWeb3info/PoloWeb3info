@@ -10,6 +10,12 @@ from .market_detection import (
     evaluate_market_detection,
     persist_market_detection,
 )
+from .signal_creation import (
+    BuyCandidate,
+    create_buy_candidate,
+    load_buy_candidates,
+    persist_buy_candidate,
+)
 from .workflow import TRADE_PLACEMENT_STEPS, TradePlacementState
 
 __all__ = [
@@ -19,4 +25,8 @@ __all__ = [
     "MarketDetection",
     "evaluate_market_detection",
     "persist_market_detection",
+    "BuyCandidate",
+    "create_buy_candidate",
+    "persist_buy_candidate",
+    "load_buy_candidates",
 ]
