@@ -195,16 +195,36 @@ class SpotTABot:
             qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
             if qty <= 0:
                 continue
-            # Need a mark to filter dust; skip tiny leftovers.
+            # Need a mark to filter dust; fall back to latest trade price if book fails.
+            mark_guess = 0.0
             try:
                 tick = client.best_bid_ask(sym, force=True) if hasattr(client, "best_bid_ask") else None
                 bt = tick.get("book_ticker") if isinstance(tick, dict) and isinstance(tick.get("book_ticker"), dict) else tick
-                bid = float((bt or {}).get("bidPrice") or (bt or {}).get("bid") or 0)
-                ask = float((bt or {}).get("askPrice") or (bt or {}).get("ask") or 0)
+                bid = float(
+                    (bt or {}).get("bidPrice")
+                    or (bt or {}).get("best_bid")
+                    or (bt or {}).get("bid")
+                    or 0
+                )
+                ask = float(
+                    (bt or {}).get("askPrice")
+                    or (bt or {}).get("best_ask")
+                    or (bt or {}).get("ask")
+                    or 0
+                )
                 mark_guess = ((bid + ask) / 2.0) if bid > 0 and ask > 0 else (ask or bid)
             except Exception:  # noqa: BLE001
                 mark_guess = 0.0
-            if mark_guess <= 0 or (qty * mark_guess) < 1.0:
+            if mark_guess <= 0:
+                try:
+                    tr = client.query_trades(sym, limit=1, force=True)
+                    rows = list(tr.get("trades") or []) if tr.get("ok") else []
+                    if rows:
+                        mark_guess = float(rows[-1].get("price") or 0)
+                except Exception:  # noqa: BLE001
+                    mark_guess = 0.0
+            # Keep bases ≥ ~$1 notionals; if still unpriced, still recover (main loop re-marks).
+            if mark_guess > 0 and (qty * mark_guess) < 1.0:
                 continue
             by_sym.setdefault(sym, [])  # empty legs → unprotected free base
 
@@ -246,8 +266,8 @@ class SpotTABot:
                 tick = client.best_bid_ask(sym, force=True) if hasattr(client, "best_bid_ask") else None
                 if isinstance(tick, dict):
                     bt = tick.get("book_ticker") if isinstance(tick.get("book_ticker"), dict) else tick
-                    bid = float(bt.get("bidPrice") or bt.get("bid") or 0)
-                    ask = float(bt.get("askPrice") or bt.get("ask") or 0)
+                    bid = float(bt.get("bidPrice") or bt.get("best_bid") or bt.get("bid") or 0)
+                    ask = float(bt.get("askPrice") or bt.get("best_ask") or bt.get("ask") or 0)
                     if bid > 0 and ask > 0:
                         mark = (bid + ask) / 2.0
                     else:
