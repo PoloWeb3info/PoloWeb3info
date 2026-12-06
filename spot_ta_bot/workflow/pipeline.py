@@ -848,8 +848,26 @@ class SystemWorkflow:
         # Permanent safety net: if §9.2 already authorized a buy but the planner
         # returned hold_no_chase (spread/depth edge), fall back to a marketable
         # limit at ask/mid so a qualified live signal still places an order.
-        if (
+        # Live soft: also prefer marketable over resting post-only so signal→fill
+        # does not stall when price walks away from a maker bid.
+        import os as _os
+
+        live_prefer_marketable = (_os.getenv("LIVE_PREFER_MARKETABLE") or "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        } and str(requested_mode or "").lower() == "live"
+        want_marketable_fallback = (
             (not order_plan.ok or order_plan.style == "hold_no_chase")
+            or (
+                live_prefer_marketable
+                and order_plan.ok
+                and order_plan.style in {"post_only_limit", "limit"}
+            )
+        )
+        if (
+            want_marketable_fallback
             and bool(scored.get("executable_buy_candidate"))
             and bool(risk_validation.passed)
             and bool(position_sizing.ok)
@@ -862,6 +880,11 @@ class SystemWorkflow:
             fallback_px = ask if ask > 0 else mid_px
             from spot_ta_bot.modules.trade_placement.order_placement import OrderPlacementPlan
 
+            reason_tag = (
+                "live_prefer_marketable_for_fill"
+                if order_plan.ok and order_plan.style in {"post_only_limit", "limit"}
+                else "fallback_marketable_after_hold_no_chase"
+            )
             order_plan = OrderPlacementPlan(
                 ok=True,
                 style="marketable_limit",
@@ -872,7 +895,7 @@ class SystemWorkflow:
                 chase_price=False,
                 slippage_limit_bps=float(order_plan.slippage_limit_bps or 40.0),
                 entry_timeout_sec=float(order_plan.entry_timeout_sec or 180.0),
-                reasons=list(order_plan.reasons or []) + ["fallback_marketable_after_hold_no_chase"],
+                reasons=list(order_plan.reasons or []) + [reason_tag],
                 market_conditions=dict(order_plan.market_conditions or {}),
             )
         order_placement_dict = order_plan.as_dict()
@@ -1064,9 +1087,13 @@ class SystemWorkflow:
             trade_placement.blocked_reason = "section_11_entry_timeout_reevaluate"
             scored["entry_timeout"] = pending_tick.get("timeouts")
             scored["trade_placement"] = trade_placement.as_dict()
-            # §20 rule 3 — order timeout → reconcile before retry
+            # §20 rule 3 — note then clear: process_pending_entries already canceled+reconciled.
+            from spot_ta_bot.modules.security_failure.failure import clear_order_timeout
+
             for oid in pending_tick.get("timeouts") or []:
-                note_order_timeout(str(oid if not isinstance(oid, dict) else oid.get("order_id") or oid))
+                oid_s = str(oid if not isinstance(oid, dict) else oid.get("order_id") or oid)
+                note_order_timeout(oid_s)
+                clear_order_timeout(oid_s)
 
         # Re-evaluate gates with risk outcome before entries (§20 rules 2–5, 7)
         failure_gates = evaluate_failure_gates(
@@ -1136,8 +1163,14 @@ class SystemWorkflow:
                 "chase_price": False,
             }
             trade_placement.order_placed = True
-        elif order_plan.style in {"limit", "post_only_limit"} and order_plan.ok and approval.allow and intent is not None:
-            # Resting entry — do not chase; wait for price to come to us or timeout
+        elif (
+            order_plan.style in {"limit", "post_only_limit", "marketable_limit"}
+            and order_plan.ok
+            and approval.allow
+            and intent is not None
+        ):
+            # All live/sim entry styles go through exchange pending submit (real orders in live).
+            # marketable_limit = LIMIT at ask (not post-only) so it can take liquidity.
             open_entries = sum(
                 1
                 for o in self.backend.orders.execution.portfolio.pending_orders
@@ -1161,33 +1194,47 @@ class SystemWorkflow:
                 pending = self.backend.orders.execution.submit_pending_entry(
                     symbol=symbol,
                     qty=qty,
-                    limit_price=float(order_plan.limit_price or 0),
+                    limit_price=float(order_plan.limit_price or price or 0),
                     style=order_plan.style,
-                    post_only=bool(order_plan.post_only),
+                    post_only=bool(order_plan.post_only) and order_plan.style != "marketable_limit",
                     entry_timeout_sec=float(order_plan.entry_timeout_sec),
                     meta={"intent_id": intent.intent_id, "approval_id": approval.approval_id},
                 )
                 exec_result = {
                     "engine": "order_engine",
-                    "gate": "order_placement_pending",
+                    "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
                     "approval_id": approval.approval_id,
                     "intent_id": intent.intent_id,
                     "chase_price": False,
                     **pending,
                 }
                 trade_placement.order_placed = bool(pending.get("ok"))
-        elif order_plan.style in {"marketable_limit", "market"} and order_plan.ok:
-            exec_result = self.backend.orders.place_from_approval(
-                signal=signal,
-                risk=risk,
-                intent=intent,
-                approval=approval,
-                price=float(order_plan.limit_price or price),
-                sl_tp_enabled=ctrl.sl_tp_enabled and not ctrl.kill_switch_active,
+                if pending.get("executed"):
+                    trade_placement.order_placed = True
+        elif order_plan.style == "market" and order_plan.ok and approval.allow and intent is not None:
+            # Live market still uses a marketable limit at the planned price (Binance Spot).
+            qty = float(order_plan.quantity or 0)
+            if qty <= 0 and (order_plan.limit_price or price):
+                qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price or price)
+            pending = self.backend.orders.execution.submit_pending_entry(
+                symbol=symbol,
+                qty=qty,
+                limit_price=float(order_plan.limit_price or price or 0),
+                style="marketable_limit",
+                post_only=False,
+                entry_timeout_sec=float(order_plan.entry_timeout_sec or 60.0),
+                meta={"intent_id": intent.intent_id, "approval_id": approval.approval_id, "from_market_style": True},
             )
-            exec_result = {**exec_result, "style": order_plan.style, "chase_price": False}
-            if exec_result.get("executed"):
-                trade_placement.order_placed = True
+            exec_result = {
+                "engine": "order_engine",
+                "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
+                "approval_id": approval.approval_id,
+                "intent_id": intent.intent_id,
+                "style": "marketable_limit",
+                "chase_price": False,
+                **pending,
+            }
+            trade_placement.order_placed = bool(pending.get("ok"))
         elif order_plan.style == "hold_no_chase":
             exec_result = {
                 "engine": "order_engine",

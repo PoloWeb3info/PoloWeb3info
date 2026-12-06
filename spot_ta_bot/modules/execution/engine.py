@@ -368,6 +368,15 @@ class ExecutionEngine:
             }
 
         if signal.action == "buy" and self._can_open_symbol(signal.symbol) and price > 0:
+            # Live buys must hit Binance via submit_pending_entry — never invent a local fill.
+            if self.trading_mode == "live" or self._live_enabled():
+                return {
+                    "executed": False,
+                    "mode": "live",
+                    "reason": "live_buy_requires_exchange_pending_entry",
+                    "action": signal.action,
+                    "hint": "use_submit_pending_entry_marketable_or_limit",
+                }
             size = min(risk.position_size_usdt, self.portfolio.quote_usdt)
             if size < 5:
                 return {"executed": False, "mode": self.trading_mode, "reason": "insufficient_quote"}
@@ -516,10 +525,50 @@ class ExecutionEngine:
             },
         )
         self.portfolio.pending_orders.append(order)
-        return {
+
+        # Marketable / non-post-only live entries should fill immediately — poll once (no recurse).
+        immediate_fill: dict[str, Any] | None = None
+        if self._live_enabled() and not post_only and exchange_order_id is not None:
+            try:
+                time.sleep(0.15)
+                q = self._api().query_order(
+                    self._binance_symbol(symbol),
+                    order_id=int(exchange_order_id),
+                    orig_client_order_id=client_order_id,
+                    force=True,
+                )
+                raw_q = (q.get("order") if isinstance(q, dict) else None) or {}
+                st = str(raw_q.get("status") or "").upper()
+                exec_qty = float(raw_q.get("executedQty") or 0.0)
+                if st in {"FILLED", "PARTIALLY_FILLED"} and exec_qty > 0:
+                    avg_px = float(raw_q.get("price") or limit_price or 0)
+                    try:
+                        cumm = float(raw_q.get("cummulativeQuoteQty") or 0)
+                        if cumm > 0 and exec_qty > 0:
+                            avg_px = cumm / exec_qty
+                    except (TypeError, ValueError):
+                        pass
+                    immediate_fill = self._apply_entry_fill(
+                        order=order,
+                        qty=exec_qty,
+                        fill_px=float(avg_px or limit_price or 0),
+                        fee=self._fee(exec_qty * float(avg_px or limit_price or 0)),
+                        now=time.time(),
+                        reason=f"live_immediate_entry_fill:{style}:{st.lower()}",
+                        order_status=st,
+                        cumulative_filled_qty=exec_qty,
+                    )
+                    if immediate_fill.get("order_status") == "REJECTED":
+                        immediate_fill = None
+                    elif st == "FILLED":
+                        order.status = "filled"
+            except Exception:  # noqa: BLE001
+                immediate_fill = None
+
+        out = {
             "ok": True,
-            "executed": False,
-            "pending": True,
+            "executed": bool(immediate_fill),
+            "pending": immediate_fill is None and order.status in {"open", "partial"},
             "order_id": order.order_id,
             "style": style,
             "post_only": bool(post_only),
@@ -530,6 +579,10 @@ class ExecutionEngine:
             "live": self._live_enabled(),
             "exchange_order_id": exchange_order_id,
         }
+        if immediate_fill is not None:
+            out["fill"] = immediate_fill
+            out["gate"] = "pending_entry_fill"
+        return out
 
     def _apply_entry_fill(
         self,
@@ -684,6 +737,74 @@ class ExecutionEngine:
                     order.status = "canceled" if already <= 1e-12 else "partial_canceled"
                     still.append(order)
                     continue
+
+                # Stale post-only maker: price left the bid — upgrade once to marketable at ask.
+                post_only = bool((order.meta or {}).get("post_only"))
+                already_upgraded = bool((order.meta or {}).get("upgraded_to_marketable"))
+                try:
+                    stale_maker_sec = float(os.getenv("ENTRY_STALE_MAKER_SEC") or 45.0)
+                except ValueError:
+                    stale_maker_sec = 45.0
+                prefer_mkt = (os.getenv("LIVE_PREFER_MARKETABLE") or "1").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
+                if (
+                    prefer_mkt
+                    and post_only
+                    and not already_upgraded
+                    and status == "NEW"
+                    and age >= stale_maker_sec
+                    and already <= 1e-12
+                    and self._can_open_symbol(order.symbol)
+                ):
+                    ask_px = 0.0
+                    try:
+                        tick = self._api().best_bid_ask(self._binance_symbol(order.symbol), force=True)
+                        bt = tick.get("book_ticker") if isinstance(tick, dict) and isinstance(tick.get("book_ticker"), dict) else tick
+                        ask_px = float(
+                            (bt or {}).get("askPrice")
+                            or (bt or {}).get("best_ask")
+                            or (bt or {}).get("ask")
+                            or 0
+                        )
+                    except Exception:  # noqa: BLE001
+                        ask_px = 0.0
+                    if ask_px <= 0 and price > 0:
+                        ask_px = float(price)
+                    # Only upgrade when maker cannot fill (ask has left the resting bid/limit).
+                    if ask_px > 0 and ask_px > float(limit_px) * 1.0005:
+                        self._api().cancel_order(
+                            self._binance_symbol(order.symbol),
+                            order_id=int(ex_id) if ex_id else None,
+                            orig_client_order_id=str((order.meta or {}).get("client_order_id") or "") or None,
+                            force=True,
+                        )
+                        order.status = "canceled"
+                        order.meta["upgraded_to_marketable"] = True
+                        still.append(order)
+                        remain_qty = max(0.0, float(order.qty) - already)
+                        if remain_qty > 0:
+                            upgraded = self.submit_pending_entry(
+                                symbol=order.symbol,
+                                qty=remain_qty,
+                                limit_price=float(ask_px),
+                                style="marketable_limit",
+                                post_only=False,
+                                entry_timeout_sec=min(timeout_sec, 60.0),
+                                meta={
+                                    "upgraded_from_order_id": order.order_id,
+                                    "upgraded_from_maker": True,
+                                    "intent_id": (order.meta or {}).get("intent_id"),
+                                    "approval_id": (order.meta or {}).get("approval_id"),
+                                },
+                            )
+                            if upgraded.get("fill"):
+                                filled.append(upgraded["fill"])
+                        continue
+
                 if age >= timeout_sec:
                     self._api().cancel_order(
                         self._binance_symbol(order.symbol),
@@ -724,6 +845,13 @@ class ExecutionEngine:
                             filled.append(fill2)
                     to = handle_unfilled_timeout(order=order, now=now, timeout_sec=timeout_sec, re_evaluate=True)
                     timeouts.append(to.as_dict())
+                    # Reconcile already done here — do not leave §20 timeout latch stuck forever.
+                    try:
+                        from spot_ta_bot.modules.security_failure.failure import clear_order_timeout
+
+                        clear_order_timeout(str(order.order_id))
+                    except Exception:  # noqa: BLE001
+                        pass
                     still.append(order)
                     continue
                 # Still working (NEW / PARTIALLY_FILLED).
@@ -764,6 +892,12 @@ class ExecutionEngine:
 
             still.append(order)
 
+        # Preserve orders appended mid-loop (e.g. stale-maker → marketable upgrade).
+        seen_ids = {o.order_id for o in still}
+        for po in list(self.portfolio.pending_orders):
+            if po.order_id not in seen_ids:
+                still.append(po)
+                seen_ids.add(po.order_id)
         self.portfolio.pending_orders = still
         return {
             "ok": True,

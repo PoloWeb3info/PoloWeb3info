@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any
 
@@ -386,6 +387,62 @@ class SpotTABot:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("hydrate protection failed symbol=%s err=%s", display, exc)
+        # Recover open BUY entry orders so restart does not orphan resting makers.
+        existing_entry_ids = {
+            str(o.order_id)
+            for o in (self.execution.portfolio.pending_orders or [])
+            if getattr(o, "order_type", "") == "entry"
+        }
+        for o in orders:
+            if str(o.get("side") or "").upper() != "BUY":
+                continue
+            status = str(o.get("status") or "").upper()
+            if status not in {"NEW", "PARTIALLY_FILLED"}:
+                continue
+            typ = str(o.get("type") or "").upper()
+            if typ not in {"LIMIT", "LIMIT_MAKER"}:
+                continue
+            sym = str(o.get("symbol") or "").upper()
+            if not sym.endswith("USDT"):
+                continue
+            oid = str(o.get("orderId") or "")
+            if not oid or oid in existing_entry_ids:
+                continue
+            base = sym[:-4]
+            display = f"{base}/USDT"
+            try:
+                q = float(o.get("origQty") or 0)
+                px = float(o.get("price") or 0)
+                filled_q = float(o.get("executedQty") or 0)
+            except (TypeError, ValueError):
+                continue
+            if q <= 0 or px <= 0:
+                continue
+            self.execution.portfolio.pending_orders.append(
+                PendingOrder(
+                    order_id=oid,
+                    symbol=display,
+                    side="buy",
+                    order_type="entry",
+                    qty=q,
+                    price=px,
+                    status="partial" if filled_q > 0 else "open",
+                    # Age unknown after restart — treat as already stale so upgrade can run.
+                    created_at=now - float(os.getenv("ENTRY_STALE_MAKER_SEC") or 45),
+                    meta={
+                        "style": "post_only_limit" if typ == "LIMIT_MAKER" else "limit",
+                        "post_only": typ == "LIMIT_MAKER",
+                        "entry_timeout_sec": float(os.getenv("ENTRY_TIMEOUT_SEC") or 180),
+                        "filled_qty": filled_q,
+                        "live": True,
+                        "exchange_order_id": int(oid) if oid.isdigit() else oid,
+                        "client_order_id": str(o.get("clientOrderId") or ""),
+                        "hydrated": True,
+                    },
+                )
+            )
+            existing_entry_ids.add(oid)
+            logger.info("live entry order hydrated symbol=%s order_id=%s type=%s", display, oid, typ)
         # Raise risk/start baseline to include open notionals so DD is not fake.
         try:
             eq = float(self.execution.portfolio.equity_usdt)
