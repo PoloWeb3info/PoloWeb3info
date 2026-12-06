@@ -9,25 +9,30 @@ from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.execution.engine import Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.trade_placement import (
+    FAILURE_ACTIONS,
     FILL_RECORD_FIELDS,
     ORDER_STYLES,
     POSITION_SIZING_INPUTS,
+    PROTECTION_ACTIONS,
     RISK_VALIDATION_CHECKS,
     TIMEOUT_ACTIONS,
     TRADE_PLACEMENT_STEPS,
     OrderPlacementConfig,
     PositionSizingConfig,
+    ProtectionExitConfig,
     RiskValidationConfig,
     confirm_fill_from_execution,
     create_buy_candidate,
     evaluate_market_detection,
     evaluate_position_sizing,
+    evaluate_protection_and_exit,
     evaluate_risk_validation,
     load_buy_candidates,
     load_fill_confirmations,
     plan_order_placement,
 )
 from spot_ta_bot.modules.trade_placement.fill_confirmation import FIELD_LABELS as FILL_FIELD_LABELS
+from spot_ta_bot.runtime_registry import get_bot
 from spot_ta_bot.modules.trade_placement.market_detection import (
     MARKET_DETECTION_CHECKS,
     CHECK_LABELS,
@@ -66,6 +71,8 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "step_6_fields": [
             {"id": f, "label": FILL_FIELD_LABELS.get(f, f)} for f in FILL_RECORD_FIELDS
         ],
+        "step_7_actions": list(PROTECTION_ACTIONS),
+        "step_7_failure_actions": list(FAILURE_ACTIONS),
         "status": st.get("trade_placement"),
         "market_detection": st.get("market_detection"),
         "buy_candidate": st.get("buy_candidate"),
@@ -73,6 +80,7 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
         "position_sizing": st.get("position_sizing"),
         "order_placement": st.get("order_placement"),
         "fill_confirmation": st.get("fill_confirmation"),
+        "protection_and_exit": st.get("protection_and_exit"),
         "step_2_example_shape": {
             "Symbol": "BTCUSDT",
             "Direction": "BUY",
@@ -89,7 +97,9 @@ async def trade_placement_overview(_: None = Depends(require_admin)) -> dict:
             "position_sizing_step_4",
             "order_placement_step_5",
             "fill_confirmation_step_6",
+            "protection_and_exit_step_7",
             "submitted_order_is_not_completed_trade",
+            "protection_required_after_fill",
             "prefer_limit_post_only",
             "do_not_chase_price",
             "never_blindly_resubmit",
@@ -441,4 +451,64 @@ async def fill_confirmation_history(_: None = Depends(require_admin), limit: int
         "confirmations": data.get("confirmations") or [],
         "path": data.get("path"),
         "hard_rule": "submitted_order_is_not_completed_trade",
+    }
+
+
+@router.get("/protection-and-exit")
+async def protection_and_exit_live(_: None = Depends(require_admin)) -> dict:
+    """§11 Step 7 — protection status / evaluate against open position."""
+    st = current_status()
+    existing = st.get("protection_and_exit")
+    if existing and ("protection_active" in existing or "actual_average_entry" in existing):
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "7_protection_and_exit",
+            "protection": existing,
+            "required_actions": list(PROTECTION_ACTIONS),
+            "failure_actions": list(FAILURE_ACTIONS),
+            "places_order": False,
+            "hard_rule": "protection_required_after_fill;fail_stops_new_entries",
+        }
+
+    bot = get_bot()
+    if bot is None:
+        idle = evaluate_protection_and_exit(
+            execution=None,
+            fill_confirmation=st.get("fill_confirmation") or {},
+            position_sizing=st.get("position_sizing") or {},
+            cfg=ProtectionExitConfig(),
+            mark_price=float(st.get("price") or 0) or None,
+        )
+        return {
+            "ok": True,
+            "module": "trade_placement",
+            "section": "11_how_the_bot_should_place_a_trade",
+            "step": "7_protection_and_exit",
+            "protection": idle.as_dict(),
+            "required_actions": list(PROTECTION_ACTIONS),
+            "failure_actions": list(FAILURE_ACTIONS),
+            "places_order": False,
+            "hard_rule": "protection_required_after_fill;fail_stops_new_entries",
+        }
+
+    result = evaluate_protection_and_exit(
+        execution=bot.execution,
+        fill_confirmation=st.get("fill_confirmation") or {},
+        position_sizing=st.get("position_sizing") or {},
+        cfg=ProtectionExitConfig(),
+        mark_price=float(st.get("price") or bot.execution.portfolio.mark_px or 0) or None,
+        trade_monitor=getattr(getattr(bot, "backend", None), "trade_monitor", None),
+    )
+    return {
+        "ok": True,
+        "module": "trade_placement",
+        "section": "11_how_the_bot_should_place_a_trade",
+        "step": "7_protection_and_exit",
+        "protection": result.as_dict(),
+        "required_actions": list(PROTECTION_ACTIONS),
+        "failure_actions": list(FAILURE_ACTIONS),
+        "places_order": False,
+        "hard_rule": "protection_required_after_fill;fail_stops_new_entries",
     }

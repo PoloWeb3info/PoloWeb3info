@@ -1,4 +1,4 @@
-"""PRD §11 — How the Bot Should Place a Trade (Steps 1–6)."""
+"""PRD §11 — How the Bot Should Place a Trade (Steps 1–7)."""
 
 from __future__ import annotations
 
@@ -10,29 +10,37 @@ from fastapi.testclient import TestClient
 from spot_ta_bot.admin.panel import app
 from spot_ta_bot.engines.strategy_engine import StrategyEngine
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
-from spot_ta_bot.modules.execution.engine import Portfolio
+from spot_ta_bot.modules.execution.engine import ExecutionEngine, OpenPosition, Portfolio
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import SignalEngine
 from spot_ta_bot.modules.trade_placement import (
+    FAILURE_ACTIONS,
     FILL_RECORD_FIELDS,
     ORDER_STYLES,
     POSITION_SIZING_INPUTS,
+    PROTECTION_ACTIONS,
     RISK_VALIDATION_CHECKS,
     TIMEOUT_ACTIONS,
     TRADE_PLACEMENT_STEPS,
     OrderPlacementConfig,
     PositionSizingConfig,
+    ProtectionExitConfig,
     RiskValidationConfig,
     apply_risk_validation_to_scored,
     calculate_position_size,
     confirm_fill_from_execution,
     create_buy_candidate,
     evaluate_market_detection,
+    evaluate_protection_and_exit,
     evaluate_risk_validation,
     handle_unfilled_timeout,
     plan_order_placement,
 )
 from spot_ta_bot.modules.trade_placement.market_detection import MARKET_DETECTION_CHECKS
+from spot_ta_bot.modules.trade_placement.protection_exit import (
+    average_entry_from_fills,
+    recalculate_exits,
+)
 from spot_ta_bot.workflow import WORKFLOW_STAGES
 
 
@@ -52,6 +60,9 @@ def test_workflow_includes_market_detection_stage() -> None:
     assert "fill_confirmation" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("fill_confirmation") > WORKFLOW_STAGES.index("paper_or_authorized_execution")
     assert WORKFLOW_STAGES.index("fill_confirmation") < WORKFLOW_STAGES.index("trade_monitoring")
+    assert "protection_and_exit" in WORKFLOW_STAGES
+    assert WORKFLOW_STAGES.index("protection_and_exit") > WORKFLOW_STAGES.index("fill_confirmation")
+    assert WORKFLOW_STAGES.index("protection_and_exit") < WORKFLOW_STAGES.index("trade_monitoring")
 
 
 def test_trade_placement_steps_scaffold() -> None:
@@ -71,10 +82,15 @@ def test_trade_placement_steps_scaffold() -> None:
     assert TRADE_PLACEMENT_STEPS[5]["id"] == "fill_confirmation"
     assert TRADE_PLACEMENT_STEPS[5]["status"] == "implemented"
     assert TRADE_PLACEMENT_STEPS[5]["step"] == "6"
+    assert TRADE_PLACEMENT_STEPS[6]["id"] == "protection_and_exit"
+    assert TRADE_PLACEMENT_STEPS[6]["status"] == "implemented"
+    assert TRADE_PLACEMENT_STEPS[6]["step"] == "7"
     assert len(MARKET_DETECTION_CHECKS) == 6
     assert len(RISK_VALIDATION_CHECKS) == 10
     assert len(POSITION_SIZING_INPUTS) == 6
     assert len(FILL_RECORD_FIELDS) == 6
+    assert len(PROTECTION_ACTIONS) == 5
+    assert len(FAILURE_ACTIONS) == 4
     assert "post_only_limit" in ORDER_STYLES
     assert "never_blindly_resubmit" in TIMEOUT_ACTIONS
 
@@ -234,8 +250,6 @@ def test_risk_validation_rejects_insufficient_equity() -> None:
 
 
 def test_risk_validation_rejects_existing_position() -> None:
-    from spot_ta_bot.modules.execution.engine import OpenPosition
-
     portfolio = Portfolio(
         quote_usdt=50.0,
         starting_capital_usdt=100.0,
@@ -481,6 +495,113 @@ def test_submitted_order_is_not_completed_trade() -> None:
     assert "submitted_order_is_not_completed_trade" in conf.notes
 
 
+def test_average_entry_and_recalc_exits_from_fills() -> None:
+    avg, qty = average_entry_from_fills(
+        [
+            {"side": "buy", "qty": 1.0, "price": 100.0},
+            {"side": "buy", "qty": 1.0, "price": 102.0},
+            {"side": "sell", "qty": 0.5, "price": 103.0},
+        ]
+    )
+    assert qty == 2.0
+    assert abs(avg - 101.0) < 1e-9
+    stop, take = recalculate_exits(average_entry=101.0, stop_loss_pct=1.0, take_profit_pct=1.5)
+    assert abs(stop - 99.99) < 1e-6
+    assert abs(take - 102.515) < 1e-6
+
+
+def test_protection_and_exit_places_and_verifies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
+    monkeypatch.setenv("STRATEGY_CONTROLS_PATH", str(tmp_path / "strategy_controls.json"))
+    exe = ExecutionEngine(starting_capital_usdt=100.0, trading_mode="simulation")
+    exe.portfolio.position = OpenPosition(
+        symbol="BTC/USDT",
+        qty=0.01,
+        entry_px=100.0,
+        stop_px=0.0,
+        take_px=0.0,
+        opened_at=0.0,
+        size_usdt=10.0,
+    )
+    exe.portfolio.fills = [{"side": "buy", "qty": 0.01, "price": 100.5, "symbol": "BTC/USDT"}]
+    result = evaluate_protection_and_exit(
+        execution=exe,
+        fill_confirmation={
+            "confirmed": True,
+            "trade_completed": True,
+            "average_fill_price": 100.5,
+        },
+        position_sizing={
+            "prices": {
+                "entry_price": 100.0,
+                "stop_loss_price": 99.0,
+                "estimated_exit_price": 101.5,
+                "stop_loss_pct": 1.0,
+            }
+        },
+        cfg=ProtectionExitConfig(stop_loss_pct=1.0, take_profit_pct=1.5),
+        mark_price=100.6,
+    )
+    assert result.ok is True
+    assert result.failure is False
+    assert result.protection_active is True
+    assert result.verified is True
+    assert abs(result.actual_average_entry - 100.5) < 1e-9
+    assert abs(result.stop_loss_price - 99.495) < 1e-6
+    assert abs(result.take_profit_price - 102.0075) < 1e-6
+    assert len(result.protective_orders) == 2
+    assert "calculate_actual_average_entry" in result.actions_taken
+    assert "monitor_position_continuously" in result.actions_taken
+    assert result.as_dict()["hard_rule"] == "protection_required_after_fill;fail_stops_new_entries"
+    verify = exe.verify_protection_active()
+    assert verify["active"] is True
+
+
+def test_protection_failure_stops_entries_and_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
+    monkeypatch.setenv("STRATEGY_CONTROLS_PATH", str(tmp_path / "strategy_controls.json"))
+    exe = ExecutionEngine(starting_capital_usdt=100.0, trading_mode="simulation")
+    exe.portfolio.position = OpenPosition(
+        symbol="BTC/USDT",
+        qty=0.01,
+        entry_px=100.0,
+        stop_px=0.0,
+        take_px=0.0,
+        opened_at=0.0,
+        size_usdt=10.0,
+    )
+
+    def _boom(**_kwargs):
+        return {"ok": False, "reason": "sim_place_failed", "orders": []}
+
+    monkeypatch.setattr(exe, "place_protective_exits", _boom)
+    result = evaluate_protection_and_exit(
+        execution=exe,
+        fill_confirmation={"confirmed": True, "trade_completed": True, "average_fill_price": 100.0},
+        cfg=ProtectionExitConfig(emergency_policy="protect_with_stops"),
+        mark_price=100.0,
+    )
+    assert result.ok is False
+    assert result.failure is True
+    assert result.protection_active is False
+    assert result.critical_alert is not None
+    assert result.critical_alert["level"] == "critical"
+    assert result.critical_alert["code"] == "protection_placement_failed"
+    assert "stop_opening_new_positions" in result.actions_taken
+    assert "trigger_critical_alert" in result.actions_taken
+    assert "reconcile_exchange_order_state" in result.actions_taken
+    assert "apply_emergency_exit_procedure" in result.actions_taken
+    assert result.emergency is not None
+    assert result.emergency["stopped_new_positions"] is True
+    from spot_ta_bot.modules.strategy_controls import load_controls
+
+    ctrl = load_controls()
+    assert ctrl.kill_switch_active is True
+    assert "protection_failure" in ctrl.kill_switch_reason
+
+
 def test_strategy_blocks_buy_without_order_placement() -> None:
     strat = StrategyEngine()
     blocked = strat.decide(
@@ -552,11 +673,14 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body["steps"][3]["id"] == "position_sizing"
     assert body["steps"][4]["id"] == "order_placement"
     assert body["steps"][5]["id"] == "fill_confirmation"
+    assert body["steps"][6]["id"] == "protection_and_exit"
     assert "risk_validation_step_3" in body["features"]
     assert "position_sizing_step_4" in body["features"]
     assert "order_placement_step_5" in body["features"]
     assert "fill_confirmation_step_6" in body["features"]
+    assert "protection_and_exit_step_7" in body["features"]
     assert "submitted_order_is_not_completed_trade" in body["features"]
+    assert "protection_required_after_fill" in body["features"]
     assert "do_not_chase_price" in body["features"]
     assert "never_blindly_resubmit" in body["features"]
     assert "not_stop_loss_pct_alone" in body["features"]
@@ -565,6 +689,9 @@ def test_admin_trade_placement(env: Path) -> None:
     assert "cancel_order" in body["step_5_timeout_policy"]
     assert len(body["step_6_fields"]) == 6
     assert body["step_6_fields"][0]["id"] == "actual_filled_quantity"
+    assert len(body["step_7_actions"]) == 5
+    assert body["step_7_actions"][0] == "calculate_actual_average_entry"
+    assert "stop_opening_new_positions" in body["step_7_failure_actions"]
 
     r2 = client.get("/api/admin/trade-placement/market-detection", headers={"X-Admin-Password": "change-me"})
     assert r2.status_code == 200
@@ -611,3 +738,13 @@ def test_admin_trade_placement(env: Path) -> None:
     assert body7["hard_rule"] == "submitted_order_is_not_completed_trade"
     assert "confirmation" in body7
     assert len(body7["recorded_fields"]) == 6
+
+    r8 = client.get("/api/admin/trade-placement/protection-and-exit", headers={"X-Admin-Password": "change-me"})
+    assert r8.status_code == 200
+    body8 = r8.json()
+    assert body8["step"] == "7_protection_and_exit"
+    assert body8["places_order"] is False
+    assert body8["hard_rule"] == "protection_required_after_fill;fail_stops_new_entries"
+    assert "protection" in body8
+    assert "calculate_actual_average_entry" in body8["required_actions"]
+    assert "apply_emergency_exit_procedure" in body8["failure_actions"]

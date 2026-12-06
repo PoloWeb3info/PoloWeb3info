@@ -17,6 +17,12 @@ from .fill_confirmation import (
     load_fill_confirmations,
     persist_fill_confirmation,
 )
+from .protection_exit import (
+    FAILURE_ACTIONS,
+    PROTECTION_ACTIONS,
+    ProtectionExitConfig,
+    evaluate_protection_and_exit,
+)
 from .order_placement import (
     ORDER_STYLES,
     TIMEOUT_ACTIONS,
@@ -77,4 +83,8 @@ __all__ = [
     "apply_fill_confirmation_to_scored",
     "persist_fill_confirmation",
     "load_fill_confirmations",
+    "PROTECTION_ACTIONS",
+    "FAILURE_ACTIONS",
+    "ProtectionExitConfig",
+    "evaluate_protection_and_exit",
 ]

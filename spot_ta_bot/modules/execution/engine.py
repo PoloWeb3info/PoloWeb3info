@@ -365,3 +365,108 @@ class ExecutionEngine:
         # default 1% protective stop below entry if missing
         pos.stop_px = pos.entry_px * 0.99
         return {"ok": True, "adjusted": True, "stop_px": pos.stop_px, "reason": "protective_stop_applied"}
+
+    def place_protective_exits(
+        self,
+        *,
+        stop_px: float,
+        take_px: float,
+        qty: float,
+        symbol: str,
+    ) -> dict[str, Any]:
+        """Place sim protective stop + take-profit exit orders for an open position."""
+        pos = self.portfolio.position
+        if pos is None:
+            return {"ok": False, "reason": "no_open_position", "orders": []}
+        if stop_px <= 0 or take_px <= 0 or stop_px >= pos.entry_px or take_px <= pos.entry_px:
+            return {"ok": False, "reason": "invalid_protective_levels", "orders": []}
+        if qty <= 0:
+            return {"ok": False, "reason": "invalid_qty", "orders": []}
+
+        # Cancel prior protective exits for this symbol
+        kept: list[PendingOrder] = []
+        for o in self.portfolio.pending_orders:
+            if o.order_type in {"stop_loss", "take_profit"} and o.symbol == symbol and o.status == "open":
+                o.status = "canceled"
+            kept.append(o)
+        self.portfolio.pending_orders = kept
+
+        now = time.time()
+        stop_id = f"sl_{int(now * 1000)}"
+        take_id = f"tp_{int(now * 1000)}"
+        stop_ord = PendingOrder(
+            order_id=stop_id,
+            symbol=symbol,
+            side="sell",
+            order_type="stop_loss",
+            qty=float(qty),
+            price=float(stop_px),
+            status="open",
+            created_at=now,
+            meta={"protective": True, "trigger": "stop_loss"},
+        )
+        take_ord = PendingOrder(
+            order_id=take_id,
+            symbol=symbol,
+            side="sell",
+            order_type="take_profit",
+            qty=float(qty),
+            price=float(take_px),
+            status="open",
+            created_at=now,
+            meta={"protective": True, "trigger": "take_profit"},
+        )
+        self.portfolio.pending_orders.extend([stop_ord, take_ord])
+        pos.stop_px = float(stop_px)
+        pos.take_px = float(take_px)
+        return {
+            "ok": True,
+            "orders": [
+                {
+                    "order_id": stop_id,
+                    "order_type": "stop_loss",
+                    "side": "sell",
+                    "qty": float(qty),
+                    "price": float(stop_px),
+                    "status": "open",
+                },
+                {
+                    "order_id": take_id,
+                    "order_type": "take_profit",
+                    "side": "sell",
+                    "qty": float(qty),
+                    "price": float(take_px),
+                    "status": "open",
+                },
+            ],
+            "mode": self.trading_mode,
+        }
+
+    def verify_protection_active(self) -> dict[str, Any]:
+        """Verify open position has SL/TP levels and resting protective exit orders."""
+        pos = self.portfolio.position
+        if pos is None:
+            return {"ok": True, "active": False, "reason": "no_open_position"}
+        levels_ok = bool(pos.stop_px > 0 and pos.take_px > 0 and pos.stop_px < pos.entry_px < pos.take_px)
+        open_prot = [
+            o
+            for o in self.portfolio.pending_orders
+            if o.status == "open"
+            and o.order_type in {"stop_loss", "take_profit"}
+            and o.symbol == pos.symbol
+        ]
+        has_sl = any(o.order_type == "stop_loss" for o in open_prot)
+        has_tp = any(o.order_type == "take_profit" for o in open_prot)
+        active = levels_ok and has_sl and has_tp
+        return {
+            "ok": True,
+            "active": active,
+            "levels_ok": levels_ok,
+            "stop_px": pos.stop_px,
+            "take_px": pos.take_px,
+            "protective_open": len(open_prot),
+            "has_stop_order": has_sl,
+            "has_take_order": has_tp,
+            "reason": "protection_active" if active else "protection_incomplete",
+            "mode": self.trading_mode,
+        }

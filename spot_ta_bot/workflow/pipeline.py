@@ -30,6 +30,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "risk_approval",
     "paper_or_authorized_execution",
     "fill_confirmation",  # PRD §11 Step 6 — wait for execution events; submitted ≠ completed
+    "protection_and_exit",  # PRD §11 Step 7 — SL/TP from actual fills; fail → emergency
     "trade_monitoring",
     "pnl_calculation",
     "admin_dashboard",
@@ -1076,8 +1077,57 @@ class SystemWorkflow:
             hard_rule="submitted_order_is_not_completed_trade",
         )
 
-        # 12) Trade Monitoring
+        # §11 Step 7 — Protection and Exit (after fill; emergency on failure)
+        from spot_ta_bot.modules.trade_placement import (
+            ProtectionExitConfig,
+            evaluate_protection_and_exit,
+        )
+
+        prot_cfg = ProtectionExitConfig(
+            stop_loss_pct=float(getattr(sys_cfg, "stop_loss_pct", 1.0) or 1.0),
+            take_profit_pct=float(getattr(sys_cfg, "take_profit_pct", 1.5) or 1.5),
+            emergency_policy=str(getattr(ctrl, "emergency_policy", None) or "protect_with_stops"),
+        )
+        protection = evaluate_protection_and_exit(
+            execution=self.backend.orders.execution,
+            fill_confirmation=fill_confirmation_dict,
+            position_sizing=position_sizing_dict,
+            cfg=prot_cfg,
+            mark_price=float(price or 0),
+            trade_monitor=self.backend.trade_monitor,
+        )
+        protection_dict = protection.as_dict()
+        scored["protection_and_exit"] = protection_dict
+        trade_placement.protection_and_exit = protection_dict
+        trade_placement.protection_active = bool(protection.protection_active)
+        if fill_confirmation.confirmed or self.backend.orders.execution.portfolio.position is not None:
+            trade_placement.current_step = "protection_and_exit"
+            if protection.failure:
+                trade_placement.blocked_reason = "section_11_protection_failure:" + ",".join(
+                    protection.reasons or []
+                )
+        scored["trade_placement"] = trade_placement.as_dict()
+        mark(
+            "protection_and_exit",
+            section="11_how_the_bot_should_place_a_trade",
+            step="7_protection_and_exit",
+            ok=protection.ok,
+            protection_active=protection.protection_active,
+            verified=protection.verified,
+            failure=protection.failure,
+            actual_average_entry=protection.actual_average_entry,
+            stop_loss_price=protection.stop_loss_price,
+            take_profit_price=protection.take_profit_price,
+            monitored=protection.monitored,
+            critical_alert=protection.critical_alert,
+            places_order=False,
+            hard_rule="protection_required_after_fill;fail_stops_new_entries",
+        )
+
+        # 12) Trade Monitoring (continuous while protected)
         trade_mon = self.backend.trade_monitor.monitor(price)
+        if protection.monitor:
+            trade_mon = {**trade_mon, "protection": protection.monitor}
         mark("trade_monitoring", **{k: v for k, v in trade_mon.items() if k != "engine"})
 
         # 13) PnL Calculation
@@ -1114,6 +1164,7 @@ class SystemWorkflow:
             "position_sizing": position_sizing_dict,
             "order_placement": order_placement_dict,
             "fill_confirmation": fill_confirmation_dict,
+            "protection_and_exit": protection_dict,
             "trade_placement": trade_placement.as_dict(),
             "intent": None if intent is None else intent.as_dict(),
             "risk_eval": risk_eval,
