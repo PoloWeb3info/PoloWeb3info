@@ -113,11 +113,16 @@ class SpotTABot:
                 if free > 0:
                     self.execution.portfolio.quote_usdt = free
                     self.execution.portfolio.starting_capital_usdt = free
+                    self.cfg.starting_capital_usdt = free
                     logger.info("live wallet seeded quote_usdt=%.4f", free)
+                hydrated = self._hydrate_live_open_positions(bal)
+                if hydrated:
+                    logger.info("live positions hydrated count=%s symbols=%s", len(hydrated), hydrated)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("live wallet seed failed: %s", exc)
+        # Risk baseline must match seeded live equity (not stale STARTING_CAPITAL_USDT).
         self.core_risk = RiskEngine(
-            self.cfg.starting_capital_usdt,
+            float(self.execution.portfolio.starting_capital_usdt or self.cfg.starting_capital_usdt),
             stop_loss_pct=self.cfg.stop_loss_pct,
             take_profit_pct=self.cfg.take_profit_pct,
             risk_per_trade_pct=self.cfg.risk_per_trade_pct,
@@ -142,6 +147,130 @@ class SpotTABot:
                 "Mode 3 live requested but blocked (%s); never auto-enabled after restart",
                 security_state().reason,
             )
+
+    def _hydrate_live_open_positions(self, bal: dict[str, Any] | None = None) -> list[str]:
+        """Rebuild multi-position book from Binance locked bases + protective sells."""
+        from spot_ta_bot.modules.api_integration.client import SpotApiClient
+        from spot_ta_bot.modules.execution.engine import OpenPosition, PendingOrder
+
+        client = SpotApiClient()
+        if not isinstance(bal, dict) or not bal.get("ok"):
+            try:
+                from spot_ta_bot.modules.exchange_credentials import fetch_live_spot_balances
+
+                bal = fetch_live_spot_balances(force=True, quote_asset="USDT", base_asset=None) or {}
+            except Exception:  # noqa: BLE001
+                bal = {}
+        assets = {
+            str(a.get("asset") or "").upper(): a
+            for a in (bal.get("assets") or [])
+            if isinstance(a, dict) and a.get("asset")
+        }
+        oo = client.open_orders(force=True)
+        orders = list(oo.get("orders") or []) if oo.get("ok") else []
+        by_sym: dict[str, list[dict[str, Any]]] = {}
+        for o in orders:
+            if str(o.get("side") or "").upper() != "SELL":
+                continue
+            sym = str(o.get("symbol") or "").upper()
+            if not sym:
+                continue
+            by_sym.setdefault(sym, []).append(o)
+
+        hydrated: list[str] = []
+        now = time.time()
+        for sym, legs in by_sym.items():
+            if not sym.endswith("USDT"):
+                continue
+            base = sym[:-4]
+            if base in {"USDT", "BNB", "USDC", "FDUSD", "BFUSD"}:
+                continue
+            info = assets.get(base) or {}
+            qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
+            if qty <= 0:
+                # Fall back to protective order qty.
+                for leg in legs:
+                    try:
+                        qty = max(qty, float(leg.get("origQty") or 0))
+                    except (TypeError, ValueError):
+                        pass
+            if qty <= 0:
+                continue
+            stop_px = 0.0
+            take_px = 0.0
+            for leg in legs:
+                typ = str(leg.get("type") or "").upper()
+                try:
+                    px = float(leg.get("price") or 0)
+                    sp = float(leg.get("stopPrice") or 0)
+                except (TypeError, ValueError):
+                    px, sp = 0.0, 0.0
+                if typ in {"STOP_LOSS_LIMIT", "STOP_LOSS"}:
+                    stop_px = sp or px or stop_px
+                elif typ in {"LIMIT_MAKER", "LIMIT", "TAKE_PROFIT_LIMIT", "TAKE_PROFIT"}:
+                    take_px = px or take_px
+            mark = 0.0
+            try:
+                tick = client.best_bid_ask(sym, force=True) if hasattr(client, "best_bid_ask") else None
+                if isinstance(tick, dict):
+                    mark = float(tick.get("mid") or tick.get("ask") or tick.get("bid") or 0)
+            except Exception:  # noqa: BLE001
+                mark = 0.0
+            if mark <= 0:
+                mark = float(stop_px or take_px or 0) or 1.0
+            entry = mark
+            if stop_px <= 0:
+                stop_px = entry * 0.99
+            if take_px <= 0:
+                take_px = entry * 1.015
+            display = f"{base}/USDT"
+            if self.execution.portfolio.position_for(display) is not None:
+                continue
+            pos = OpenPosition(
+                symbol=display,
+                qty=float(qty),
+                entry_px=float(entry),
+                stop_px=float(stop_px),
+                take_px=float(take_px),
+                opened_at=now,
+                size_usdt=float(qty) * float(entry),
+                protection_meta={"hydrated_from_exchange": True, "legs": len(legs)},
+            )
+            self.execution.portfolio.position = pos
+            self.execution.portfolio.mark_prices[self.execution.portfolio._key(display)] = float(mark)
+            # Mirror protective legs locally for verify_protection_active.
+            for leg in legs:
+                typ = str(leg.get("type") or "").upper()
+                oid = str(leg.get("orderId") or f"ex_{sym}_{typ}")
+                try:
+                    px = float(leg.get("price") or leg.get("stopPrice") or 0)
+                    q = float(leg.get("origQty") or qty)
+                except (TypeError, ValueError):
+                    px, q = 0.0, float(qty)
+                order_type = "stop_loss" if "STOP" in typ else "take_profit"
+                self.execution.portfolio.pending_orders.append(
+                    PendingOrder(
+                        order_id=oid,
+                        symbol=display,
+                        side="sell",
+                        order_type=order_type,
+                        qty=q,
+                        price=px or (stop_px if order_type == "stop_loss" else take_px),
+                        status="open",
+                        created_at=now,
+                        meta={"protective": True, "hydrated": True, "exchange_type": typ},
+                    )
+                )
+            hydrated.append(display)
+        # Raise risk/start baseline to include open notionals so DD is not fake.
+        try:
+            eq = float(self.execution.portfolio.equity_usdt)
+            if eq > float(self.execution.portfolio.starting_capital_usdt or 0):
+                self.execution.portfolio.starting_capital_usdt = eq
+                self.cfg.starting_capital_usdt = eq
+        except Exception:  # noqa: BLE001
+            pass
+        return hydrated
 
     def ensure_security_startup(self) -> dict[str, Any]:
         """PRD §20 rules 7–8: mark restart, reconcile orders/balances, never auto-enable live."""

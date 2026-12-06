@@ -412,6 +412,10 @@ class SpotApiClient:
                         "status": o.get("status"),
                         "side": o.get("side"),
                         "type": o.get("type"),
+                        "price": o.get("price"),
+                        "stopPrice": o.get("stopPrice"),
+                        "origQty": o.get("origQty"),
+                        "executedQty": o.get("executedQty"),
                     }
                     for o in orders
                     if isinstance(o, dict)

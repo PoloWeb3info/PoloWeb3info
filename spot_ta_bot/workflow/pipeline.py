@@ -144,7 +144,12 @@ class SystemWorkflow:
             if bool(getattr(risk_decision, "allow", False)):
                 return True
             reason = str(getattr(risk_decision, "reason", "") or "")
-            if reason in {"no_trade_signal"}:
+            # Soft rejects: skip this trade only — do not trip sticky §20 entry block.
+            if reason in {
+                "no_trade_signal",
+                "position_size_too_small",
+                "no_intent",
+            } or reason.startswith("capital_protection_drawdown_"):
                 return None
             return False
 
