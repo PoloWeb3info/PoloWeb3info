@@ -130,3 +130,19 @@ def test_ui_contains_exchange_fields() -> None:
     assert "Test Account Access" in html
     assert "Disconnect API" in html
     assert "Rotate Credentials" in html
+    # Paste must survive auto-refresh; clear only after successful store.
+    assert "clearCredInputs" in html
+    assert "X-Confirm-High-Risk" in html
+    assert "exchangeCredInputsBusy" in html
+    assert "kept until Connect succeeds" in html
+
+
+def test_connect_requires_high_risk_confirm(cred_env: Path) -> None:
+    client = TestClient(app)
+    r = client.post(
+        "/api/admin/exchange-api/connect",
+        headers={"X-Admin-Password": "change-me", "X-Admin-Role": "super_admin"},
+        json={"api_name": "Bot", "api_key": "ABCDEFGH1234WXYZ", "api_secret": "secret-secret"},
+    )
+    assert r.status_code == 403
+    assert r.json()["detail"] == "confirmation_required"

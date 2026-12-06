@@ -466,7 +466,7 @@ body.gated{{display:block;min-height:100vh}}
       <div class="form-grid">
         <div class="full"><label>API Name</label><input id="ex-name" placeholder="Binance Spot" autocomplete="off"/></div>
         <div><label>API Key</label><input id="ex-key" placeholder="Paste key" autocomplete="off"/></div>
-        <div><label>API Secret</label><input id="ex-secret" type="password" placeholder="Paste secret (cleared after save)" autocomplete="new-password"/></div>
+        <div><label>API Secret</label><input id="ex-secret" type="password" placeholder="Paste secret (kept until Connect succeeds)" autocomplete="new-password"/></div>
       </div>
       <div class="ctrl-grid" id="ex-actions"></div>
       <div class="sub" style="margin-top:.8rem">Public market data works without private credentials. Live execution stays disabled until legal authorization is verified.</div>
@@ -1925,7 +1925,16 @@ document.getElementById('sc-save-filters').onclick = async () => {{
   await scannerPost('/api/admin/market-scanner/filters', body);
   load('/api/admin/market-scanner/');
 }};
-function renderExchange(j) {{
+function exchangeCredInputsBusy() {{
+  const key = document.getElementById('ex-key');
+  const secret = document.getElementById('ex-secret');
+  const name = document.getElementById('ex-name');
+  const active = document.activeElement;
+  if (active === key || active === secret || active === name) return true;
+  if ((key && key.value.trim()) || (secret && secret.value)) return true;
+  return false;
+}}
+function renderExchange(j, {{ clearCredInputs = false }} = {{}}) {{
   const s = j.settings || j.view || j;
   const rows = [
     ['API Name', s.api_name || j.api_name || '—'],
@@ -1942,10 +1951,20 @@ function renderExchange(j) {{
   ).join('');
   document.getElementById('ex-meta').innerHTML =
     `<span class="pill">withdraw forbidden</span><span class="pill ${{j.live_orders_allowed?'bad':'ok'}}">live ${{j.live_orders_allowed?'ON':'gated'}}</span>`;
-  if (s.api_name) document.getElementById('ex-name').value = s.api_name;
-  // never populate secret from server
-  document.getElementById('ex-secret').value = '';
-  document.getElementById('ex-key').placeholder = s.api_key_hint ? ('Stored ' + s.api_key_hint + ' — paste to replace') : 'Paste key';
+  const nameEl = document.getElementById('ex-name');
+  const keyEl = document.getElementById('ex-key');
+  const secretEl = document.getElementById('ex-secret');
+  // Do not overwrite what the user is typing / pasting (auto-refresh used to wipe these).
+  if (s.api_name && nameEl && !nameEl.value.trim() && document.activeElement !== nameEl) {{
+    nameEl.value = s.api_name;
+  }}
+  if (keyEl) {{
+    keyEl.placeholder = s.api_key_hint ? ('Stored ' + s.api_key_hint + ' — paste to replace') : 'Paste key';
+  }}
+  if (clearCredInputs) {{
+    if (secretEl) secretEl.value = '';
+    if (keyEl) keyEl.value = '';
+  }}
   document.getElementById('ex-actions').innerHTML = EX_ACTIONS.map(a =>
     `<button type="button" class="ctrl-btn ${{a.warn?'warn':''}}" data-ex="${{a.id}}"><span class="t">${{a.title}}</span><span class="d">${{a.detail}}</span></button>`
   ).join('');
@@ -1962,23 +1981,43 @@ async function postExchange(actionId) {{
     if (!api_key || !api_secret) {{ alert('API Key and API Secret are required for this action'); return; }}
     body = JSON.stringify({{ api_name, api_key, api_secret }});
   }}
-  const r = await fetch(a.path, {{
-    method,
-    headers: {{ 'X-Admin-Password': adminPwd, ...(body ? {{'Content-Type':'application/json'}} : {{}}) }},
-    body,
-  }});
-  const j = await r.json();
-  // clear secret from DOM immediately
-  document.getElementById('ex-secret').value = '';
-  document.getElementById('ex-key').value = '';
+  const headers = {{
+    ...(body ? {{ 'Content-Type': 'application/json' }} : {{}}),
+  }};
+  // Credential write / disconnect are high-risk and require explicit confirm header.
+  if (actionId === 'connect' || actionId === 'disconnect' || actionId === 'rotate') {{
+    headers['X-Confirm-High-Risk'] = 'CONFIRM';
+  }}
+  const r = await fetch(a.path, {{ method, headers, body }});
+  let j = {{}};
+  try {{ j = await r.json(); }} catch {{ j = {{ ok: false, detail: 'invalid_json' }}; }}
   document.getElementById('ex-out').textContent = JSON.stringify(j, null, 2);
-  if (j.view || j.settings) renderExchange(j.view ? {{...j, settings:j.view}} : j);
-  else load('/api/admin/exchange-api/');
+  const storedOk = r.ok && j && (j.view?.api_key_present || j.action === 'disconnect_api' || j.ok === true);
+  const authBlocked = r.status === 401 || r.status === 403;
+  if (authBlocked) {{
+    alert(j.detail === 'confirmation_required'
+      ? 'High-risk confirmation failed — try Connect again.'
+      : ('Request blocked: ' + (j.detail || r.status)));
+    return; // keep pasted key/secret
+  }}
+  if (a.needsCreds && storedOk) {{
+    // Clear from DOM only after credentials were accepted/stored.
+    renderExchange(j.view ? {{ ...j, settings: j.view }} : j, {{ clearCredInputs: true }});
+  }} else if (j.view || j.settings) {{
+    renderExchange(j.view ? {{ ...j, settings: j.view }} : j, {{ clearCredInputs: false }});
+  }} else if (!a.needsCreds) {{
+    load('/api/admin/exchange-api/');
+  }}
+  if (a.needsCreds && !storedOk) {{
+    const err = j.last_api_error || j.error || j.detail || 'connect_failed';
+    alert('Could not verify API credentials: ' + err + '\\nKey/secret were kept in the form so you can fix and retry.');
+  }}
 }}
 document.getElementById('ex-actions').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-ex]');
   if (!btn) return;
   const id = btn.dataset.ex;
+  if (id === 'connect' && !confirm('Save encrypted API credentials and verify connection?')) return;
   if (id === 'disconnect' && !confirm('Disconnect and wipe stored API credentials?')) return;
   if (id === 'rotate' && !confirm('Rotate credentials? Old secret will be replaced.')) return;
   postExchange(id);
@@ -2125,7 +2164,11 @@ async function load(path) {{
 }}
 function schedule() {{
   if (timer) clearInterval(timer);
-  if (autoOn) timer = setInterval(() => load(active), 5000);
+  if (autoOn) timer = setInterval(() => {{
+    // Don't interrupt API key/secret paste or Connect on the exchange form.
+    if (String(active).includes('/exchange-api') && exchangeCredInputsBusy()) return;
+    load(active);
+  }}, 5000);
 }}
 document.getElementById('sig-body').addEventListener('click', (e) => {{
   const tr = e.target.closest('tr[data-sid]');
