@@ -649,13 +649,34 @@ class SpotTABot:
                     logger.warning("resync protection failed symbol=%s err=%s", display, exc)
             synced.append(display)
 
-        # Drop local positions that no longer exist on the exchange (except dust already filtered).
+        # Drop local positions that no longer exist (or are dust) on the exchange —
+        # e.g. TP/SL filled on Binance while local book still held the full size.
         local = list(self.execution.portfolio.open_symbols())
+        marks = getattr(self.execution.portfolio, "mark_prices", {}) or {}
         for display in local:
             base = str(display).split("/")[0].upper()
             info = assets.get(base) or {}
             qty = float(info.get("locked") or 0) + float(info.get("free") or 0)
-            if qty <= 0:
+            key = self.execution.portfolio._key(display)
+            pos = self.execution.portfolio.position_for(display)
+            entry = float(getattr(pos, "entry_px", 0.0) or 0.0) if pos else 0.0
+            mid = float(marks.get(key) or entry or 0.0)
+            notional = qty * mid if mid > 0 else 0.0
+            if qty <= 0 or notional < 5.0:
+                logger.info(
+                    "resync drop closed/dust position symbol=%s exchange_qty=%.8f notional=%.4f",
+                    display,
+                    qty,
+                    notional,
+                )
+                self.execution.portfolio.pending_orders = [
+                    o
+                    for o in self.execution.portfolio.pending_orders
+                    if not (
+                        self.execution.portfolio._key(o.symbol) == key
+                        and o.order_type in {"stop_loss", "take_profit"}
+                    )
+                ]
                 self.execution.portfolio._context_symbol = display
                 self.execution.portfolio.position = None
         return synced
