@@ -87,7 +87,10 @@ class TradeManagementEngine:
                 )
         partials = self._partial_fills(bot, ledger)
 
-        settle = self._settle_counts(completed)
+        # Counts only from this live session window (not lifetime Binance history).
+        session_rows = self._session_completed_rows(completed)
+        settle = self._settle_counts(session_rows)
+        settle["session_started_at"] = self._session_started_at()
         return {
             "ok": True,
             "section": "16_trade_management_page",
@@ -96,14 +99,15 @@ class TradeManagementEngine:
             "current_price": price_f,
             "open_positions": open_positions,
             "pending_orders": pending,
-            "completed_trades": completed,
+            # Table also scoped to session so old account history does not spam.
+            "completed_trades": session_rows,
             "cancelled_orders": cancelled,
             "rejected_orders": list(reversed(rejected))[:100],
             "partial_fills": list(reversed(partials))[:100],
             "counts": {
                 "open_positions": len(open_positions),
                 "pending_orders": len(pending),
-                "completed_trades": len(completed),
+                "completed_trades": len(session_rows),
                 "cancelled_orders": len(cancelled),
                 "rejected_orders": len(rejected),
                 "partial_fills": len(partials),
@@ -114,6 +118,8 @@ class TradeManagementEngine:
                 "total_settled": settle["total_settled"],
                 "tp_pnl_usdt": settle["tp_pnl_usdt"],
                 "sl_pnl_usdt": settle["sl_pnl_usdt"],
+                "session_started_at": settle.get("session_started_at"),
+                "lookback_sec": settle.get("lookback_sec"),
             },
             "settle_summary": settle,
             "display_fields": list(DISPLAY_FIELDS),
@@ -123,9 +129,55 @@ class TradeManagementEngine:
             "hard_rule": self.cfg.as_dict()["hard_rule"],
         }
 
+    def _session_started_at(self) -> float:
+        """Live session start — bot process start, else lookback window."""
+        try:
+            lookback = float(os.getenv("TRADE_SETTLE_LOOKBACK_SEC") or 86400.0)
+        except ValueError:
+            lookback = 86400.0
+        lookback = max(3600.0, min(lookback, 7 * 86400.0))
+        now = time.time()
+        bot = get_bot()
+        started = None
+        if bot is not None:
+            started = getattr(bot, "_session_started_at", None)
+        try:
+            started_f = float(started) if started is not None else 0.0
+        except (TypeError, ValueError):
+            started_f = 0.0
+        # Prefer bot session, but never older than lookback (avoids empty after long uptime config).
+        floor = now - lookback
+        if started_f > 0:
+            return max(started_f, floor)
+        return floor
+
+    def _session_completed_rows(self, completed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Session-scoped unique settles only (no lifetime Binance spam / no double count)."""
+        started = self._session_started_at()
+        scoped: list[dict[str, Any]] = []
+        for r in completed or []:
+            try:
+                ts = float(r.get("closed_at") or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            # Require a real close time inside the session window.
+            if ts <= 0 or ts < started:
+                continue
+            try:
+                net = float(r.get("net_pnl") or 0)
+            except (TypeError, ValueError):
+                net = 0.0
+            # Spot bot size ~$20/trade — reject contaminated historical FIFO PnL.
+            if abs(net) > 40.0:
+                continue
+            if not self._sane_close_row(r):
+                continue
+            scoped.append(r)
+        return self._dedupe_completed_rows(scoped)
+
     @staticmethod
     def _settle_counts(completed: list[dict[str, Any]]) -> dict[str, Any]:
-        """Count TP/SL hits from completed trade rows."""
+        """Count TP/SL hits from completed trade rows (already session-deduped)."""
         tp = sl = partial = other = 0
         tp_pnl = sl_pnl = 0.0
         for r in completed or []:
@@ -146,6 +198,10 @@ class TradeManagementEngine:
                 sl_pnl += net
             else:
                 other += 1
+        try:
+            lookback = float(os.getenv("TRADE_SETTLE_LOOKBACK_SEC") or 86400.0)
+        except ValueError:
+            lookback = 86400.0
         return {
             "tp_hits": tp,
             "sl_hits": sl,
@@ -155,6 +211,7 @@ class TradeManagementEngine:
             "tp_pnl_usdt": round(tp_pnl, 4),
             "sl_pnl_usdt": round(sl_pnl, 4),
             "net_settled_pnl_usdt": round(tp_pnl + sl_pnl, 4),
+            "lookback_sec": lookback,
         }
 
     @staticmethod
@@ -486,6 +543,7 @@ class TradeManagementEngine:
         # Hard-include recent live movers from known fills path.
         for extra in ("WOOUSDT", "APTUSDT", "JUPUSDT", "AEVOUSDT", "GALAUSDT", "PEPEUSDT", "MUBARAKUSDT"):
             symbols.add(extra)
+        session_start = self._session_started_at()
         for sym in sorted(symbols):
             try:
                 tr = client.query_trades(sym, limit=80, force=True)
@@ -498,14 +556,20 @@ class TradeManagementEngine:
             base = sym[:-4] if sym.endswith("USDT") else sym
             display = f"{base}/USDT"
             # One sell can match multiple FIFO buy lots → collapse to one row per exit ts.
-            for c in self._aggregate_fifo_lots(closed)[-20:]:
+            for c in self._aggregate_fifo_lots(closed)[-40:]:
                 entry = float(c.get("entry_px") or 0)
                 exit_px = float(c.get("price") or 0)
                 qty = float(c.get("qty") or 0)
                 net = float(c.get("pnl") or 0)
                 fee = float(c.get("fee") or 0)
+                ts = float(c.get("ts") or 0)
+                # Skip pre-session account history (old RAY/JUP closes inflate TP/SL counts).
+                if ts > 0 and ts < session_start:
+                    continue
                 # Skip dust fragments (< ~$1 notional).
                 if entry > 0 and qty * entry < 1.0:
+                    continue
+                if abs(net) > 40.0:
                     continue
                 row = {
                     "trade_id": f"bn_{sym}_{int(float(c.get('ts') or 0) * 1000)}",
@@ -523,7 +587,7 @@ class TradeManagementEngine:
                     "strategy_name": "live_binance",
                     "entry_reason": "binance_fifo",
                     "exit_reason": "exchange_fill",
-                    "closed_at": float(c.get("ts") or 0),
+                    "closed_at": ts,
                     "source": "binance_mytrades",
                 }
                 if self._sane_close_row(row):
@@ -580,13 +644,15 @@ class TradeManagementEngine:
         return out
 
     def _dedupe_completed_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Keep one row per logical close (same symbol ≈ same time). Prefer fuller qty."""
+        """Keep one row per logical close. Prefer fuller qty / bot completion."""
         ranked = sorted(
             rows,
             key=lambda r: (
                 float(r.get("closed_at") or 0),
                 float(r.get("position_quantity") or 0),
-                1 if str(r.get("source") or "") == "trade_completions" else 0,
+                2 if str(r.get("source") or "") == "trade_completions" else (
+                    1 if str(r.get("source") or "") == "binance_mytrades" else 0
+                ),
             ),
             reverse=True,
         )
@@ -596,6 +662,7 @@ class TradeManagementEngine:
             ts = float(row.get("closed_at") or 0)
             qty = float(row.get("position_quantity") or 0)
             entry = float(row.get("entry_price") or row.get("average_entry_price") or 0)
+            exit_px = float(row.get("current_price") or row.get("exit_price") or 0)
             # Drop dust.
             if entry > 0 and qty * entry < 1.0:
                 continue
@@ -605,12 +672,26 @@ class TradeManagementEngine:
                     continue
                 pts = float(prev.get("closed_at") or 0)
                 pqty = float(prev.get("position_quantity") or 0)
-                # Same close window (~2 min) → duplicate of one settle.
-                if abs(ts - pts) <= 120.0:
-                    # Overlapping size (fragment vs full) or nearly equal.
-                    if pqty <= 0 or qty <= 0 or min(qty, pqty) / max(qty, pqty) >= 0.15:
-                        dup = True
-                        break
+                pexit = float(prev.get("current_price") or prev.get("exit_price") or 0)
+                dt = abs(ts - pts)
+                size_ratio = (
+                    (min(qty, pqty) / max(qty, pqty))
+                    if qty > 0 and pqty > 0
+                    else 0.0
+                )
+                exit_close = (
+                    exit_px > 0
+                    and pexit > 0
+                    and abs(exit_px - pexit) / max(exit_px, pexit) <= 0.005
+                )
+                # Tight window: completion + Binance copy of the same fill.
+                if dt <= 120.0 and (size_ratio >= 0.15 or exit_close or qty <= 0 or pqty <= 0):
+                    dup = True
+                    break
+                # Wider window: only collapse when size and exit both match (same order).
+                if dt <= 900.0 and size_ratio >= 0.7 and exit_close:
+                    dup = True
+                    break
             if not dup:
                 kept.append(row)
         kept.sort(key=lambda r: float(r.get("closed_at") or 0), reverse=True)
