@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Cookie, Header, HTTPException, Request
 
-from spot_ta_bot.admin.deps import PASSWORD
+from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE
 from spot_ta_bot.modules.admin_permissions.confirmation import (
     CONFIRM_HEADER,
     is_high_risk_permission,
@@ -42,6 +42,7 @@ def require_secure(
         x_csrf_token: str | None = Header(default=None),
         x_admin_totp: str | None = Header(default=None),
         x_confirm_high_risk: str | None = Header(default=None, alias=CONFIRM_HEADER),
+        spot_ta_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
     ) -> dict[str, Any]:
         path = request.url.path
         method = request.method
@@ -59,7 +60,7 @@ def require_secure(
             )
             raise HTTPException(status_code=403, detail="ip_not_allowed")
 
-        session = get_session(x_admin_session)
+        session = get_session(spot_ta_session) or get_session(x_admin_session)
         authed = False
         role = resolve_role(x_admin_role)
 

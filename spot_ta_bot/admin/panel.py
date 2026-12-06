@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
 
-from spot_ta_bot.admin.deps import STATUS_PATH, require_admin
+from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, STATUS_PATH, require_admin
 from spot_ta_bot.admin.modules import ADMIN_MODULES
 from spot_ta_bot.admin.modules import (
     api_integration,
@@ -48,10 +49,88 @@ from spot_ta_bot.admin.modules import (
     trading_modes,
 )
 from spot_ta_bot.engines import BACKEND_ENGINES
+from spot_ta_bot.modules.security_failure.auth import (
+    SESSION_TTL_SEC,
+    create_session,
+    destroy_session,
+    get_session,
+    timing_safe_password_check,
+    totp_enabled,
+    totp_secret,
+    verify_totp,
+)
 from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import read_status
 
 app = FastAPI(title="Spot TA Bot Admin", version="0.4.0-admin-3.1")
+
+
+class LoginBody(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+    totp: str | None = Field(default=None, max_length=16)
+    role: str | None = Field(default=None, max_length=32)
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=SESSION_TTL_SEC,
+        path="/",
+    )
+
+
+@app.post("/api/login")
+async def api_login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
+    if not timing_safe_password_check(body.password, PASSWORD):
+        raise HTTPException(status_code=401, detail="invalid_password")
+    if totp_enabled() and not verify_totp(totp_secret(), body.totp or ""):
+        raise HTTPException(status_code=401, detail="totp_required_or_invalid")
+    ip = request.client.host if request.client else None
+    sess = create_session(role=body.role, ip=ip)
+    _set_session_cookie(response, sess["session_token"])
+    return {
+        "ok": True,
+        "authenticated": True,
+        "role": sess["role"],
+        "csrf_token": sess["csrf_token"],
+        "expires_at": sess["expires_at"],
+        "ttl_sec": sess["ttl_sec"],
+        "totp_enabled": totp_enabled(),
+    }
+
+
+@app.post("/api/logout")
+async def api_logout(
+    response: Response,
+    spot_ta_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict[str, Any]:
+    destroy_session(spot_ta_session)
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True, "authenticated": False}
+
+
+@app.get("/api/me")
+async def api_me(
+    spot_ta_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict[str, Any]:
+    sess = get_session(spot_ta_session)
+    if sess is None:
+        return {
+            "ok": True,
+            "authenticated": False,
+            "totp_enabled": totp_enabled(),
+        }
+    return {
+        "ok": True,
+        "authenticated": True,
+        "role": sess.role,
+        "csrf_token": sess.csrf_token,
+        "expires_at": sess.expires_at,
+        "totp_enabled": totp_enabled(),
+    }
 
 for mod in (
     dashboard,
@@ -156,7 +235,8 @@ async def home() -> str:
 body{{margin:0;font-family:"IBM Plex Sans",ui-sans-serif,sans-serif;background:
   radial-gradient(1200px 600px at 10% -10%, #12202c 0%, transparent 55%),
   radial-gradient(900px 500px at 100% 0%, #0f1a16 0%, transparent 50%),
-  var(--bg);color:var(--text);display:grid;grid-template-columns:260px 1fr;min-height:100vh}}
+  var(--bg);color:var(--text);min-height:100vh}}
+#app-shell:not([hidden]){{display:grid;grid-template-columns:260px 1fr;min-height:100vh}}
 aside{{border-right:1px solid var(--line);background:rgba(13,20,28,.92);padding:1.1rem .9rem;overflow:auto}}
 main{{padding:1.25rem 1.5rem 2rem;overflow:auto}}
 h1{{font-size:1.2rem;margin:0 0 .2rem;font-weight:600;letter-spacing:.01em}}
@@ -273,10 +353,43 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:1rem;max-height:70vh;overflow:auto;font-size:.8rem;font-family:"IBM Plex Mono",monospace}}
 .card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem}}
 @media (max-width:1100px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-@media (max-width:860px){{body{{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}} .grid{{grid-template-columns:1fr 1fr}} .status-grid{{grid-template-columns:1fr}}}}
+@media (max-width:860px){{#app-shell:not([hidden]){{grid-template-columns:1fr}} aside{{border-right:0;border-bottom:1px solid var(--line)}} .grid{{grid-template-columns:1fr 1fr}} .status-grid{{grid-template-columns:1fr}}}}
 @media (max-width:520px){{.grid{{grid-template-columns:1fr}}}}
+#login-gate{{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:1.5rem;
+  background:radial-gradient(ellipse at 30% 20%,#143028 0%,transparent 45%),radial-gradient(ellipse at 80% 80%,#122238 0%,transparent 40%),var(--bg)}}
+#login-gate[hidden]{{display:none !important}}
+.login-card{{width:min(420px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.6rem 1.5rem 1.4rem;box-shadow:0 18px 50px rgba(0,0,0,.35)}}
+.login-card .brand{{letter-spacing:.14em;text-transform:uppercase;font-size:.72rem;color:var(--accent);font-weight:600}}
+.login-card h1{{margin:.35rem 0 .25rem;font-size:1.55rem;font-weight:600}}
+.login-card .sub{{margin:0 0 1.2rem}}
+.login-card label{{display:block;font-size:.78rem;color:var(--muted);margin:0 0 .35rem}}
+.login-card input{{width:100%;box-sizing:border-box;background:var(--panel2);border:1px solid var(--line);color:var(--text);
+  border-radius:8px;padding:.7rem .85rem;font:inherit;margin:0 0 .9rem}}
+.login-card input:focus{{outline:1px solid var(--accent);border-color:var(--accent)}}
+.login-card .btn{{width:100%;justify-content:center;padding:.75rem 1rem}}
+.login-card .err{{color:var(--bad);font-size:.85rem;min-height:1.2em;margin:.35rem 0 .7rem}}
+.login-card .hint{{margin-top:.9rem;font-size:.78rem;color:var(--muted)}}
+#app-shell[hidden]{{display:none !important}}
+body.gated{{display:block;min-height:100vh}}
 </style></head>
-<body>
+<body class="gated">
+<div id="login-gate">
+  <form class="login-card" id="login-form" autocomplete="on">
+    <div class="brand">Spot TA · Admin</div>
+    <h1>Sign in</h1>
+    <p class="sub">Enter the admin password to open the control panel.</p>
+    <label for="login-password">Password</label>
+    <input id="login-password" name="password" type="password" placeholder="Admin password" autocomplete="current-password" required autofocus/>
+    <div id="totp-wrap" hidden>
+      <label for="login-totp">Authenticator code</label>
+      <input id="login-totp" name="totp" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="6-digit TOTP" autocomplete="one-time-code"/>
+    </div>
+    <div class="err" id="login-err" aria-live="polite"></div>
+    <button class="btn" type="submit" id="login-submit">Login</button>
+    <p class="hint">Session cookie auth · Spot only · Live trading gated</p>
+  </form>
+</div>
+<div id="app-shell" hidden>
 <aside>
   <div class="brand">Spot TA · Admin</div>
   <h1>Control Panel</h1>
@@ -285,13 +398,11 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
 </aside>
 <main>
   <div class="top">
-    <div>
-      <div class="sub" style="margin:0 0 .35rem">Admin password</div>
-      <input id="pwd" type="password" placeholder="X-Admin-Password" autocomplete="current-password"/>
-    </div>
-    <button class="btn" id="load">Refresh</button>
+    <button class="btn" id="load" type="button">Refresh</button>
     <button class="btn secondary" id="auto" type="button">Auto: on</button>
+    <button class="btn secondary" id="logout" type="button">Logout</button>
     <span id="health" class="pill">health…</span>
+    <span id="auth-role" class="pill">role…</span>
   </div>
 
   <section id="view-dashboard">
@@ -695,7 +806,6 @@ const PERF = [
   {{key:'profit_factor_display', label:'Profit Factor', hint:'Gross win / |loss|', raw:true}},
   {{key:'maximum_drawdown', label:'Maximum Drawdown', hint:'Peak to trough', pct:true}},
 ];
-const pwd = document.getElementById('pwd');
 const out = document.getElementById('out');
 const title = document.getElementById('title');
 const pathEl = document.getElementById('path');
@@ -787,8 +897,9 @@ const CONTROLS = [
 let active = '/api/admin/dashboard/';
 let autoOn = true;
 let timer = null;
-pwd.value = localStorage.getItem('admin_pwd') || '';
-pwd.addEventListener('change', () => localStorage.setItem('admin_pwd', pwd.value));
+let adminPwd = '';
+let csrfToken = '';
+let healthTimer = null;
 
 function fmtMoney(v, signed=false) {{
   const n = Number(v);
@@ -912,7 +1023,7 @@ async function selectSignal(sid) {{
   document.querySelectorAll('#sig-body tr').forEach(tr => {{
     tr.classList.toggle('active', tr.dataset.sid === sid);
   }});
-  const headers = {{ 'X-Admin-Password': pwd.value }};
+  const headers = {{ 'X-Admin-Password': adminPwd }};
   const [dec, rec, aud] = await Promise.all([
     fetch(`/api/admin/signal-management/signals/${{encodeURIComponent(sid)}}/decision`, {{ headers }}).then(r => r.json()),
     fetch(`/api/admin/signal-management/signals/${{encodeURIComponent(sid)}}`, {{ headers }}).then(r => r.json()),
@@ -933,7 +1044,7 @@ async function selectSignal(sid) {{
 async function loadSignalMgmt() {{
   const status = document.getElementById('sig-status-filter').value;
   const qs = status ? `?status=${{encodeURIComponent(status)}}&limit=100` : '?limit=100';
-  const r = await fetch('/api/admin/signal-management/signals' + qs, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch('/api/admin/signal-management/signals' + qs, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
   renderSignalMgmt(j);
   if (sigState.selected) await selectSignal(sigState.selected);
@@ -944,7 +1055,7 @@ async function sigChange(action) {{
   if (!note.trim()) {{ alert('Note required — changes must be logged.'); return; }}
   const r = await fetch(`/api/admin/signal-management/signals/${{encodeURIComponent(sigState.selected)}}/change`, {{
     method: 'POST',
-    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    headers: {{ 'X-Admin-Password': adminPwd, 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ action, note, actor: 'admin' }}),
   }});
   const j = await r.json();
@@ -979,7 +1090,7 @@ function renderTradesBucket() {{
   }}).join('');
 }}
 async function loadTrades() {{
-  const r = await fetch('/api/admin/trades/', {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch('/api/admin/trades/', {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   tmState.snap = await r.json();
   document.querySelectorAll('#tm-tabs button').forEach(b => b.classList.toggle('active', b.dataset.bucket === tmState.bucket));
   renderTradesBucket();
@@ -990,7 +1101,7 @@ async function selectTrade(tid) {{
   document.querySelectorAll('#tm-body tr').forEach(tr => tr.classList.toggle('active', tr.dataset.tid === tid));
   document.getElementById('tm-cancel').disabled = tmState.bucket !== 'pending_orders' || !tid;
   if (!tid) return;
-  const r = await fetch(`/api/admin/trades/details/${{tid.split('/').map(encodeURIComponent).join('/')}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch(`/api/admin/trades/details/${{tid.split('/').map(encodeURIComponent).join('/')}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
   document.getElementById('tm-detail-summary').textContent = (j.bucket || '') + ' · ' + tid;
   document.getElementById('tm-detail-out').textContent = JSON.stringify(j.trade || j, null, 2);
@@ -1010,7 +1121,7 @@ async function tmAction(action, extra = {{}}) {{
   }};
   const r = await fetch('/api/admin/trades/action', {{
     method: 'POST',
-    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    headers: {{ 'X-Admin-Password': adminPwd, 'Content-Type': 'application/json' }},
     body: JSON.stringify(body),
   }});
   const j = await r.json();
@@ -1095,13 +1206,13 @@ function renderStrategies(j, evaluation) {{
   document.getElementById('strat-out').textContent = JSON.stringify({{evaluation: evaluation || j.status_evaluation, dedupe}}, null, 2);
 }}
 async function loadStrategies() {{
-  const r = await fetch('/api/admin/strategy/', {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch('/api/admin/strategy/', {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
   renderStrategies(j, j.status_evaluation);
   return j;
 }}
 async function evalStrategies() {{
-  const r = await fetch('/api/admin/strategy/evaluate', {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch('/api/admin/strategy/evaluate', {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
   renderStrategies({{ strategies: (j.catalog||{{}}).strategies || stratState.strategies, dedupe: (j.catalog||{{}}).dedupe }}, j.evaluation);
 }}
@@ -1142,7 +1253,7 @@ async function saveStrategies() {{
   }});
   const r = await fetch('/api/admin/strategy/catalog', {{
     method: 'PUT',
-    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    headers: {{ 'X-Admin-Password': adminPwd, 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ strategies }}),
   }});
   const j = await r.json();
@@ -1205,7 +1316,7 @@ function renderMtf(j) {{
 async function loadMtf() {{
   const symbol = document.getElementById('mtf-symbol').value.trim() || 'BTC/USDT';
   const r = await fetch(`/api/admin/multi-timeframe/?symbol=${{encodeURIComponent(symbol)}}`, {{
-    headers: {{ 'X-Admin-Password': pwd.value }},
+    headers: {{ 'X-Admin-Password': adminPwd }},
   }});
   const j = await r.json();
   if (!j.ok) {{ document.getElementById('mtf-out').textContent = JSON.stringify(j, null, 2); return; }}
@@ -1220,7 +1331,7 @@ async function saveMtfSettings() {{
   }};
   const r = await fetch('/api/admin/multi-timeframe/settings', {{
     method: 'POST',
-    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    headers: {{ 'X-Admin-Password': adminPwd, 'Content-Type': 'application/json' }},
     body: JSON.stringify(body),
   }});
   const j = await r.json();
@@ -1295,7 +1406,7 @@ async function loadIndicatorHistory() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
   const tf = document.getElementById('ind-tf').value || '5m';
   const r = await fetch(`/api/admin/indicators/history?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}&limit=40`, {{
-    headers: {{ 'X-Admin-Password': pwd.value }}
+    headers: {{ 'X-Admin-Password': adminPwd }}
   }});
   const j = await r.json();
   const tb = document.querySelector('#ind-hist-table tbody');
@@ -1309,7 +1420,7 @@ async function loadIndicatorCompare() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
   const tf = document.getElementById('ind-tf').value || '5m';
   const r = await fetch(`/api/admin/indicators/compare?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
-    headers: {{ 'X-Admin-Password': pwd.value }}
+    headers: {{ 'X-Admin-Password': adminPwd }}
   }});
   const j = await r.json();
   const tb = document.querySelector('#ind-compare-table tbody');
@@ -1323,7 +1434,7 @@ async function loadIndicators() {{
   const sym = document.getElementById('ind-symbol').value || 'BTC/USDT';
   const tf = document.getElementById('ind-tf').value || '5m';
   const r = await fetch(`/api/admin/indicators/?symbol=${{encodeURIComponent(sym)}}&interval=${{encodeURIComponent(tf)}}`, {{
-    headers: {{ 'X-Admin-Password': pwd.value }}
+    headers: {{ 'X-Admin-Password': adminPwd }}
   }});
   const j = await r.json();
   if (!j.ok) {{ showView('json'); out.textContent = JSON.stringify(j, null, 2); return; }}
@@ -1368,7 +1479,7 @@ async function saveIndicators() {{
   if (flat.volume?.params) body.volume_ma = flat.volume.params.volume_ma;
   const r = await fetch('/api/admin/indicators/settings', {{
     method: 'POST',
-    headers: {{ 'Content-Type': 'application/json', 'X-Admin-Password': pwd.value }},
+    headers: {{ 'Content-Type': 'application/json', 'X-Admin-Password': adminPwd }},
     body: JSON.stringify(body),
   }});
   const j = await r.json();
@@ -1505,7 +1616,7 @@ async function loadChart() {{
   const symbol = document.getElementById('ch-symbol').value.trim() || 'BTC/USDT';
   const chart_type = document.getElementById('ch-type').value;
   const url = `/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeTf}}&limit=300&chart_type=${{chart_type}}`;
-  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
   if (!j.ok) {{ document.getElementById('ch-out').textContent = JSON.stringify(j, null, 2); return; }}
   renderChart(j);
@@ -1617,7 +1728,7 @@ async function renderRegressionView(j) {{
   if (regCandleSeries) {{ try {{ chart.removeSeries(regCandleSeries); }} catch(e){{}} regCandleSeries = null; }}
   const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
   const lookback = document.getElementById('reg-lookback').value || 100;
-  const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const cj = await cr.json();
   regCandleSeries = chart.addCandlestickSeries({{
     upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
@@ -1700,7 +1811,7 @@ async function loadRegression() {{
     upper_deviation: String(ctrls.upper_deviation),
     lower_deviation: String(ctrls.lower_deviation),
   }});
-  const r = await fetch(`/api/admin/regression/?${{qs}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch(`/api/admin/regression/?${{qs}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const j = await r.json();
   if (!j.ok) {{ document.getElementById('reg-out').textContent = JSON.stringify(j, null, 2); return; }}
   // Apply visibility toggles client-side for preview before save
@@ -1722,7 +1833,7 @@ async function saveRegressionSettings() {{
   const body = readRegControls();
   const r = await fetch('/api/admin/regression/settings', {{
     method: 'POST',
-    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    headers: {{ 'X-Admin-Password': adminPwd, 'Content-Type': 'application/json' }},
     body: JSON.stringify(body),
   }});
   const j = await r.json();
@@ -1775,7 +1886,7 @@ function renderScanner(j) {{
 async function scannerPost(path, body) {{
   const r = await fetch(path, {{
     method:'POST',
-    headers:{{'X-Admin-Password': pwd.value, 'Content-Type':'application/json'}},
+    headers:{{'X-Admin-Password': adminPwd, 'Content-Type':'application/json'}},
     body: body ? JSON.stringify(body) : undefined,
   }});
   const j = await r.json();
@@ -1853,7 +1964,7 @@ async function postExchange(actionId) {{
   }}
   const r = await fetch(a.path, {{
     method,
-    headers: {{ 'X-Admin-Password': pwd.value, ...(body ? {{'Content-Type':'application/json'}} : {{}}) }},
+    headers: {{ 'X-Admin-Password': adminPwd, ...(body ? {{'Content-Type':'application/json'}} : {{}}) }},
     body,
   }});
   const j = await r.json();
@@ -1901,7 +2012,7 @@ async function postControl(action, policy) {{
   if (policy) body.policy = policy;
   const r = await fetch('/api/admin/trading-control/', {{
     method: 'POST',
-    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    headers: {{ 'X-Admin-Password': adminPwd, 'Content-Type': 'application/json' }},
     body: JSON.stringify(body),
   }});
   const j = await r.json();
@@ -1949,21 +2060,21 @@ async function load(path) {{
   else if (isTrades) showView('trades');
   else {{ showView('json'); out.textContent = 'Loading…'; }}
   if (isChart) {{
-    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
     document.getElementById('ch-symbol').value = sym;
     await loadChart();
     return;
   }}
   if (isInd) {{
-    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
     document.getElementById('ind-symbol').value = sym;
     await loadIndicators();
     return;
   }}
   if (isReg) {{
-    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
     document.getElementById('reg-symbol').value = sym;
     const lb = (((st.status||{{}}).analysis||{{}}).regression||{{}}).config;
@@ -1972,7 +2083,7 @@ async function load(path) {{
     return;
   }}
   if (isMtf) {{
-    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': pwd.value }} }}).then(r=>r.json()).catch(()=>({{}}));
+    const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
     document.getElementById('mtf-symbol').value = sym;
     await loadMtf();
@@ -1990,7 +2101,7 @@ async function load(path) {{
     await loadTrades();
     return;
   }}
-  const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const r = await fetch(path, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const text = await r.text();
   let j = null;
   try {{ j = JSON.parse(text); }} catch {{}}
@@ -2065,10 +2176,95 @@ document.getElementById('auto').onclick = () => {{
   document.getElementById('auto').textContent = 'Auto: ' + (autoOn ? 'on' : 'off');
   schedule();
 }};
-refreshHealth();
-setInterval(refreshHealth, 10000);
-document.querySelector('nav button')?.classList.add('active');
-load(active);
-schedule();
+document.getElementById('logout').onclick = () => doLogout();
+document.getElementById('login-form').addEventListener('submit', doLogin);
+
+async function showLoginGate(me) {{
+  document.body.classList.add('gated');
+  document.getElementById('login-gate').hidden = false;
+  document.getElementById('app-shell').hidden = true;
+  if (timer) clearInterval(timer);
+  const totpOn = !!(me && me.totp_enabled);
+  document.getElementById('totp-wrap').hidden = !totpOn;
+  document.getElementById('login-err').textContent = '';
+  document.getElementById('login-password').focus();
+}}
+
+async function enterApp(me) {{
+  document.body.classList.remove('gated');
+  document.getElementById('login-gate').hidden = true;
+  document.getElementById('app-shell').hidden = false;
+  document.getElementById('auth-role').textContent = 'role: ' + (me.role || 'admin');
+  csrfToken = me.csrf_token || '';
+  refreshHealth();
+  if (!healthTimer) healthTimer = setInterval(refreshHealth, 10000);
+  document.querySelector('nav button')?.classList.add('active');
+  await load(active);
+  schedule();
+}}
+
+async function doLogin(e) {{
+  e.preventDefault();
+  const err = document.getElementById('login-err');
+  err.textContent = '';
+  const password = document.getElementById('login-password').value;
+  const totp = document.getElementById('login-totp').value.trim();
+  const btn = document.getElementById('login-submit');
+  btn.disabled = true;
+  try {{
+    const r = await fetch('/api/login', {{
+      method: 'POST',
+      credentials: 'include',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ password, totp: totp || null }}),
+    }});
+    const j = await r.json().catch(() => ({{}}));
+    if (!r.ok || !j.ok) {{
+      err.textContent = j.detail === 'totp_required_or_invalid'
+        ? 'Authenticator code required or invalid'
+        : 'Invalid password';
+      return;
+    }}
+    document.getElementById('login-password').value = '';
+    document.getElementById('login-totp').value = '';
+    await enterApp(j);
+  }} catch (ex) {{
+    err.textContent = 'Login failed — check connection';
+  }} finally {{
+    btn.disabled = false;
+  }}
+}}
+
+async function doLogout() {{
+  await fetch('/api/logout', {{ method: 'POST', credentials: 'include' }}).catch(() => null);
+  csrfToken = '';
+  await showLoginGate({{ totp_enabled: false }});
+  // refresh totp flag
+  const me = await fetch('/api/me', {{ credentials: 'include' }}).then(r => r.json()).catch(() => ({{}}));
+  await showLoginGate(me);
+}}
+
+async function boot() {{
+  // Always send cookies on admin API calls (session login).
+  const _fetch = window.fetch.bind(window);
+  window.fetch = (input, init = {{}}) => {{
+    const next = {{ ...init, credentials: init.credentials || 'include' }};
+    const headers = new Headers(init.headers || {{}});
+    if (csrfToken && !headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', csrfToken);
+    // Prefer session cookie; only send password header if still set (API/tools).
+    if (adminPwd && !headers.has('X-Admin-Password')) headers.set('X-Admin-Password', adminPwd);
+    next.headers = headers;
+    return _fetch(input, next);
+  }};
+
+  const me = await fetch('/api/me', {{ credentials: 'include' }}).then(r => r.json()).catch(() => ({{ authenticated: false }}));
+  if (me && me.authenticated) {{
+    await enterApp(me);
+  }} else {{
+    await showLoginGate(me || {{}});
+  }}
+}}
+boot();
 </script>
+</div>
 </body></html>"""
