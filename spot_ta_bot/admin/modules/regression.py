@@ -1,16 +1,21 @@
-"""Admin Panel §5 — Regression Trend Advanced Auto Drawing Engine."""
+"""Admin Panel §5 — Regression Trend Advanced Auto Drawing Engine (§5.1 + §5.2)."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import current_status, require_admin
 from spot_ta_bot.market_data.binance_public import BinancePublicClient
 from spot_ta_bot.modules.analysis.regression import (
     DEFAULT_REGRESSION_TIMEFRAMES,
+    SUPPORTED_REGRESSION_SOURCES,
     RegressionConfig,
+    apply_regression_settings_to_bot,
     compute_regression,
+    load_regression_settings,
     regression_drawing_overlay,
+    save_regression_settings,
 )
 from spot_ta_bot.modules.charting import analysis_candles_for_signals, split_closed_and_forming
 from spot_ta_bot.runtime_registry import get_bot
@@ -18,11 +23,23 @@ from spot_ta_bot.runtime_registry import get_bot
 router = APIRouter(prefix="/api/admin/regression", tags=["Admin: Regression Trend Engine"])
 
 
-def _cfg_from_bot() -> RegressionConfig:
+class RegressionSettingsBody(BaseModel):
+    source: str | None = None
+    lookback: int | None = Field(default=None, ge=10, le=500)
+    upper_deviation: float | None = Field(default=None, ge=0, le=10)
+    lower_deviation: float | None = Field(default=None, ge=0, le=10)
+    channel_enabled: bool | None = None
+    show_regression_line: bool | None = None
+    show_channel: bool | None = None
+    signals_enabled: bool | None = None
+    active_timeframe: str | None = None
+    timeframes: list[str] | None = None
+
+
+def _effective_cfg() -> RegressionConfig:
     bot = get_bot()
-    if bot is not None:
-        return bot.cfg.regression
-    return RegressionConfig()
+    base = bot.cfg.regression if bot is not None else RegressionConfig()
+    return load_regression_settings(base)
 
 
 def _client() -> BinancePublicClient:
@@ -71,12 +88,112 @@ def _build_tf_drawing(
         "slope_bps_per_bar": reg.get("slope_bps_per_bar"),
         "formula": reg.get("formula"),
         "regression_line": reg.get("regression_line"),
+        "regression_channel": reg.get("regression_channel") or reg.get("channel"),
         "trendline": reg.get("trendline"),
         "channel": reg.get("channel"),
         "lines": overlay.get("lines") or {},
+        "visibility": reg.get("visibility") or overlay.get("visibility"),
         "auto_drawing": reg.get("auto_drawing"),
         "metrics": overlay.get("metrics") or {},
+        "signals_enabled": reg.get("signals_enabled"),
         "signal_candles_closed_only": True,
+    }
+
+
+def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
+    st = current_status()
+    sym = symbol or st.get("symbol") or "BTC/USDT"
+    cfg = _effective_cfg()
+    tfs = list(cfg.timeframes) if cfg.timeframes else list(DEFAULT_REGRESSION_TIMEFRAMES)
+    primary = interval or cfg.active_timeframe or (st.get("kline_interval") or tfs[0])
+    client = _client()
+    drawings: dict[str, dict] = {}
+    for tf in tfs:
+        drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=cfg, client=client)
+    if primary not in drawings:
+        drawings[primary] = _build_tf_drawing(symbol=sym, interval=primary, cfg=cfg, client=client)
+    primary_payload = drawings.get(primary) or next(iter(drawings.values()))
+    live_status_reg = (st.get("analysis") or {}).get("regression") or {}
+    return {
+        "module": "regression",
+        "ok": True,
+        "title": "Regression Trend — Advanced Auto Drawing Engine",
+        "section": "5.2_regression_channel",
+        "sections": ["5.1_linear_regression_trendline", "5.2_regression_channel"],
+        "symbol": sym,
+        "primary_interval": primary,
+        "defaults": {
+            "source": "close",
+            "lookback": 100,
+            "upper_deviation": 2.0,
+            "lower_deviation": 2.0,
+            "timeframes": list(DEFAULT_REGRESSION_TIMEFRAMES),
+            "calculation": "least_squares_linear_regression",
+            "formula": "y_hat = b0 + b1 * x ; upper = y_hat + u*σ ; lower = y_hat - l*σ",
+            "channel_enabled": True,
+            "show_regression_line": True,
+            "show_channel": True,
+            "signals_enabled": True,
+        },
+        "admin_controls": {
+            "channel_enabled": cfg.channel_enabled,
+            "lookback": cfg.lookback,
+            "upper_deviation": cfg.upper_deviation,
+            "lower_deviation": cfg.lower_deviation,
+            "source": cfg.source,
+            "active_timeframe": cfg.active_timeframe,
+            "show_regression_line": cfg.show_regression_line,
+            "show_channel": cfg.show_channel,
+            "signals_enabled": cfg.signals_enabled,
+            "supported_sources": list(SUPPORTED_REGRESSION_SOURCES),
+            "supported_timeframes": list(DEFAULT_REGRESSION_TIMEFRAMES),
+        },
+        "config": cfg.as_dict(),
+        "primary": primary_payload,
+        "drawings_by_timeframe": drawings,
+        "runtime_status_regression": {
+            "trend": live_status_reg.get("trend"),
+            "slope_bps_per_bar": live_status_reg.get("slope_bps_per_bar"),
+            "trendline": live_status_reg.get("trendline"),
+            "channel": live_status_reg.get("channel"),
+            "regression_channel": live_status_reg.get("regression_channel"),
+            "channel_position": live_status_reg.get("channel_position"),
+            "b0": live_status_reg.get("b0") or live_status_reg.get("intercept"),
+            "b1": live_status_reg.get("b1") or live_status_reg.get("slope"),
+            "r_squared": live_status_reg.get("r_squared"),
+            "residual_std": live_status_reg.get("residual_std"),
+            "distance_to_regression": live_status_reg.get("distance_to_regression"),
+            "signals_enabled": live_status_reg.get("signals_enabled"),
+        },
+        "features": [
+            "linear_regression_trendline",
+            "automatic_regression_channel",
+            "upper_middle_lower_lines",
+            "configurable_residual_deviation",
+            "separate_upper_lower_deviation",
+            "least_squares",
+            "configurable_lookback",
+            "close_source_default",
+            "auto_drawing_continuous_update",
+            "admin_enable_disable_channel",
+            "admin_line_visibility",
+            "admin_channel_visibility",
+            "admin_regression_signals_toggle",
+            "deterministic_candle_indexing",
+            "multi_timeframe_5m_15m_1h",
+        ],
+        "trend": primary_payload.get("trend"),
+        "slope_bps_per_bar": primary_payload.get("slope_bps_per_bar"),
+        "trendline": primary_payload.get("trendline"),
+        "channel": primary_payload.get("channel"),
+        "regression_channel": primary_payload.get("regression_channel"),
+        "b0": primary_payload.get("b0"),
+        "b1": primary_payload.get("b1"),
+        "r_squared": primary_payload.get("r_squared"),
+        "residual_std": primary_payload.get("residual_std"),
+        "distance_to_regression": primary_payload.get("distance_to_regression"),
+        "lines": primary_payload.get("lines"),
+        "visibility": primary_payload.get("visibility"),
     }
 
 
@@ -87,101 +204,103 @@ async def regression(
     interval: str | None = Query(default=None),
     lookback: int | None = Query(default=None, ge=10, le=500),
     source: str | None = Query(default=None),
+    upper_deviation: float | None = Query(default=None, ge=0, le=10),
+    lower_deviation: float | None = Query(default=None, ge=0, le=10),
 ) -> dict:
-    st = current_status()
-    sym = symbol or st.get("symbol") or "BTC/USDT"
-    cfg = _cfg_from_bot()
-    if lookback is not None:
-        cfg = RegressionConfig(
+    # Optional query overrides for one-shot preview without saving
+    if any(v is not None for v in (lookback, source, upper_deviation, lower_deviation, interval)):
+        cfg = _effective_cfg()
+        preview = RegressionConfig(
             source=source or cfg.source,
-            lookback=lookback,
+            lookback=lookback or cfg.lookback,
+            upper_deviation=upper_deviation if upper_deviation is not None else cfg.upper_deviation,
+            lower_deviation=lower_deviation if lower_deviation is not None else cfg.lower_deviation,
             channel_std=cfg.channel_std,
             timeframes=cfg.timeframes,
+            channel_enabled=cfg.channel_enabled,
+            show_regression_line=cfg.show_regression_line,
+            show_channel=cfg.show_channel,
+            signals_enabled=cfg.signals_enabled,
+            active_timeframe=interval or cfg.active_timeframe,
         )
-    elif source:
-        cfg = RegressionConfig(
-            source=source,
-            lookback=cfg.lookback,
-            channel_std=cfg.channel_std,
-            timeframes=cfg.timeframes,
-        )
-
-    tfs = list(cfg.timeframes) if cfg.timeframes else list(DEFAULT_REGRESSION_TIMEFRAMES)
-    primary = interval or (st.get("kline_interval") or tfs[0])
-    if primary not in tfs:
-        # Allow primary even if outside default list (e.g. chart TF), still compute it
-        pass
-
-    client = _client()
+        # Temporarily apply preview by saving is NOT done — patch via overlay only
+        st = current_status()
+        sym = symbol or st.get("symbol") or "BTC/USDT"
+        client = _client()
+        try:
+            primary = _build_tf_drawing(
+                symbol=sym,
+                interval=preview.active_timeframe,
+                cfg=preview,
+                client=client,
+            )
+            drawings = {preview.active_timeframe: primary}
+            for tf in preview.timeframes:
+                if tf not in drawings:
+                    drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=preview, client=client)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+        base = _payload(symbol=sym, interval=preview.active_timeframe)
+        base["preview"] = True
+        base["config"] = preview.as_dict()
+        base["primary"] = primary
+        base["drawings_by_timeframe"] = drawings
+        base["lines"] = primary.get("lines")
+        base["channel"] = primary.get("channel")
+        base["regression_channel"] = primary.get("regression_channel")
+        return base
     try:
-        drawings: dict[str, dict] = {}
-        for tf in tfs:
-            drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=cfg, client=client)
-        if primary not in drawings:
-            drawings[primary] = _build_tf_drawing(symbol=sym, interval=primary, cfg=cfg, client=client)
+        return _payload(symbol=symbol, interval=interval)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
 
-    primary_payload = drawings.get(primary) or next(iter(drawings.values()))
-    live_status_reg = (st.get("analysis") or {}).get("regression") or {}
 
+@router.get("/settings")
+async def get_settings(_: None = Depends(require_admin)) -> dict:
+    cfg = _effective_cfg()
+    return {"ok": True, "module": "regression", "settings": cfg.as_dict(), "defaults": {
+        "source": "close",
+        "lookback": 100,
+        "upper_deviation": 2.0,
+        "lower_deviation": 2.0,
+    }}
+
+
+@router.post("/settings")
+async def post_settings(body: RegressionSettingsBody, _: None = Depends(require_admin)) -> dict:
+    cfg = _effective_cfg()
+    data = body.model_dump(exclude_none=True)
+    if "source" in data:
+        src = str(data["source"]).strip().lower()
+        if src not in SUPPORTED_REGRESSION_SOURCES:
+            raise HTTPException(status_code=400, detail=f"unsupported_source:{src}")
+        cfg.source = src
+    if "lookback" in data:
+        cfg.lookback = int(data["lookback"])
+    if "upper_deviation" in data:
+        cfg.upper_deviation = float(data["upper_deviation"])
+    if "lower_deviation" in data:
+        cfg.lower_deviation = float(data["lower_deviation"])
+    if "channel_enabled" in data:
+        cfg.channel_enabled = bool(data["channel_enabled"])
+    if "show_regression_line" in data:
+        cfg.show_regression_line = bool(data["show_regression_line"])
+    if "show_channel" in data:
+        cfg.show_channel = bool(data["show_channel"])
+    if "signals_enabled" in data:
+        cfg.signals_enabled = bool(data["signals_enabled"])
+    if "active_timeframe" in data:
+        cfg.active_timeframe = str(data["active_timeframe"])
+    if "timeframes" in data and data["timeframes"]:
+        cfg.timeframes = tuple(str(t) for t in data["timeframes"])
+    # Keep legacy channel_std as mid of deviations for older consumers
+    cfg.channel_std = (cfg.upper_deviation + cfg.lower_deviation) / 2.0
+    saved = save_regression_settings(cfg)
+    apply_regression_settings_to_bot(saved)
     return {
-        "module": "regression",
         "ok": True,
-        "title": "Regression Trend — Advanced Auto Drawing Engine",
-        "section": "5.1_linear_regression_trendline",
-        "symbol": sym,
-        "primary_interval": primary,
-        "defaults": {
-            "source": "close",
-            "lookback": 100,
-            "timeframes": list(DEFAULT_REGRESSION_TIMEFRAMES),
-            "calculation": "least_squares_linear_regression",
-            "formula": "y_hat = b0 + b1 * x",
-        },
-        "config": {
-            "source": cfg.source,
-            "lookback": cfg.lookback,
-            "channel_std": cfg.channel_std,
-            "timeframes": tfs,
-            "method": "least_squares_linear_regression",
-        },
-        "primary": primary_payload,
-        "drawings_by_timeframe": drawings,
-        "runtime_status_regression": {
-            "trend": live_status_reg.get("trend"),
-            "slope_bps_per_bar": live_status_reg.get("slope_bps_per_bar"),
-            "trendline": live_status_reg.get("trendline"),
-            "channel": live_status_reg.get("channel"),
-            "channel_position": live_status_reg.get("channel_position"),
-            "b0": live_status_reg.get("b0") or live_status_reg.get("intercept"),
-            "b1": live_status_reg.get("b1") or live_status_reg.get("slope"),
-            "r_squared": live_status_reg.get("r_squared"),
-            "residual_std": live_status_reg.get("residual_std"),
-            "distance_to_regression": live_status_reg.get("distance_to_regression"),
-        },
-        "features": [
-            "linear_regression_trendline",
-            "least_squares",
-            "configurable_lookback",
-            "close_source_default",
-            "auto_drawing_continuous_update",
-            "slope_intercept",
-            "r_squared",
-            "residual_std",
-            "distance_price_to_line",
-            "deterministic_candle_indexing",
-            "multi_timeframe_5m_15m_1h",
-        ],
-        # Convenience aliases for older panel consumers
-        "trend": primary_payload.get("trend"),
-        "slope_bps_per_bar": primary_payload.get("slope_bps_per_bar"),
-        "trendline": primary_payload.get("trendline"),
-        "channel": primary_payload.get("channel"),
-        "b0": primary_payload.get("b0"),
-        "b1": primary_payload.get("b1"),
-        "r_squared": primary_payload.get("r_squared"),
-        "residual_std": primary_payload.get("residual_std"),
-        "distance_to_regression": primary_payload.get("distance_to_regression"),
-        "lines": primary_payload.get("lines"),
+        "module": "regression",
+        "saved": True,
+        "settings": saved.as_dict(),
+        "note": "Regression channel settings applied; drawings recompute on next cycle",
     }

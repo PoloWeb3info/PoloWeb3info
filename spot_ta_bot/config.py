@@ -93,11 +93,25 @@ def load_config() -> SystemConfig:
     )
     reg_tfs_raw = (os.getenv("REG_TIMEFRAMES") or "5m,15m,1h").strip()
     reg_tfs = tuple(t.strip() for t in reg_tfs_raw.split(",") if t.strip()) or ("5m", "15m", "1h")
-    reg = RegressionConfig(
-        source=(os.getenv("REG_SOURCE") or "close").strip().lower(),
-        lookback=int(os.getenv("REG_LOOKBACK") or 100),
-        channel_std=float(os.getenv("REG_CHANNEL_STD") or 2),
-        timeframes=reg_tfs,
+    legacy_std = float(os.getenv("REG_CHANNEL_STD") or 2)
+    upper_dev = float(os.getenv("REG_UPPER_DEVIATION") or legacy_std)
+    lower_dev = float(os.getenv("REG_LOWER_DEVIATION") or legacy_std)
+    from spot_ta_bot.modules.analysis.regression import load_regression_settings
+
+    reg = load_regression_settings(
+        RegressionConfig(
+            source=(os.getenv("REG_SOURCE") or "close").strip().lower(),
+            lookback=int(os.getenv("REG_LOOKBACK") or 100),
+            upper_deviation=upper_dev,
+            lower_deviation=lower_dev,
+            channel_std=legacy_std,
+            timeframes=reg_tfs,
+            channel_enabled=_bool("REG_CHANNEL_ENABLED", True),
+            show_regression_line=_bool("REG_SHOW_LINE", True),
+            show_channel=_bool("REG_SHOW_CHANNEL", True),
+            signals_enabled=_bool("REG_SIGNALS_ENABLED", True),
+            active_timeframe=(os.getenv("REG_ACTIVE_TIMEFRAME") or "5m").strip(),
+        )
     )
     cfg = SystemConfig(
         market_type=(os.getenv("MARKET_TYPE") or "spot").strip().lower(),

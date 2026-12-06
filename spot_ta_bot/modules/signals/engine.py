@@ -81,10 +81,13 @@ class SignalEngine:
             elif hist < 0:
                 sell_votes.append("macd_hist_neg")
 
-        if reg.get("trend") == "up" and reg.get("near_lower"):
-            buy_votes.append("reg_near_lower_uptrend")
-        if reg.get("trend") == "down" and reg.get("near_upper"):
-            sell_votes.append("reg_near_upper_downtrend")
+        # §5.2 admin can disable regression signals without removing the drawing engine
+        reg_signals_on = reg.get("signals_enabled", True)
+        if reg_signals_on is not False:
+            if reg.get("trend") == "up" and reg.get("near_lower"):
+                buy_votes.append("reg_near_lower_uptrend")
+            if reg.get("trend") == "down" and reg.get("near_upper"):
+                sell_votes.append("reg_near_upper_downtrend")
 
         structure = (market.structure or {}).get("trend")
         if structure == "uptrend":

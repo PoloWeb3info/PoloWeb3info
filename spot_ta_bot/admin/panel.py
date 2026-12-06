@@ -310,16 +310,46 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
   <section id="view-regression">
     <div class="dash-head">
       <div>
-        <div class="brand">§5.1 Linear Regression Trendline</div>
+        <div class="brand">§5.1–§5.2 Regression Channel</div>
         <h1>Auto Drawing Engine</h1>
-        <div class="sub">Least squares · continuous update · same indexing for chart &amp; signals</div>
+        <div class="sub">Upper · Middle · Lower · residual-σ deviations · admin controls</div>
       </div>
       <div class="meta" id="reg-meta"></div>
     </div>
     <div class="top">
       <input id="reg-symbol" placeholder="BTC/USDT" style="min-width:140px"/>
-      <input id="reg-lookback" type="number" min="10" max="500" value="100" style="min-width:100px" title="Lookback candles"/>
       <button class="btn" id="reg-load" type="button">Recompute</button>
+      <button class="btn secondary" id="reg-save" type="button">Save settings</button>
+    </div>
+    <div class="form-grid" id="reg-controls">
+      <div>
+        <label>Lookback</label>
+        <input id="reg-lookback" type="number" min="10" max="500" value="100"/>
+      </div>
+      <div>
+        <label>Source</label>
+        <select id="reg-source" style="width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit">
+          <option value="close">Close</option>
+          <option value="open">Open</option>
+          <option value="hl2">HL2</option>
+          <option value="hlc3">HLC3</option>
+          <option value="ohlc4">OHLC4</option>
+        </select>
+      </div>
+      <div>
+        <label>Upper Deviation (σ)</label>
+        <input id="reg-upper" type="number" min="0" max="10" step="0.1" value="2.0"/>
+      </div>
+      <div>
+        <label>Lower Deviation (σ)</label>
+        <input id="reg-lower" type="number" min="0" max="10" step="0.1" value="2.0"/>
+      </div>
+      <div class="full" style="display:flex;flex-wrap:wrap;gap:.85rem;align-items:center;padding-top:.35rem">
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-ch-enabled" checked/> Enable Regression Channel</label>
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-line" checked/> Line Visibility</label>
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-ch" checked/> Channel Visibility</label>
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-signals" checked/> Regression Signals</label>
+      </div>
     </div>
     <div class="tf-row" id="reg-tf"></div>
     <div class="reg-metrics" id="reg-metrics"></div>
@@ -592,9 +622,9 @@ function renderChart(j) {{
   addLine(ind.bollinger_mid, 'rgba(157,176,208,0.45)', 'BB mid');
   addLine(ind.bollinger_lower, 'rgba(157,176,208,0.7)', 'BB lower');
   const reg = (j.regression_channel || {{}}).lines || {{}};
-  addLine(reg.regression, '#3d8bfd', 'Regression');
-  addLine(reg.channel_upper, 'rgba(61,139,253,0.55)', 'Reg upper');
-  addLine(reg.channel_lower, 'rgba(61,139,253,0.55)', 'Reg lower');
+  addLine(reg.channel_upper, '#d64545', 'Upper Channel');
+  addLine(reg.regression || reg.middle, '#3d8bfd', 'Middle Trendline');
+  addLine(reg.channel_lower, '#2f9e7b', 'Lower Channel');
   const sr = j.support_resistance || {{}};
   (sr.supports || []).forEach((p,i) => {{
     candleSeries.createPriceLine({{ price: p, color: '#2f9e7b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'S'+ (i+1) }});
@@ -668,29 +698,56 @@ function fmtNum(v, d) {{
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
   return Number(v).toFixed(d);
 }}
-function renderRegMetrics(p) {{
+function renderRegMetrics(p, cfg) {{
   const dist = p.distance_to_regression || {{}};
+  const ch = p.regression_channel || p.channel || {{}};
   const rows = [
     ['Trend', (p.trend || '—').toUpperCase()],
     ['Intercept b₀', fmtNum(p.b0, 6)],
     ['Slope b₁', fmtNum(p.b1, 8)],
     ['R²', fmtNum(p.r_squared, 6)],
     ['Residual σ', fmtNum(p.residual_std, 6)],
+    ['Upper σ', fmtNum((cfg||{{}}).upper_deviation ?? ch.upper_deviation, 2)],
+    ['Lower σ', fmtNum((cfg||{{}}).lower_deviation ?? ch.lower_deviation, 2)],
     ['Distance', fmtNum(dist.absolute, 4) + ' (' + fmtNum(dist.bps, 1) + ' bps)'],
-    ['Slope bps/bar', fmtNum(p.slope_bps_per_bar, 3)],
-    ['Points', String(((p.regression_line||{{}}).points||[]).length || ((p.lines||{{}}).regression||[]).length)],
   ];
   document.getElementById('reg-metrics').innerHTML = rows.map(([k,v]) =>
     `<div class="reg-metric"><div class="k">${{k}}</div><div class="v">${{v}}</div></div>`
   ).join('');
 }}
+function fillRegControls(j) {{
+  const c = j.admin_controls || j.config || {{}};
+  if (c.lookback != null) document.getElementById('reg-lookback').value = c.lookback;
+  if (c.source) document.getElementById('reg-source').value = c.source;
+  if (c.upper_deviation != null) document.getElementById('reg-upper').value = c.upper_deviation;
+  if (c.lower_deviation != null) document.getElementById('reg-lower').value = c.lower_deviation;
+  document.getElementById('reg-ch-enabled').checked = c.channel_enabled !== false;
+  document.getElementById('reg-show-line').checked = c.show_regression_line !== false;
+  document.getElementById('reg-show-ch').checked = c.show_channel !== false;
+  document.getElementById('reg-signals').checked = c.signals_enabled !== false;
+  if (c.active_timeframe) activeRegTf = c.active_timeframe;
+}}
+function readRegControls() {{
+  return {{
+    lookback: Number(document.getElementById('reg-lookback').value || 100),
+    source: document.getElementById('reg-source').value || 'close',
+    upper_deviation: Number(document.getElementById('reg-upper').value || 2),
+    lower_deviation: Number(document.getElementById('reg-lower').value || 2),
+    channel_enabled: document.getElementById('reg-ch-enabled').checked,
+    show_regression_line: document.getElementById('reg-show-line').checked,
+    show_channel: document.getElementById('reg-show-ch').checked,
+    signals_enabled: document.getElementById('reg-signals').checked,
+    active_timeframe: activeRegTf,
+  }};
+}}
 async function renderRegressionView(j) {{
   lastRegPayload = j;
+  fillRegControls(j);
+  renderRegTfButtons();
   const p = j.primary || {{}};
   const chart = ensureRegChart();
   clearRegOverlays();
   if (regCandleSeries) {{ try {{ chart.removeSeries(regCandleSeries); }} catch(e){{}} regCandleSeries = null; }}
-  // Load candles for the active TF from chart-analysis (same OHLCV source)
   const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
   const lookback = document.getElementById('reg-lookback').value || 100;
   const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
@@ -701,32 +758,38 @@ async function renderRegressionView(j) {{
   }});
   regCandleSeries.setData(cj.candlestick || []);
   const lines = p.lines || {{}};
-  const add = (data, color, title) => {{
+  const add = (data, color, title, width) => {{
     if (!data || !data.length) return;
-    const s = chart.addLineSeries({{ color, lineWidth: 2, title }});
+    const s = chart.addLineSeries({{ color, lineWidth: width || 2, title }});
     s.setData(data);
     regOverlaySeries.push(s);
   }};
-  add(lines.regression, '#3d8bfd', 'Regression ŷ');
-  add(lines.channel_upper, 'rgba(61,139,253,0.45)', 'Channel +');
-  add(lines.channel_lower, 'rgba(61,139,253,0.45)', 'Channel −');
+  // Complete channel: upper / middle / lower (visibility enforced by API lines)
+  add(lines.channel_upper, '#d64545', 'Upper Channel', 2);
+  add(lines.regression || lines.middle, '#3d8bfd', 'Middle Trendline', 3);
+  add(lines.channel_lower, '#2f9e7b', 'Lower Channel', 2);
   chart.timeScale().fitContent();
-  renderRegMetrics(p);
+  renderRegMetrics(p, j.config || j.admin_controls);
+  const vis = p.visibility || {{}};
   document.getElementById('reg-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{activeRegTf}}</span>` +
     `<span class="pill">lookback ${{(j.config||{{}}).lookback || lookback}}</span>` +
-    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'auto-draw live':'not ready'}}</span>` +
-    `<span class="pill">source ${{(j.config||{{}}).source || 'close'}}</span>`;
+    `<span class="pill">±σ ${{(j.config||{{}}).upper_deviation}}/${{(j.config||{{}}).lower_deviation}}</span>` +
+    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'channel live':'not ready'}}</span>` +
+    `<span class="pill ${{vis.channel?'ok':'warn'}}">channel ${{vis.channel?'on':'off'}}</span>` +
+    `<span class="pill ${{(j.config||{{}}).signals_enabled!==false?'ok':'warn'}}">signals ${{(j.config||{{}}).signals_enabled!==false?'on':'off'}}</span>`;
   document.getElementById('reg-formula').textContent =
-    (p.formula || 'y_hat = b0 + b1 * x') +
-    ' · continuous recompute each cycle · candle index x = 0…n−1 in lookback window';
+    (p.formula || 'y_hat = b0 + b1*x ; upper/lower = y_hat ± deviation·σ') +
+    ' · three-line auto channel follows central regression';
   document.getElementById('reg-out').textContent = JSON.stringify({{
-    section: j.section, config: j.config, defaults: j.defaults,
-    primary_metrics: {{
-      b0: p.b0, b1: p.b1, r_squared: p.r_squared, residual_std: p.residual_std,
-      distance_to_regression: p.distance_to_regression, auto_drawing: p.auto_drawing,
+    section: j.section, sections: j.sections, admin_controls: j.admin_controls, config: j.config,
+    channel_points: {{
+      upper: ((p.lines||{{}}).channel_upper||[]).length,
+      middle: ((p.lines||{{}}).regression||[]).length,
+      lower: ((p.lines||{{}}).channel_lower||[]).length,
     }},
-    timeframes: Object.keys(j.drawings_by_timeframe || {{}}),
+    visibility: p.visibility,
+    auto_drawing: p.auto_drawing,
   }}, null, 2);
 }}
 function renderRegTfButtons() {{
@@ -736,12 +799,43 @@ function renderRegTfButtons() {{
 }}
 async function loadRegression() {{
   const symbol = document.getElementById('reg-symbol').value.trim() || 'BTC/USDT';
-  const lookback = document.getElementById('reg-lookback').value || 100;
-  const url = `/api/admin/regression/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&lookback=${{lookback}}&source=close`;
-  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
+  const ctrls = readRegControls();
+  const qs = new URLSearchParams({{
+    symbol,
+    interval: activeRegTf,
+    lookback: String(ctrls.lookback),
+    source: ctrls.source,
+    upper_deviation: String(ctrls.upper_deviation),
+    lower_deviation: String(ctrls.lower_deviation),
+  }});
+  const r = await fetch(`/api/admin/regression/?${{qs}}`, {{ headers: {{ 'X-Admin-Password': pwd.value }} }});
   const j = await r.json();
   if (!j.ok) {{ document.getElementById('reg-out').textContent = JSON.stringify(j, null, 2); return; }}
+  // Apply visibility toggles client-side for preview before save
+  if (j.primary && j.primary.lines) {{
+    if (!ctrls.show_regression_line) {{
+      j.primary.lines.regression = [];
+      j.primary.lines.middle = [];
+    }}
+    if (!ctrls.channel_enabled || !ctrls.show_channel) {{
+      j.primary.lines.channel_upper = [];
+      j.primary.lines.channel_lower = [];
+    }}
+    j.config = Object.assign({{}}, j.config || {{}}, ctrls);
+    j.admin_controls = Object.assign({{}}, j.admin_controls || {{}}, ctrls);
+  }}
   await renderRegressionView(j);
+}}
+async function saveRegressionSettings() {{
+  const body = readRegControls();
+  const r = await fetch('/api/admin/regression/settings', {{
+    method: 'POST',
+    headers: {{ 'X-Admin-Password': pwd.value, 'Content-Type': 'application/json' }},
+    body: JSON.stringify(body),
+  }});
+  const j = await r.json();
+  if (!j.ok) {{ document.getElementById('reg-out').textContent = JSON.stringify(j, null, 2); return; }}
+  await loadRegression();
 }}
 document.getElementById('reg-tf').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-rtf]');
@@ -751,6 +845,7 @@ document.getElementById('reg-tf').addEventListener('click', (e) => {{
   loadRegression();
 }});
 document.getElementById('reg-load').onclick = () => loadRegression();
+document.getElementById('reg-save').onclick = () => saveRegressionSettings();
 renderRegTfButtons();
 function fmtScan(v, key) {{
   if (v === null || v === undefined) return '—';

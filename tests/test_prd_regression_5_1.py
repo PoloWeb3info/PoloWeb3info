@@ -57,9 +57,9 @@ def test_compute_regression_5_1_outputs() -> None:
     candles = _trend_candles(120, slope=0.25)
     reg = compute_regression(candles, RegressionConfig(lookback=100, source="close"))
     assert reg["ready"] is True
-    assert reg["section"] == "5.1_linear_regression_trendline"
+    assert "5.1_linear_regression_trendline" in (reg.get("sections") or [reg["section"]])
     assert reg["method"] == "least_squares_linear_regression"
-    assert reg["formula"] == "y_hat = b0 + b1 * x"
+    assert "y_hat = b0 + b1 * x" in reg["formula"]
     assert reg["b0"] == pytest.approx(reg["intercept"])
     assert reg["b1"] == pytest.approx(reg["slope"])
     assert reg["b1"] == pytest.approx(0.25, abs=1e-6)
@@ -153,7 +153,8 @@ def test_admin_regression_api_and_ui(reg_env: Path, monkeypatch: pytest.MonkeyPa
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
-    assert body["section"] == "5.1_linear_regression_trendline"
+    assert "5.2_regression_channel" in (body.get("sections") or [body["section"]])
+    assert body["section"] == "5.2_regression_channel"
     assert body["defaults"]["lookback"] == 100
     assert body["defaults"]["source"] == "close"
     assert body["defaults"]["timeframes"] == ["5m", "15m", "1h"]
@@ -168,6 +169,6 @@ def test_admin_regression_api_and_ui(reg_env: Path, monkeypatch: pytest.MonkeyPa
     assert "deterministic_candle_indexing" in body["features"]
 
     html = client.get("/").text
-    assert "Linear Regression Trendline" in html
+    assert "Regression Channel" in html
     assert "view-regression" in html
     assert "reg-chart-box" in html

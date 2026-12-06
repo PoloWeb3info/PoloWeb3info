@@ -209,6 +209,7 @@ class SpotTABot:
                 },
                 "regression": {
                     "section": (analysis.regression or {}).get("section"),
+                    "sections": (analysis.regression or {}).get("sections"),
                     "method": (analysis.regression or {}).get("method"),
                     "formula": (analysis.regression or {}).get("formula"),
                     "trend": (analysis.regression or {}).get("trend"),
@@ -226,7 +227,10 @@ class SpotTABot:
                     "near_upper": (analysis.regression or {}).get("near_upper"),
                     "trendline": (analysis.regression or {}).get("trendline"),
                     "regression_line": (analysis.regression or {}).get("regression_line"),
+                    "regression_channel": (analysis.regression or {}).get("regression_channel"),
                     "channel": (analysis.regression or {}).get("channel"),
+                    "signals_enabled": (analysis.regression or {}).get("signals_enabled"),
+                    "visibility": (analysis.regression or {}).get("visibility"),
                     "auto_drawing": (analysis.regression or {}).get("auto_drawing"),
                     "config": (analysis.regression or {}).get("config"),
                 },
