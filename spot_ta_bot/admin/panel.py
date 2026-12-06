@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from spot_ta_bot.admin.deps import STATUS_PATH, require_admin
 from spot_ta_bot.admin.modules import ADMIN_MODULES
 from spot_ta_bot.admin.modules import (
+    api_integration,
     backtesting,
     backend_engines,
     chart_analysis,
@@ -62,6 +63,7 @@ for mod in (
     stop_take,
     fee_net_profit,
     trades,
+    api_integration,
     risk,
     backtesting,
     paper_trading,

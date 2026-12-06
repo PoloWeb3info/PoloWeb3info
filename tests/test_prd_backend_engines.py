@@ -32,11 +32,12 @@ EXPECTED = [
     "Trade Monitoring Engine",
     "Portfolio and PnL Engine",
     "Paper Trading and Backtesting Modes Engine",
+    "API Integration Engine",
 ]
 
 
-def test_backend_engine_catalog_has_15() -> None:
-    assert len(BACKEND_ENGINES) == 15
+def test_backend_engine_catalog_has_16() -> None:
+    assert len(BACKEND_ENGINES) == 16
     assert [e["title"] for e in BACKEND_ENGINES] == EXPECTED
 
 
@@ -79,9 +80,10 @@ def test_bot_exposes_all_backend_engines(tmp_path: Path, monkeypatch: pytest.Mon
     bot = SpotTABot(load_config())
     status = bot.tick()
     assert status["prd_section"] in {"architecture_backend", "system_workflow", "admin_panel_3_1"}
-    assert len(status["backend_engine_catalog"]) == 15
+    assert len(status["backend_engine_catalog"]) == 16
     runtime = status["backend_engines"]
     assert "multi_timeframe_engine" in runtime
+    assert "api_integration_engine" in runtime
     for eng in BACKEND_ENGINES:
         assert eng["id"] in runtime
     assert status["websocket"]["engine"] == "websocket_manager"

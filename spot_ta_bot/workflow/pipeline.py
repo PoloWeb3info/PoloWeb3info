@@ -36,6 +36,7 @@ WORKFLOW_STAGES: tuple[str, ...] = (
     "trade_completion",  # PRD §11 Step 8 — exit fills → net PnL → performance + strategy snapshot
     "pnl_calculation",
     "trading_modes",  # PRD §14 — Mode 1/2/3 + testing requirements + live hard gate
+    "api_integration",  # PRD §17 — official Spot REST/WS catalog + rate-limit policy
     "admin_dashboard",
 )
 
@@ -1463,6 +1464,29 @@ class SystemWorkflow:
             },
         )
 
+        # PRD §17 — official Spot REST/WS integration (no continuous REST poll)
+        api_integration_snap: dict[str, Any] = {"ok": False, "reason": "not_evaluated"}
+        try:
+            api_integration_snap = self.backend.api_integration.evaluate(symbol=str(symbol or "BTC/USDT"))
+        except Exception as exc:  # noqa: BLE001
+            api_integration_snap = {"ok": False, "error": str(exc)[:200]}
+        mark(
+            "api_integration",
+            section="17_api_integration",
+            coverage=(api_integration_snap.get("coverage") if isinstance(api_integration_snap, dict) else None),
+            rate_limit=(api_integration_snap.get("rate_limit") if isinstance(api_integration_snap, dict) else None),
+            live_block_reason=(
+                api_integration_snap.get("live_block_reason") if isinstance(api_integration_snap, dict) else None
+            ),
+            hard_rules={
+                "official_binance_spot_only": True,
+                "websocket_for_realtime": True,
+                "rest_for_init_recovery_history_reconcile": True,
+                "do_not_poll_continuously": True,
+                "live_execution_gated": True,
+            },
+        )
+
         # Admin Dashboard payload marker
         mark("admin_dashboard", path="/", note="status_json_and_admin_apis")
 
@@ -1503,6 +1527,7 @@ class SystemWorkflow:
             "trade_monitor": trade_mon,
             "portfolio_pnl": pnl,
             "trading_modes": trading_modes_snap,
+            "api_integration": api_integration_snap,
             "signal_management": signal_mgmt,
             "invariant": {
                 "strategy_never_sends_orders": True,

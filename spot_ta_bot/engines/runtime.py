@@ -21,6 +21,7 @@ from spot_ta_bot.engines.trade_monitor_engine import TradeMonitoringEngine
 from spot_ta_bot.engines.trading_modes_engine import TradingModesBackendEngine
 from spot_ta_bot.engines.websocket_manager import WebSocketManager
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
+from spot_ta_bot.modules.api_integration import ApiIntegrationEngine
 from spot_ta_bot.modules.execution.engine import ExecutionEngine
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.risk.engine import RiskEngine as CoreRisk
@@ -71,12 +72,20 @@ class BackendRuntime:
         self.trade_monitor = TradeMonitoringEngine(execution)
         self.portfolio_pnl = PortfolioPnLEngine(execution, self.fees)
         self.trading_modes = TradingModesBackendEngine()
+        self.api_integration = ApiIntegrationEngine(
+            public=self.market_data.client,
+            market_ws=self.websocket,
+        )
         self._ws_started = False
 
     def ensure_ws(self, symbol: str) -> None:
         if not self._ws_started:
             self.websocket.start(symbol)
             self._ws_started = True
+            try:
+                self.api_integration.streams.ensure_market_streams(symbol)
+            except Exception:  # noqa: BLE001
+                pass
 
     def engine_status_block(self) -> dict[str, Any]:
         return {
@@ -127,6 +136,16 @@ class BackendRuntime:
                 "section": "14_paper_trading_and_backtesting",
                 "modes": 3,
                 "live_disabled_by_default": True,
+            },
+            "api_integration_engine": {
+                "ok": True,
+                "section": "17_api_integration",
+                "spot_only": True,
+                "coverage": {
+                    "rest": self.api_integration.client.coverage().get("all_required_covered"),
+                    "realtime": self.api_integration.streams.coverage().get("all_required_covered"),
+                },
+                "rate_limit": self.api_integration.limiter.as_dict(),
             },
         }
 

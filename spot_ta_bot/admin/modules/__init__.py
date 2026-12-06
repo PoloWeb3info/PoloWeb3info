@@ -19,6 +19,7 @@ ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "stop_take", "title": "Stop-Loss / Take-Profit Engine", "path": "/api/admin/stop-take/"},
     {"id": "fee_net_profit", "title": "Fee and Net Profit Engine", "path": "/api/admin/fee-net-profit/"},
     {"id": "trades", "title": "Trade Management", "path": "/api/admin/trades/"},
+    {"id": "api_integration", "title": "API Integration", "path": "/api/admin/api-integration/"},
     {"id": "risk", "title": "Risk Management", "path": "/api/admin/risk/"},
     {"id": "backtesting", "title": "Backtesting", "path": "/api/admin/backtesting/"},
     {"id": "paper_trading", "title": "Paper Trading", "path": "/api/admin/paper-trading/"},

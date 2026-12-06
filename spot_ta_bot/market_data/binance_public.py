@@ -1,4 +1,4 @@
-"""Real-time Binance public market data (PRD §2 #1, #13)."""
+"""Real-time Binance public market data (PRD §2 #1, #13; §17 market REST)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -48,6 +48,7 @@ class BinancePublicClient:
         self.bases = (base_url,) if base_url else self.BASES
         self.monitor = ApiMonitor()
         self.active_base = self.bases[0]
+        self.last_used_weight_1m: int | None = None
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         qs = urllib.parse.urlencode(params or {})
@@ -60,6 +61,14 @@ class BinancePublicClient:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "spot-ta-bot/0.2"})
                 with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                    used = resp.headers.get("X-MBX-USED-WEIGHT-1M") or resp.headers.get(
+                        "x-mbx-used-weight-1m"
+                    )
+                    if used is not None:
+                        try:
+                            self.last_used_weight_1m = int(used)
+                        except ValueError:
+                            pass
                     raw = resp.read().decode()
                 self.active_base = base
                 self.monitor.last_latency_ms = (time.time() - t0) * 1000.0
@@ -142,6 +151,40 @@ class BinancePublicClient:
             "bid_depth_quote": bid_depth,
             "ask_depth_quote": ask_depth,
             "depth_quote": bid_depth + ask_depth,
+        }
+
+    def fetch_recent_trades(self, symbol: str, limit: int = 50) -> list[dict[str, Any]]:
+        """GET /api/v3/trades — recent public trades (PRD §17)."""
+        raw = self._get(
+            "/api/v3/trades",
+            {"symbol": self.to_binance_symbol(symbol), "limit": int(limit)},
+        )
+        out: list[dict[str, Any]] = []
+        for row in raw or []:
+            out.append(
+                {
+                    "id": row.get("id"),
+                    "price": float(row.get("price") or 0),
+                    "qty": float(row.get("qty") or 0),
+                    "quote_qty": float(row.get("quoteQty") or 0),
+                    "time": row.get("time"),
+                    "is_buyer_maker": bool(row.get("isBuyerMaker")),
+                }
+            )
+        return out
+
+    def fetch_book_ticker(self, symbol: str) -> dict[str, float]:
+        """GET /api/v3/ticker/bookTicker — best bid/ask (PRD §17)."""
+        raw = self._get(
+            "/api/v3/ticker/bookTicker",
+            {"symbol": self.to_binance_symbol(symbol)},
+        )
+        return {
+            "symbol": str(raw.get("symbol") or self.to_binance_symbol(symbol)),
+            "best_bid": float(raw.get("bidPrice") or 0),
+            "best_bid_qty": float(raw.get("bidQty") or 0),
+            "best_ask": float(raw.get("askPrice") or 0),
+            "best_ask_qty": float(raw.get("askQty") or 0),
         }
 
     def fetch_exchange_info(self, symbols: list[str] | None = None) -> dict[str, Any]:
