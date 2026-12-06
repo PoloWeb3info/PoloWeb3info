@@ -119,7 +119,7 @@ class SignalEngine:
         indicator_cfg: IndicatorConfig | None = None,
         min_confirmations: int = 3,
         *,
-        max_spread_bps: float = 25.0,
+        max_spread_bps: float | None = None,
         min_liquidity_quote: float | None = None,
         max_atr_pct: float = 4.0,
     ) -> None:
@@ -127,6 +127,11 @@ class SignalEngine:
 
         self.indicator_cfg = indicator_cfg or IndicatorConfig()
         self.min_confirmations = max(2, int(min_confirmations))
+        if max_spread_bps is None:
+            try:
+                max_spread_bps = float(os.getenv("MAX_SPREAD_BPS") or 40.0)
+            except ValueError:
+                max_spread_bps = 40.0
         self.max_spread_bps = float(max_spread_bps)
         if min_liquidity_quote is None:
             try:

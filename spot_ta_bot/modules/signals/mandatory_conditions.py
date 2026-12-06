@@ -59,7 +59,7 @@ def _env_float(name: str, default: float) -> float:
 
 @dataclass
 class MandatoryConditionsConfig:
-    max_spread_bps: float = 25.0
+    max_spread_bps: float = field(default_factory=lambda: _env_float("MAX_SPREAD_BPS", 40.0))
     # Live alts often sit under 5k top-of-book; env override for hunting.
     min_liquidity_quote: float = field(default_factory=lambda: _env_float("MIN_LIQUIDITY_QUOTE", 2_000.0))
     min_rr: float = 1.5
