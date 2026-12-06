@@ -214,6 +214,8 @@ class SpotTABot:
                     "formula": (analysis.regression or {}).get("formula"),
                     "trend": (analysis.regression or {}).get("trend"),
                     "trend_direction": (analysis.regression or {}).get("trend_direction"),
+                    "classification": (analysis.regression or {}).get("classification"),
+                    "trend_analysis": (analysis.regression or {}).get("trend_analysis"),
                     "b0": (analysis.regression or {}).get("b0"),
                     "b1": (analysis.regression or {}).get("b1"),
                     "intercept": (analysis.regression or {}).get("intercept"),

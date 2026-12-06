@@ -148,23 +148,32 @@ class SystemWorkflow:
             return fail("technical_indicator_calculation", "indicators_not_ready")
         mark("technical_indicator_calculation", values=ind.get("values"), config=ind.get("config"))
 
-        # 5) Regression Trend Analysis
+        # 5) Regression Trend Analysis (§5.1–§5.3)
         reg = self.backend.regression.compute(processed)
         if not reg.get("ok"):
             return fail("regression_trend_analysis", "regression_not_ready")
-        mark(
-            "regression_trend_analysis",
-            trend=reg.get("trend"),
-            slope_bps_per_bar=reg.get("slope_bps_per_bar"),
-            channel_position=reg.get("channel_position"),
-        )
 
-        # 6) Market Structure Detection
+        # 6) Market Structure Detection — refine §5.3 with regime confirmation
         market_snap, structure_raw = self.backend.build_market(
             symbol, candles=processed, order_book=book, ticker=ticker
         )
         if not market_snap.ready:
             return fail("market_structure_detection", structure_raw.get("note") or "not_ready")
+        from spot_ta_bot.modules.analysis.regression import refine_regression_with_market_regime
+
+        reg = refine_regression_with_market_regime(reg, market_snap.structure)
+        ta = reg.get("trend_analysis") or {}
+        mark(
+            "regression_trend_analysis",
+            trend=reg.get("trend"),
+            classification=reg.get("classification"),
+            slope_bps_per_bar=reg.get("slope_bps_per_bar"),
+            slope_normalized=ta.get("slope_normalized"),
+            r_squared=reg.get("r_squared"),
+            fit_ok=ta.get("fit_ok"),
+            channel_position=reg.get("channel_position"),
+            reasons=ta.get("reasons"),
+        )
         mark("market_structure_detection", structure=market_snap.structure, sr=market_snap.support_resistance)
 
         # 7–8) Signal Generation + Confirmation

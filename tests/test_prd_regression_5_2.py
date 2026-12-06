@@ -50,7 +50,7 @@ def test_three_line_channel_follows_middle() -> None:
     cfg = RegressionConfig(lookback=100, upper_deviation=2.0, lower_deviation=2.0)
     reg = compute_regression(candles, cfg)
     assert reg["ready"] is True
-    assert reg["section"] == "5.2_regression_channel"
+    assert "5.2_regression_channel" in (reg.get("sections") or [reg["section"]])
     ch = reg["regression_channel"]
     mid = ch["points"]["middle"]
     up = ch["points"]["upper"]
@@ -169,7 +169,8 @@ def test_admin_settings_and_channel_api(reg_env: Path, monkeypatch: pytest.Monke
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
-    assert body["section"] == "5.2_regression_channel"
+    assert "5.3_regression_trend_analysis" in (body.get("sections") or [body["section"]])
+    assert body["section"] == "5.3_regression_trend_analysis"
     assert body["defaults"]["upper_deviation"] == 2.0
     assert body["defaults"]["lower_deviation"] == 2.0
     assert "channel_enabled" in body["admin_controls"]

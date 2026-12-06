@@ -34,6 +34,14 @@ class RegressionSettingsBody(BaseModel):
     signals_enabled: bool | None = None
     active_timeframe: str | None = None
     timeframes: list[str] | None = None
+    slope_normalize: str | None = None
+    atr_period: int | None = Field(default=None, ge=2, le=100)
+    min_slope_norm: float | None = Field(default=None, ge=0)
+    sideways_slope_norm: float | None = Field(default=None, ge=0)
+    min_r_squared: float | None = Field(default=None, ge=0, le=1)
+    baseline_bias_frac: float | None = Field(default=None, ge=0.5, le=1)
+    major_bearish_regime_bps: float | None = None
+    block_bullish_on_downtrend_regime: bool | None = None
 
 
 def _effective_cfg() -> RegressionConfig:
@@ -78,6 +86,8 @@ def _build_tf_drawing(
         ),
         "ready": bool(reg.get("ready")),
         "trend": reg.get("trend"),
+        "classification": reg.get("classification"),
+        "trend_analysis": reg.get("trend_analysis") or overlay.get("trend_analysis"),
         "b0": reg.get("b0"),
         "b1": reg.get("b1"),
         "intercept": reg.get("intercept"),
@@ -118,8 +128,12 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
         "module": "regression",
         "ok": True,
         "title": "Regression Trend — Advanced Auto Drawing Engine",
-        "section": "5.2_regression_channel",
-        "sections": ["5.1_linear_regression_trendline", "5.2_regression_channel"],
+        "section": "5.3_regression_trend_analysis",
+        "sections": [
+            "5.1_linear_regression_trendline",
+            "5.2_regression_channel",
+            "5.3_regression_trend_analysis",
+        ],
         "symbol": sym,
         "primary_interval": primary,
         "defaults": {
@@ -134,6 +148,11 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "show_regression_line": True,
             "show_channel": True,
             "signals_enabled": True,
+            "slope_normalize": "price_bps",
+            "min_slope_norm": 1.5,
+            "sideways_slope_norm": 0.75,
+            "min_r_squared": 0.20,
+            "baseline_bias_frac": 0.55,
         },
         "admin_controls": {
             "channel_enabled": cfg.channel_enabled,
@@ -145,8 +164,17 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "show_regression_line": cfg.show_regression_line,
             "show_channel": cfg.show_channel,
             "signals_enabled": cfg.signals_enabled,
+            "slope_normalize": cfg.slope_normalize,
+            "atr_period": cfg.atr_period,
+            "min_slope_norm": cfg.min_slope_norm,
+            "sideways_slope_norm": cfg.sideways_slope_norm,
+            "min_r_squared": cfg.min_r_squared,
+            "baseline_bias_frac": cfg.baseline_bias_frac,
+            "major_bearish_regime_bps": cfg.major_bearish_regime_bps,
+            "block_bullish_on_downtrend_regime": cfg.block_bullish_on_downtrend_regime,
             "supported_sources": list(SUPPORTED_REGRESSION_SOURCES),
             "supported_timeframes": list(DEFAULT_REGRESSION_TIMEFRAMES),
+            "classifications": ["bullish", "bearish", "sideways"],
         },
         "config": cfg.as_dict(),
         "primary": primary_payload,
@@ -181,8 +209,14 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "admin_regression_signals_toggle",
             "deterministic_candle_indexing",
             "multi_timeframe_5m_15m_1h",
+            "automatic_regression_trend_analysis",
+            "bullish_bearish_sideways",
+            "normalized_slope_price_or_atr",
+            "configurable_classification_thresholds",
         ],
         "trend": primary_payload.get("trend"),
+        "classification": primary_payload.get("classification"),
+        "trend_analysis": primary_payload.get("trend_analysis"),
         "slope_bps_per_bar": primary_payload.get("slope_bps_per_bar"),
         "trendline": primary_payload.get("trendline"),
         "channel": primary_payload.get("channel"),
@@ -293,6 +327,25 @@ async def post_settings(body: RegressionSettingsBody, _: None = Depends(require_
         cfg.active_timeframe = str(data["active_timeframe"])
     if "timeframes" in data and data["timeframes"]:
         cfg.timeframes = tuple(str(t) for t in data["timeframes"])
+    if "slope_normalize" in data:
+        sn = str(data["slope_normalize"]).strip().lower()
+        if sn not in {"price_bps", "atr"}:
+            raise HTTPException(status_code=400, detail=f"unsupported_slope_normalize:{sn}")
+        cfg.slope_normalize = sn
+    if "atr_period" in data:
+        cfg.atr_period = int(data["atr_period"])
+    if "min_slope_norm" in data:
+        cfg.min_slope_norm = float(data["min_slope_norm"])
+    if "sideways_slope_norm" in data:
+        cfg.sideways_slope_norm = float(data["sideways_slope_norm"])
+    if "min_r_squared" in data:
+        cfg.min_r_squared = float(data["min_r_squared"])
+    if "baseline_bias_frac" in data:
+        cfg.baseline_bias_frac = float(data["baseline_bias_frac"])
+    if "major_bearish_regime_bps" in data:
+        cfg.major_bearish_regime_bps = float(data["major_bearish_regime_bps"])
+    if "block_bullish_on_downtrend_regime" in data:
+        cfg.block_bullish_on_downtrend_regime = bool(data["block_bullish_on_downtrend_regime"])
     # Keep legacy channel_std as mid of deviations for older consumers
     cfg.channel_std = (cfg.upper_deviation + cfg.lower_deviation) / 2.0
     saved = save_regression_settings(cfg)

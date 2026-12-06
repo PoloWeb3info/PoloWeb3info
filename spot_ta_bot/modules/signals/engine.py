@@ -81,12 +81,16 @@ class SignalEngine:
             elif hist < 0:
                 sell_votes.append("macd_hist_neg")
 
-        # §5.2 admin can disable regression signals without removing the drawing engine
+        # §5.2/§5.3 admin can disable regression signals; use classified regime
         reg_signals_on = reg.get("signals_enabled", True)
         if reg_signals_on is not False:
-            if reg.get("trend") == "up" and reg.get("near_lower"):
+            classification = (reg.get("classification") or (reg.get("trend_analysis") or {}).get("classification") or "")
+            legacy = reg.get("trend")
+            bullish = classification == "bullish" or legacy == "up"
+            bearish = classification == "bearish" or legacy == "down"
+            if bullish and reg.get("near_lower"):
                 buy_votes.append("reg_near_lower_uptrend")
-            if reg.get("trend") == "down" and reg.get("near_upper"):
+            if bearish and reg.get("near_upper"):
                 sell_votes.append("reg_near_upper_downtrend")
 
         structure = (market.structure or {}).get("trend")

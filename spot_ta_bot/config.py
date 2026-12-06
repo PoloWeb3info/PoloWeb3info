@@ -111,6 +111,14 @@ def load_config() -> SystemConfig:
             show_channel=_bool("REG_SHOW_CHANNEL", True),
             signals_enabled=_bool("REG_SIGNALS_ENABLED", True),
             active_timeframe=(os.getenv("REG_ACTIVE_TIMEFRAME") or "5m").strip(),
+            slope_normalize=(os.getenv("REG_SLOPE_NORMALIZE") or "price_bps").strip().lower(),
+            atr_period=int(os.getenv("REG_ATR_PERIOD") or 14),
+            min_slope_norm=float(os.getenv("REG_MIN_SLOPE_NORM") or 1.5),
+            sideways_slope_norm=float(os.getenv("REG_SIDEWAYS_SLOPE_NORM") or 0.75),
+            min_r_squared=float(os.getenv("REG_MIN_R_SQUARED") or 0.20),
+            baseline_bias_frac=float(os.getenv("REG_BASELINE_BIAS_FRAC") or 0.55),
+            major_bearish_regime_bps=float(os.getenv("REG_MAJOR_BEARISH_BPS") or -80),
+            block_bullish_on_downtrend_regime=_bool("REG_BLOCK_BULLISH_ON_DOWNTREND", True),
         )
     )
     cfg = SystemConfig(

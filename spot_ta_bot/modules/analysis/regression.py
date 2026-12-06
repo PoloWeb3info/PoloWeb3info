@@ -2,6 +2,7 @@
 
 §5.1 Linear Regression Trendline
 §5.2 Automatic Regression Channel Drawing (upper / middle / lower)
+§5.3 Automatic Regression Trend Analysis (bullish / bearish / sideways)
 """
 
 from __future__ import annotations
@@ -9,42 +10,51 @@ from __future__ import annotations
 import json
 import os
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 SUPPORTED_REGRESSION_SOURCES = ("close", "open", "hl2", "hlc3", "ohlc4")
 DEFAULT_REGRESSION_TIMEFRAMES = ("5m", "15m", "1h")
+REGRESSION_CLASSIFICATIONS = ("bullish", "bearish", "sideways")
 
 
 @dataclass
 class RegressionConfig:
-    """§5.1/§5.2 defaults: Close, lookback 100, ± ±2.0σ."""
+    """§5.1–§5.3 defaults: Close, lookback 100, channel ±2.0σ, classified trends."""
 
     source: str = "close"
     lookback: int = 100
-    # §5.2 separate residual-std multipliers (channel follows central line)
     upper_deviation: float = 2.0
     lower_deviation: float = 2.0
-    # Legacy single multiplier — kept in sync when loading older env
     channel_std: float = 2.0
     timeframes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_REGRESSION_TIMEFRAMES)
-    # Admin drawing / signal toggles (§5.2)
     channel_enabled: bool = True
     show_regression_line: bool = True
     show_channel: bool = True
     signals_enabled: bool = True
     active_timeframe: str = "5m"
+    # §5.3 — never classify on raw slope alone
+    slope_normalize: str = "price_bps"  # price_bps | atr
+    atr_period: int = 14
+    min_slope_norm: float = 1.5
+    sideways_slope_norm: float = 0.75
+    min_r_squared: float = 0.20
+    baseline_bias_frac: float = 0.55
+    major_bearish_regime_bps: float = -80.0
+    block_bullish_on_downtrend_regime: bool = True
 
-    def normalized(self) -> RegressionConfig:
+    def normalized(self) -> "RegressionConfig":
         src = (self.source or "close").strip().lower()
         if src not in SUPPORTED_REGRESSION_SOURCES:
             src = "close"
-        # Prefer explicit upper/lower; fall back to channel_std if one side unset-like
         up = float(self.upper_deviation if self.upper_deviation is not None else self.channel_std)
         lo = float(self.lower_deviation if self.lower_deviation is not None else self.channel_std)
         tfs = tuple(self.timeframes) if self.timeframes else DEFAULT_REGRESSION_TIMEFRAMES
         tf = self.active_timeframe if self.active_timeframe in tfs else (tfs[0] if tfs else "5m")
+        norm = (self.slope_normalize or "price_bps").strip().lower()
+        if norm not in {"price_bps", "atr"}:
+            norm = "price_bps"
         return RegressionConfig(
             source=src,
             lookback=max(3, int(self.lookback)),
@@ -57,6 +67,14 @@ class RegressionConfig:
             show_channel=bool(self.show_channel),
             signals_enabled=bool(self.signals_enabled),
             active_timeframe=tf,
+            slope_normalize=norm,
+            atr_period=max(2, int(self.atr_period)),
+            min_slope_norm=max(0.0, float(self.min_slope_norm)),
+            sideways_slope_norm=max(0.0, float(self.sideways_slope_norm)),
+            min_r_squared=min(1.0, max(0.0, float(self.min_r_squared))),
+            baseline_bias_frac=min(1.0, max(0.5, float(self.baseline_bias_frac))),
+            major_bearish_regime_bps=float(self.major_bearish_regime_bps),
+            block_bullish_on_downtrend_regime=bool(self.block_bullish_on_downtrend_regime),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -73,6 +91,14 @@ class RegressionConfig:
             "show_channel": c.show_channel,
             "signals_enabled": c.signals_enabled,
             "active_timeframe": c.active_timeframe,
+            "slope_normalize": c.slope_normalize,
+            "atr_period": c.atr_period,
+            "min_slope_norm": c.min_slope_norm,
+            "sideways_slope_norm": c.sideways_slope_norm,
+            "min_r_squared": c.min_r_squared,
+            "baseline_bias_frac": c.baseline_bias_frac,
+            "major_bearish_regime_bps": c.major_bearish_regime_bps,
+            "block_bullish_on_downtrend_regime": c.block_bullish_on_downtrend_regime,
             "method": "least_squares_linear_regression",
         }
 
@@ -83,7 +109,6 @@ def _settings_path() -> Path:
 
 
 def load_regression_settings(base: RegressionConfig | None = None) -> RegressionConfig:
-    """Merge persisted admin settings onto base/env defaults."""
     cfg = (base or RegressionConfig()).normalized()
     path = _settings_path()
     if not path.is_file():
@@ -94,7 +119,6 @@ def load_regression_settings(base: RegressionConfig | None = None) -> Regression
         return cfg
     up = raw.get("upper_deviation", cfg.upper_deviation)
     lo = raw.get("lower_deviation", cfg.lower_deviation)
-    # Backward compat: single channel_std in saved file
     if raw.get("upper_deviation") is None and raw.get("channel_std") is not None:
         up = raw.get("channel_std")
     if raw.get("lower_deviation") is None and raw.get("channel_std") is not None:
@@ -114,6 +138,24 @@ def load_regression_settings(base: RegressionConfig | None = None) -> Regression
         show_channel=bool(raw.get("show_channel", cfg.show_channel)),
         signals_enabled=bool(raw.get("signals_enabled", cfg.signals_enabled)),
         active_timeframe=str(raw.get("active_timeframe") or cfg.active_timeframe),
+        slope_normalize=str(raw.get("slope_normalize") or cfg.slope_normalize),
+        atr_period=int(raw.get("atr_period") or cfg.atr_period),
+        min_slope_norm=float(raw.get("min_slope_norm") if raw.get("min_slope_norm") is not None else cfg.min_slope_norm),
+        sideways_slope_norm=float(
+            raw.get("sideways_slope_norm") if raw.get("sideways_slope_norm") is not None else cfg.sideways_slope_norm
+        ),
+        min_r_squared=float(raw.get("min_r_squared") if raw.get("min_r_squared") is not None else cfg.min_r_squared),
+        baseline_bias_frac=float(
+            raw.get("baseline_bias_frac") if raw.get("baseline_bias_frac") is not None else cfg.baseline_bias_frac
+        ),
+        major_bearish_regime_bps=float(
+            raw.get("major_bearish_regime_bps")
+            if raw.get("major_bearish_regime_bps") is not None
+            else cfg.major_bearish_regime_bps
+        ),
+        block_bullish_on_downtrend_regime=bool(
+            raw.get("block_bullish_on_downtrend_regime", cfg.block_bullish_on_downtrend_regime)
+        ),
     ).normalized()
 
 
@@ -128,10 +170,7 @@ def save_regression_settings(cfg: RegressionConfig) -> RegressionConfig:
 
 
 def apply_regression_settings_to_bot(cfg: RegressionConfig) -> None:
-    """Hot-apply admin settings onto the running bot config when available.
-
-    SystemConfig may be frozen — mutate the nested RegressionConfig in place.
-    """
+    """Hot-apply admin settings; mutate nested RegressionConfig (SystemConfig may be frozen)."""
     try:
         from spot_ta_bot.runtime_registry import get_bot
     except Exception:  # noqa: BLE001
@@ -143,17 +182,13 @@ def apply_regression_settings_to_bot(cfg: RegressionConfig) -> None:
     target = getattr(getattr(bot, "cfg", None), "regression", None)
     if target is None:
         return
-    target.source = c.source
-    target.lookback = c.lookback
-    target.upper_deviation = c.upper_deviation
-    target.lower_deviation = c.lower_deviation
-    target.channel_std = c.channel_std
-    target.timeframes = c.timeframes
-    target.channel_enabled = c.channel_enabled
-    target.show_regression_line = c.show_regression_line
-    target.show_channel = c.show_channel
-    target.signals_enabled = c.signals_enabled
-    target.active_timeframe = c.active_timeframe
+    for key, val in c.as_dict().items():
+        if key == "method":
+            continue
+        if key == "timeframes":
+            setattr(target, key, tuple(val))
+        elif hasattr(target, key):
+            setattr(target, key, val)
     if hasattr(bot, "backend") and hasattr(bot.backend, "regression"):
         bot.backend.regression.config = target
     if hasattr(bot, "analysis"):
@@ -188,6 +223,21 @@ def _ts_sec(candle: dict[str, float]) -> int:
     return int(ts // 1000) if ts > 1e12 else int(ts)
 
 
+def _atr_value(candles: list[dict[str, float]], period: int) -> float:
+    if len(candles) < 2:
+        return 0.0
+    trs: list[float] = []
+    for i in range(1, len(candles)):
+        h = float(candles[i]["high"])
+        l = float(candles[i]["low"])
+        prev_c = float(candles[i - 1]["close"])
+        trs.append(max(h - l, abs(h - prev_c), abs(l - prev_c)))
+    if not trs:
+        return 0.0
+    use = trs[-max(1, period) :]
+    return sum(use) / len(use)
+
+
 def least_squares_linear_regression(ys: list[float]) -> dict[str, Any]:
     """Deterministic OLS: ŷ = b₀ + b₁x with x = candle index 0..n-1."""
     n = len(ys)
@@ -211,14 +261,12 @@ def least_squares_linear_regression(ys: list[float]) -> dict[str, Any]:
     num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
     slope = num / den
     intercept = mean_y - slope * mean_x
-
     predicted = [intercept + slope * x for x in xs]
     residuals = [y - yhat for y, yhat in zip(ys, predicted)]
     ss_res = sum(r * r for r in residuals)
     ss_tot = sum((y - mean_y) ** 2 for y in ys)
     r_squared = 1.0 if ss_tot == 0 else max(0.0, min(1.0, 1.0 - (ss_res / ss_tot)))
     residual_std = (ss_res / n) ** 0.5
-
     return {
         "ok": True,
         "n": n,
@@ -234,19 +282,195 @@ def least_squares_linear_regression(ys: list[float]) -> dict[str, Any]:
     }
 
 
-def _trend_direction(slope: float, *, flat_eps: float = 1e-12) -> str:
-    if slope > flat_eps:
-        return "up"
-    if slope < -flat_eps:
-        return "down"
-    return "flat"
+def classify_regression_trend(
+    *,
+    slope: float,
+    r_squared: float,
+    source_values: list[float],
+    predicted: list[float],
+    candles: list[dict[str, float]],
+    cfg: RegressionConfig,
+    market_regime: str | None = None,
+    residual_std: float = 0.0,
+) -> dict[str, Any]:
+    """§5.3 bullish / bearish / sideways — slope normalized by price or ATR."""
+    cfg = cfg.normalized()
+    n = len(source_values)
+    price = float(source_values[-1]) if source_values else 0.0
+    atr = _atr_value(candles, cfg.atr_period)
+    slope_bps = (slope / price * 10_000) if price else 0.0
+    slope_atr = (slope / atr) if atr else 0.0
+    if cfg.slope_normalize == "atr":
+        slope_norm = slope_atr
+        norm_unit = "atr_per_bar"
+    else:
+        slope_norm = slope_bps
+        norm_unit = "bps_per_bar"
+
+    above = sum(1 for y, yhat in zip(source_values, predicted) if y > yhat)
+    below = sum(1 for y, yhat in zip(source_values, predicted) if y < yhat)
+    on_or_above = sum(1 for y, yhat in zip(source_values, predicted) if y >= yhat)
+    on_or_below = sum(1 for y, yhat in zip(source_values, predicted) if y <= yhat)
+    frac_above = above / n if n else 0.5
+    frac_below = below / n if n else 0.5
+    mean_resid = (sum(y - yhat for y, yhat in zip(source_values, predicted)) / n) if n else 0.0
+    price_ref = float(source_values[-1]) if source_values else 0.0
+    eps = max(abs(price_ref) * 1e-9, 1e-12)
+    frac_on_above = on_or_above / n if n else 0.5
+    frac_on_below = on_or_below / n if n else 0.5
+    hug_tol = max(float(residual_std) * 0.05, abs(price_ref) * 1e-8, eps)
+    hugging_line = abs(mean_resid) <= hug_tol
+    # Generally above/below the baseline (mean residual + share on that side; hugs count)
+    generally_above = (mean_resid >= -hug_tol) and (frac_on_above >= 0.45 or hugging_line)
+    generally_below = (mean_resid <= hug_tol) and (frac_on_below >= 0.45 or hugging_line)
+    around_baseline = hugging_line or abs(frac_above - frac_below) < 0.25
+    fit_ok = r_squared >= cfg.min_r_squared
+    directional_strength = abs(slope_norm)
+
+    # Local / market regime (blocks bullish when major bearish confirmation)
+    tail = max(5, n // 4)
+    if n >= tail + 1 and source_values[-(tail + 1)] != 0:
+        recent_return_bps = (source_values[-1] / source_values[-(tail + 1)] - 1.0) * 10_000
+    else:
+        recent_return_bps = 0.0
+    regime = (market_regime or "").strip().lower() or None
+    local_major_bearish = recent_return_bps <= cfg.major_bearish_regime_bps
+    structure_bearish = regime in {"downtrend", "bearish", "down"}
+    major_bearish_confirmation = bool(
+        cfg.block_bullish_on_downtrend_regime and (local_major_bearish or structure_bearish)
+    )
+
+    reasons: list[str] = []
+    classification = "sideways"
+
+    # Sideways first: weak normalized slope OR poor directional strength around baseline
+    if directional_strength <= cfg.sideways_slope_norm:
+        classification = "sideways"
+        reasons.append("slope_norm_near_zero")
+        if around_baseline or abs(frac_above - 0.5) < 0.1:
+            reasons.append("price_fluctuates_around_baseline")
+        if not fit_ok:
+            reasons.append("insufficient_trend_fit")
+    elif slope_norm >= cfg.min_slope_norm and fit_ok and (generally_above or around_baseline) and not major_bearish_confirmation:
+        classification = "bullish"
+        reasons.extend(["positive_normalized_slope", "price_generally_above_baseline", "sufficient_trend_fit"])
+        if around_baseline:
+            reasons.append("price_hugging_baseline_with_up_slope")
+    elif slope_norm <= -cfg.min_slope_norm and fit_ok and (generally_below or around_baseline):
+        classification = "bearish"
+        reasons.extend(["negative_normalized_slope", "price_generally_below_baseline", "sufficient_trend_fit"])
+        if around_baseline:
+            reasons.append("price_hugging_baseline_with_down_slope")
+    else:
+        classification = "sideways"
+        reasons.append("failed_directional_criteria")
+        if slope_norm > 0 and not generally_above:
+            reasons.append("positive_slope_but_not_above_baseline")
+        if slope_norm < 0 and not generally_below:
+            reasons.append("negative_slope_but_not_below_baseline")
+        if not fit_ok:
+            reasons.append("insufficient_trend_fit")
+        if slope_norm >= cfg.min_slope_norm and major_bearish_confirmation:
+            reasons.append("bullish_blocked_by_bearish_regime")
+
+    legacy = {"bullish": "up", "bearish": "down", "sideways": "flat"}[classification]
+    return {
+        "classification": classification,
+        "trend": legacy,
+        "trend_direction": legacy,
+        "slope_raw": slope,
+        "slope_normalized": slope_norm,
+        "slope_normalized_bps": slope_bps,
+        "slope_normalized_atr": slope_atr,
+        "normalization": cfg.slope_normalize,
+        "normalization_unit": norm_unit,
+        "directional_strength": directional_strength,
+        "r_squared": r_squared,
+        "fit_ok": fit_ok,
+        "price_vs_baseline": {
+            "fraction_above": frac_above,
+            "fraction_below": frac_below,
+            "mean_residual": mean_resid,
+            "generally_above": generally_above,
+            "generally_below": generally_below,
+            "around_baseline": around_baseline,
+        },
+        "atr": atr,
+        "recent_return_bps": recent_return_bps,
+        "market_regime": regime,
+        "local_major_bearish": local_major_bearish,
+        "major_bearish_confirmation": major_bearish_confirmation,
+        "reasons": reasons,
+        "thresholds": {
+            "slope_normalize": cfg.slope_normalize,
+            "min_slope_norm": cfg.min_slope_norm,
+            "sideways_slope_norm": cfg.sideways_slope_norm,
+            "min_r_squared": cfg.min_r_squared,
+            "baseline_bias_frac": cfg.baseline_bias_frac,
+            "major_bearish_regime_bps": cfg.major_bearish_regime_bps,
+            "block_bullish_on_downtrend_regime": cfg.block_bullish_on_downtrend_regime,
+        },
+    }
 
 
-def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -> dict[str, Any]:
-    """§5.1 trendline + §5.2 three-line channel (upper / middle / lower).
+def refine_regression_with_market_regime(reg: dict[str, Any], market_structure: dict[str, Any] | None) -> dict[str, Any]:
+    """Re-apply §5.3 classification using market structure regime after stage 6."""
+    if not reg.get("ready"):
+        return reg
+    analysis = reg.get("trend_analysis") or {}
+    cfg = RegressionConfig(**{
+        k: v
+        for k, v in (reg.get("config") or {}).items()
+        if k in RegressionConfig.__dataclass_fields__ and k != "timeframes"
+    })
+    tfs = (reg.get("config") or {}).get("timeframes")
+    if tfs:
+        cfg.timeframes = tuple(tfs)
+    cfg = cfg.normalized()
+    pts = ((reg.get("regression_line") or {}).get("points")) or []
+    if not pts:
+        return reg
+    source_values = [float(p.get("source") or p.get("value") or 0) for p in pts]
+    predicted = [float(p["value"]) for p in pts]
+    # Rebuild minimal candle stubs for ATR if needed — use residual path via stored atr
+    candles = [
+        {
+            "high": s * 1.001,
+            "low": s * 0.999,
+            "close": s,
+            "open": s,
+            "ts": p.get("time") or 0,
+        }
+        for s, p in zip(source_values, pts)
+    ]
+    regime = None
+    if market_structure:
+        regime = str(market_structure.get("trend") or market_structure.get("regime") or "") or None
+    classified = classify_regression_trend(
+        slope=float(reg.get("b1") or reg.get("slope") or 0),
+        r_squared=float(reg.get("r_squared") or 0),
+        source_values=source_values,
+        predicted=predicted,
+        candles=candles,
+        cfg=cfg,
+        market_regime=regime,
+        residual_std=float(reg.get("residual_std") or 0),
+    )
+    out = dict(reg)
+    out["trend_analysis"] = classified
+    out["classification"] = classified["classification"]
+    out["trend"] = classified["trend"]
+    out["trend_direction"] = classified["trend_direction"]
+    return out
 
-    Upper/lower bands track the central OLS line at ± deviation × residual σ.
-    """
+
+def compute_regression(
+    candles: list[dict[str, float]],
+    cfg: RegressionConfig,
+    *,
+    market_regime: str | None = None,
+) -> dict[str, Any]:
+    """§5.1 trendline + §5.2 channel + §5.3 trend classification."""
     cfg = cfg.normalized()
     need = max(10, min(cfg.lookback, 20))
     base_config = cfg.as_dict()
@@ -254,7 +478,7 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
         return {
             "ready": False,
             "reason": "insufficient_candles",
-            "section": "5.2_regression_channel",
+            "section": "5.3_regression_trend_analysis",
             "config": base_config,
         }
 
@@ -285,14 +509,12 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
     distance_pct = (distance / yhat_last * 100.0) if yhat_last else 0.0
     distance_bps = distance_pct * 100.0
 
-    # Asymmetric channel position: +1 at upper band, -1 at lower band
     if last_source >= yhat_last:
         half = (up_w * resid_std) or 1e-12
         pos = (last_source - yhat_last) / half
     else:
         half = (lo_w * resid_std) or 1e-12
         pos = (last_source - yhat_last) / half
-    trend = _trend_direction(b1)
 
     middle_points: list[dict[str, Any]] = []
     upper_points: list[dict[str, Any]] = []
@@ -311,6 +533,18 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
         upper_points.append({"time": t, "x": i, "value": upper_series[i]})
         lower_points.append({"time": t, "x": i, "value": lower_series[i]})
 
+    classified = classify_regression_trend(
+        slope=b1,
+        r_squared=r_squared,
+        source_values=ys,
+        predicted=predicted,
+        candles=window,
+        cfg=cfg,
+        market_regime=market_regime,
+        residual_std=resid_std,
+    )
+    trend = classified["trend"]
+
     channel_block = {
         "enabled": cfg.channel_enabled,
         "upper_deviation": up_w,
@@ -322,8 +556,8 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
         "lower_end": lower1,
         "middle_start": y0,
         "middle_end": y1,
-        "std": resid_std,  # legacy
-        "std_mult": cfg.channel_std,  # legacy
+        "std": resid_std,
+        "std_mult": cfg.channel_std,
         "points": {
             "upper": upper_points,
             "middle": middle_points,
@@ -333,8 +567,12 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
 
     return {
         "ready": True,
-        "section": "5.2_regression_channel",
-        "sections": ["5.1_linear_regression_trendline", "5.2_regression_channel"],
+        "section": "5.3_regression_trend_analysis",
+        "sections": [
+            "5.1_linear_regression_trendline",
+            "5.2_regression_channel",
+            "5.3_regression_trend_analysis",
+        ],
         "method": "least_squares_linear_regression",
         "formula": "y_hat = b0 + b1 * x ; upper = y_hat + u*σ ; lower = y_hat - l*σ",
         "config": base_config,
@@ -347,12 +585,10 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
         "b1": b1,
         "r_squared": r_squared,
         "residual_std": resid_std,
-        "regression_line": {
-            "start": y0,
-            "end": y1,
-            "points": middle_points,
-        },
+        "regression_line": {"start": y0, "end": y1, "points": middle_points},
         "regression_channel": channel_block,
+        "trend_analysis": classified,
+        "classification": classified["classification"],
         "trend": trend,
         "trend_direction": trend,
         "distance_to_regression": {
@@ -365,7 +601,7 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
             "upper": upper_series[-1],
             "lower": lower_series[-1],
         },
-        "slope_bps_per_bar": (b1 / last_source * 10_000) if last_source else 0.0,
+        "slope_bps_per_bar": classified["slope_normalized_bps"],
         "trendline": {"start": y0, "end": y1},
         "channel": channel_block,
         "price": last_price,
@@ -390,7 +626,6 @@ def compute_regression(candles: list[dict[str, float]], cfg: RegressionConfig) -
 
 
 def regression_drawing_overlay(candles: list[dict[str, float]], cfg: RegressionConfig) -> dict[str, Any]:
-    """Chart-ready three-line channel from the same compute path (deterministic)."""
     cfg = cfg.normalized()
     reg = compute_regression(candles, cfg)
     if not reg.get("ready"):
@@ -401,25 +636,19 @@ def regression_drawing_overlay(candles: list[dict[str, float]], cfg: RegressionC
     middle = pts.get("middle") or (reg.get("regression_line") or {}).get("points") or []
     upper = pts.get("upper") or []
     lower = pts.get("lower") or []
-
     show_line = bool(cfg.show_regression_line)
     show_channel = bool(cfg.channel_enabled and cfg.show_channel)
 
     def _line(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [{"time": p["time"], "value": p["value"]} for p in points]
 
-    lines: dict[str, list[dict[str, Any]]] = {
-        "regression": _line(middle) if show_line else [],
-        "middle": _line(middle) if show_line else [],
-        "channel_upper": _line(upper) if show_channel else [],
-        "channel_lower": _line(lower) if show_channel else [],
-    }
-
     return {
         "ready": True,
         "section": reg.get("section"),
         "sections": reg.get("sections"),
         "trend": reg.get("trend"),
+        "classification": reg.get("classification"),
+        "trend_analysis": reg.get("trend_analysis"),
         "slope_bps_per_bar": reg.get("slope_bps_per_bar"),
         "metrics": {
             "b0": reg.get("b0"),
@@ -428,6 +657,8 @@ def regression_drawing_overlay(candles: list[dict[str, float]], cfg: RegressionC
             "residual_std": reg.get("residual_std"),
             "upper_deviation": cfg.upper_deviation,
             "lower_deviation": cfg.lower_deviation,
+            "classification": reg.get("classification"),
+            "slope_normalized": (reg.get("trend_analysis") or {}).get("slope_normalized"),
             "distance_to_regression": reg.get("distance_to_regression"),
             "formula": reg.get("formula"),
             "lookback": reg.get("lookback"),
@@ -435,6 +666,11 @@ def regression_drawing_overlay(candles: list[dict[str, float]], cfg: RegressionC
         },
         "visibility": reg.get("visibility"),
         "auto_drawing": reg.get("auto_drawing"),
-        "lines": lines,
+        "lines": {
+            "regression": _line(middle) if show_line else [],
+            "middle": _line(middle) if show_line else [],
+            "channel_upper": _line(upper) if show_channel else [],
+            "channel_lower": _line(lower) if show_channel else [],
+        },
         "raw": reg,
     }

@@ -310,9 +310,9 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
   <section id="view-regression">
     <div class="dash-head">
       <div>
-        <div class="brand">§5.1–§5.2 Regression Channel</div>
-        <h1>Auto Drawing Engine</h1>
-        <div class="sub">Upper · Middle · Lower · residual-σ deviations · admin controls</div>
+        <div class="brand">§5.1–§5.3 Regression Engine</div>
+        <h1>Auto Drawing &amp; Trend Analysis</h1>
+        <div class="sub">Channel · bullish/bearish/sideways · normalized slope thresholds</div>
       </div>
       <div class="meta" id="reg-meta"></div>
     </div>
@@ -344,11 +344,31 @@ pre{{white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:
         <label>Lower Deviation (σ)</label>
         <input id="reg-lower" type="number" min="0" max="10" step="0.1" value="2.0"/>
       </div>
+      <div>
+        <label>Slope normalize</label>
+        <select id="reg-slope-norm" style="width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:.55rem .7rem;border-radius:6px;font:inherit">
+          <option value="price_bps">Price (bps/bar)</option>
+          <option value="atr">ATR units</option>
+        </select>
+      </div>
+      <div>
+        <label>Min slope (norm)</label>
+        <input id="reg-min-slope" type="number" min="0" step="0.05" value="1.5"/>
+      </div>
+      <div>
+        <label>Sideways slope (norm)</label>
+        <input id="reg-side-slope" type="number" min="0" step="0.05" value="0.75"/>
+      </div>
+      <div>
+        <label>Min R² (fit)</label>
+        <input id="reg-min-r2" type="number" min="0" max="1" step="0.01" value="0.20"/>
+      </div>
       <div class="full" style="display:flex;flex-wrap:wrap;gap:.85rem;align-items:center;padding-top:.35rem">
         <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-ch-enabled" checked/> Enable Regression Channel</label>
         <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-line" checked/> Line Visibility</label>
         <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-show-ch" checked/> Channel Visibility</label>
         <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-signals" checked/> Regression Signals</label>
+        <label style="display:flex;gap:.4rem;align-items:center;margin:0;color:var(--text);font-size:.85rem"><input type="checkbox" id="reg-block-bear" checked/> Block bullish on bearish regime</label>
       </div>
     </div>
     <div class="tf-row" id="reg-tf"></div>
@@ -701,15 +721,16 @@ function fmtNum(v, d) {{
 function renderRegMetrics(p, cfg) {{
   const dist = p.distance_to_regression || {{}};
   const ch = p.regression_channel || p.channel || {{}};
+  const ta = p.trend_analysis || {{}};
   const rows = [
-    ['Trend', (p.trend || '—').toUpperCase()],
-    ['Intercept b₀', fmtNum(p.b0, 6)],
-    ['Slope b₁', fmtNum(p.b1, 8)],
-    ['R²', fmtNum(p.r_squared, 6)],
-    ['Residual σ', fmtNum(p.residual_std, 6)],
-    ['Upper σ', fmtNum((cfg||{{}}).upper_deviation ?? ch.upper_deviation, 2)],
-    ['Lower σ', fmtNum((cfg||{{}}).lower_deviation ?? ch.lower_deviation, 2)],
-    ['Distance', fmtNum(dist.absolute, 4) + ' (' + fmtNum(dist.bps, 1) + ' bps)'],
+    ['Classification', (p.classification || ta.classification || '—').toUpperCase()],
+    ['Slope norm', fmtNum(ta.slope_normalized, 3) + ' ' + (ta.normalization_unit || '')],
+    ['R² / fit', fmtNum(p.r_squared, 4) + (ta.fit_ok ? ' ✓' : ' ✗')],
+    ['Above baseline', fmtNum(((ta.price_vs_baseline||{{}}).fraction_above)*100, 1) + '%'],
+    ['Intercept b₀', fmtNum(p.b0, 4)],
+    ['Slope b₁', fmtNum(p.b1, 6)],
+    ['±σ channel', fmtNum((cfg||{{}}).upper_deviation ?? ch.upper_deviation, 2) + ' / ' + fmtNum((cfg||{{}}).lower_deviation ?? ch.lower_deviation, 2)],
+    ['Distance', fmtNum(dist.bps, 1) + ' bps'],
   ];
   document.getElementById('reg-metrics').innerHTML = rows.map(([k,v]) =>
     `<div class="reg-metric"><div class="k">${{k}}</div><div class="v">${{v}}</div></div>`
@@ -721,10 +742,15 @@ function fillRegControls(j) {{
   if (c.source) document.getElementById('reg-source').value = c.source;
   if (c.upper_deviation != null) document.getElementById('reg-upper').value = c.upper_deviation;
   if (c.lower_deviation != null) document.getElementById('reg-lower').value = c.lower_deviation;
+  if (c.slope_normalize) document.getElementById('reg-slope-norm').value = c.slope_normalize;
+  if (c.min_slope_norm != null) document.getElementById('reg-min-slope').value = c.min_slope_norm;
+  if (c.sideways_slope_norm != null) document.getElementById('reg-side-slope').value = c.sideways_slope_norm;
+  if (c.min_r_squared != null) document.getElementById('reg-min-r2').value = c.min_r_squared;
   document.getElementById('reg-ch-enabled').checked = c.channel_enabled !== false;
   document.getElementById('reg-show-line').checked = c.show_regression_line !== false;
   document.getElementById('reg-show-ch').checked = c.show_channel !== false;
   document.getElementById('reg-signals').checked = c.signals_enabled !== false;
+  document.getElementById('reg-block-bear').checked = c.block_bullish_on_downtrend_regime !== false;
   if (c.active_timeframe) activeRegTf = c.active_timeframe;
 }}
 function readRegControls() {{
@@ -738,6 +764,11 @@ function readRegControls() {{
     show_channel: document.getElementById('reg-show-ch').checked,
     signals_enabled: document.getElementById('reg-signals').checked,
     active_timeframe: activeRegTf,
+    slope_normalize: document.getElementById('reg-slope-norm').value || 'price_bps',
+    min_slope_norm: Number(document.getElementById('reg-min-slope').value || 1.5),
+    sideways_slope_norm: Number(document.getElementById('reg-side-slope').value || 0.75),
+    min_r_squared: Number(document.getElementById('reg-min-r2').value || 0.2),
+    block_bullish_on_downtrend_regime: document.getElementById('reg-block-bear').checked,
   }};
 }}
 async function renderRegressionView(j) {{
@@ -771,25 +802,25 @@ async function renderRegressionView(j) {{
   chart.timeScale().fitContent();
   renderRegMetrics(p, j.config || j.admin_controls);
   const vis = p.visibility || {{}};
+  const cls = (p.classification || (p.trend_analysis||{{}}).classification || '—');
   document.getElementById('reg-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{activeRegTf}}</span>` +
+    `<span class="pill ${{cls==='bullish'?'ok':(cls==='bearish'?'bad':'warn')}}">${{cls}}</span>` +
     `<span class="pill">lookback ${{(j.config||{{}}).lookback || lookback}}</span>` +
     `<span class="pill">±σ ${{(j.config||{{}}).upper_deviation}}/${{(j.config||{{}}).lower_deviation}}</span>` +
-    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'channel live':'not ready'}}</span>` +
-    `<span class="pill ${{vis.channel?'ok':'warn'}}">channel ${{vis.channel?'on':'off'}}</span>` +
-    `<span class="pill ${{(j.config||{{}}).signals_enabled!==false?'ok':'warn'}}">signals ${{(j.config||{{}}).signals_enabled!==false?'on':'off'}}</span>`;
+    `<span class="pill ${{p.ready?'ok':'bad'}}">${{p.ready?'live':'not ready'}}</span>` +
+    `<span class="pill ${{vis.channel?'ok':'warn'}}">channel ${{vis.channel?'on':'off'}}</span>`;
   document.getElementById('reg-formula').textContent =
-    (p.formula || 'y_hat = b0 + b1*x ; upper/lower = y_hat ± deviation·σ') +
-    ' · three-line auto channel follows central regression';
+    (p.formula || 'y_hat = b0 + b1*x') +
+    ' · classification uses normalized slope + R² + baseline bias (not raw slope alone)';
   document.getElementById('reg-out').textContent = JSON.stringify({{
-    section: j.section, sections: j.sections, admin_controls: j.admin_controls, config: j.config,
+    section: j.section, sections: j.sections, classification: p.classification,
+    trend_analysis: p.trend_analysis, admin_controls: j.admin_controls, config: j.config,
     channel_points: {{
       upper: ((p.lines||{{}}).channel_upper||[]).length,
       middle: ((p.lines||{{}}).regression||[]).length,
       lower: ((p.lines||{{}}).channel_lower||[]).length,
     }},
-    visibility: p.visibility,
-    auto_drawing: p.auto_drawing,
   }}, null, 2);
 }}
 function renderRegTfButtons() {{
