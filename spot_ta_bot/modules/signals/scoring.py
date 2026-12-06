@@ -56,7 +56,7 @@ class SignalScoringConfig:
     strong_min: int = STRONG_MIN
     qualified_min: int = QUALIFIED_MIN
     max_spread_bps: float = 25.0
-    min_liquidity_quote: float = 5_000.0
+    min_liquidity_quote: float = float(os.getenv("MIN_LIQUIDITY_QUOTE") or 2_000.0)
     # Default R:R target for full points (TP/SL)
     target_rr: float = 1.5
     stop_loss_pct: float = 1.0

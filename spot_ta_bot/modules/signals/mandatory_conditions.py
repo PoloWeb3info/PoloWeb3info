@@ -11,7 +11,7 @@ import json
 import os
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,10 +47,21 @@ CONDITION_LABELS: dict[str, str] = {
 }
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        return float(default)
+
+
 @dataclass
 class MandatoryConditionsConfig:
     max_spread_bps: float = 25.0
-    min_liquidity_quote: float = 5_000.0
+    # Live alts often sit under 5k top-of-book; env override for hunting.
+    min_liquidity_quote: float = field(default_factory=lambda: _env_float("MIN_LIQUIDITY_QUOTE", 2_000.0))
     min_rr: float = 1.5
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
