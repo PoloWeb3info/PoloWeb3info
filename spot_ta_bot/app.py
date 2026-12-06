@@ -887,10 +887,13 @@ class SpotTABot:
             ),
             multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
             min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
-            max_candidates=min(30, max(8, int(scan_cfg.deep_scan_top_n or 25))),
+            max_candidates=min(40, max(12, int(scan_cfg.deep_scan_top_n or 40))),
             cycle_index=int(self.cycle),
-            rotate_top_n=min(10, max(5, int(scan_cfg.deep_scan_top_n or 25))),
+            rotate_top_n=min(12, max(6, int(scan_cfg.deep_scan_top_n or 40))),
             cooldown_symbols=set(self._signal_hunt_cooldown[-12:]),
+            max_entry_change_24h_pct=float(
+                getattr(scan_cfg, "max_entry_change_24h_pct", None) or 12.0
+            ),
         )
         active_symbol = str(multi_pair.get("active_symbol") or self.cfg.symbol)
 
@@ -949,11 +952,13 @@ class SpotTABot:
         trade_mon = result["trade_monitor"]
         pnl = result["portfolio_pnl"]
         price = float(result["price"])
-        # If this pair did not authorize a buy, cool it briefly so rotation can hunt others.
+        # If this hunt did not authorize a buy, cool it so rotation can cover more pairs
+        # (even while other positions are open — otherwise we re-analyze the same reject).
         try:
             from spot_ta_bot.modules.market_scanner import normalize_symbol as _norm_sym
 
             raw_active = _norm_sym(active_symbol)
+            managing_open = raw_active in {_norm_sym(s) for s in open_syms}
             # score_authorizes_trade is always False by design — use actionable buy / executable candidate.
             authorized = bool(getattr(signal, "allow_trade", False)) and str(
                 getattr(signal, "action", "") or ""
@@ -965,7 +970,7 @@ class SpotTABot:
                 and _norm_sym(getattr(o, "symbol", "")) == raw_active
                 for o in (getattr(self.execution.portfolio, "pending_orders", None) or [])
             )
-            if raw_active and not authorized and not pending_here and open_sym is None:
+            if raw_active and not authorized and not pending_here and not managing_open:
                 if raw_active not in self._signal_hunt_cooldown:
                     self._signal_hunt_cooldown.append(raw_active)
                 self._signal_hunt_cooldown = self._signal_hunt_cooldown[-20:]
@@ -973,8 +978,33 @@ class SpotTABot:
                 self._signal_hunt_cooldown = [s for s in self._signal_hunt_cooldown if s != raw_active]
         except Exception:  # noqa: BLE001
             pass
-        # Only mark/exit-check with this cycle's symbol price (never cross-pair).
+        # Mark active cycle symbol, then refresh marks for every other open book from scanner mids
+        # so multi-pair PnL / equity stays current even when pipeline focuses one pair.
         self.execution.mark(price, symbol=active_symbol)
+        try:
+            from spot_ta_bot.modules.market_scanner import normalize_symbol as _norm_mark
+
+            active_raw = _norm_mark(active_symbol)
+            price_by_raw: dict[str, float] = {}
+            for row in scanner_snapshot.get("rows") or []:
+                if not isinstance(row, dict):
+                    continue
+                raw = _norm_mark(str(row.get("symbol_raw") or row.get("symbol") or ""))
+                try:
+                    px = float(row.get("current_price") or 0)
+                except (TypeError, ValueError):
+                    px = 0.0
+                if raw and px > 0:
+                    price_by_raw[raw] = px
+            for sym in open_syms:
+                raw = _norm_mark(sym)
+                if not raw or raw == active_raw:
+                    continue
+                mid = price_by_raw.get(raw)
+                if mid and mid > 0:
+                    self.execution.mark(mid, symbol=sym)
+        except Exception:  # noqa: BLE001
+            pass
         overview = account_overview_from_portfolio(self.execution.portfolio)
         live_binance = None
         asset_mids: dict[str, float] = {}
