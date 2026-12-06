@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/admin/chart-analysis", tags=["Admin: Chart Analy
 async def chart_analysis(
     _: None = Depends(require_admin),
     symbol: str | None = Query(default=None),
-    interval: str = Query(default="5m"),
+    interval: str = Query(default="15m"),
     limit: int = Query(default=300, ge=50, le=1000),
     chart_type: str = Query(default="candlestick"),
 ) -> dict:

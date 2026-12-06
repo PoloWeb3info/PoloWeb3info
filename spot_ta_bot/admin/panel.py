@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, STATUS_PATH, require_admin
@@ -63,6 +64,9 @@ from spot_ta_bot.security import security_state
 from spot_ta_bot.status_io import read_status
 
 app = FastAPI(title="Spot TA Bot Admin", version="0.4.0-admin-3.1")
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="admin_static")
 
 
 class LoginBody(BaseModel):
@@ -227,7 +231,10 @@ async def home() -> str:
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet"/>
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="/static/lightweight-charts.standalone.production.js"></script>
+<script>
+window.LightweightCharts || document.write('<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"><\\/script>');
+</script>
 <style>
 :root {{
   --bg:#0a0f14; --panel:#111820; --panel2:#0d141c; --line:#1c2a38;
@@ -291,7 +298,8 @@ input{{background:var(--panel2);border:1px solid var(--line);color:var(--text);p
 .mtf-card .purpose{{color:var(--muted);font-size:.72rem;margin:.25rem 0 .55rem}}
 .mtf-card .bias{{font-family:"IBM Plex Mono",monospace;font-size:1.05rem;margin-top:.2rem}}
 @media (max-width:900px){{.mtf-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-#chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218}}
+#chart-box,#reg-chart-box{{height:520px;width:100%;border:1px solid var(--line);border-radius:10px;background:#0b1218;position:relative}}
+#chart-box.loading::after,#reg-chart-box.loading::after{{content:'Loading chart…';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(11,18,24,.72);color:var(--muted);font-size:.95rem;z-index:2}}
 .tf-row{{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}}
 .tf-row button{{background:var(--chip);border:1px solid var(--line);color:var(--text);border-radius:4px;padding:.35rem .55rem;cursor:pointer;font:inherit;font-size:.78rem}}
 .tf-row button.active{{border-color:var(--accent);color:var(--accent)}}
@@ -1086,6 +1094,28 @@ function showView(which) {{
   viewSig.style.display = which === 'sig' ? 'block' : 'none';
   viewTrades.style.display = which === 'trades' ? 'block' : 'none';
   viewJson.style.display = which === 'json' ? 'block' : 'none';
+  if (which === 'chart') requestAnimationFrame(() => resizeChart());
+  if (which === 'reg') requestAnimationFrame(() => resizeRegChart());
+}}
+function priceFormatFromSeries(rows) {{
+  const vals = (rows || []).map(r => Number(r.close ?? r.value)).filter(Number.isFinite);
+  const mx = vals.length ? Math.max(...vals.map(Math.abs)) : 1;
+  if (mx >= 1000) return {{ type: 'price', precision: 2, minMove: 0.01 }};
+  if (mx >= 1) return {{ type: 'price', precision: 4, minMove: 0.0001 }};
+  if (mx >= 0.01) return {{ type: 'price', precision: 6, minMove: 0.000001 }};
+  return {{ type: 'price', precision: 8, minMove: 0.00000001 }};
+}}
+function resizeChart() {{
+  const el = document.getElementById('chart-box');
+  if (!chartObj || !el) return;
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
+  chartObj.applyOptions({{ width: w, height: 520 }});
+}}
+function resizeRegChart() {{
+  const el = document.getElementById('reg-chart-box');
+  if (!regChartObj || !el) return;
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
+  regChartObj.applyOptions({{ width: w, height: 520 }});
 }}
 function humanizeKey(k) {{
   return String(k || '').replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase());
@@ -1705,19 +1735,22 @@ document.getElementById('ind-compare').onclick = async () => {{
 }};
 function ensureChart() {{
   const el = document.getElementById('chart-box');
-  if (chartObj) return chartObj;
+  if (!window.LightweightCharts) {{
+    document.getElementById('ch-out').textContent = 'Chart library failed to load. Check /static/lightweight-charts or network CDN.';
+    throw new Error('LightweightCharts_missing');
+  }}
+  if (chartObj) {{ resizeChart(); return chartObj; }}
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
   chartObj = LightweightCharts.createChart(el, {{
     layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
     grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
     crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
     rightPriceScale: {{ borderColor: '#243047' }},
     timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
-    width: el.clientWidth,
+    width: w,
     height: 520,
   }});
-  window.addEventListener('resize', () => {{
-    if (chartObj) chartObj.applyOptions({{ width: el.clientWidth }});
-  }});
+  window.addEventListener('resize', () => resizeChart());
   return chartObj;
 }}
 function clearOverlays() {{
@@ -1726,23 +1759,26 @@ function clearOverlays() {{
 }}
 function addLine(data, color, title) {{
   if (!data || !data.length) return;
-  const s = chartObj.addLineSeries({{ color, lineWidth: 2, title }});
+  const s = chartObj.addLineSeries({{ color, lineWidth: 2, title, priceFormat: priceFormatFromSeries(data) }});
   s.setData(data);
   overlaySeries.push(s);
 }}
 function renderChart(j) {{
   const chart = ensureChart();
+  resizeChart();
   clearOverlays();
   if (candleSeries) {{ try {{ chart.removeSeries(candleSeries); }} catch(e){{}} candleSeries = null; }}
   if (volumeSeries) {{ try {{ chart.removeSeries(volumeSeries); }} catch(e){{}} volumeSeries = null; }}
   const type = document.getElementById('ch-type').value || j.chart_type || 'candlestick';
+  const pxFmt = priceFormatFromSeries(type === 'line' ? (j.line || []) : (j.candlestick || []));
   if (type === 'line') {{
-    candleSeries = chart.addLineSeries({{ color: '#3d8bfd', lineWidth: 2 }});
+    candleSeries = chart.addLineSeries({{ color: '#3d8bfd', lineWidth: 2, priceFormat: pxFmt }});
     candleSeries.setData(j.line || []);
   }} else {{
     candleSeries = chart.addCandlestickSeries({{
       upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
       wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
+      priceFormat: pxFmt,
     }});
     candleSeries.setData(j.candlestick || []);
   }}
@@ -1796,6 +1832,7 @@ function renderChart(j) {{
     candleSeries.setMarkers(allMarkers);
   }}
   chart.timeScale().fitContent();
+  resizeChart();
   const ms = j.market_structure || sr.market_structure || {{}};
   document.getElementById('ch-meta').innerHTML =
     `<span class="pill">${{j.symbol}}</span><span class="pill">${{j.interval}}</span><span class="pill">closed ${{j.candle_count_closed}}</span>` +
@@ -1806,7 +1843,7 @@ function renderChart(j) {{
   document.getElementById('ch-policy').textContent = (j.signal_policy || {{}}).note || '';
   document.getElementById('ch-out').textContent = JSON.stringify({{
     features: j.features, signal_policy: j.signal_policy, open_position: j.open_position,
-    forming_candle: j.forming_candle, support_resistance: {{
+    cached: j.cached, forming_candle: j.forming_candle, support_resistance: {{
       supports: sr.supports, resistances: sr.resistances,
       zones: (sr.zones||[]).length, support_zones: (sr.support_zones||[]).length,
       resistance_zones: (sr.resistance_zones||[]).length,
@@ -1824,13 +1861,22 @@ function renderTfButtons() {{
   ).join('');
 }}
 async function loadChart() {{
+  const box = document.getElementById('chart-box');
   const symbol = document.getElementById('ch-symbol').value.trim() || 'BTC/USDT';
   const chart_type = document.getElementById('ch-type').value;
   const url = `/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeTf}}&limit=300&chart_type=${{chart_type}}`;
-  const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
-  const j = await r.json();
-  if (!j.ok) {{ document.getElementById('ch-out').textContent = JSON.stringify(j, null, 2); return; }}
-  renderChart(j);
+  box.classList.add('loading');
+  document.getElementById('ch-out').textContent = 'Loading chart…';
+  try {{
+    const r = await fetch(url, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
+    const j = await r.json();
+    if (!j.ok) {{ document.getElementById('ch-out').textContent = JSON.stringify(j, null, 2); return; }}
+    renderChart(j);
+  }} catch (err) {{
+    document.getElementById('ch-out').textContent = 'Chart load failed: ' + (err && err.message ? err.message : err);
+  }} finally {{
+    box.classList.remove('loading');
+  }}
 }}
 document.getElementById('ch-tf').addEventListener('click', (e) => {{
   const btn = e.target.closest('button[data-tf]');
@@ -1841,23 +1887,29 @@ document.getElementById('ch-tf').addEventListener('click', (e) => {{
 }});
 document.getElementById('ch-load').onclick = () => loadChart();
 document.getElementById('ch-type').onchange = () => loadChart();
+document.getElementById('ch-symbol').addEventListener('input', () => {{
+  document.getElementById('ch-symbol').dataset.userSet = '1';
+}});
 renderTfButtons();
 
 function ensureRegChart() {{
   const el = document.getElementById('reg-chart-box');
-  if (regChartObj) return regChartObj;
+  if (!window.LightweightCharts) {{
+    document.getElementById('reg-out').textContent = 'Chart library failed to load.';
+    throw new Error('LightweightCharts_missing');
+  }}
+  if (regChartObj) {{ resizeRegChart(); return regChartObj; }}
+  const w = Math.max(el.clientWidth || el.offsetWidth || 0, 320);
   regChartObj = LightweightCharts.createChart(el, {{
     layout: {{ background: {{ color: '#0b1218' }}, textColor: '#9db0d0' }},
     grid: {{ vertLines: {{ color: '#1c2a38' }}, horzLines: {{ color: '#1c2a38' }} }},
     crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
     rightPriceScale: {{ borderColor: '#243047' }},
     timeScale: {{ borderColor: '#243047', timeVisible: true, secondsVisible: false }},
-    width: el.clientWidth,
+    width: w,
     height: 520,
   }});
-  window.addEventListener('resize', () => {{
-    if (regChartObj) regChartObj.applyOptions({{ width: el.clientWidth }});
-  }});
+  window.addEventListener('resize', () => resizeRegChart());
   return regChartObj;
 }}
 function clearRegOverlays() {{
@@ -1934,16 +1986,22 @@ async function renderRegressionView(j) {{
   fillRegControls(j);
   renderRegTfButtons();
   const p = j.primary || {{}};
+  const box = document.getElementById('reg-chart-box');
+  box.classList.add('loading');
+  try {{
   const chart = ensureRegChart();
+  resizeRegChart();
   clearRegOverlays();
   if (regCandleSeries) {{ try {{ chart.removeSeries(regCandleSeries); }} catch(e){{}} regCandleSeries = null; }}
   const symbol = document.getElementById('reg-symbol').value.trim() || j.symbol || 'BTC/USDT';
   const lookback = document.getElementById('reg-lookback').value || 100;
   const cr = await fetch(`/api/admin/chart-analysis/?symbol=${{encodeURIComponent(symbol)}}&interval=${{activeRegTf}}&limit=${{Math.max(120, Number(lookback)+20)}}`, {{ headers: {{ 'X-Admin-Password': adminPwd }} }});
   const cj = await cr.json();
+  const pxFmt = priceFormatFromSeries(cj.candlestick || []);
   regCandleSeries = chart.addCandlestickSeries({{
     upColor: '#2f9e7b', downColor: '#d64545', borderVisible: false,
     wickUpColor: '#2f9e7b', wickDownColor: '#d64545',
+    priceFormat: pxFmt,
   }});
   regCandleSeries.setData(cj.candlestick || []);
   const lines = p.lines || {{}};
@@ -1965,6 +2023,7 @@ async function renderRegressionView(j) {{
     }})));
   }}
   chart.timeScale().fitContent();
+  resizeRegChart();
   renderRegMetrics(p, j.config || j.admin_controls);
   const vis = p.visibility || {{}};
   const cls = (p.classification || (p.trend_analysis||{{}}).classification || '—');
@@ -2005,6 +2064,9 @@ async function renderRegressionView(j) {{
     history_markers: histMarkers.length,
     admin_controls: j.admin_controls, config: j.config,
   }}, null, 2);
+  }} finally {{
+    box.classList.remove('loading');
+  }}
 }}
 function renderRegTfButtons() {{
   document.getElementById('reg-tf').innerHTML = REG_TFS.map(tf =>
@@ -2059,6 +2121,9 @@ document.getElementById('reg-tf').addEventListener('click', (e) => {{
   loadRegression();
 }});
 document.getElementById('reg-load').onclick = () => loadRegression();
+document.getElementById('reg-symbol').addEventListener('input', () => {{
+  document.getElementById('reg-symbol').dataset.userSet = '1';
+}});
 document.getElementById('reg-save').onclick = () => saveRegressionSettings();
 renderRegTfButtons();
 function fmtScan(v, key) {{
@@ -2448,21 +2513,24 @@ async function load(path) {{
   if (isChart) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('ch-symbol').value = sym;
+    const chSym = document.getElementById('ch-symbol');
+    if (!chSym.dataset.userSet || !chSym.value.trim()) chSym.value = sym;
     await loadChart();
     return;
   }}
   if (isInd) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('ind-symbol').value = sym;
+    const indSym = document.getElementById('ind-symbol');
+    if (!indSym.value.trim()) indSym.value = sym;
     await loadIndicators();
     return;
   }}
   if (isReg) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('reg-symbol').value = sym;
+    const regSym = document.getElementById('reg-symbol');
+    if (!regSym.dataset.userSet || !regSym.value.trim()) regSym.value = sym;
     const lb = (((st.status||{{}}).analysis||{{}}).regression||{{}}).config;
     if (lb && lb.lookback) document.getElementById('reg-lookback').value = lb.lookback;
     await loadRegression();
@@ -2471,7 +2539,8 @@ async function load(path) {{
   if (isMtf) {{
     const st = await fetch('/api/status', {{ headers: {{ 'X-Admin-Password': adminPwd }} }}).then(r=>r.json()).catch(()=>({{}}));
     const sym = ((st.status||{{}}).symbol) || 'BTC/USDT';
-    document.getElementById('mtf-symbol').value = sym;
+    const mtfSym = document.getElementById('mtf-symbol');
+    if (!mtfSym.value.trim()) mtfSym.value = sym;
     await loadMtf();
     return;
   }}
