@@ -28,6 +28,7 @@ def evaluate_entry_rejects(
     signal_score: float | None = None,
     extension_atr: float | None = None,
     retest_ok: bool | None = None,
+    quote_volume_24h: float | None = None,
 ) -> dict[str, Any]:
     """Return reject reasons. Empty reasons => not rejected by these filters.
 
@@ -36,6 +37,8 @@ def evaluate_entry_rejects(
     - above soft entry cap without strong volume / with ATR extension → reject
       (skipped when VBR_STRATEGY_C_OPTIONAL — structure soft)
     - structured VBR (volume surge + retest + not extended) may pass up to chase cap
+
+    Liquidity: 24h USDT quote volume below min_quote_volume_24h (default $1M) hard-rejects.
     """
     cfg = load_vbr_config()
     reasons: list[str] = []
@@ -44,15 +47,22 @@ def evaluate_entry_rejects(
     vol = float(volume_ratio or 0)
     chg = float(change_24h_pct or 0)
     min_vol = float(cfg.min_volume_ratio)
+    min_qv = float(getattr(cfg, "min_quote_volume_24h", 1_000_000.0) or 0)
     soft_cap = float(cfg.max_entry_change_24h_pct)
     chase_cap = float(getattr(cfg, "max_chase_change_24h_pct", 22.0) or 22.0)
     max_ext = 2.5
     optional = _structure_optional()
 
-    # Hard volume floor disabled when min_volume_ratio ≤ 0 (default).
+    # Hard volume-ratio floor disabled when min_volume_ratio ≤ 0 (default).
     if min_vol > 0 and vol < min_vol:
         reasons.append("no_volume")
         details["volume_ratio"] = volume_ratio
+
+    # Hard 24h quote-volume floor (default ≥ $1M USDT) — illiquid coins never trade.
+    if min_qv > 0 and quote_volume_24h is not None and float(quote_volume_24h) < min_qv:
+        reasons.append("low_quote_volume")
+        details["quote_volume_24h"] = float(quote_volume_24h)
+        details["min_quote_volume_24h"] = min_qv
 
     late = False
     if chg > chase_cap:
@@ -106,6 +116,7 @@ def evaluate_entry_rejects(
         "strong_signal_preferred": float(cfg.min_strong_signal_score),
         "filters": [
             "no_volume",
+            "low_quote_volume",
             "late_pump",
             "wide_spread",
             "weak_btc",

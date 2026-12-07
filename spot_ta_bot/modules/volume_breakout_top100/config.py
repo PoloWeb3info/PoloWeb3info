@@ -35,8 +35,10 @@ class VolumeBreakoutTop100Config:
     min_strong_signal_score: float = 85.0
     min_route_score: float = 80.0
     volume_ma_bars: int = 20
-    # 0 = disabled hard volume gate (user: 1.5× blocked good pairs / favored dead volume).
+    # 0 = disabled hard volume-ratio gate (user: 1.5× blocked good pairs / favored dead volume).
     min_volume_ratio: float = 0.0
+    # Hard floor: 24h USDT quote volume — no trade below $1M (illiquid junk).
+    min_quote_volume_24h: float = 1_000_000.0
     max_spread_bps: float = 50.0  # alt pumps often 40–50 bps; absurd reject separate
     # Scan visibility vs entry chase: real pumps often print 12–25% 24h before retest.
     max_scan_change_24h_pct: float = 28.0  # keep visible in rank/route
@@ -90,6 +92,11 @@ def load_vbr_config() -> VolumeBreakoutTop100Config:
     )
     base.min_strong_signal_score = float(os.getenv("VBR_STRONG_SIGNAL_MIN") or base.min_strong_signal_score)
     base.min_volume_ratio = float(os.getenv("VBR_MIN_VOLUME_RATIO") or base.min_volume_ratio)
+    base.min_quote_volume_24h = float(
+        os.getenv("VBR_MIN_QUOTE_VOLUME_24H")
+        or os.getenv("MIN_QUOTE_VOLUME_24H")
+        or base.min_quote_volume_24h
+    )
     base.max_spread_bps = float(
         os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or base.max_spread_bps
     )
@@ -116,6 +123,17 @@ def load_vbr_config() -> VolumeBreakoutTop100Config:
             base.extra = {**base.extra, **v}
         elif hasattr(base, k) and k != "extra":
             setattr(base, k, v)
+    # Env wins over persisted JSON for live liquidity / chase knobs.
+    if os.getenv("VBR_MIN_QUOTE_VOLUME_24H") or os.getenv("MIN_QUOTE_VOLUME_24H"):
+        base.min_quote_volume_24h = float(
+            os.getenv("VBR_MIN_QUOTE_VOLUME_24H") or os.getenv("MIN_QUOTE_VOLUME_24H") or base.min_quote_volume_24h
+        )
+    if os.getenv("VBR_MIN_VOLUME_RATIO") is not None and os.getenv("VBR_MIN_VOLUME_RATIO") != "":
+        base.min_volume_ratio = float(os.getenv("VBR_MIN_VOLUME_RATIO") or 0)
+    if os.getenv("VBR_MAX_POSITIONS") or os.getenv("MAX_SIMULTANEOUS_POSITIONS"):
+        base.max_simultaneous_positions = int(
+            os.getenv("VBR_MAX_POSITIONS") or os.getenv("MAX_SIMULTANEOUS_POSITIONS") or base.max_simultaneous_positions
+        )
     return base
 
 

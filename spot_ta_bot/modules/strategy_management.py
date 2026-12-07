@@ -731,7 +731,27 @@ def evaluate_strategy_c(
         except Exception:  # noqa: BLE001
             btc_chg = None
 
-    # Attach reject filter metadata — late pump / no volume / weak BTC hard-block winner.
+    # 24h USDT quote volume — hard ≥$1M floor via rejects (illiquid junk blocked).
+    quote_vol_24h = float(
+        (market.volume or {}).get("quote_volume_24h")
+        or (market.volume or {}).get("quote_volume")
+        or tick.get("quote_volume")
+        or tick.get("quoteVolume")
+        or 0
+    )
+    if quote_vol_24h <= 0:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == sym_raw:
+                    quote_vol_24h = float(row.get("quote_volume_24h") or 0)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Attach reject filter metadata — late pump / low quote vol / weak BTC hard-block winner.
     try:
         from spot_ta_bot.modules.volume_breakout_top100.rejects import evaluate_entry_rejects
 
@@ -745,6 +765,7 @@ def evaluate_strategy_c(
             expected_net_usdt=None,
             round_trip_cost_usdt=None,
             signal_score=None,
+            quote_volume_24h=quote_vol_24h if quote_vol_24h > 0 else None,
         )
     except Exception:  # noqa: BLE001
         rejects = {"rejected": False, "reasons": []}

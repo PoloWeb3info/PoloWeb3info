@@ -65,8 +65,36 @@ def test_no_volume_gate_disabled_by_default() -> None:
         change_24h_pct=4.0,
         spread_bps=5.0,
         retest_ok=True,
+        quote_volume_24h=5_000_000,
     )
     assert "no_volume" not in out["reasons"]
+
+
+def test_rejects_low_quote_volume_under_1m(monkeypatch) -> None:
+    monkeypatch.setenv("VBR_MIN_QUOTE_VOLUME_24H", "1000000")
+    out = evaluate_entry_rejects(
+        volume_ratio=2.0,
+        change_24h_pct=5.0,
+        spread_bps=5.0,
+        retest_ok=True,
+        quote_volume_24h=250_000,
+    )
+    assert out["rejected"] is True
+    assert "low_quote_volume" in out["reasons"]
+
+
+def test_allows_quote_volume_at_or_above_1m(monkeypatch) -> None:
+    monkeypatch.setenv("VBR_MIN_QUOTE_VOLUME_24H", "1000000")
+    out = evaluate_entry_rejects(
+        volume_ratio=1.2,
+        change_24h_pct=5.0,
+        spread_bps=5.0,
+        retest_ok=True,
+        quote_volume_24h=1_000_000,
+        btc_change_24h_pct=0.5,
+    )
+    assert "low_quote_volume" not in out["reasons"]
+    assert out["rejected"] is False
 
 
 def test_rejects_weak_btc() -> None:

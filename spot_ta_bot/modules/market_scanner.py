@@ -42,7 +42,8 @@ EXCLUDED_UNIVERSE_BASES = {
 
 @dataclass
 class ScannerFilters:
-    min_quote_volume_24h: float = 0.0
+    # Default ≥ $1M USDT 24h quote volume — no illiquid coin routing.
+    min_quote_volume_24h: float = 1_000_000.0
     min_price_change_pct: float | None = None  # absolute filter optional
     max_price_change_pct: float | None = None
     min_trading_volume: float = 0.0
@@ -69,7 +70,7 @@ class ScannerConfig:
     # Volume Breakout Top 100 path defaults to 100 (quote-volume ranked).
     universe_sync_enabled: bool = True
     max_universe_pairs: int = 100
-    min_universe_quote_volume: float = 0.0  # 0 = no volume floor before Top-N cut
+    min_universe_quote_volume: float = 1_000_000.0  # Top-N cut only among ≥$1M quote vol
     pin_default_watchlist: bool = True
     multi_pair_enabled: bool = True
     # Pre-pipeline route floor (full trade still needs score ≥80 / strong 85+ on VBR path).
@@ -122,15 +123,36 @@ def display_symbol(symbol: str) -> str:
     return s
 
 
+def _env_min_quote_volume(default: float = 1_000_000.0) -> float:
+    raw = os.getenv("VBR_MIN_QUOTE_VOLUME_24H") or os.getenv("MIN_QUOTE_VOLUME_24H")
+    if raw is None or raw == "":
+        return float(default)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def load_config() -> ScannerConfig:
     cfg_path, _ = _paths()
+    floor = _env_min_quote_volume(1_000_000.0)
     if not cfg_path.is_file():
-        return ScannerConfig()
+        cfg = ScannerConfig()
+        cfg.filters.min_quote_volume_24h = floor
+        cfg.min_universe_quote_volume = floor
+        return cfg
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
         fraw = raw.get("filters") or {}
+        # Prefer env / $1M floor over stale 0 in persisted JSON.
+        stored_qv = fraw.get("min_quote_volume_24h")
+        min_qv = float(stored_qv) if stored_qv not in (None, "") else floor
+        if os.getenv("VBR_MIN_QUOTE_VOLUME_24H") or os.getenv("MIN_QUOTE_VOLUME_24H"):
+            min_qv = floor
+        elif min_qv <= 0:
+            min_qv = floor
         filters = ScannerFilters(
-            min_quote_volume_24h=float(fraw.get("min_quote_volume_24h") or 0),
+            min_quote_volume_24h=min_qv,
             min_price_change_pct=fraw.get("min_price_change_pct"),
             max_price_change_pct=fraw.get("max_price_change_pct"),
             min_trading_volume=float(fraw.get("min_trading_volume") or 0),
@@ -144,6 +166,12 @@ def load_config() -> ScannerConfig:
             require_market_status_trading=bool(fraw.get("require_market_status_trading", True)),
         )
         wl = [normalize_symbol(s) for s in (raw.get("watchlist") or DEFAULT_WATCHLIST)]
+        stored_uni = raw.get("min_universe_quote_volume")
+        uni_qv = float(stored_uni) if stored_uni not in (None, "") else floor
+        if os.getenv("VBR_MIN_QUOTE_VOLUME_24H") or os.getenv("MIN_QUOTE_VOLUME_24H"):
+            uni_qv = floor
+        elif uni_qv <= 0:
+            uni_qv = floor
         cfg = ScannerConfig(
             watchlist=wl or list(DEFAULT_WATCHLIST),
             filters=filters,
@@ -153,9 +181,7 @@ def load_config() -> ScannerConfig:
             max_universe_pairs=int(
                 raw.get("max_universe_pairs") if raw.get("max_universe_pairs") is not None else 100
             ),
-            min_universe_quote_volume=float(
-                raw.get("min_universe_quote_volume") if raw.get("min_universe_quote_volume") is not None else 0.0
-            ),
+            min_universe_quote_volume=uni_qv,
             pin_default_watchlist=bool(raw.get("pin_default_watchlist", True)),
             multi_pair_enabled=bool(raw.get("multi_pair_enabled", True)),
             min_scanner_score_for_route=float(
@@ -182,7 +208,10 @@ def load_config() -> ScannerConfig:
             cfg.min_scanner_score_for_route = max(80.0, float(cfg.min_scanner_score_for_route or 0))
         return cfg
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        return ScannerConfig()
+        cfg = ScannerConfig()
+        cfg.filters.min_quote_volume_24h = floor
+        cfg.min_universe_quote_volume = floor
+        return cfg
 
 
 def update_universe_settings(updates: dict[str, Any]) -> ScannerConfig:
