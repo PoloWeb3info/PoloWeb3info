@@ -85,7 +85,7 @@ def align_bos_choch_regression(
 ) -> TripleAlign:
     """Require recent BOS, recent CHoCH, and regression bias all same direction.
 
-    Also expects 1h/2h/4h MTF already agreed (caller still enforces that gate).
+    Also expects 30m structure already clear (caller still enforces that gate).
     """
     settings = settings or load_settings()
     max_age = int(settings.structure_bos_max_age_bars)

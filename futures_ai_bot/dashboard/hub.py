@@ -29,7 +29,7 @@ class DashboardControls:
     symbol: str = "BTCUSDT"  # chart focus symbol
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "live"  # paper | live (server arming still required)
-    interval: str = "1h"
+    interval: str = "30m"
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
     chart_source: str = "live"  # live public fapi | demo
@@ -366,72 +366,46 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """AI signals from 1h / 2h / 4h only (BOS+CHoCH+Regression). LTF ignored."""
-        from dataclasses import replace
-
+        """BOS+CHoCH on 30m + Regression on 4h; trade when all agree."""
         from futures_ai_bot.analysis.decision import decide_trade
-        from futures_ai_bot.analysis.regression import align_regression_timeframes, compute_regression_trend
+        from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
         from futures_ai_bot.config import load_settings
-        from futures_ai_bot.structure.htf import summarize_htf_structure
         from futures_ai_bot.structure.mtf import summarize_mtf_structure
 
         settings = load_settings()
-        tf_1h = settings.htf_1h_timeframe or settings.confirmation_timeframe or "1h"
-        tf_2h = settings.htf_2h_timeframe or settings.mid_timeframe or "2h"
-        tf_4h = settings.htf_4h_timeframe or settings.direction_timeframe or "4h"
-        rows_1h, rows_2h, rows_4h = await asyncio.gather(
-            asyncio.to_thread(self._public.klines, sym, tf_1h, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_2h, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_4h, limit=120),
+        tf_struct = settings.confirmation_timeframe or settings.direction_timeframe or "30m"
+        tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
+        rows_30m, rows_4h = await asyncio.gather(
+            asyncio.to_thread(self._public.klines, sym, tf_struct, limit=120),
+            asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
         )
-        candles_1h = parse_kline_rows(rows_1h)
-        candles_2h = parse_kline_rows(rows_2h)
+        candles_30m = parse_kline_rows(rows_30m)
         candles_4h = parse_kline_rows(rows_4h)
-        if len(candles_1h) < 20 or len(candles_4h) < 20:
+        if len(candles_30m) < 20 or len(candles_4h) < 20:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
-        if len(candles_2h) < 20:
-            candles_2h = candles_1h
 
-        # Structure: 4h direction + 1h confirmation; 2h required via HTF pack
+        # BOS / CHoCH only on 30m (same series for direction + confirmation)
         mtf = summarize_mtf_structure(
-            direction_candles=candles_4h,
-            confirmation_candles=candles_1h,
+            direction_candles=candles_30m,
+            confirmation_candles=candles_30m,
             settings=settings,
-            direction_timeframe=tf_4h,
-            confirmation_timeframe=tf_1h,
+            direction_timeframe=tf_struct,
+            confirmation_timeframe=tf_struct,
         )
-        htf = summarize_htf_structure(
-            candles_1h=candles_1h,
-            candles_2h=candles_2h,
-            candles_4h=candles_4h,
-            settings=settings,
-        )
-        reg_kwargs = dict(
+        # Regression trend only on 4h
+        regression = compute_regression_trend(
+            candles_4h,
             lookback=int(settings.regression_lookback),
             upper_deviation=float(settings.regression_upper_deviation),
             lower_deviation=float(settings.regression_lower_deviation),
             min_pearson_abs=float(settings.regression_min_pearson_abs),
             extend_lines=True,
         )
-        reg_1h = compute_regression_trend(candles_1h, **reg_kwargs)
-        reg_2h = compute_regression_trend(candles_2h, **reg_kwargs)
-        reg_4h = compute_regression_trend(candles_4h, **reg_kwargs)
-        reg_bias, reg_side, reg_hit, reg_notes = align_regression_timeframes(reg_1h, reg_2h, reg_4h)
-        if bool(settings.require_regression_mtf_agree):
-            regression = replace(
-                reg_1h,
-                bias=reg_bias,
-                channel_signal=reg_side,
-                channel_hit=reg_hit,
-                notes=tuple(dict.fromkeys(tuple(reg_1h.notes) + tuple(reg_notes))),
-            )
-        else:
-            regression = reg_1h
 
-        vols = [c["volume"] for c in candles_1h[-21:-1] if c.get("volume")]
+        vols = [c["volume"] for c in candles_30m[-21:-1] if c.get("volume")]
         avg = sum(vols) / len(vols) if vols else 0.0
-        last_vol = float(candles_1h[-1].get("volume") or 0.0)
+        last_vol = float(candles_30m[-1].get("volume") or 0.0)
         ratio = (last_vol / avg) if avg > 0 else 0.0
         soft = SoftContext(volume_ratio=ratio)
         decision = decide_trade(
@@ -440,65 +414,38 @@ class BotHub:
             soft=soft,
             signal_age_sec=0.0,
             regression=regression,
-            htf=htf,
+            htf=None,
         )
         last_ev = mtf.confirmation.last_event or mtf.direction.last_event
-        # Structure markers only from 1h / 2h / 4h
         events = []
-        for snap, tf in (
-            (htf.snap_1h or mtf.confirmation, tf_1h),
-            (htf.snap_2h, tf_2h),
-            (htf.snap_4h or mtf.direction, tf_4h),
-        ):
-            if snap is None:
-                continue
-            bos = [e for e in snap.events if e.event_type == "BOS"]
-            choch = [e for e in snap.events if e.event_type == "CHoCH"]
-            for ev in list(bos[-1:]) + list(choch[-1:]):
-                row = ev.as_dict()
-                row["tf"] = tf
-                events.append(row)
-        events = events[:6]
+        bos = [e for e in mtf.confirmation.events if e.event_type == "BOS"]
+        choch = [e for e in mtf.confirmation.events if e.event_type == "CHoCH"]
+        for ev in list(bos[-1:]) + list(choch[-1:]):
+            row = ev.as_dict()
+            row["tf"] = tf_struct
+            events.append(row)
+        events = events[:4]
         reg_times: list[int] = []
-        for c in candles_1h[regression.start_index : regression.end_index + 1]:
+        for c in candles_4h[regression.start_index : regression.end_index + 1]:
             t = int(c.get("open_time") or 0)
             if t > 2_000_000_000_000:
                 t = t // 1000
             reg_times.append(t)
         if regression.extend_lines and reg_times:
-            step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 3600
+            step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 14_400
             reg_times = [reg_times[0], reg_times[-1] + step * 8]
         triple = decision.triple or {}
-        mark = float(candles_1h[-1].get("close") or 0)
-        counts = {
-            "buy": int(reg_1h.signal_counts.get("buy", 0))
-            + int(reg_2h.signal_counts.get("buy", 0))
-            + int(reg_4h.signal_counts.get("buy", 0)),
-            "sell": int(reg_1h.signal_counts.get("sell", 0))
-            + int(reg_2h.signal_counts.get("sell", 0))
-            + int(reg_4h.signal_counts.get("sell", 0)),
-            "reg_down": int(reg_1h.signal_counts.get("reg_down", 0))
-            + int(reg_2h.signal_counts.get("reg_down", 0))
-            + int(reg_4h.signal_counts.get("reg_down", 0)),
-            "reg_up": int(reg_1h.signal_counts.get("reg_up", 0))
-            + int(reg_2h.signal_counts.get("reg_up", 0))
-            + int(reg_4h.signal_counts.get("reg_up", 0)),
-            "reg_base_breakout": int(reg_1h.signal_counts.get("reg_base_breakout", 0))
-            + int(reg_2h.signal_counts.get("reg_base_breakout", 0))
-            + int(reg_4h.signal_counts.get("reg_base_breakout", 0)),
-            "reg_base_breakdown": int(reg_1h.signal_counts.get("reg_base_breakdown", 0))
-            + int(reg_2h.signal_counts.get("reg_base_breakdown", 0))
-            + int(reg_4h.signal_counts.get("reg_base_breakdown", 0)),
-        }
+        mark = float(candles_30m[-1].get("close") or 0)
+        counts = dict(regression.signal_counts or {})
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
         hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel hit"
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
-        htf_txt = f"1h={htf.tf_1h} 2h={htf.tf_2h} 4h={htf.tf_4h} ({htf.reason})"
+        tf_txt = f"BOS/CHoCH={tf_struct} Reg={tf_reg}"
         if decision.ok:
             why_place = (
-                f"{decision.side} — BOS+CHoCH+Reg ({hit_txt}); "
-                f"1h/2h/4h only ({mtf.reason}); {htf_txt}; score {decision.score:.1f}; "
+                f"{decision.side} — 30m BOS+CHoCH + 4h Reg ({hit_txt}); "
+                f"{tf_txt}; {mtf.reason}; score {decision.score:.1f}; "
                 f"r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
@@ -506,7 +453,7 @@ class BotHub:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"MTF {mtf.reason}; {htf_txt}; BOS={triple.get('bos_direction')} "
+                f"{tf_txt}; MTF {mtf.reason}; BOS={triple.get('bos_direction')} "
                 f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')} "
                 f"({hit_txt}); {count_txt}; score={decision.score:.1f}"
             )
@@ -515,26 +462,21 @@ class BotHub:
             "symbol": sym,
             "status": "ok",
             "bias": mtf.bias,
-            "mtf_agreed": mtf.agreed and htf.ok,
+            "mtf_agreed": mtf.agreed,
             "mtf_reason": mtf.reason,
-            "signal_timeframes": [tf_1h, tf_2h, tf_4h],
-            "direction_tf": tf_4h,
-            "confirmation_tf": tf_1h,
-            "mid_tf": tf_2h,
+            "signal_timeframes": [tf_struct, tf_reg],
+            "structure_tf": tf_struct,
+            "regression_tf": tf_reg,
+            "direction_tf": tf_struct,
+            "confirmation_tf": tf_struct,
             "direction_character": mtf.direction.character,
             "confirmation_character": mtf.confirmation.character,
-            "htf": htf.as_dict(),
-            "tf_1h_character": htf.tf_1h,
-            "tf_2h_character": htf.tf_2h,
-            "tf_4h_character": htf.tf_4h,
+            "htf": {},
+            "tf_4h_character": regression.bias,
             "last_event": last_ev.as_dict() if last_ev else None,
             "events": events,
             "regression": regression.as_dict(),
-            "regression_by_tf": {
-                "1h": reg_1h.as_dict(),
-                "2h": reg_2h.as_dict(),
-                "4h": reg_4h.as_dict(),
-            },
+            "regression_by_tf": {"4h": regression.as_dict()},
             "regression_lines": regression.chart_lines(times=reg_times),
             "reg_channel": {
                 "hit": hit,
@@ -544,8 +486,7 @@ class BotHub:
                 "last_base": regression.last_base,
                 "last_upper": regression.last_upper,
                 "last_lower": regression.last_lower,
-                "aligned_bias": reg_bias,
-                "notes": list(reg_notes),
+                "timeframe": tf_reg,
             },
             "triple": triple,
             "decision": decision.as_dict(),

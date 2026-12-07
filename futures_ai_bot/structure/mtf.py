@@ -1,4 +1,4 @@
-"""Multi-timeframe structure summary (default: 4h direction + 1h confirmation)."""
+"""Structure summary for AI entries (default: 30m BOS/CHoCH)."""
 
 from __future__ import annotations
 

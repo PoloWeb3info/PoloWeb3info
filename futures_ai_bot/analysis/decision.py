@@ -29,7 +29,7 @@ class TradeDecision:
     triple: dict[str, Any] = field(default_factory=dict)
     htf: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "Deterministic BOS+CHoCH+Regression on 1h/2h/4h only — not a profitability promise."
+        "Deterministic BOS+CHoCH (30m) + Regression (4h) — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -72,7 +72,7 @@ def decide_trade(
     regression: RegressionTrend | None = None,
     htf: HTFBias | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL when 1h/2h/4h agree and BOS+CHoCH+Reg align."""
+    """Return BUY/SELL when 30m BOS+CHoCH and 4h Regression all agree."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
@@ -113,7 +113,7 @@ def decide_trade(
             htf=htf_dict,
         )
 
-    # Entries only when 1h/2h/4h structure agrees (LTF never drives signals)
+    # Optional HTF structure pack (off by default — 30m BOS/CHoCH + 4h Reg)
     if bool(settings.require_htf_align):
         if htf is None or not htf.ok:
             return _reject(
