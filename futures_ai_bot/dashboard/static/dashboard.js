@@ -182,12 +182,34 @@
     });
   }
 
+  function chartSymbol() {
+    return String($("symbol")?.value || state?.controls?.symbol || "BTCUSDT").toUpperCase();
+  }
+
+  function forChartSymbol(rows) {
+    const sym = chartSymbol();
+    return (rows || []).filter((r) => String(r?.symbol || "").toUpperCase() === sym);
+  }
+
+  function realPositions(rows) {
+    return (rows || []).filter((r) => {
+      const size = Number(r.size ?? r.quantity ?? 0);
+      const entry = Number(r.entry_price ?? 0);
+      return Number.isFinite(size) && size > 0 && Number.isFinite(entry) && entry > 0;
+    });
+  }
+
   async function switchChartPair(symbol) {
     if (!symbol) return;
     $("symbol").value = symbol;
     userPinnedView = false;
     chartBootstrapped = false;
     updateFollowBtn();
+    clearPriceLines();
+    if (candleSeries) candleSeries.setMarkers([]);
+    if (regBaseSeries) regBaseSeries.setData([]);
+    if (regUpSeries) regUpSeries.setData([]);
+    if (regDownSeries) regDownSeries.setData([]);
     const title = $("chart-title");
     if (title) title.textContent = `Chart · ${symbol}`;
     renderPairTabs(symbol);
@@ -204,6 +226,10 @@
       if (st.analyses) state.analyses = st.analyses;
       const snap = await api("/api/state");
       ingest(snap);
+      // Re-render lists scoped to this pair only
+      renderOpens(realPositions(forChartSymbol(snap.open_trades)));
+      renderExPos(realPositions(forChartSymbol(snap.exchange_positions)));
+      renderOrders(forChartSymbol(snap.open_orders));
     } catch (err) {
       console.warn("switchChartPair", err);
     }
@@ -300,8 +326,9 @@
   }
 
   function renderOpens(rows) {
+    const scoped = realPositions(forChartSymbol(rows));
     $("opens").innerHTML =
-      (rows || [])
+      scoped
         .map((t) => {
           const bumped = !!t.size_bumped;
           const reqN = t.requested_notional_usdt;
@@ -325,7 +352,7 @@
         <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score}</div>
       </div>`;
         })
-        .join("") || `<div class="muted">No open trades yet</div>`;
+        .join("") || `<div class="muted">No open trades on ${chartSymbol()}</div>`;
   }
 
   function updateSizeHint() {
@@ -361,8 +388,9 @@
   }
 
   function renderExPos(rows) {
+    const scoped = realPositions(forChartSymbol(rows));
     $("ex-pos").innerHTML =
-      (rows || [])
+      scoped
         .map(
           (t) => `<div class="signal-card place">
         <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div></div>
@@ -370,12 +398,13 @@
         <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${t.leverage || ""}x</div>
       </div>`
         )
-        .join("") || `<div class="muted">No live exchange position now</div>`;
+        .join("") || `<div class="muted">No live exchange position on ${chartSymbol()}</div>`;
   }
 
   function renderOrders(rows) {
+    const scoped = forChartSymbol(rows).filter((o) => o && (o.price != null || o.orig_qty != null || o.type));
     $("orders").innerHTML =
-      (rows || [])
+      scoped
         .map((o) => {
           const typ = String(o.type || "").toUpperCase();
           const isSl = typ.includes("STOP");
@@ -388,15 +417,19 @@
         <div class="muted">Trigger ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
       </div>`;
         })
-        .join("") || `<div class="muted">No open SL/TP algo orders</div>`;
+        .join("") || `<div class="muted">No open SL/TP on ${chartSymbol()}</div>`;
   }
 
   function renderActivity(acts, closed) {
     const items = [];
-    (closed || []).slice().reverse().forEach((t) => {
+    forChartSymbol(closed || [])
+      .slice()
+      .reverse()
+      .forEach((t) => {
       items.push({
         ts: t.closed_at,
-        html: `<div class="signal-card"><div class="top">${sideBadge(t.side)} <span class="badge badge-wait">CLOSED ${t.exit_reason || ""}</span></div>
+        html: `<div class="signal-card"><div class="top">${sideBadge(t.side)} <span class="badge badge-wait">CLOSED ${t.exit_reason || ""}</span>
+          <span class="muted">${t.symbol || ""}</span></div>
           <div class="muted">exit ${fmtNum(t.exit_price, 4)} · ${fmtTime(t.closed_at)}</div></div>`,
       });
     });
@@ -591,9 +624,13 @@
     ensureTvChart();
     if (!tvChart || !candleSeries) return;
     const candles = (chart && chart.candles) || [];
-    const markers = (chart && chart.markers) || [];
+    const focus = String(chart?.symbol || state?.controls?.symbol || chartSymbol()).toUpperCase();
+    const markers = ((chart && chart.markers) || []).filter((m) => {
+      const ms = String(m.symbol || focus).toUpperCase();
+      return ms === focus && m.price != null && Number(m.price) > 0;
+    });
     const interval = chart?.interval || state?.controls?.interval || "15m";
-    const symbol = state?.controls?.symbol || chart?.symbol || "";
+    const symbol = focus;
     $("chart-meta").textContent = `TradingView · ${chart?.source || "live"} · ${interval} · analysis on chart`;
     renderTfBar(interval);
 
@@ -878,6 +915,22 @@
       renderSignals(state.signals);
       return;
     }
+    if (msg.type === "chart") {
+      if (!state) state = {};
+      if (msg.open_trades) state.open_trades = msg.open_trades;
+      if (msg.closed_trades) state.closed_trades = msg.closed_trades;
+      if (msg.exchange_positions) state.exchange_positions = msg.exchange_positions;
+      if (msg.open_orders) state.open_orders = msg.open_orders;
+      if (msg.chart) {
+        state.chart = { ...(state.chart || {}), ...msg.chart };
+        drawChart(state.chart);
+      }
+      renderOpens(state.open_trades);
+      renderExPos(state.exchange_positions);
+      renderOrders(state.open_orders);
+      renderActivity(state.activities, state.closed_trades);
+      return;
+    }
     if (msg.type === "trade") {
       if (!state) state = { open_trades: [], closed_trades: [] };
       if (msg.event === "opened") {
@@ -887,7 +940,41 @@
         state.closed_trades = [...(state.closed_trades || []), msg.trade].slice(-30);
       }
       renderOpens(state.open_trades);
+      renderExPos(state.exchange_positions);
       renderActivity(state.activities, state.closed_trades);
+      if (state.chart) {
+        // Rebuild markers client-side for active pair after open/close
+        const focus = chartSymbol();
+        const marks = [];
+        realPositions(forChartSymbol(state.open_trades)).forEach((t) => {
+          marks.push({
+            time: t.opened_at,
+            price: t.entry_price,
+            side: t.side,
+            kind: "entry",
+            symbol: focus,
+            sl: t.sl,
+            tp: t.tp,
+            label: `ENTRY ${t.side}`,
+          });
+        });
+        forChartSymbol(state.closed_trades)
+          .slice(-20)
+          .forEach((t) => {
+            if (!t.exit_price && !t.entry_price) return;
+            marks.push({
+              time: t.closed_at || t.opened_at,
+              price: t.exit_price || t.entry_price,
+              side: t.side,
+              kind: "exit",
+              symbol: focus,
+              exit_reason: t.exit_reason,
+              label: `EXIT ${t.exit_reason || "closed"}`,
+            });
+          });
+        state.chart = { ...state.chart, markers: marks, symbol: focus };
+        drawChart(state.chart);
+      }
       return;
     }
     if (msg.type === "activity") {

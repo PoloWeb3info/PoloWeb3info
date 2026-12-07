@@ -102,15 +102,29 @@ class BotHub:
             },
         }
 
-    def _markers(self) -> list[dict[str, Any]]:
+    def _markers(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """Chart markers for one pair only (avoids other-pair prices blanking the chart)."""
+        sym = str(symbol or self.controls.symbol or "").upper()
+        analysis = self.analyses.get(sym) or (
+            self.analysis if str(self.analysis.get("symbol") or "").upper() == sym else {}
+        )
         marks: list[dict[str, Any]] = []
+
+        def _same(row: dict[str, Any]) -> bool:
+            return str(row.get("symbol") or "").upper() == sym
+
         for t in self.open_trades:
+            if not _same(t):
+                continue
+            if not t.get("entry_price"):
+                continue
             marks.append(
                 {
                     "time": t.get("opened_at"),
                     "price": t.get("entry_price"),
                     "side": t.get("side"),
                     "kind": "entry",
+                    "symbol": sym,
                     "sl": t.get("sl"),
                     "tp": t.get("tp"),
                     "position_id": t.get("position_id"),
@@ -120,40 +134,49 @@ class BotHub:
                     "label": f"ENTRY {t.get('side')} · {t.get('reason') or t.get('structure_type') or ''}",
                 }
             )
-        for t in list(self.closed_trades)[-20:]:
+        # Closed / canceled / flip exits on this pair
+        for t in list(self.closed_trades)[-40:]:
+            if not _same(t):
+                continue
+            px = t.get("exit_price") or t.get("entry_price")
+            if not px:
+                continue
             marks.append(
                 {
-                    "time": t.get("closed_at"),
-                    "price": t.get("exit_price"),
+                    "time": t.get("closed_at") or t.get("opened_at"),
+                    "price": px,
                     "side": t.get("side"),
                     "kind": "exit",
+                    "symbol": sym,
                     "exit_reason": t.get("exit_reason"),
                     "position_id": t.get("position_id"),
                     "reason": t.get("reason"),
-                    "label": f"EXIT {t.get('exit_reason')} · {t.get('reason') or ''}",
+                    "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        # Structure event markers from latest analysis
-        for ev in (self.analysis.get("events") or [])[-8:]:
+        for ev in (analysis.get("events") or [])[-8:]:
             marks.append(
                 {
-                    "time": (ev.get("open_time") or 0) / 1000 if (ev.get("open_time") or 0) > 2e10 else ev.get("open_time"),
+                    "time": (ev.get("open_time") or 0) / 1000
+                    if (ev.get("open_time") or 0) > 2e10
+                    else ev.get("open_time"),
                     "price": ev.get("level"),
                     "side": "BUY" if ev.get("direction") == "bullish" else "SELL",
                     "kind": "structure",
+                    "symbol": sym,
                     "reason": f"{ev.get('event_type')} {ev.get('direction')} · {ev.get('note') or ''}",
                     "label": f"{ev.get('event_type')} {ev.get('direction')}",
                 }
             )
-        # Latest decision marker at current price
-        if self.analysis.get("decision"):
-            d = self.analysis["decision"]
+        if analysis.get("decision"):
+            d = analysis["decision"]
             marks.append(
                 {
-                    "time": self.analysis.get("ts") or time.time(),
-                    "price": self.last_price,
+                    "time": analysis.get("ts") or time.time(),
+                    "price": analysis.get("mark") or analysis.get("last") or self.last_price,
                     "side": d.get("side") or "BUY",
                     "kind": "signal" if d.get("ok") else "reject",
+                    "symbol": sym,
                     "reason": d.get("reason"),
                     "score": d.get("score"),
                     "label": (
@@ -537,6 +560,32 @@ class BotHub:
                     }
                 )
             self.exchange_positions = open_pos
+            # Drop stale live hub opens when exchange is already flat for that symbol
+            live_open_syms = {
+                str(p.get("symbol") or "").upper() for p in open_pos if float(p.get("size") or 0) > 0
+            }
+            kept: list[dict[str, Any]] = []
+            for t in self.open_trades:
+                t_sym = str(t.get("symbol") or "").upper()
+                if str(t.get("mode") or "") == "live" and t_sym and t_sym not in live_open_syms:
+                    closed = dict(t)
+                    closed["exit_price"] = float(
+                        (self.analyses.get(t_sym) or {}).get("mark")
+                        or t.get("entry_price")
+                        or 0
+                    )
+                    closed["exit_reason"] = closed.get("exit_reason") or "canceled_or_flat"
+                    closed["closed_at"] = time.time()
+                    self.closed_trades.append(closed)
+                    await self.broadcast({"type": "trade", "event": "closed", "trade": closed})
+                    await self.log_activity(
+                        f"Cleared stale LIVE open {t.get('side')} {t_sym} (exchange flat)",
+                        level="trade",
+                        extra=closed,
+                    )
+                    continue
+                kept.append(t)
+            self.open_trades = kept
             self.open_orders = [
                 {
                     "order_id": o.get("orderId"),
@@ -864,6 +913,22 @@ class BotHub:
                 extra={"flatten": flat, "reason": reason},
             )
             await self.refresh_account_readonly()
+            await self.broadcast(
+                {
+                    "type": "chart",
+                    "chart": {
+                        "symbol": self.controls.symbol,
+                        "interval": self.controls.interval,
+                        "source": self.controls.chart_source,
+                        "candles": self.candles[-180:],
+                        "markers": self._markers(self.controls.symbol),
+                    },
+                    "open_trades": list(self.open_trades),
+                    "closed_trades": list(self.closed_trades)[-30:],
+                    "exchange_positions": list(self.exchange_positions),
+                    "open_orders": list(self.open_orders),
+                }
+            )
             return {"ok": True, "flatten": flat, "closed": closed_paper}
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"LIVE flip-close failed {sym}: {exc}", level="error")
