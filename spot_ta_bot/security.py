@@ -77,3 +77,25 @@ def security_state() -> SecurityState:
         api_secret_present=secret,
         withdraw_permission_forbidden=True,  # policy: never request withdraw scope
     )
+
+
+def live_execution_authorized() -> tuple[bool, str]:
+    """Whether live order placement is authorized for the active market.
+
+    Spot path uses LIVE_TRADING_ENABLED (+ legal/stage). Futures path uses
+    FUTURES_LIVE_ENABLED via futures_live_gate and keeps spot LIVE off — so
+    mandatory §9.2 must not require the spot flag when futures is armed.
+    """
+    raw = (os.getenv("MARKET_TYPE") or os.getenv("TRADE_MARKET") or "futures").strip().lower()
+    if raw in {"futures", "usdtm", "perp", "perpetual", "fapi"}:
+        try:
+            from spot_ta_bot.modules.futures.engine import futures_live_gate
+
+            gate = futures_live_gate()
+            if bool(gate.get("allowed")):
+                return True, str(gate.get("reason") or "futures_authorized")
+            return False, str(gate.get("reason") or "futures_live_disabled")
+        except Exception as exc:  # noqa: BLE001
+            return False, f"futures_gate_error:{exc}"
+    sec = security_state()
+    return bool(sec.live_orders_allowed), str(sec.reason)

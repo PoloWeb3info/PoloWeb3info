@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, STATUS_PATH, require_admin
-from spot_ta_bot.admin.modules import ADMIN_MODULES
+from spot_ta_bot.admin.modules import get_admin_modules
 from spot_ta_bot.admin.ws_hub import (
     ADMIN_WS_ENABLED,
     ADMIN_WS_PATH,
@@ -32,6 +32,7 @@ from spot_ta_bot.admin.modules import (
     database,
     database_structure,
     exchange_api,
+    futures_execution,
     indicators,
     logs,
     market_scanner,
@@ -187,6 +188,7 @@ for mod in (
     dashboard,
     trading_control,
     exchange_api,
+    futures_execution,
     market_scanner,
     volume_breakout_top100,
     chart_analysis,
@@ -228,7 +230,8 @@ for mod in (
 
 @app.get("/api/admin/modules")
 async def list_modules(_: None = Depends(require_admin)) -> dict[str, Any]:
-    return {"ok": True, "count": len(ADMIN_MODULES), "modules": list(ADMIN_MODULES)}
+    mods = get_admin_modules()
+    return {"ok": True, "count": len(mods), "modules": list(mods)}
 
 
 @app.get("/api/health")
@@ -236,20 +239,49 @@ async def health() -> dict[str, Any]:
     st = read_status(STATUS_PATH)
     sec = security_state()
     overview = st.get("account_overview") or {}
+    market_type = str(st.get("market_type") or os.getenv("MARKET_TYPE") or "futures").lower()
+    futures_mode = market_type in {"futures", "usdtm", "perp", "perpetual", "fapi"}
+    fut_gate: dict[str, Any] = {}
+    fut_wallet: dict[str, Any] = {}
+    if futures_mode:
+        try:
+            from spot_ta_bot.modules.futures.engine import futures_live_gate, futures_wallet_status
+
+            fut_gate = futures_live_gate()
+            fut_wallet = futures_wallet_status()
+        except Exception as exc:  # noqa: BLE001
+            fut_gate = {"allowed": False, "reason": f"futures_gate_error:{exc}"}
+    # Futures live uses FUTURES_LIVE_ENABLED; spot security flag stays off on purpose.
+    live_allowed = bool(fut_gate.get("allowed")) if futures_mode else bool(sec.live_orders_allowed)
+    live_reason = (
+        str(fut_gate.get("reason") or "futures_gate")
+        if futures_mode
+        else str(sec.reason)
+    )
     return {
         "ok": True,
         "prd_section": "admin_panel_3_1",
         "running": bool(st.get("running")),
         "trading_mode": st.get("trading_mode") or "unknown",
-        "market_type": st.get("market_type") or "spot",
-        "spot_only": True,
+        "market_type": market_type,
+        "spot_only": False if futures_mode else True,
         "equity_usdt": (st.get("capital") or {}).get("equity_usdt")
         or overview.get("current_simulated_equity_usdt"),
         "account_overview": overview or None,
-        "live_orders_allowed": sec.live_orders_allowed,
-        "live_block_reason": sec.reason,
+        "live_orders_allowed": live_allowed,
+        "live_block_reason": None if live_allowed else live_reason,
+        "spot_live_orders_allowed": sec.live_orders_allowed,
+        "spot_live_block_reason": sec.reason,
+        "futures_live_gate": fut_gate or None,
+        "futures_wallet": {
+            "futures_usdt_available": fut_wallet.get("futures_usdt_available"),
+            "futures_live_enabled": fut_wallet.get("futures_live_enabled"),
+            "approx_max_notional_usdt": fut_wallet.get("approx_max_notional_usdt"),
+        }
+        if fut_wallet
+        else None,
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
-        "admin_modules": len(ADMIN_MODULES),
+        "admin_modules": len(get_admin_modules()),
         "backend_engines": len(BACKEND_ENGINES),
         "balance_source": st.get("balance_source")
         or (st.get("account_overview") or {}).get("balance_source")
@@ -268,9 +300,10 @@ async def status(_: None = Depends(require_admin)) -> dict[str, Any]:
 
 @app.get("/", response_class=HTMLResponse)
 async def home() -> str:
+    mods = get_admin_modules()
     nav = "".join(
         f'<button type="button" data-path="{m["path"]}" data-id="{m["id"]}">{m["title"]}</button>'
-        for m in ADMIN_MODULES
+        for m in mods
     )
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -1066,6 +1099,11 @@ const CONTROLS = [
   {{action:'emergency_kill_switch', title:'Emergency Kill Switch', detail:'Disable entries + safety policy', danger:true}},
   {{action:'clear_kill_switch', title:'Clear Kill Switch', detail:'Re-arm after review'}},
 ];
+const FUTURES_HIDDEN_ACTIONS = new Set([
+  'enable_paper_trading',
+  'disable_paper_trading',
+  'close_simulated_positions',
+]);
 let active = '/api/admin/dashboard/';
 // Polling off by default — live updates come from WebSocket push.
 let autoOn = !!(ADMIN_LIVE && ADMIN_LIVE.auto_refresh_default);
@@ -2756,6 +2794,8 @@ document.getElementById('ex-actions').addEventListener('click', (e) => {{
 function renderControls(j) {{
   const c = (j.controls || {{}});
   const gate = j.live_gate || {{}};
+  const mt = String(j.market_type || '').toLowerCase();
+  const isFutures = ['futures','usdtm','perp','perpetual','fapi'].includes(mt);
   const liveAllowed = !!gate.live_orders_allowed;
   const flags = [
     ['scanner', c.scanner_enabled],
@@ -2832,7 +2872,8 @@ function renderControls(j) {{
       locked: !liveAllowed,
     }},
   ];
-  document.getElementById('ctrl-toggles').innerHTML = toggles.map(t => `
+  const visibleToggles = isFutures ? toggles.filter(t => t.id !== 'paper') : toggles;
+  document.getElementById('ctrl-toggles').innerHTML = visibleToggles.map(t => `
     <div class="sw-card ${{t.locked ? 'locked' : ''}}">
       <div>
         <div class="sw-title">${{t.title}}</div>
@@ -2845,7 +2886,10 @@ function renderControls(j) {{
       </label>
     </div>`).join('');
 
-  document.getElementById('ctrl-grid').innerHTML = CONTROLS.map(b =>
+  const visibleControls = isFutures
+    ? CONTROLS.filter(b => !['enable_paper_trading','disable_paper_trading','close_simulated_positions'].includes(b.action))
+    : CONTROLS;
+  document.getElementById('ctrl-grid').innerHTML = visibleControls.map(b =>
     `<button type="button" class="ctrl-btn ${{b.danger ? 'danger' : (b.warn ? 'warn' : '')}}" data-action="${{b.action}}"><span class="t">${{b.title}}</span><span class="d">${{b.detail}}</span></button>`
   ).join('');
 }}

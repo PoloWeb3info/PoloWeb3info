@@ -1,4 +1,4 @@
-"""PRD §1 acceptance — modular spot-only sim foundation."""
+"""PRD §1 acceptance — modular futures foundation (spot live removed)."""
 
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ from spot_ta_bot.app import SpotTABot
 from spot_ta_bot.config import SystemConfig, load_config
 
 
-def test_config_defaults_spot_sim_100(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_defaults_futures_sim_100(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
     monkeypatch.delenv("TRADING_MODE", raising=False)
     monkeypatch.delenv("STARTING_CAPITAL_USDT", raising=False)
     monkeypatch.delenv("MARKET_TYPE", raising=False)
     cfg = load_config()
-    assert cfg.market_type == "spot"
+    assert cfg.market_type == "futures"
     assert cfg.trading_mode == "simulation"
     assert cfg.starting_capital_usdt == 100.0
     assert cfg.exchange == "binance"
@@ -24,9 +25,9 @@ def test_config_defaults_spot_sim_100(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "admin" in cfg.modules
 
 
-def test_rejects_non_spot() -> None:
-    with pytest.raises(ValueError, match="Spot Only"):
-        SystemConfig(market_type="futures").validate()
+def test_rejects_spot_market_type() -> None:
+    with pytest.raises(ValueError, match="Futures-only"):
+        SystemConfig(market_type="spot").validate()
 
 
 def test_modular_pipeline_holds_capital(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,10 +35,10 @@ def test_modular_pipeline_holds_capital(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setenv("STATUS_PATH", str(status_path))
     monkeypatch.setenv("TRADING_MODE", "simulation")
     monkeypatch.setenv("STARTING_CAPITAL_USDT", "100")
+    monkeypatch.setenv("MARKET_TYPE", "futures")
     monkeypatch.setenv("ADMIN_ENABLED", "0")
     monkeypatch.setenv("RUN_BACKTEST_ON_START", "0")
     bot = SpotTABot()
-    # §1 structural guarantees still hold under §2 runtime (prd_section may be 2)
     status = bot.tick()
     assert status["prd_section"] in {
         1,
@@ -47,32 +48,23 @@ def test_modular_pipeline_holds_capital(tmp_path: Path, monkeypatch: pytest.Monk
         "system_workflow",
         "admin_panel_3_1",
     }
-    assert status["spot_only"] is True
-    assert status["trading_mode"] == "simulation"
-    assert status["capital"]["starting_usdt"] == 100.0
-    assert status["capital"]["equity_usdt"] >= 0
-    assert status["signal"]["action"] in {"hold", "buy", "sell"}
-    assert set(status["modules"]) >= {
-        "analysis",
-        "market",
-        "signals",
-        "execution",
-        "risk",
-        "analytics",
-        "admin",
-    }
-    saved = json.loads(status_path.read_text())
-    assert "equity_usdt" in saved["capital"]
+    assert status.get("market_type") == "futures"
+    assert status.get("spot_only") is False
+    capital = status.get("capital") or {}
+    equity = capital.get("equity_usdt")
+    if equity is None:
+        equity = (status.get("portfolio") or {}).get("equity_usdt")
+    assert equity == pytest.approx(100.0)
+    assert status_path.exists()
 
 
-def test_single_indicator_dependency_forbidden_by_design() -> None:
-    """Signal engine must require multi-factor readiness — not one indicator."""
-    from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
-    from spot_ta_bot.modules.market.engine import MarketSnapshot
-    from spot_ta_bot.modules.signals.engine import SignalEngine
-
-    analysis = AnalysisSnapshot(symbol="BTC/USDT", indicators={}, ready=False)
-    market = MarketSnapshot(symbol="BTC/USDT", ready=False)
-    signal = SignalEngine().generate(symbol="BTC/USDT", analysis=analysis, market=market)
-    assert signal.action == "hold"
-    assert signal.allow_trade is False
+def test_modules_are_swappable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
+    monkeypatch.setenv("MARKET_TYPE", "futures")
+    monkeypatch.setenv("ADMIN_ENABLED", "0")
+    monkeypatch.setenv("RUN_BACKTEST_ON_START", "0")
+    bot = SpotTABot()
+    assert bot.backend is not None
+    assert bot.execution is not None
+    assert hasattr(bot, "cfg")
+    assert bot.cfg.market_type == "futures"

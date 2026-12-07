@@ -1,4 +1,4 @@
-"""System configuration — PRD §1/§2 defaults (spot-only, $100 simulation)."""
+"""System configuration — USDT-M Futures defaults (spot live removed)."""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ def _bool(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class SystemConfig:
-    project_name: str = "Professional Binance Spot Trading Bot"
+    project_name: str = "Professional Binance USDT-M Futures Bot"
     exchange: str = "binance"
-    market_type: str = "spot"
+    market_type: str = "futures"
     trading_mode: str = "simulation"  # simulation|paper|backtest|live(blocked)
     starting_capital_usdt: float = 100.0
     primary_objective: str = "capital_protection_positive_expectancy"
@@ -71,10 +71,11 @@ class SystemConfig:
     multi_timeframe: MultiTimeframeConfig = field(default_factory=MultiTimeframeConfig)
 
     def validate(self) -> None:
-        if self.market_type.lower() != "spot":
-            raise ValueError("PRD §1 requires Spot Only (market_type=spot)")
+        mt = self.market_type.lower()
+        if mt not in {"futures", "usdtm", "perp", "perpetual", "fapi"}:
+            raise ValueError("Futures-only deploy: MARKET_TYPE must be futures (spot live removed)")
         if self.exchange.lower() != "binance":
-            raise ValueError("PRD §1 requires Binance Spot API")
+            raise ValueError("Requires Binance exchange")
         if self.starting_capital_usdt <= 0:
             raise ValueError("starting_capital_usdt must be positive")
         if self.trading_mode not in {"simulation", "paper", "live", "backtest"}:
@@ -149,7 +150,7 @@ def load_config() -> SystemConfig:
         )
     )
     cfg = SystemConfig(
-        market_type=(os.getenv("MARKET_TYPE") or "spot").strip().lower(),
+        market_type=(os.getenv("MARKET_TYPE") or "futures").strip().lower(),
         trading_mode=mode,
         starting_capital_usdt=capital,
         admin_enabled=_bool("ADMIN_ENABLED", True),

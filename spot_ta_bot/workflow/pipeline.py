@@ -10,7 +10,7 @@ from typing import Any
 
 from spot_ta_bot.engines.runtime import BackendRuntime
 from spot_ta_bot.modules.strategy_controls import load_controls
-from spot_ta_bot.security import security_state
+from spot_ta_bot.security import live_execution_authorized, security_state
 
 WORKFLOW_STAGES: tuple[str, ...] = (
     "binance_market_data",
@@ -681,7 +681,7 @@ class SystemWorkflow:
             mandatory_all_passed=mandatory.get("all_passed"),
             executable_buy_candidate=scored.get("executable_buy_candidate"),
             centralized=True,
-            spot_only_no_short=True,
+            spot_only_no_short=False,  # futures-only: long and short allowed
         )
 
         # §11 Step 2 — Signal Creation (BUY candidate assembly; never an order)
@@ -837,7 +837,14 @@ class SystemWorkflow:
         )
         position_sizing_dict = position_sizing.as_dict()
         scored = apply_position_sizing_to_scored(scored, position_sizing_dict)
-        if (not position_sizing.ok) and getattr(signal, "action", None) == "buy":
+        from spot_ta_bot.modules.futures.config import market_type_is_futures as _mt_fut_size
+
+        # Futures sizes inside open_futures_position — do not demote a §9.2 buy on spot sizing.
+        if (
+            (not position_sizing.ok)
+            and getattr(signal, "action", None) == "buy"
+            and not _mt_fut_size()
+        ):
             signal = replace(signal, action="hold", allow_trade=False)
             scored["signal"] = signal
             scored["action"] = "hold"
@@ -896,6 +903,9 @@ class SystemWorkflow:
         # does not stall when price walks away from a maker bid.
         import os as _os
 
+        from spot_ta_bot.modules.futures.config import market_type_is_futures as _mt_fut_plan
+
+        _futures_plan = _mt_fut_plan()
         live_prefer_marketable = (_os.getenv("LIVE_PREFER_MARKETABLE") or "1").strip().lower() in {
             "1",
             "true",
@@ -909,13 +919,18 @@ class SystemWorkflow:
                 and order_plan.ok
                 and order_plan.style in {"post_only_limit", "limit"}
             )
+            # Futures entries are always market via open_futures_position — never stall on spot planner.
+            or (
+                _futures_plan
+                and bool(scored.get("executable_buy_candidate") or scored.get("action") == "buy")
+            )
         )
         if (
             want_marketable_fallback
-            and bool(scored.get("executable_buy_candidate"))
+            and bool(scored.get("executable_buy_candidate") or (_futures_plan and scored.get("action") == "buy"))
             and bool(risk_validation.passed)
-            and bool(position_sizing.ok)
-            and float(position_sizing.quantity or 0) > 0
+            and (bool(position_sizing.ok) or _futures_plan)
+            and (float(position_sizing.quantity or 0) > 0 or _futures_plan)
             and float(price or 0) > 0
         ):
             book_lv = (market_snap.order_book if market_snap is not None else None) or book or {}
@@ -924,21 +939,35 @@ class SystemWorkflow:
             fallback_px = ask if ask > 0 else mid_px
             from spot_ta_bot.modules.trade_placement.order_placement import OrderPlacementPlan
 
-            reason_tag = (
-                "live_prefer_marketable_for_fill"
-                if order_plan.ok and order_plan.style in {"post_only_limit", "limit"}
-                else "fallback_marketable_after_hold_no_chase"
-            )
+            if _futures_plan:
+                reason_tag = "futures_force_market_entry"
+                style_tag = "market"
+            else:
+                reason_tag = (
+                    "live_prefer_marketable_for_fill"
+                    if order_plan.ok and order_plan.style in {"post_only_limit", "limit"}
+                    else "fallback_marketable_after_hold_no_chase"
+                )
+                style_tag = "marketable_limit"
             try:
                 _max_age = float(_os.getenv("SIGNAL_MAX_AGE_SEC") or 60.0)
             except ValueError:
                 _max_age = 60.0
+            from spot_ta_bot.modules.futures.config import load_futures_config as _load_fcfg
+
+            _fcfg = _load_fcfg() if _futures_plan else None
+            _fut_notional = float(getattr(_fcfg, "max_position_usdt", 0) or 0) if _fcfg else 0.0
+            _qty = float(position_sizing.quantity or 0)
+            _pos_usdt = float(position_sizing.position_size_usdt or 0)
+            if _futures_plan and (_qty <= 0 or _pos_usdt <= 0) and fallback_px > 0 and _fut_notional > 0:
+                _pos_usdt = _fut_notional
+                _qty = _fut_notional / fallback_px
             order_plan = OrderPlacementPlan(
                 ok=True,
-                style="marketable_limit",
+                style=style_tag,
                 limit_price=round(fallback_px, 8),
-                quantity=float(position_sizing.quantity or 0),
-                position_size_usdt=float(position_sizing.position_size_usdt or 0),
+                quantity=_qty,
+                position_size_usdt=_pos_usdt,
                 post_only=False,
                 chase_price=False,
                 slippage_limit_bps=float(order_plan.slippage_limit_bps or 40.0),
@@ -949,7 +978,12 @@ class SystemWorkflow:
         order_placement_dict = order_plan.as_dict()
         scored = apply_order_placement_to_scored(scored, order_placement_dict)
         # Only demote the signal when placement truly cannot proceed.
-        if (not order_plan.ok or order_plan.style == "hold_no_chase") and getattr(signal, "action", None) == "buy":
+        # Futures keeps buy — open_futures_position is the real gate.
+        if (
+            (not order_plan.ok or order_plan.style == "hold_no_chase")
+            and getattr(signal, "action", None) == "buy"
+            and not _futures_plan
+        ):
             signal = replace(signal, action="hold", allow_trade=False)
             scored["signal"] = signal
             scored["action"] = "hold"
@@ -984,8 +1018,8 @@ class SystemWorkflow:
             and classification in {"strong_candidate", "qualified_candidate"}
             and buy_ok
             and (signal.action != "buy" or bool(risk_validation.passed))
-            and (signal.action != "buy" or bool(position_sizing.ok))
-            and (signal.action != "buy" or bool(order_plan.ok))
+            and (signal.action != "buy" or bool(position_sizing.ok) or _futures_plan)
+            and (signal.action != "buy" or bool(order_plan.ok) or _futures_plan)
         )
         mark(
             "signal_confirmation",
@@ -1071,12 +1105,23 @@ class SystemWorkflow:
             ),
         )
         scored["fee_net_profit"] = fee_net
-        if fee_net.get("rejected"):
+        # Futures entries are sized inside open_futures_position; spot fee preview on $0 qty
+        # must not swallow an otherwise executable §9.2 buy.
+        _futures_fee_pass = bool(_futures_plan and scored.get("executable_buy_candidate"))
+        if fee_net.get("rejected") and not _futures_fee_pass:
             scored["allow_trade"] = False
             reasons = list(scored.get("reasons") or [])
             if "section_13_insufficient_expected_net" not in reasons:
                 reasons.append("section_13_insufficient_expected_net")
             scored["reasons"] = reasons
+        elif fee_net.get("rejected") and _futures_fee_pass:
+            fee_net = {
+                **fee_net,
+                "rejected": False,
+                "allow_entry": True,
+                "soft_override": "futures_fee_preview_bypassed",
+            }
+            scored["fee_net_profit"] = fee_net
 
         mark(
             "fee_and_risk_calculation",
@@ -1097,7 +1142,7 @@ class SystemWorkflow:
         )
 
         # 10) Risk Approval (mandatory gate) — also requires §13 net profitability
-        fee_ok = bool(fee_net.get("allow_entry"))
+        fee_ok = bool(fee_net.get("allow_entry")) or _futures_fee_pass
         approval = RiskApproval(
             approval_id=str(uuid.uuid4()),
             intent_id=intent.intent_id if intent else "",
@@ -1170,6 +1215,10 @@ class SystemWorkflow:
 
         # 11) Paper Trading / Authorized Execution — ONLY via Order Management Engine
         # Prefer §11 Step 5 plan: limit/post-only pending; marketable/market only if planned
+        from spot_ta_bot.modules.futures.config import market_type_is_futures as _mt_fut
+
+        _futures_mode = _mt_fut()
+        _live_exec_ok, _live_exec_reason = live_execution_authorized()
         if ctrl.kill_switch_active:
             exec_result = {
                 "engine": "order_engine",
@@ -1185,7 +1234,8 @@ class SystemWorkflow:
                 "reason": "trading_paused",
                 "gate": "pause",
             }
-        elif requested_mode == "live" and not sec.live_orders_allowed:
+        elif requested_mode == "live" and not sec.live_orders_allowed and not _futures_mode:
+            # Spot live stays gated. Futures uses FUTURES_LIVE_ENABLED inside open_futures_position.
             exec_result = {
                 "engine": "order_engine",
                 "executed": False,
@@ -1211,6 +1261,67 @@ class SystemWorkflow:
                 "chase_price": False,
             }
             trade_placement.order_placed = True
+        elif (
+            _futures_mode
+            and approval.allow
+            and intent is not None
+            and str(getattr(signal, "action", None) or scored.get("action") or "").lower() == "buy"
+        ):
+            # Futures buy path — always call open_futures_position (never spot planner / hold swallow).
+            import logging as _logging
+
+            _fresh = scored.get("signal_freshness") or {}
+            if _fresh and not _fresh.get("allow_place", True):
+                exec_result = {
+                    "engine": "futures_usdtm",
+                    "ok": False,
+                    "executed": False,
+                    "reason": str(_fresh.get("reason") or "signal_too_old"),
+                    "gate": "signal_max_age",
+                    "signal_freshness": _fresh,
+                    "chase_price": False,
+                }
+            else:
+                from spot_ta_bot.modules.futures.engine import open_futures_position
+
+                mtf_block = scored.get("mtf") or {}
+                direction = (mtf or {}).get("direction") or mtf_block.get("direction") or {}
+                confirmation = (
+                    (mtf or {}).get("confirmation") or mtf_block.get("confirmation") or {}
+                )
+                fut = open_futures_position(
+                    symbol=symbol,
+                    direction_bias=str(direction.get("bias") or ""),
+                    confirmation_bias=str(confirmation.get("bias") or ""),
+                    signal_score=float(scored.get("score") or 0),
+                    mark_price=float(order_plan.limit_price or price or 0) or None,
+                    direction=direction if isinstance(direction, dict) else None,
+                    confirmation=confirmation if isinstance(confirmation, dict) else None,
+                )
+                fut_executed = bool(fut.get("executed"))
+                fut_body = {k: v for k, v in fut.items() if k != "gate"}
+                exec_result = {
+                    "engine": "futures_usdtm",
+                    "gate": "futures_order_placement",
+                    "futures_live_gate": fut.get("gate"),
+                    "approval_id": approval.approval_id,
+                    "intent_id": intent.intent_id,
+                    "style": "futures_market",
+                    "chase_price": False,
+                    "executed": fut_executed,
+                    "ok": bool(fut.get("ok")),
+                    "dry_run": bool(fut.get("dry_run")),
+                    **fut_body,
+                }
+                trade_placement.order_placed = fut_executed
+                if not fut_executed:
+                    _logging.getLogger(__name__).warning(
+                        "futures_open_skipped symbol=%s reason=%s dry_run=%s filters=%s",
+                        symbol,
+                        fut.get("reason"),
+                        fut.get("dry_run"),
+                        fut.get("filters_failed") or (fut.get("signal") or {}).get("filters_failed"),
+                    )
         elif (
             order_plan.style in {"limit", "post_only_limit", "marketable_limit"}
             and order_plan.ok
@@ -1279,7 +1390,7 @@ class SystemWorkflow:
                     if pending.get("executed"):
                         trade_placement.order_placed = True
         elif order_plan.style == "market" and order_plan.ok and approval.allow and intent is not None:
-            # Live market still uses a marketable limit at the planned price (Binance Spot).
+            # Spot market still uses a marketable limit at the planned price (Binance Spot).
             qty = float(order_plan.quantity or 0)
             if qty <= 0 and (order_plan.limit_price or price):
                 qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price or price)
@@ -1290,7 +1401,11 @@ class SystemWorkflow:
                 style="marketable_limit",
                 post_only=False,
                 entry_timeout_sec=float(order_plan.entry_timeout_sec or 60.0),
-                meta={"intent_id": intent.intent_id, "approval_id": approval.approval_id, "from_market_style": True},
+                meta={
+                    "intent_id": intent.intent_id,
+                    "approval_id": approval.approval_id,
+                    "from_market_style": True,
+                },
             )
             exec_result = {
                 "engine": "order_engine",
@@ -1887,7 +2002,7 @@ class SystemWorkflow:
                 development_phases_snap.get("completion_pct") if isinstance(development_phases_snap, dict) else None
             ),
             live_mode_locked_unless_independently_approved=True,
-            live_orders_allowed=sec.live_orders_allowed,
+            live_orders_allowed=_live_exec_ok,
             hard_rules={
                 "phases_are_sequential_guidance_not_live_unlock": True,
                 "live_mode_remains_locked_unless_independently_approved": True,
@@ -1921,7 +2036,7 @@ class SystemWorkflow:
                 else None
             ),
             live_trading_disabled_until_legal_and_independent_approval=True,
-            live_orders_allowed=sec.live_orders_allowed,
+            live_orders_allowed=_live_exec_ok,
             hard_rules={
                 "project_incomplete_until_all_criteria_satisfied": True,
                 "live_trading_disabled_until_legal_and_independent_approval": True,

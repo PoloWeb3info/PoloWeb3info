@@ -50,7 +50,7 @@ services:
     environment:
       TRADING_MODE: "${TRADING_MODE:-simulation}"
       STARTING_CAPITAL_USDT: "${STARTING_CAPITAL_USDT:-100}"
-      MARKET_TYPE: "spot"
+      MARKET_TYPE: "${MARKET_TYPE:-futures}"
       SYMBOL: "${SYMBOL:-BTC/USDT}"
       STATUS_PATH: /opt/spot-ta-bot/data/status.json
       ADMIN_ENABLED: "1"

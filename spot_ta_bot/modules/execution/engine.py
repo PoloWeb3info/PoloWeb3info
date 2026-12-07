@@ -439,8 +439,17 @@ class ExecutionEngine:
     ) -> dict[str, Any]:
         """Park a limit/post-only entry — does not chase; fill only if price trades to limit.
 
-        Live mode: POST signed LIMIT BUY to Binance Spot (gated by security_state).
+        Live Spot entries removed — live placement must use the USDT-M futures engine.
+        Paper/simulation pending entries still allowed for UI/backtests.
         """
+        if self._live_enabled():
+            return {
+                "ok": False,
+                "executed": False,
+                "reason": "spot_live_removed_use_futures",
+                "market_type": "futures",
+                "hint": "Spot live path removed; use futures USDT-M engine",
+            }
         if qty <= 0 or limit_price <= 0:
             return {"ok": False, "executed": False, "reason": "invalid_pending_entry"}
         if not self._can_open_symbol(symbol):
