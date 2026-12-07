@@ -79,6 +79,14 @@ class BinanceFuturesSignedClient:
             {"symbol": normalize_fapi_symbol(symbol), "marginType": margin_type.upper()},
         )
 
+    @staticmethod
+    def _num_str(value: float | int | str) -> str:
+        """Format decimals without scientific notation (Binance rejects bad precision)."""
+        if isinstance(value, str):
+            return value
+        text = f"{float(value):.10f}".rstrip("0").rstrip(".")
+        return text or "0"
+
     def place_market_order(
         self,
         *,
@@ -92,7 +100,7 @@ class BinanceFuturesSignedClient:
             "symbol": normalize_fapi_symbol(symbol),
             "side": side.upper(),
             "type": "MARKET",
-            "quantity": quantity,
+            "quantity": self._num_str(quantity),
         }
         if client_order_id:
             params["newClientOrderId"] = client_order_id
@@ -107,9 +115,10 @@ class BinanceFuturesSignedClient:
         side: str,
         order_type: str,
         trigger_price: float,
-        quantity: float,
+        quantity: float | None = None,
         client_algo_id: str | None = None,
         reduce_only: bool = True,
+        close_position: bool = False,
     ) -> Any:
         """POST /fapi/v1/algoOrder with algoType=CONDITIONAL (triggerPrice)."""
         params: dict[str, Any] = {
@@ -117,10 +126,15 @@ class BinanceFuturesSignedClient:
             "symbol": normalize_fapi_symbol(symbol),
             "side": side.upper(),
             "type": order_type.upper(),
-            "triggerPrice": trigger_price,
-            "quantity": quantity,
-            "reduceOnly": "true" if reduce_only else "false",
+            "triggerPrice": self._num_str(trigger_price),
         }
+        if close_position:
+            params["closePosition"] = "true"
+        else:
+            if quantity is None:
+                raise ValueError("quantity_required_unless_close_position")
+            params["quantity"] = self._num_str(quantity)
+            params["reduceOnly"] = "true" if reduce_only else "false"
         if client_algo_id:
             params["clientAlgoId"] = client_algo_id
         return self._call("POST", "/fapi/v1/algoOrder", params)

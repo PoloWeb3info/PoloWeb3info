@@ -87,25 +87,36 @@
     $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
   }
 
-  function humanReason(code) {
+  function reasonMeta(code) {
     const map = {
-      structure_score_ok: "Structure + score OK — trade allowed",
-      mtf_structure_aligned: "30m & 15m same direction",
-      tf_not_aligned: "Timeframes disagree — wait",
-      no_clear_structure: "No clear market structure — wait",
-      confirmation_unclear: "15m confirmation unclear — wait",
-      direction_unclear: "30m direction unclear — wait",
-      score_below_floor: "Score under 80 — skip",
-      signal_stale: "Signal too old — skip",
-      side_disabled: "This side is disabled",
-      volume_ratio_below: "Volume too weak — skip",
-      live_not_armed: "Live lock still ON",
-      missing_credentials: "API key missing",
-      qty_below_exchange_filters: "Size too small for this symbol",
-      manual_live: "Manual live order",
-      manual: "Manual order",
+      structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
+      mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "30m & 15m same direction" },
+      tf_not_aligned: { icon: "≠", cls: "wait", text: "Timeframes disagree — wait" },
+      no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear market structure — wait" },
+      confirmation_unclear: { icon: "?", cls: "wait", text: "15m confirmation unclear — wait" },
+      direction_unclear: { icon: "?", cls: "wait", text: "30m direction unclear — wait" },
+      score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
+      signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
+      side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
+      volume_ratio_below: { icon: "░", cls: "skip", text: "Volume too weak — skip" },
+      live_not_armed: { icon: "🔒", cls: "skip", text: "Live lock still ON" },
+      missing_credentials: { icon: "🔑", cls: "skip", text: "API key missing" },
+      qty_below_exchange_filters: { icon: "▭", cls: "skip", text: "Size too small for this symbol" },
+      protection_failed_flattened: { icon: "⚠", cls: "skip", text: "SL/TP failed — position flattened" },
+      live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL/TP placed" },
+      manual_live: { icon: "▶", cls: "ok", text: "Manual live order" },
+      manual: { icon: "▶", cls: "ok", text: "Manual order" },
     };
-    return map[code] || code || "—";
+    return map[code] || { icon: "•", cls: "wait", text: code || "—" };
+  }
+
+  function humanReason(code) {
+    return reasonMeta(code).text;
+  }
+
+  function reasonChip(code) {
+    const m = reasonMeta(code);
+    return `<span class="reason-chip ${m.cls}"><span class="reason-ico">${m.icon}</span>${m.text}</span>`;
   }
 
   function sideBadge(side) {
@@ -116,7 +127,7 @@
     if (s === "SELL" || s === "SHORT") {
       return `<span class="badge badge-short"><span class="icon-tri down"></span> SHORT</span>`;
     }
-    return `<span class="badge badge-wait">WAIT</span>`;
+    return `<span class="badge badge-wait"><span class="icon-pause"></span> WAIT</span>`;
   }
 
   function renderBotStatus() {
@@ -153,27 +164,35 @@
     }
     const d = a.decision || {};
     const place = !!d.ok;
-    el.innerHTML = `<div class="signal-card">
+    const mtf = reasonMeta(a.mtf_reason);
+    el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
-        <div>${place ? sideBadge(d.side) : `<span class="badge badge-wait">NO TRADE</span>`}
+        <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
           <span class="badge badge-score">Score ${fmtNum(d.score, 0)}</span>
           <span class="badge badge-ok">${a.symbol || ""}</span>
         </div>
         <span class="muted">${fmtTime(a.ts)}</span>
       </div>
-      <div class="reason-line"><b>Market:</b> ${a.bias || "—"} · 30m ${a.direction_character || "—"} · 15m ${a.confirmation_character || "—"}</div>
-      <div class="muted">MTF: ${humanReason(a.mtf_reason)} · Vol ${a.volume_ratio ?? "—"} · Mark ${fmtNum(a.mark, 2)}</div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">↗</span>Bias ${a.bias || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">30</span>${a.direction_character || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">15</span>${a.confirmation_character || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
+      </div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "no_clear_structure")}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
     const detail = a.why_place || a.why_reject || "";
-    whyEl.innerHTML = `<div class="signal-card">
-      <div class="top"><strong>${place ? "✓" : "✕"} ${whyTitle}</strong></div>
-      <div class="reason-line">${whyText}</div>
+    const rejects = (d.rejects || []).map((r) => reasonChip(r)).join(" ") || `<span class="muted">none</span>`;
+    whyEl.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
+      <div class="top"><strong class="why-title ${place ? "ok" : "no"}">${place ? "✓" : "✕"} ${whyTitle}</strong></div>
+      <div class="reason-line">${reasonChip(d.reason)}</div>
       <div class="muted">${detail}</div>
-      <div class="muted">Rejects: ${(d.rejects || []).map(humanReason).join(" · ") || "none"}</div>
+      <div class="reject-row"><span class="muted">Rejects:</span> ${rejects}</div>
     </div>`;
-    banner.innerHTML = `<b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
+    banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
     banner.className = "why-banner " + (place ? "ok" : "no");
   }
 
@@ -184,9 +203,9 @@
         .reverse()
         .map(
           (s) => `<div class="signal-card">
-        <div class="top">${sideBadge(s.side)} <span class="badge badge-score">${s.score ?? "—"}</span> <span class="badge badge-ok">${s.symbol || ""}</span>
+        <div class="top"><div class="badge-row">${sideBadge(s.side)} <span class="badge badge-score">${s.score ?? "—"}</span> <span class="badge badge-ok">${s.symbol || ""}</span></div>
           <span class="muted">${s.when || fmtTime(s.ts)}</span></div>
-        <div class="reason-line">${humanReason(s.reason)} ${s.structure ? "· " + s.structure : ""}</div>
+        <div class="reason-line">${reasonChip(s.reason)} ${s.structure ? `<span class="meta-pill">${s.structure}</span>` : ""}</div>
         <div class="muted">${s.why || ""} ${s.tf ? "· " + s.tf : ""}</div>
       </div>`
         )
@@ -197,11 +216,15 @@
     $("opens").innerHTML =
       (rows || [])
         .map(
-          (t) => `<div class="signal-card">
-        <div class="top">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
-          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div>
-        <div>Entry ${fmtNum(t.entry_price, 4)} · <span class="sell">SL ${fmtNum(t.sl, 4)}</span> · <span class="buy">TP ${fmtNum(t.tp, 4)}</span></div>
-        <div class="reason-line"><b>Why:</b> ${humanReason(t.reason)} ${t.why ? "— " + t.why : ""}</div>
+          (t) => `<div class="signal-card place">
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
+          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
+        <div class="levels">
+          <span class="lvl entry">Entry ${fmtNum(t.entry_price, 4)}</span>
+          <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
+          <span class="lvl tp">◎ TP ${fmtNum(t.tp, 4)}</span>
+        </div>
+        <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${t.why}</span>` : ""}</div>
         <div class="muted">${t.when || fmtTime(t.opened_at)} · margin $${t.margin_usdt} · score ${t.score}</div>
       </div>`
         )
@@ -212,8 +235,8 @@
     $("ex-pos").innerHTML =
       (rows || [])
         .map(
-          (t) => `<div class="signal-card">
-        <div class="top">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div>
+          (t) => `<div class="signal-card place">
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div></div>
         <div>Size ${fmtNum(t.size, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
         <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${t.leverage || ""}x</div>
       </div>`
@@ -224,13 +247,18 @@
   function renderOrders(rows) {
     $("orders").innerHTML =
       (rows || [])
-        .map(
-          (o) => `<div class="signal-card">
-        <div class="top">${sideBadge(o.side)} <span class="badge badge-ok">${o.type || "ORDER"}</span>
-          <span class="muted">${o.kind || ""} ${o.symbol || ""}</span></div>
-        <div class="muted">Trigger/Price ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
-      </div>`
-        )
+        .map((o) => {
+          const typ = String(o.type || "").toUpperCase();
+          const isSl = typ.includes("STOP");
+          const isTp = typ.includes("TAKE_PROFIT") || typ.includes("PROFIT");
+          const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || "ORDER";
+          const cls = isSl ? "sl" : isTp ? "tp" : "ok";
+          return `<div class="signal-card">
+        <div class="top"><div class="badge-row">${sideBadge(o.side)} <span class="badge badge-${cls === "ok" ? "ok" : cls === "sl" ? "short" : "long"}">${label}</span>
+          <span class="muted">${o.kind || ""} ${o.symbol || ""}</span></div></div>
+        <div class="muted">Trigger ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
+      </div>`;
+        })
         .join("") || `<div class="muted">No open SL/TP algo orders</div>`;
   }
 

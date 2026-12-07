@@ -82,6 +82,21 @@ class LiveBroker:
             # Binance returns error if already CROSSED — ignore in adapter; contract tests cover happy path
             pass
 
+        # Qty is expected pre-rounded by caller (dashboard hub). Only normalize string form.
+        qty = float(f"{float(qty):.10f}".rstrip("0").rstrip(".") or "0")
+        if qty <= 0:
+            return {"ok": False, "reason": "invalid_quantity", "rejects": ["invalid_quantity"]}
+
+        tick_size = 0.1
+        try:
+            from futures_ai_bot.market_data.binance_futures_public import BinanceFuturesPublicClient
+            from futures_ai_bot.market_data.filters import symbol_filters
+
+            info = BinanceFuturesPublicClient().exchange_info()
+            tick_size = float(symbol_filters(info, sym)["tick_size"])
+        except Exception:
+            tick_size = 0.1
+
         cid = f"fab-{uuid.uuid4().hex[:16]}"
         try:
             entry = self.client.place_market_order(
@@ -99,15 +114,27 @@ class LiveBroker:
             sl_trigger = mark_price * (1.0 + sl_pct / 100.0)
             tp_trigger = mark_price * (1.0 - tp_pct / 100.0)
 
+        # Round triggerPrice to PRICE_FILTER tick (avoids Binance -1111)
+        try:
+            from futures_ai_bot.market_data.filters import round_to_step
+
+            sl_trigger = round_to_step(float(sl_trigger), tick_size, mode="round")
+            tp_trigger = round_to_step(float(tp_trigger), tick_size, mode="round")
+        except Exception:
+            sl_trigger = float(f"{float(sl_trigger):.2f}")
+            tp_trigger = float(f"{float(tp_trigger):.2f}")
+
         sl_resp: Any = None
         tp_resp: Any = None
         try:
+            # closePosition=true avoids qty precision mismatch on algo SL/TP
             sl_resp = self.client.place_algo_conditional(
                 symbol=sym,
                 side=close_side,
                 order_type="STOP_MARKET",
                 trigger_price=float(sl_trigger),
-                quantity=qty,
+                quantity=None,
+                close_position=True,
                 client_algo_id=f"{cid}-sl",
             )
             if require_tp:
@@ -116,7 +143,8 @@ class LiveBroker:
                     side=close_side,
                     order_type="TAKE_PROFIT_MARKET",
                     trigger_price=float(tp_trigger),
-                    quantity=qty,
+                    quantity=None,
+                    close_position=True,
                     client_algo_id=f"{cid}-tp",
                 )
         except Exception as exc:  # noqa: BLE001
