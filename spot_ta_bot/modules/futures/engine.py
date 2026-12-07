@@ -70,7 +70,10 @@ def futures_wallet_status() -> dict[str, Any]:
         "gate": futures_live_gate(cfg),
         "max_position_usdt": cfg.max_position_usdt,
         "default_leverage": cfg.default_leverage,
-        "transfer_hint": "Transfer USDT spot→futures (Binance wallet) before sizing; wallets are separate",
+        "transfer_hint": (
+            "Transfer USDT Spot→Futures in Binance UI (or enable API Internal Transfer). "
+            "sapi transfer needs key permission; -1002 = not authorized. Spot LIVE must stay false."
+        ),
     }
     try:
         avail = float(fclient.futures_balance_usdt())
@@ -233,7 +236,10 @@ def open_futures_position(
                 "reason": "insufficient_futures_usdt",
                 "available_usdt": avail,
                 "min_notional": min_notional,
-                "hint": "Transfer USDT from spot wallet to futures wallet",
+                "hint": (
+                    "Transfer USDT Spot→Futures via Binance UI, or enable Internal Transfer on the API key "
+                    "(sapi -1002 = not authorized). Do not enable spot LIVE_TRADING_ENABLED."
+                ),
                 "gate": gate,
             }
         if max_notional >= min_notional:

@@ -236,18 +236,47 @@ async def health() -> dict[str, Any]:
     st = read_status(STATUS_PATH)
     sec = security_state()
     overview = st.get("account_overview") or {}
+    market_type = str(st.get("market_type") or os.getenv("MARKET_TYPE") or "futures").lower()
+    futures_mode = market_type in {"futures", "usdtm", "perp", "perpetual", "fapi"}
+    fut_gate: dict[str, Any] = {}
+    fut_wallet: dict[str, Any] = {}
+    if futures_mode:
+        try:
+            from spot_ta_bot.modules.futures.engine import futures_live_gate, futures_wallet_status
+
+            fut_gate = futures_live_gate()
+            fut_wallet = futures_wallet_status()
+        except Exception as exc:  # noqa: BLE001
+            fut_gate = {"allowed": False, "reason": f"futures_gate_error:{exc}"}
+    # Futures live uses FUTURES_LIVE_ENABLED; spot security flag stays off on purpose.
+    live_allowed = bool(fut_gate.get("allowed")) if futures_mode else bool(sec.live_orders_allowed)
+    live_reason = (
+        str(fut_gate.get("reason") or "futures_gate")
+        if futures_mode
+        else str(sec.reason)
+    )
     return {
         "ok": True,
         "prd_section": "admin_panel_3_1",
         "running": bool(st.get("running")),
         "trading_mode": st.get("trading_mode") or "unknown",
-        "market_type": st.get("market_type") or "spot",
-        "spot_only": True,
+        "market_type": market_type,
+        "spot_only": False if futures_mode else True,
         "equity_usdt": (st.get("capital") or {}).get("equity_usdt")
         or overview.get("current_simulated_equity_usdt"),
         "account_overview": overview or None,
-        "live_orders_allowed": sec.live_orders_allowed,
-        "live_block_reason": sec.reason,
+        "live_orders_allowed": live_allowed,
+        "live_block_reason": None if live_allowed else live_reason,
+        "spot_live_orders_allowed": sec.live_orders_allowed,
+        "spot_live_block_reason": sec.reason,
+        "futures_live_gate": fut_gate or None,
+        "futures_wallet": {
+            "futures_usdt_available": fut_wallet.get("futures_usdt_available"),
+            "futures_live_enabled": fut_wallet.get("futures_live_enabled"),
+            "approx_max_notional_usdt": fut_wallet.get("approx_max_notional_usdt"),
+        }
+        if fut_wallet
+        else None,
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
         "admin_modules": len(ADMIN_MODULES),
         "backend_engines": len(BACKEND_ENGINES),
