@@ -822,8 +822,9 @@ class BotHub:
                     await self.close_symbol_position(
                         symbol=sym, reason=f"signal_flip_to_{side}", exit_side=existing
                     )
+            placed_ok = False
             if self.controls.mode in {"live", "public_lead"}:
-                await self.place_live_trade(
+                result = await self.place_live_trade(
                     side=side,
                     score=score,
                     structure=str(structure),
@@ -833,8 +834,9 @@ class BotHub:
                     mark=float(payload.get("mark") or 0) or None,
                     execution_mode="public_lead",
                 )
+                placed_ok = bool(isinstance(result, dict) and result.get("ok"))
             else:
-                await self.place_paper_trade(
+                result = await self.place_paper_trade(
                     side=side,
                     score=score,
                     structure=str(structure),
@@ -843,8 +845,14 @@ class BotHub:
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
                 )
-            self._last_trade_ts_by_symbol[sym] = now
-            self._last_analysis_trade_ts = now
+                placed_ok = bool(isinstance(result, dict) and result.get("ok"))
+            # Only cool down after a successful place — failed lead/key checks must retry.
+            if placed_ok:
+                self._last_trade_ts_by_symbol[sym] = now
+                self._last_analysis_trade_ts = now
+            else:
+                # Brief backoff so we do not hammer Binance on hard rejects.
+                self._last_trade_ts_by_symbol[sym] = now - 60
 
     def _open_side_for_symbol(self, symbol: str) -> str | None:
         sym = str(symbol).upper()
