@@ -1,0 +1,85 @@
+"""Futures bot defaults — low leverage, Top 100 liquid USDT-M perps."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+
+def market_type_is_futures() -> bool:
+    raw = (os.getenv("MARKET_TYPE") or os.getenv("TRADE_MARKET") or "futures").strip().lower()
+    return raw in {"futures", "usdtm", "perp", "perpetual", "fapi"}
+
+
+@dataclass
+class FuturesConfig:
+    """Conservative small-equity futures defaults (not a profit guarantee)."""
+
+    enabled: bool = True
+    market_type: str = "futures"
+    # Binance USDT-M perpetual
+    quote_asset: str = "USDT"
+    universe_size: int = 100
+    min_quote_volume_24h: float = 1_000_000.0
+    # Low leverage for small accounts — user can raise later.
+    default_leverage: int = 2
+    max_leverage: int = 3
+    margin_type: str = "CROSSED"  # CROSSED | ISOLATED
+    position_mode: str = "ONE_WAY"  # ONE_WAY | HEDGE
+    # Notional per entry in USDT (margin ≈ notional / leverage)
+    max_position_usdt: float = 25.0
+    max_simultaneous_positions: int = 3
+    # Signal TFs (same as profitable spot heuristics)
+    direction_timeframe: str = "30m"
+    confirmation_timeframe: str = "15m"
+    min_signal_score: float = 80.0
+    allow_short: bool = True
+    allow_long: bool = True
+    # Protective exits
+    stop_loss_pct: float = 1.0
+    take_profit_pct: float = 1.5
+    # Hard safety
+    block_spot_live_orders: bool = True
+    require_api_futures_permission: bool = True
+    note: str = (
+        "USDT-M Top 100 futures path. Low leverage for small equity. "
+        "Spot live placement disabled while MARKET_TYPE=futures. "
+        "No profitability promise."
+    )
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["section"] = "futures_usdtm_top100"
+        return d
+
+
+def load_futures_config() -> FuturesConfig:
+    cfg = FuturesConfig()
+    cfg.enabled = (os.getenv("FUTURES_ENABLED") or "1").strip().lower() in {"1", "true", "yes", "on"}
+    cfg.market_type = "futures" if market_type_is_futures() else "spot"
+    cfg.universe_size = int(os.getenv("FUTURES_UNIVERSE_SIZE") or cfg.universe_size)
+    cfg.min_quote_volume_24h = float(
+        os.getenv("FUTURES_MIN_QUOTE_VOLUME_24H")
+        or os.getenv("VBR_MIN_QUOTE_VOLUME_24H")
+        or cfg.min_quote_volume_24h
+    )
+    cfg.default_leverage = max(1, min(20, int(os.getenv("FUTURES_LEVERAGE") or cfg.default_leverage)))
+    cfg.max_leverage = max(cfg.default_leverage, min(20, int(os.getenv("FUTURES_MAX_LEVERAGE") or cfg.max_leverage)))
+    cfg.default_leverage = min(cfg.default_leverage, cfg.max_leverage)
+    margin = (os.getenv("FUTURES_MARGIN_TYPE") or cfg.margin_type).strip().upper()
+    cfg.margin_type = margin if margin in {"CROSSED", "ISOLATED"} else "CROSSED"
+    cfg.max_position_usdt = float(
+        os.getenv("FUTURES_MAX_POSITION_USDT") or os.getenv("LIVE_MAX_POSITION_USDT") or cfg.max_position_usdt
+    )
+    cfg.max_simultaneous_positions = int(
+        os.getenv("FUTURES_MAX_POSITIONS") or os.getenv("VBR_MAX_POSITIONS") or cfg.max_simultaneous_positions
+    )
+    cfg.min_signal_score = float(os.getenv("SIGNAL_QUALIFIED_MIN") or cfg.min_signal_score)
+    cfg.allow_short = (os.getenv("FUTURES_ALLOW_SHORT") or "1").strip().lower() in {"1", "true", "yes", "on"}
+    cfg.allow_long = (os.getenv("FUTURES_ALLOW_LONG") or "1").strip().lower() in {"1", "true", "yes", "on"}
+    cfg.stop_loss_pct = float(os.getenv("STOP_LOSS_PCT") or cfg.stop_loss_pct)
+    cfg.take_profit_pct = float(os.getenv("TAKE_PROFIT_PCT") or cfg.take_profit_pct)
+    cfg.block_spot_live_orders = market_type_is_futures()
+    return cfg
