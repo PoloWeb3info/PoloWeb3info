@@ -85,6 +85,7 @@
     $("t-fund-eta").textContent = fundingEta(m.next_funding_time);
     const w = account?.available_balance ?? account?.wallet_balance;
     $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
+    updateSizeHint();
   }
 
   function reasonMeta(code) {
@@ -215,20 +216,62 @@
   function renderOpens(rows) {
     $("opens").innerHTML =
       (rows || [])
-        .map(
-          (t) => `<div class="signal-card place">
+        .map((t) => {
+          const bumped = !!t.size_bumped;
+          const reqN = t.requested_notional_usdt;
+          const actN = t.notional_usdt;
+          const reqM = t.requested_margin_usdt;
+          return `<div class="signal-card place">
         <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
           <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
         <div class="levels">
-          <span class="lvl entry">Entry ${fmtNum(t.entry_price, 4)}</span>
+          <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
           <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
           <span class="lvl tp">◎ TP ${fmtNum(t.tp, 4)}</span>
         </div>
+        <div class="size-line">
+          <span class="meta-pill">Qty ${fmtNum(t.quantity, 6)}</span>
+          <span class="meta-pill">Size $${fmtNum(actN, 2)}</span>
+          <span class="meta-pill">Margin used $${fmtNum(t.margin_usdt, 2)}</span>
+          ${bumped ? `<span class="meta-pill bump">Set $${fmtNum(reqM, 2)} → min size raised from $${fmtNum(reqN, 2)}</span>` : ""}
+        </div>
         <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${t.why}</span>` : ""}</div>
-        <div class="muted">${t.when || fmtTime(t.opened_at)} · margin $${t.margin_usdt} · score ${t.score}</div>
-      </div>`
-        )
+        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score}</div>
+      </div>`;
+        })
         .join("") || `<div class="muted">No open trades yet</div>`;
+  }
+
+  function updateSizeHint() {
+    const el = $("size-hint");
+    if (!el) return;
+    const margin = Number($("amount")?.value);
+    const lev = Number($("leverage")?.value) || 1;
+    const mark = Number(state?.mark_price || state?.last_price || 0);
+    const sym = String($("symbol")?.value || state?.controls?.symbol || "BTCUSDT").toUpperCase();
+    if (!Number.isFinite(margin) || margin <= 0) {
+      el.textContent = "Set margin — size = margin × leverage";
+      return;
+    }
+    const planned = margin * lev;
+    // BTCUSDT futures min notional is typically 50; show bump estimate when mark known
+    let minN = 5;
+    if (sym.includes("BTC")) minN = 50;
+    else if (sym.includes("ETH")) minN = 20;
+    const actual = Math.max(planned, minN);
+    // rough step bump for BTC 0.001
+    let shown = actual;
+    if (mark > 0 && sym.includes("BTC")) {
+      const step = 0.001;
+      const qty = Math.ceil(actual / mark / step - 1e-12) * step;
+      shown = qty * mark;
+    }
+    const needMargin = shown / lev;
+    if (shown > planned * 1.01) {
+      el.innerHTML = `You set <b>$${fmtNum(margin, 2)}</b> margin × ${lev}x = <b>$${fmtNum(planned, 2)}</b> size.<br>Exchange min for ${sym} raises entry size to ~<b>$${fmtNum(shown, 2)}</b> (needs ~$${fmtNum(needMargin, 2)} margin). <b>Entry</b> below = price, not this amount.`;
+    } else {
+      el.innerHTML = `Entry size ≈ <b>$${fmtNum(shown, 2)}</b> ($${fmtNum(margin, 2)} × ${lev}x). <b>Entry</b> in trade card = price, not USDT amount.`;
+    }
   }
 
   function renderExPos(rows) {
@@ -314,6 +357,7 @@
       btn.classList.add("primary");
       btn.classList.remove("danger");
     }
+    updateSizeHint();
   }
 
   function renderApiStatus(api) {
@@ -776,6 +820,14 @@
     });
     applyControls(st.controls);
   });
+
+  ["amount", "leverage", "symbol"].forEach((id) => {
+    const node = $(id);
+    if (!node) return;
+    node.addEventListener("input", updateSizeHint);
+    node.addEventListener("change", updateSizeHint);
+  });
+  updateSizeHint();
 
   $("btn-apply").addEventListener("click", async () => {
     const wantedLive = $("trade-mode").value === "live";

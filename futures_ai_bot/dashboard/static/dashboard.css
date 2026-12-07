@@ -304,6 +304,23 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
 .signal-board .subhead { margin-top: 12px; }
 .signal-board .subhead h3 { margin: 0; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
 
+.size-hint {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  max-width: 280px;
+}
+.size-hint b { color: var(--text); font-weight: 650; }
+.size-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.meta-pill.bump {
+  border-color: rgba(230,192,123,0.45);
+  color: var(--warn);
+}
+
 .reason-chip {
   display: inline-flex;
   align-items: center;

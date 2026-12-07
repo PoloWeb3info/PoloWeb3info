@@ -785,16 +785,24 @@ class BotHub:
             sl = mark * (1 + sl_pct / 100)
             tp = mark * (1 - tp_pct / 100)
         why_text = why or f"LIVE {side} · {reason} · {structure}"
+        lev = int(self.controls.leverage)
+        requested_margin = float(self.controls.margin_per_trade_usdt)
+        requested_notional = requested_margin * float(lev)
+        actual_notional = float(qty) * float(mark)
+        actual_margin = actual_notional / float(lev) if lev else actual_notional
         trade = {
             "position_id": f"live-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
             "symbol": self.controls.symbol,
             "side": side,
             "entry_price": mark,
             "quantity": qty,
-            "margin_usdt": float(self.controls.margin_per_trade_usdt),
-            "leverage": int(self.controls.leverage),
+            "margin_usdt": round(actual_margin, 4),
+            "requested_margin_usdt": requested_margin,
+            "leverage": lev,
             "margin_type": self.controls.margin_type,
-            "notional_usdt": float(self.controls.margin_per_trade_usdt) * float(self.controls.leverage),
+            "notional_usdt": round(actual_notional, 4),
+            "requested_notional_usdt": round(requested_notional, 4),
+            "size_bumped": actual_notional > requested_notional * 1.01,
             "sl": sl,
             "tp": tp,
             "score": score,
@@ -811,8 +819,15 @@ class BotHub:
         }
         self.open_trades.append(trade)
         await self.broadcast({"type": "trade", "event": "opened", "trade": trade})
+        bump_note = (
+            f" (size raised ${requested_notional:.2f}→${actual_notional:.2f} for exchange min)"
+            if trade.get("size_bumped")
+            else ""
+        )
         await self.log_activity(
-            f"LIVE trade placed {side} {trade['symbol']} @ {mark:.4f} SL={sl:.4f} TP={tp:.4f} WHY: {why_text}",
+            f"LIVE trade placed {side} {trade['symbol']} qty={qty} "
+            f"size=${actual_notional:.2f} margin≈${actual_margin:.2f} @ {mark:.4f} "
+            f"SL={sl:.4f} TP={tp:.4f}{bump_note} WHY: {why_text}",
             level="trade",
             extra=trade,
         )
