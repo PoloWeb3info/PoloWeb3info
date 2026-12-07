@@ -183,9 +183,15 @@ def confirm_fill_from_execution(
         return conf
 
     # 3) Submitted / resting — NOT a completed trade
-    if exec_result.get("pending") or exec_result.get("gate") in {
+    # `gate` may be a str label or (futures) a nested dict from live_gate — never hash a dict.
+    _gate_raw = exec_result.get("gate")
+    _gate_label = _gate_raw if isinstance(_gate_raw, str) else str(
+        exec_result.get("gate_label") or exec_result.get("placement_gate") or ""
+    )
+    if exec_result.get("pending") or _gate_label in {
         "order_placement_pending",
         "order_placement",
+        "futures_order_placement",
     }:
         notes.append("order_submitted_awaiting_fill")
         notes.append("submitted_order_is_not_completed_trade")

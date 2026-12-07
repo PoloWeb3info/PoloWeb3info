@@ -811,8 +811,8 @@ class SpotTABot:
             "backend_engines": self.backend.engine_status_block(),
             "backend_engine_catalog": list(BACKEND_ENGINES),
             "security": {
-                "live_orders_allowed": live_ok if mode == "live" else sec.live_orders_allowed,
-                "reason": live_reason if mode == "live" else sec.reason,
+                "live_orders_allowed": live_execution_authorized()[0],
+                "reason": live_execution_authorized()[1],
                 "spot_live_orders_allowed": sec.live_orders_allowed,
                 "spot_reason": sec.reason,
                 "legal_requirements_verified": sec.legal_requirements_verified,

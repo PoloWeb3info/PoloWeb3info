@@ -1274,16 +1274,19 @@ class SystemWorkflow:
                             confirmation=confirmation if isinstance(confirmation, dict) else None,
                         )
                         fut_executed = bool(fut.get("executed"))
+                        # fut["gate"] is a live-gate dict — don't overwrite placement gate label.
+                        fut_body = {k: v for k, v in fut.items() if k != "gate"}
                         exec_result = {
                             "engine": "futures_usdtm",
                             "gate": "futures_order_placement",
+                            "futures_live_gate": fut.get("gate"),
                             "approval_id": approval.approval_id,
                             "intent_id": intent.intent_id,
                             "chase_price": False,
                             "executed": fut_executed,
                             "ok": bool(fut.get("ok")),
                             "dry_run": bool(fut.get("dry_run")),
-                            **fut,
+                            **fut_body,
                         }
                         # Dry/unarmed plans must not mark a live placement.
                         trade_placement.order_placed = fut_executed
@@ -1336,9 +1339,11 @@ class SystemWorkflow:
                     confirmation=confirmation if isinstance(confirmation, dict) else None,
                 )
                 fut_executed = bool(fut.get("executed"))
+                fut_body = {k: v for k, v in fut.items() if k != "gate"}
                 exec_result = {
                     "engine": "futures_usdtm",
                     "gate": "futures_order_placement",
+                    "futures_live_gate": fut.get("gate"),
                     "approval_id": approval.approval_id,
                     "intent_id": intent.intent_id,
                     "style": "futures_market",
@@ -1346,7 +1351,7 @@ class SystemWorkflow:
                     "executed": fut_executed,
                     "ok": bool(fut.get("ok")),
                     "dry_run": bool(fut.get("dry_run")),
-                    **fut,
+                    **fut_body,
                 }
                 trade_placement.order_placed = fut_executed
             else:
