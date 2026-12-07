@@ -30,6 +30,7 @@ def _bull_mtf():
 
 
 def test_paper_open_requires_sl_and_lists_algo_orders() -> None:
+    # Default: SL only — hold until opposite signal (no fixed TP)
     settings = FuturesSettings()
     broker = PaperBroker(
         settings=settings,
@@ -42,11 +43,16 @@ def test_paper_open_requires_sl_and_lists_algo_orders() -> None:
     assert pos["stop_loss"]["order_type"] == "STOP_MARKET"
     assert pos["stop_loss"]["algo_type"] == "CONDITIONAL"
     assert pos["stop_loss"]["trigger_price"] < 50_000.0
+    assert pos.get("take_profit") is None
     algos = broker.open_algo_orders()
     assert any(a["order_type"] == "STOP_MARKET" for a in algos)
-    assert any(a["order_type"] == "TAKE_PROFIT_MARKET" for a in algos)
-    # Happy path: every open position is protected
+    assert not any(a["order_type"] == "TAKE_PROFIT_MARKET" for a in algos)
+    # Happy path: every open position is protected (SL)
     assert all(p.protected for p in broker.open_positions.values())
+    # Price through a would-be TP must NOT close when fixed TP is off
+    still = broker.on_mark_price("BTCUSDT", 50_000.0 * 1.05)
+    assert still == []
+    assert "pos-" in next(iter(broker.open_positions))
 
 
 def test_naked_position_impossible_via_public_api() -> None:
@@ -63,7 +69,7 @@ def test_naked_position_impossible_via_public_api() -> None:
 
 
 def test_sl_and_tp_triggers_close_and_journal_metrics(tmp_path: Path) -> None:
-    settings = FuturesSettings(stop_loss_pct=1.0, take_profit_pct=1.5)
+    settings = FuturesSettings(stop_loss_pct=1.0, take_profit_pct=1.5, use_fixed_take_profit=True)
     broker = PaperBroker(
         settings=settings,
         state=AccountRiskState(

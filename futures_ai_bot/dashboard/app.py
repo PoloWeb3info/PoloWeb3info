@@ -87,7 +87,7 @@ def create_app() -> FastAPI:
             HUB.controls.mode = "live"
             await HUB.log_activity(
                 "AUTO ON · LIVE — watching BTC/ETH/SOL/BNB. "
-                "BOS+CHoCH+Regression match → place; opposite signal → flip-close.",
+                "BOS+CHoCH (30m) + Reg (4h) → place; hold until opposite signal (no fixed TP).",
                 level="warn",
             )
         else:

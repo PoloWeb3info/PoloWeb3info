@@ -79,4 +79,7 @@ def test_hub_place_trade_has_sl_tp() -> None:
     hub.seed_candles()
     trade = asyncio.run(hub.place_paper_trade(side="BUY", score=88, structure="bos_cont"))
     assert trade["sl"] < trade["entry_price"]
-    assert trade["tp"] > trade["entry_price"]
+    # Default: no fixed TP — hold until opposite signal
+    assert trade.get("tp") is None
+    assert trade.get("exit_mode") == "opposite_signal"
+    assert trade.get("use_fixed_tp") is False

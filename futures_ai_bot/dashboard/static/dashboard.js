@@ -123,7 +123,8 @@
       missing_credentials: { icon: "🔑", cls: "skip", text: "API key missing" },
       qty_below_exchange_filters: { icon: "▭", cls: "skip", text: "Size too small for this symbol" },
       protection_failed_flattened: { icon: "⚠", cls: "skip", text: "SL/TP failed — position flattened" },
-      live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL/TP placed" },
+      live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL (hold until flip)" },
+      signal_flip: { icon: "⇄", cls: "ok", text: "Closed on opposite direction signal" },
       manual_live: { icon: "▶", cls: "ok", text: "Manual live order" },
       manual: { icon: "▶", cls: "ok", text: "Manual order" },
     };
@@ -367,7 +368,7 @@
         <div class="levels">
           <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
           <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
-          <span class="lvl tp">◎ TP ${fmtNum(t.tp, 4)}</span>
+          <span class="lvl tp">${t.use_fixed_tp && t.tp != null ? `◎ TP ${fmtNum(t.tp, 4)}` : "⇄ Hold until flip"}</span>
         </div>
         <div class="size-line">
           <span class="meta-pill">Qty ${fmtNum(t.quantity, 6)}</span>
@@ -484,7 +485,9 @@
     $("interval").value = c.interval || "30m";
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 1;
-    $("tp-pct").value = c.take_profit_pct ?? 1.5;
+    if ($("tp-pct") && $("tp-pct").type !== "text") {
+      $("tp-pct").value = c.take_profit_pct ?? 1.5;
+    }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value = c.mode || "paper";
     $("mode-pill").textContent = c.mode || "paper";
@@ -1249,7 +1252,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct").value),
+        take_profit_pct: Number($("tp-pct")?.type === "text" ? 1.5 : $("tp-pct").value) || 1.5,
         trigger_type: $("trigger-type").value,
         mode: $("trade-mode").value,
       }),

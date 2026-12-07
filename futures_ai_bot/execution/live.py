@@ -38,9 +38,11 @@ class LiveBroker:
         structure_type: str = "unknown",
         score: float = 0.0,
         now_ts: float | None = None,
-        require_tp: bool = True,
+        require_tp: bool | None = None,
     ) -> dict[str, Any]:
         now = float(time.time() if now_ts is None else now_ts)
+        if require_tp is None:
+            require_tp = bool(getattr(self.settings, "use_fixed_take_profit", False))
         # Hard arming gate — default config fails here (paper / not live-armed).
         try:
             assert_orders_allowed(self.settings, live=True, kill_switch_path=self.kill_switch_path)

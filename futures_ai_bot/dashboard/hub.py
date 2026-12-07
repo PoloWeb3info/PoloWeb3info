@@ -748,13 +748,16 @@ class BotHub:
                     }
                 )
 
-                # Manage paper open trades vs SL/TP using mark or last
+                # Manage paper open trades: SL always; fixed TP only if armed on the trade
                 ref = self.mark_price if self.controls.trigger_type == "MARK_PRICE" else self.last_price
                 still_open: list[dict[str, Any]] = []
                 for t in self.open_trades:
                     side = t.get("side")
                     sl = float(t.get("sl") or 0)
-                    tp = float(t.get("tp") or 0)
+                    # tp=None / 0 / exit_mode=opposite_signal → hold until flip signal
+                    raw_tp = t.get("tp")
+                    use_tp = bool(t.get("use_fixed_tp")) and raw_tp not in (None, "", 0, 0.0)
+                    tp = float(raw_tp or 0) if use_tp else 0.0
                     hit = None
                     t_ref = float(
                         (self.analyses.get(str(t.get("symbol") or "")) or {}).get("mark") or ref
@@ -831,9 +834,12 @@ class BotHub:
             }
             await self.push_signal(sig)
             if existing and existing != side:
-                await self.close_symbol_position(
-                    symbol=sym, reason=f"flip_to_{side}", exit_side=existing
-                )
+                from futures_ai_bot.config import load_settings as _load_settings
+
+                if bool(_load_settings().exit_on_opposite_signal):
+                    await self.close_symbol_position(
+                        symbol=sym, reason=f"signal_flip_to_{side}", exit_side=existing
+                    )
             if self.controls.mode == "live":
                 await self.place_live_trade(
                     side=side,
@@ -1055,6 +1061,7 @@ class BotHub:
         # Apply dashboard sizing overrides into env-backed settings via replace
         from dataclasses import replace
 
+        use_fixed_tp = bool(settings.use_fixed_take_profit)
         settings = replace(
             settings,
             margin_per_trade_usdt=float(self.controls.margin_per_trade_usdt),
@@ -1062,6 +1069,7 @@ class BotHub:
             margin_type=self.controls.margin_type,
             stop_loss_pct=float(self.controls.stop_loss_pct),
             take_profit_pct=float(self.controls.take_profit_pct),
+            use_fixed_take_profit=use_fixed_tp,
             max_position_notional_usdt=max(
                 float(settings.max_position_notional_usdt),
                 float(self.controls.margin_per_trade_usdt) * float(self.controls.leverage),
@@ -1087,6 +1095,7 @@ class BotHub:
                 quantity=qty,
                 structure_type=structure,
                 score=score,
+                require_tp=use_fixed_tp,
             )
         )
         if not result.get("ok"):
@@ -1102,16 +1111,17 @@ class BotHub:
         tp_pct = float(self.controls.take_profit_pct)
         if side == "BUY":
             sl = use_mark * (1 - sl_pct / 100)
-            tp = use_mark * (1 + tp_pct / 100)
+            tp = use_mark * (1 + tp_pct / 100) if use_fixed_tp else None
         else:
             sl = use_mark * (1 + sl_pct / 100)
-            tp = use_mark * (1 - tp_pct / 100)
+            tp = use_mark * (1 - tp_pct / 100) if use_fixed_tp else None
         why_text = why or f"LIVE {side} · {reason} · {structure}"
         lev = int(self.controls.leverage)
         requested_margin = float(self.controls.margin_per_trade_usdt)
         requested_notional = requested_margin * float(lev)
         actual_notional = float(qty) * float(use_mark)
         actual_margin = actual_notional / float(lev) if lev else actual_notional
+        exit_mode = "fixed_tp" if use_fixed_tp else "opposite_signal"
         trade = {
             "position_id": f"live-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
             "symbol": sym,
@@ -1127,6 +1137,8 @@ class BotHub:
             "size_bumped": actual_notional > requested_notional * 1.01,
             "sl": sl,
             "tp": tp,
+            "use_fixed_tp": use_fixed_tp,
+            "exit_mode": exit_mode,
             "score": score,
             "structure_type": structure,
             "reason": reason,
@@ -1146,10 +1158,11 @@ class BotHub:
             if trade.get("size_bumped")
             else ""
         )
+        tp_txt = f"TP={tp:.4f}" if tp else "TP=hold-until-flip"
         await self.log_activity(
             f"LIVE trade placed {side} {trade['symbol']} qty={qty} "
             f"size=${actual_notional:.2f} margin≈${actual_margin:.2f} @ {use_mark:.4f} "
-            f"SL={sl:.4f} TP={tp:.4f}{bump_note} WHY: {why_text}",
+            f"SL={sl:.4f} {tp_txt}{bump_note} WHY: {why_text}",
             level="trade",
             extra=trade,
         )
@@ -1175,14 +1188,17 @@ class BotHub:
         margin = float(self.controls.margin_per_trade_usdt)
         notional = margin * lev
         qty = notional / px if px > 0 else 0.0
+        from futures_ai_bot.config import load_settings as _load_settings
+
+        use_fixed_tp = bool(_load_settings().use_fixed_take_profit)
         sl_pct = float(self.controls.stop_loss_pct)
         tp_pct = float(self.controls.take_profit_pct)
         if side == "BUY":
             sl = px * (1 - sl_pct / 100)
-            tp = px * (1 + tp_pct / 100)
+            tp = px * (1 + tp_pct / 100) if use_fixed_tp else None
         else:
             sl = px * (1 + sl_pct / 100)
-            tp = px * (1 - tp_pct / 100)
+            tp = px * (1 - tp_pct / 100) if use_fixed_tp else None
         why_text = why or f"{side} @ score {score} · {reason} · {structure}"
         trade = {
             "position_id": f"pos-{uuid.uuid4().hex[:8]}",
@@ -1196,6 +1212,8 @@ class BotHub:
             "notional_usdt": notional,
             "sl": sl,
             "tp": tp,
+            "use_fixed_tp": use_fixed_tp,
+            "exit_mode": "fixed_tp" if use_fixed_tp else "opposite_signal",
             "score": score,
             "structure_type": structure,
             "reason": reason,
@@ -1208,8 +1226,9 @@ class BotHub:
         await self.broadcast(
             {"type": "trade", "event": "opened", "trade": trade, "chart_markers": self._markers()}
         )
+        tp_txt = f"TP={tp:.4f}" if tp else "TP=hold-until-flip"
         await self.log_activity(
-            f"Trade placed {side} {trade['symbol']} @ {px:.4f} SL={sl:.4f} TP={tp:.4f} "
+            f"Trade placed {side} {trade['symbol']} @ {px:.4f} SL={sl:.4f} {tp_txt} "
             f"WHY: {why_text}",
             level="trade",
             extra=trade,

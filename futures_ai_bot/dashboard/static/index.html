@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=17" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=18" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -71,8 +71,8 @@
           <input id="sl-pct" type="number" min="0.1" step="0.1" value="1" />
         </div>
         <div class="ctrl">
-          <label>TP%</label>
-          <input id="tp-pct" type="number" min="0.1" step="0.1" value="1.5" />
+          <label>Exit</label>
+          <input id="tp-pct" type="text" value="flip signal" disabled title="Hold until opposite AI signal (no fixed TP)" />
         </div>
         <div class="ctrl">
           <label>Trigger</label>
@@ -115,7 +115,7 @@
               <span class="leg"><i class="sw choch-short"></i>CHoCH↓</span>
               <span class="leg"><i class="sw reg"></i>Reg</span>
               <span class="leg"><i class="sw sl"></i>SL</span>
-              <span class="leg"><i class="sw tp"></i>TP</span>
+              <span class="leg"><i class="sw tp"></i>Flip</span>
               <span class="leg"><i class="sw entry"></i>Entry</span>
             </div>
             <span class="muted" id="chart-meta">live</span>
@@ -145,7 +145,7 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL · TP · why</span></div>
+          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL · hold until flip</span></div>
           <div id="opens" class="list"></div>
         </section>
 
@@ -206,6 +206,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=17"></script>
+  <script src="/static/dashboard.js?v=18"></script>
 </body>
 </html>
