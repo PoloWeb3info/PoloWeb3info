@@ -17,7 +17,17 @@ from futures_ai_bot.market_data.binance_futures_public import (
 )
 
 
-DEFAULT_WATCHLIST = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT")
+DEFAULT_WATCHLIST = (
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XAUUSDT",
+    "DOGEUSDT",
+    "NVDAUSDT",
+    "SPCXUSDT",
+    "ANTUSDT",
+)
 
 
 @dataclass
@@ -509,7 +519,7 @@ class BotHub:
             await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
 
     async def refresh_watchlist_analysis(self) -> None:
-        """Always analyze BTC/ETH/SOL/BNB (watchlist)."""
+        """Analyze every watchlist pair (crypto + TradFi perps)."""
         pairs = list(self.controls.watchlist) or list(DEFAULT_WATCHLIST)
         for sym in pairs:
             try:

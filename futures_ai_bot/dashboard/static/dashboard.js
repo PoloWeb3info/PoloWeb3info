@@ -30,7 +30,17 @@
   let wsRetryTimer = null;
   let pingTimer = null;
   const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"];
-  const PAIR_OPTIONS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
+  const PAIR_OPTIONS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XAUUSDT",
+    "DOGEUSDT",
+    "NVDAUSDT",
+    "SPCXUSDT",
+    "ANTUSDT",
+  ];
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {

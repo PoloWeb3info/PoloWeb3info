@@ -81,20 +81,25 @@ def create_app() -> FastAPI:
         from futures_ai_bot.config import load_settings
 
         settings = load_settings()
-        HUB.controls.watchlist = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+        from futures_ai_bot.dashboard.hub import DEFAULT_WATCHLIST
+
+        HUB.controls.watchlist = list(DEFAULT_WATCHLIST)
         HUB.controls.trading_enabled = True
         if settings.live_armed():
             HUB.controls.mode = "public_lead"
             await HUB.log_activity(
-                "AUTO ON · PUBLIC LEAD — watching BTC/ETH/SOL/BNB. "
-                "4h Reg + 2h Stoch → place on Lead portfolio; hold until opposite signal. "
+                "AUTO ON · PUBLIC LEAD — watching "
+                + "/".join(s.replace("USDT", "") for s in DEFAULT_WATCHLIST)
+                + ". 4h Reg break + 2h Stoch → place on Lead portfolio; hold until flip. "
                 "Use Copy Trading Lead API key (My Lead → API).",
                 level="warn",
             )
         else:
             HUB.controls.mode = "paper"
             await HUB.log_activity(
-                "AUTO ON · PAPER — watching BTC/ETH/SOL/BNB (Public Lead / live not armed).",
+                "AUTO ON · PAPER — watching "
+                + "/".join(s.replace("USDT", "") for s in DEFAULT_WATCHLIST)
+                + " (Public Lead / live not armed).",
             )
         try:
             await HUB.refresh_watchlist_analysis()
