@@ -28,8 +28,9 @@ SCORE_WEIGHTS: dict[str, int] = {
 }
 
 SCORE_CONDITION_LABELS: dict[str, str] = {
-    "h1_trend": "1h Trend",
-    "m15_trend": "15m Trend",
+    # Key kept as h1_trend for compatibility; scores MTF direction TF (default 30m).
+    "h1_trend": "30m Direction Trend",
+    "m15_trend": "15m Confirmation Trend",
     "regression_trend": "Regression Trend",
     "regression_channel_setup": "Regression Channel Setup",
     "ema_confirmation": "EMA Confirmation",

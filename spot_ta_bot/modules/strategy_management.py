@@ -656,23 +656,30 @@ def evaluate_strategy_c(
         ConditionCheck("retest_confirms_support", retest, f"retest={retest} kind={retest_kind}")
     )
 
-    # 5m bias or bullish candle required — MACD hist alone is insufficient (false confirms).
-    five_m = execution.get("bias") == "bullish" or bool(v.get("bullish_candle"))
+    # Trade LTF confirm: 15m confirmation/entry (not 5m). Pipeline places on 15m+30m only.
+    confirm_bias = confirmation.get("bias")
+    exec_bias = execution.get("bias")
+    ltf_ok = (
+        confirm_bias == "bullish"
+        or exec_bias == "bullish"
+        or bool(v.get("bullish_candle"))
+    )
     checks.append(
         ConditionCheck(
-            "five_m_bullish_confirm",
-            five_m,
-            f"exec={execution.get('bias')} candle={v.get('bullish_candle')}",
+            "five_m_bullish_confirm",  # id kept for journals; evaluates 15m/LTF
+            ltf_ok,
+            f"confirm15m={confirm_bias} exec={exec_bias} candle={v.get('bullish_candle')} tf=15m_30m",
         )
     )
 
+    # Direction TF is 30m under pipeline upgrade (mtf.direction), not 1h.
     htf_ok = direction.get("bias") == "bullish"
     reg_ok = str(reg.get("classification") or "") in {"bullish", "neutral_bullish"} or reg.get("trend") == "up"
     checks.append(
         ConditionCheck(
             "regression_and_htf_agree",
             htf_ok and reg_ok,
-            f"1h={direction.get('bias')} reg={reg.get('classification')}",
+            f"dir30m={direction.get('bias')} reg={reg.get('classification')}",
         )
     )
 

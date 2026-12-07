@@ -180,17 +180,24 @@ def load_config() -> SystemConfig:
         multi_timeframe=MultiTimeframeConfig(
             timeframes=tuple(
                 t.strip()
-                for t in (os.getenv("MTF_TIMEFRAMES") or "1h,15m,5m,1m").split(",")
+                for t in (os.getenv("MTF_TIMEFRAMES") or "30m,15m").split(",")
                 if t.strip()
             )
-            or ("1h", "15m", "5m", "1m"),
+            or ("30m", "15m"),
+            required_timeframes=tuple(
+                t.strip()
+                for t in (os.getenv("MTF_REQUIRED_TIMEFRAMES") or "30m,15m").split(",")
+                if t.strip()
+            )
+            or ("30m", "15m"),
             entry_timeframe=(os.getenv("MTF_ENTRY_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
-            direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "1h").strip(),
+            direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "30m").strip(),
             confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
-            execution_timeframe=(os.getenv("MTF_EXECUTION_TIMEFRAME") or "5m").strip(),
+            # Execution bias follows 15m — trades place on 15m/30m signals only (not 5m).
+            execution_timeframe=(os.getenv("MTF_EXECUTION_TIMEFRAME") or "15m").strip(),
             htf_strong_bearish_blocks_buy=_bool("MTF_HTF_BEARISH_BLOCKS_BUY", True),
             htf_conflict_score_scale=float(os.getenv("MTF_CONFLICT_SCORE_SCALE") or 0.35),
-            min_buy_confluence=int(os.getenv("MTF_MIN_BUY_CONFLUENCE") or 4),
+            min_buy_confluence=int(os.getenv("MTF_MIN_BUY_CONFLUENCE") or 3),
             execution_optional=_bool("MTF_1M_OPTIONAL", True),
         ).normalized(),
     )

@@ -34,7 +34,7 @@ MANDATORY_CONDITIONS: tuple[str, ...] = (
 )
 
 CONDITION_LABELS: dict[str, str] = {
-    "higher_timeframe_confirmation": "Required higher timeframe confirmation",
+    "higher_timeframe_confirmation": "Required 30m direction + 15m confirmation (trade TFs)",
     "primary_strategy_setup": "At least one primary strategy setup valid",
     "regression_valid": "Regression Trend Engine buy signal required (ready + bullish setup)",
     "spread_and_liquidity": "Spread and liquidity filters",
@@ -327,10 +327,14 @@ def evaluate_mandatory_buy_conditions(
         max_position_frac=max_position_frac,
     )
 
-    # 1) Higher timeframe confirmation
+    # 1) Trade TF confirmation — direction (default 30m) + confirmation (default 15m).
+    # 1h/5m are not required for entry under the 15m/30m pipeline upgrade.
     direction = mtf.get("direction") if isinstance(mtf.get("direction"), dict) else {}
     confirmation = mtf.get("confirmation") if isinstance(mtf.get("confirmation"), dict) else {}
     conf = mtf.get("confluence") or {}
+    mtf_cfg = mtf.get("config") if isinstance(mtf.get("config"), dict) else {}
+    dir_tf = str(mtf_cfg.get("direction_timeframe") or "30m")
+    conf_tf = str(mtf_cfg.get("confirmation_timeframe") or "15m")
     winner_meta = strategy_eval.get("winner") if isinstance(strategy_eval.get("winner"), dict) else {}
     soft_live = bool(strategy_eval.get("soft_live_winner") or (winner_meta or {}).get("soft_live"))
     live_mode = str(requested_mode or os.getenv("TRADING_MODE") or "").strip().lower() == "live"
@@ -342,10 +346,9 @@ def evaluate_mandatory_buy_conditions(
             h1_ok = False
             h1_detail = f"veto:{conf.get('veto_reason')}"
         elif cfg.require_h1_bullish_for_buy and direction.get("bias") != "bullish":
-            # Allow 1h neutral when 15m bullish and (EMA align / soft winner / VBR volume surge).
-            # Hard veto / 15m bearish still block. Stops missing volume pumps on flat HTF.
+            # Allow direction-neutral when 15m confirmation bullish + EMA/soft/volume.
             m15_bias = str(confirmation.get("bias") or "")
-            h1_ema_ok = bool(direction.get("ema_alignment_bullish"))
+            dir_ema_ok = bool(direction.get("ema_alignment_bullish"))
             vals_htf = ((analysis.indicators or {}) if analysis else {}).get("values") or {}
             vol_htf = float(vals_htf.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
             vbr_vol_ok = vol_htf >= 1.5 or bool(vals_htf.get("volume_breakout"))
@@ -353,23 +356,23 @@ def evaluate_mandatory_buy_conditions(
                 soft_htf_on
                 and live_mode
                 and m15_bias == "bullish"
-                and (soft_live or h1_ema_ok or vbr_vol_ok)
+                and (soft_live or dir_ema_ok or vbr_vol_ok)
                 and str(direction.get("bias") or "") in {"neutral", "flat", ""}
             )
             if soft_ok:
                 h1_ok = True
                 h1_detail = (
-                    f"soft_live_htf:1h={direction.get('bias')} 15m={m15_bias} "
-                    f"ema_align={h1_ema_ok} soft_winner={soft_live} vbr_vol={vbr_vol_ok}"
+                    f"soft_live_htf:{dir_tf}={direction.get('bias')} {conf_tf}={m15_bias} "
+                    f"ema_align={dir_ema_ok} soft_winner={soft_live} vbr_vol={vbr_vol_ok}"
                 )
             else:
                 h1_ok = False
-                h1_detail = f"1h_bias={direction.get('bias')}"
+                h1_detail = f"{dir_tf}_bias={direction.get('bias')}"
         elif cfg.require_m15_not_bearish and confirmation.get("bias") == "bearish":
             h1_ok = False
-            h1_detail = f"15m_bias={confirmation.get('bias')}"
+            h1_detail = f"{conf_tf}_bias={confirmation.get('bias')}"
         else:
-            h1_detail = f"1h={direction.get('bias')} 15m={confirmation.get('bias')}"
+            h1_detail = f"{dir_tf}={direction.get('bias')} {conf_tf}={confirmation.get('bias')}"
     else:
         h1_ok = False
         h1_detail = "mtf_not_ready"

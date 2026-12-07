@@ -63,8 +63,9 @@ def _bars(
 def _aligned_mtf(*, end_ms: int = 1_700_100_000_000, bullish: bool = True) -> dict[str, list[dict[str, float]]]:
     drift = 0.12 if bullish else -0.12
     return {
-        "1h": _bars(180, 3_600_000, end_close_ms=end_ms, drift=drift * 3),
+        "30m": _bars(180, 1_800_000, end_close_ms=end_ms, drift=drift * 2),
         "15m": _bars(200, 900_000, end_close_ms=end_ms, drift=drift),
+        "1h": _bars(180, 3_600_000, end_close_ms=end_ms, drift=drift * 3),
         "5m": _bars(220, 300_000, end_close_ms=end_ms, drift=drift * 0.4),
         "1m": _bars(240, 60_000, end_close_ms=end_ms, drift=drift * 0.1),
     }
@@ -114,50 +115,44 @@ def test_analyze_multi_timeframe_ready_and_features() -> None:
     assert out["sync"]["forming_excluded"] is True
     for feat in (
         "multi_timeframe_analysis",
-        "tf_1h_main_direction",
-        "tf_15m_main_entry_analysis",
-        "tf_5m_short_term_timing",
-        "tf_1m_optional_execution",
+        "tf_30m_main_direction",
+        "tf_15m_main_entry_confirmation",
+        "trade_signals_15m_30m_only",
         "synchronized_closed_candles",
         "htf_bearish_veto_or_score_penalty",
         "buy_confluence_evaluation",
     ):
         assert feat in out["features"]
-    assert "1h" in out["timeframes"] and "15m" in out["timeframes"]
+    assert "30m" in out["timeframes"] and "15m" in out["timeframes"]
+    assert out["config"]["direction_timeframe"] == "30m"
     assert out["config"]["entry_timeframe"] == "15m"
     assert "confluence" in out
 
 
-def test_strong_1h_bearish_vetoes_buy() -> None:
-    # Force confluence with bullish LTF but strongly bearish 1h via patched frames
+def test_strong_30m_bearish_vetoes_buy() -> None:
+    # Force confluence with bullish 15m but strongly bearish 30m direction
     from spot_ta_bot.modules.analysis.multi_timeframe import evaluate_buy_confluence
 
     cfg = MultiTimeframeConfig(htf_strong_bearish_blocks_buy=True, min_buy_confluence=3)
     frames = {
-        "1h": {
+        "30m": {
             "ready": True,
             "bias": {"bias": "bearish", "strength": "strong", "strong_bearish": True, "pullback": False},
         },
         "15m": {
             "ready": True,
-            "bias": {"bias": "bullish", "strength": "moderate", "ema_alignment_bullish": True, "rsi_bullish_recovery": True, "pullback": False},
-            "indicators": {"values": {"rsi": 42, "ema_trend": "bullish", "volume_ratio": 1.5, "volume_breakout": True, "ema_pullback_near_20": True}},
-            "regression": {"near_lower": True, "buy_candidates": ["lower_channel_reclaim"]},
-        },
-        "5m": {
-            "ready": True,
             "bias": {
                 "bias": "bullish",
                 "strength": "moderate",
-                "pullback": True,
                 "ema_alignment_bullish": True,
                 "rsi_bullish_recovery": True,
+                "pullback": False,
             },
             "indicators": {
                 "values": {
-                    "rsi": 40,
+                    "rsi": 42,
                     "ema_trend": "bullish",
-                    "volume_ratio": 1.8,
+                    "volume_ratio": 1.5,
                     "volume_breakout": True,
                     "ema_pullback_near_20": True,
                 }
@@ -168,7 +163,47 @@ def test_strong_1h_bearish_vetoes_buy() -> None:
     conf = evaluate_buy_confluence(frames, cfg)
     assert conf["veto"] is True
     assert conf["buy_candidate"] is False
-    assert "1h_strongly_bearish" in (conf["veto_reason"] or "")
+    assert "30m_strongly_bearish" in (conf["veto_reason"] or "")
+
+
+def test_1h_bearish_does_not_block_when_30m_15m_bullish() -> None:
+    """Pipeline upgrade: 1h is not a trade TF — only 30m/15m authorize."""
+    from spot_ta_bot.modules.analysis.multi_timeframe import evaluate_buy_confluence
+
+    cfg = MultiTimeframeConfig(htf_strong_bearish_blocks_buy=True, min_buy_confluence=3)
+    frames = {
+        "30m": {
+            "ready": True,
+            "bias": {"bias": "bullish", "strength": "moderate", "strong_bearish": False},
+        },
+        "15m": {
+            "ready": True,
+            "bias": {
+                "bias": "bullish",
+                "strength": "moderate",
+                "ema_alignment_bullish": True,
+                "rsi_bullish_recovery": True,
+                "pullback": True,
+            },
+            "indicators": {
+                "values": {
+                    "rsi": 45,
+                    "ema_trend": "bullish",
+                    "volume_ratio": 1.6,
+                    "volume_breakout": True,
+                    "ema_pullback_near_20": True,
+                }
+            },
+            "regression": {"near_lower": True, "buy_candidates": ["lower_channel_reclaim"]},
+        },
+        "1h": {
+            "ready": True,
+            "bias": {"bias": "bearish", "strength": "strong", "strong_bearish": True},
+        },
+    }
+    conf = evaluate_buy_confluence(frames, cfg)
+    assert conf["veto"] is False
+    assert conf["buy_candidate"] is True
 
 
 def test_apply_mtf_veto_blocks_buy_signal() -> None:
