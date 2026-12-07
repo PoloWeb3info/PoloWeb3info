@@ -22,13 +22,15 @@ class FuturesConfig:
     quote_asset: str = "USDT"
     universe_size: int = 100
     min_quote_volume_24h: float = 1_000_000.0
-    # Low leverage for small accounts — user can raise later.
-    default_leverage: int = 2
-    max_leverage: int = 3
+    # User sizing: ~$3 margin @ 10x → ~$30 notional (Binance MIN_NOTIONAL often ≥$5).
+    default_leverage: int = 10
+    max_leverage: int = 10
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
     position_mode: str = "ONE_WAY"  # ONE_WAY | HEDGE
-    # Notional per entry in USDT (margin ≈ notional / leverage)
-    max_position_usdt: float = 25.0
+    # Margin budget per entry; notional = margin × leverage (capped by exchange min notional).
+    margin_per_trade_usdt: float = 3.0
+    # Notional per entry in USDT (derived from margin×lev unless env overrides)
+    max_position_usdt: float = 30.0
     max_simultaneous_positions: int = 3
     # Signal TFs (same as profitable spot heuristics)
     direction_timeframe: str = "30m"
@@ -73,9 +75,15 @@ def load_futures_config() -> FuturesConfig:
     cfg.default_leverage = min(cfg.default_leverage, cfg.max_leverage)
     margin = (os.getenv("FUTURES_MARGIN_TYPE") or cfg.margin_type).strip().upper()
     cfg.margin_type = margin if margin in {"CROSSED", "ISOLATED"} else "CROSSED"
-    cfg.max_position_usdt = float(
-        os.getenv("FUTURES_MAX_POSITION_USDT") or os.getenv("LIVE_MAX_POSITION_USDT") or cfg.max_position_usdt
+    cfg.margin_per_trade_usdt = float(
+        os.getenv("FUTURES_MARGIN_PER_TRADE_USDT") or cfg.margin_per_trade_usdt
     )
+    # Prefer explicit notional; else margin × leverage (e.g. $3 × 10x = $30).
+    explicit_notional = (os.getenv("FUTURES_MAX_POSITION_USDT") or os.getenv("LIVE_MAX_POSITION_USDT") or "").strip()
+    if explicit_notional:
+        cfg.max_position_usdt = float(explicit_notional)
+    else:
+        cfg.max_position_usdt = float(cfg.margin_per_trade_usdt) * float(cfg.default_leverage)
     cfg.max_simultaneous_positions = int(
         os.getenv("FUTURES_MAX_POSITIONS") or os.getenv("VBR_MAX_POSITIONS") or cfg.max_simultaneous_positions
     )

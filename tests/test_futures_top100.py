@@ -12,16 +12,21 @@ def test_market_type_defaults_to_futures(monkeypatch) -> None:
     assert market_type_is_futures() is True
 
 
-def test_load_futures_config_low_leverage(monkeypatch) -> None:
+def test_load_futures_config_margin_times_leverage(monkeypatch) -> None:
     monkeypatch.setenv("MARKET_TYPE", "futures")
-    monkeypatch.setenv("FUTURES_LEVERAGE", "2")
-    monkeypatch.setenv("FUTURES_MAX_LEVERAGE", "3")
+    monkeypatch.setenv("FUTURES_LEVERAGE", "10")
+    monkeypatch.setenv("FUTURES_MAX_LEVERAGE", "10")
+    monkeypatch.setenv("FUTURES_MARGIN_PER_TRADE_USDT", "3")
+    monkeypatch.delenv("FUTURES_MAX_POSITION_USDT", raising=False)
+    monkeypatch.delenv("LIVE_MAX_POSITION_USDT", raising=False)
     monkeypatch.setenv("FUTURES_UNIVERSE_SIZE", "100")
     monkeypatch.setenv("FUTURES_MIN_QUOTE_VOLUME_24H", "1000000")
     monkeypatch.delenv("FUTURES_LIVE_ENABLED", raising=False)
     cfg = load_futures_config()
-    assert cfg.default_leverage == 2
-    assert cfg.max_leverage == 3
+    assert cfg.default_leverage == 10
+    assert cfg.max_leverage == 10
+    assert cfg.margin_per_trade_usdt == 3.0
+    assert cfg.max_position_usdt == 30.0  # $3 margin × 10x
     assert cfg.universe_size == 100
     assert cfg.min_quote_volume_24h == 1_000_000
     assert cfg.block_spot_live_orders is True
@@ -71,7 +76,7 @@ def test_open_futures_dry_when_unarmed(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         "spot_ta_bot.modules.futures.engine._filters_for_symbol",
-        lambda symbol, info=None: {"step": 0.001, "min_qty": 0.001, "tick": 0.1},
+        lambda symbol, info=None: {"step": 0.001, "min_qty": 0.001, "tick": 0.1, "min_notional": 5.0},
     )
 
     out = open_futures_position(

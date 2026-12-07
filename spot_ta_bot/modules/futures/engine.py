@@ -88,6 +88,7 @@ def _filters_for_symbol(symbol: str, info: dict[str, Any] | None = None) -> dict
     step = 0.001
     min_qty = 0.001
     tick = 0.01
+    min_notional = 5.0
     for s in info.get("symbols") or []:
         if str(s.get("symbol") or "") != sym:
             continue
@@ -97,8 +98,10 @@ def _filters_for_symbol(symbol: str, info: dict[str, Any] | None = None) -> dict
                 min_qty = float(f.get("minQty") or min_qty)
             if f.get("filterType") == "PRICE_FILTER":
                 tick = float(f.get("tickSize") or tick)
+            if f.get("filterType") == "MIN_NOTIONAL":
+                min_notional = float(f.get("notional") or min_notional)
         break
-    return {"step": step, "min_qty": min_qty, "tick": tick}
+    return {"step": step, "min_qty": min_qty, "tick": tick, "min_notional": min_notional}
 
 
 def _round_step(qty: float, step: float) -> float:
@@ -183,7 +186,11 @@ def open_futures_position(
         return {"ok": False, "executed": False, "reason": "mark_price_unavailable", "gate": gate}
 
     filt = _filters_for_symbol(sym)
+    min_notional = float(filt.get("min_notional") or 5.0)
     notional = float(cfg.max_position_usdt)
+    if notional < min_notional:
+        # Raw $3 notional fails most pairs; bump to exchange floor when margin×lev still short.
+        notional = min_notional
     # Margin required ≈ notional / leverage; leave 15% buffer for fees/funding.
     avail = None
     try:
@@ -198,25 +205,30 @@ def open_futures_position(
             }
     if avail is not None:
         max_notional = max(0.0, avail * float(cfg.default_leverage) * 0.85)
-        if max_notional < 5 and not force_dry:
+        if max_notional < min_notional and not force_dry:
             return {
                 "ok": False,
                 "executed": False,
                 "reason": "insufficient_futures_usdt",
                 "available_usdt": avail,
+                "min_notional": min_notional,
                 "hint": "Transfer USDT from spot wallet to futures wallet",
                 "gate": gate,
             }
-        if max_notional >= 5:
+        if max_notional >= min_notional:
             notional = min(notional, max_notional)
     qty = _round_step(notional / mark_price, filt["step"])
-    if qty < filt["min_qty"]:
+    filled_notional = qty * mark_price
+    if qty < filt["min_qty"] or filled_notional + 1e-9 < min_notional:
         return {
             "ok": False,
             "executed": False,
-            "reason": "qty_below_min",
+            "reason": "below_exchange_min_notional",
             "qty": qty,
             "min_qty": filt["min_qty"],
+            "notional": round(filled_notional, 4),
+            "min_notional": min_notional,
+            "hint": "Binance rejects orders under symbol MIN_NOTIONAL (often $5; BTC/ETH higher)",
             "gate": gate,
         }
 
@@ -224,10 +236,12 @@ def open_futures_position(
         "symbol": sym,
         "side": side,
         "quantity": qty,
-        "notional_usdt": round(qty * mark_price, 4),
+        "notional_usdt": round(filled_notional, 4),
+        "margin_usdt": round(filled_notional / float(cfg.default_leverage), 4),
         "leverage": cfg.default_leverage,
         "mark_price": mark_price,
         "available_futures_usdt": avail,
+        "min_notional": min_notional,
         "stop_loss_pct": cfg.stop_loss_pct,
         "take_profit_pct": cfg.take_profit_pct,
         "direction_tf": cfg.direction_timeframe,
