@@ -78,11 +78,6 @@ class FuturesSettings:
     regression_upper_deviation: float = 2.0
     regression_lower_deviation: float = 2.0
     regression_min_pearson_abs: float = 0.25
-    # SuperTrend (with regression channel touch signals)
-    supertrend_period: int = 10
-    supertrend_multiplier: float = 3.0
-    require_supertrend_touch: bool = False
-    prefer_supertrend_agree: bool = True
 
     # Optional soft confirms (hard only when require_* True)
     require_volume_spike: bool = False
@@ -222,10 +217,6 @@ def load_settings() -> FuturesSettings:
         regression_upper_deviation=_env_float("REGRESSION_UPPER_DEV", 2.0),
         regression_lower_deviation=_env_float("REGRESSION_LOWER_DEV", 2.0),
         regression_min_pearson_abs=_env_float("REGRESSION_MIN_PEARSON", 0.25),
-        supertrend_period=max(5, _env_int("SUPERTREND_PERIOD", 10)),
-        supertrend_multiplier=max(0.5, _env_float("SUPERTREND_MULT", 3.0)),
-        require_supertrend_touch=_env_bool("REQUIRE_SUPERTREND_TOUCH", False),
-        prefer_supertrend_agree=_env_bool("PREFER_SUPERTREND_AGREE", True),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),

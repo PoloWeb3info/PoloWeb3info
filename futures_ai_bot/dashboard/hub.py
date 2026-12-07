@@ -365,11 +365,10 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """Run BOS+CHoCH+Regression+SuperTrend with 15m/30m + 1h/4h gates."""
+        """Run BOS+CHoCH+Regression with 15m/30m + 1h/4h gates."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
-        from futures_ai_bot.analysis.supertrend import compute_supertrend
         from futures_ai_bot.config import load_settings
         from futures_ai_bot.structure.htf import summarize_htf_structure
         from futures_ai_bot.structure.mtf import summarize_mtf_structure
@@ -405,12 +404,6 @@ class BotHub:
             min_pearson_abs=float(settings.regression_min_pearson_abs),
             extend_lines=True,
         )
-        supertrend = compute_supertrend(
-            confirmation,
-            period=int(settings.supertrend_period),
-            multiplier=float(settings.supertrend_multiplier),
-            hit_lookback=3,
-        )
         vols = [c["volume"] for c in confirmation[-21:-1] if c.get("volume")]
         avg = sum(vols) / len(vols) if vols else 0.0
         last_vol = float(confirmation[-1].get("volume") or 0.0)
@@ -423,7 +416,6 @@ class BotHub:
             signal_age_sec=0.0,
             regression=regression,
             htf=htf,
-            supertrend=supertrend,
         )
         last_ev = mtf.confirmation.last_event or mtf.direction.last_event
         # Chart/signal board: keep only the freshest BOS + CHoCH (cuts spam markers)
@@ -456,25 +448,11 @@ class BotHub:
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
         hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel hit"
-        st_txt = (
-            f"{supertrend.touch}→{supertrend.signal}"
-            if supertrend.touch and supertrend.signal
-            else f"ST {supertrend.bias}"
-        )
-        count_txt = (
-            f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}; "
-            f"ST Buy {supertrend.signal_counts.get('buy', 0)}/Sell {supertrend.signal_counts.get('sell', 0)}"
-        )
+        count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
         htf_txt = f"1h={htf.tf_1h} 4h={htf.tf_4h} ({htf.reason})"
-        st_times: list[int] = []
-        for c in confirmation[max(0, len(confirmation) - len(supertrend.series)) :]:
-            t = int(c.get("open_time") or 0)
-            if t > 2_000_000_000_000:
-                t = t // 1000
-            st_times.append(t)
         if decision.ok:
             why_place = (
-                f"{decision.side} — BOS+CHoCH+Reg ({hit_txt})+{st_txt}; "
+                f"{decision.side} — BOS+CHoCH+Reg ({hit_txt}); "
                 f"15m/30m ({mtf.reason}); {htf_txt}; score {decision.score:.1f}; "
                 f"r={regression.pearson_r:.2f}; {count_txt}"
             )
@@ -485,7 +463,7 @@ class BotHub:
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
                 f"MTF {mtf.reason}; {htf_txt}; BOS={triple.get('bos_direction')} "
                 f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')} "
-                f"({hit_txt}); {st_txt}; {count_txt}; score={decision.score:.1f}"
+                f"({hit_txt}); {count_txt}; score={decision.score:.1f}"
             )
         return {
             "ts": time.time(),
@@ -514,17 +492,6 @@ class BotHub:
                 "last_upper": regression.last_upper,
                 "last_lower": regression.last_lower,
             },
-            "supertrend": {
-                "bias": supertrend.bias,
-                "touch": supertrend.touch,
-                "signal": supertrend.signal,
-                "last_value": supertrend.last_value,
-                "period": supertrend.period,
-                "multiplier": supertrend.multiplier,
-                "counts": supertrend.signal_counts,
-                "notes": list(supertrend.notes),
-            },
-            "supertrend_line": supertrend.chart_line(times=st_times),
             "triple": triple,
             "decision": decision.as_dict(),
             "why_place": why_place,
