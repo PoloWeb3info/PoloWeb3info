@@ -150,12 +150,35 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
 .item .row { display: flex; justify-content: space-between; gap: 8px; }
 .buy { color: var(--good); }
 .sell { color: var(--bad); }
-#chart {
+.tv-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.tf-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+.tf-bar button {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+  background: #121820;
+}
+.tf-bar button.active {
+  background: var(--accent);
+  color: #041018;
+  border-color: transparent;
+  font-weight: 600;
+}
+.tv-chart {
   width: 100%;
-  height: auto;
+  height: min(520px, 62vh);
+  min-height: 360px;
   background: #0c1117;
   border-radius: 10px;
   border: 1px solid var(--line);
+  overflow: hidden;
 }
 .settings-panel { max-width: 820px; }
 .settings-grid {

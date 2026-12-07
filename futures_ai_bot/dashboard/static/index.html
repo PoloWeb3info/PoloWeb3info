@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
   <link rel="stylesheet" href="/static/dashboard.css" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
   <div id="login-view" class="login-wrap">
@@ -122,10 +123,14 @@
       <main class="grid">
         <section class="panel chart-panel">
           <div class="panel-head">
-            <h2>Live Binance chart</h2>
-            <span class="muted" id="chart-meta">entry · SL · TP · why</span>
+            <h2>TradingView-style live chart</h2>
+            <span class="muted" id="chart-meta">analysis · entry · SL · TP</span>
           </div>
-          <canvas id="chart" width="900" height="400"></canvas>
+          <div class="tv-toolbar">
+            <div id="tf-bar" class="tf-bar"></div>
+            <span class="muted" id="tv-legend">—</span>
+          </div>
+          <div id="tv-chart" class="tv-chart"></div>
           <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
         </section>
 

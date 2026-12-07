@@ -4,6 +4,11 @@
   const appView = $("app-view");
   let ws = null;
   let state = null;
+  let tvChart = null;
+  let candleSeries = null;
+  let volumeSeries = null;
+  let priceLines = [];
+  const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -28,6 +33,16 @@
   function showApp(on) {
     loginView.hidden = on;
     appView.hidden = !on;
+    if (on) {
+      requestAnimationFrame(() => {
+        ensureTvChart();
+        if (tvChart) {
+          const el = $("tv-chart");
+          tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 480 });
+        }
+        if (state && state.chart) drawChart(state.chart);
+      });
+    }
   }
 
   function fmtTime(ts) {
@@ -205,119 +220,250 @@
       : "not configured";
   }
 
-  function drawChart(chart) {
-    const canvas = $("chart");
-    const ctx = canvas.getContext("2d");
-    const dpr = window.devicePixelRatio || 1;
-    const cssW = canvas.clientWidth || 900;
-    const cssH = 380;
-    canvas.width = Math.floor(cssW * dpr);
-    canvas.height = Math.floor(cssH * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
-    ctx.fillStyle = "#0c1117";
-    ctx.fillRect(0, 0, cssW, cssH);
+  function ensureTvChart() {
+    if (tvChart || typeof LightweightCharts === "undefined") return;
+    const el = $("tv-chart");
+    if (!el || el.clientWidth < 40) return;
+    tvChart = LightweightCharts.createChart(el, {
+      layout: {
+        background: { color: "#0c1117" },
+        textColor: "#9db0c7",
+        fontFamily: "IBM Plex Sans, Segoe UI, sans-serif",
+      },
+      grid: {
+        vertLines: { color: "#1c2633" },
+        horzLines: { color: "#1c2633" },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: { borderColor: "#2a3542" },
+      timeScale: {
+        borderColor: "#2a3542",
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      width: el.clientWidth,
+      height: el.clientHeight || 480,
+    });
+    candleSeries = tvChart.addCandlestickSeries({
+      upColor: "#3ecf8e",
+      downColor: "#f07178",
+      borderUpColor: "#3ecf8e",
+      borderDownColor: "#f07178",
+      wickUpColor: "#3ecf8e",
+      wickDownColor: "#f07178",
+    });
+    volumeSeries = tvChart.addHistogramSeries({
+      priceFormat: { type: "volume" },
+      priceScaleId: "",
+      color: "#3d9cfd55",
+    });
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+    candleSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.08, bottom: 0.22 },
+    });
+    tvChart.subscribeCrosshairMove((param) => {
+      const legend = $("tv-legend");
+      if (!legend) return;
+      if (!param || !param.time || !param.seriesData) {
+        return;
+      }
+      const bar = param.seriesData.get(candleSeries);
+      if (!bar) return;
+      legend.textContent = `O ${fmtNum(bar.open, 4)}  H ${fmtNum(bar.high, 4)}  L ${fmtNum(bar.low, 4)}  C ${fmtNum(bar.close, 4)}`;
+    });
+  }
 
+  function clearPriceLines() {
+    if (!candleSeries) return;
+    priceLines.forEach((line) => {
+      try {
+        candleSeries.removePriceLine(line);
+      } catch (_) {}
+    });
+    priceLines = [];
+  }
+
+  function toTvTime(t) {
+    const n = Number(t);
+    if (!Number.isFinite(n)) return null;
+    return Math.floor(n < 2e10 ? n : n / 1000);
+  }
+
+  function drawChart(chart) {
+    ensureTvChart();
+    if (!tvChart || !candleSeries) return;
     const candles = (chart && chart.candles) || [];
     const markers = (chart && chart.markers) || [];
-    $("chart-meta").textContent = `${chart?.source || "—"} · ${chart?.interval || ""} · SL/TP marks`;
-    if (!candles.length) {
-      ctx.fillStyle = "#8b9bb0";
-      ctx.fillText("Waiting for candles…", 16, 24);
-      return;
-    }
-    const pad = 16;
-    const w = cssW - pad * 2;
-    const h = cssH - pad * 2;
-    let min = Math.min(...candles.map((c) => c.low));
-    let max = Math.max(...candles.map((c) => c.high));
-    markers.forEach((m) => {
-      if (m.price) {
-        min = Math.min(min, m.price, m.sl || m.price, m.tp || m.price);
-        max = Math.max(max, m.price, m.sl || m.price, m.tp || m.price);
-      }
+    const interval = chart?.interval || state?.controls?.interval || "15m";
+    $("chart-meta").textContent = `TradingView · ${chart?.source || "live"} · ${interval} · analysis on chart`;
+    renderTfBar(interval);
+
+    if (!candles.length) return;
+
+    // Deduplicate / sort ascending by time for lightweight-charts
+    const byTime = new Map();
+    candles.forEach((c) => {
+      const time = toTvTime(c.time);
+      if (time == null) return;
+      byTime.set(time, {
+        time,
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+      });
     });
-    if (max === min) max = min + 1;
-    const xStep = w / Math.max(candles.length - 1, 1);
-    const y = (p) => pad + ((max - p) / (max - min)) * h;
+    const data = [...byTime.values()].sort((a, b) => a.time - b.time);
+    candleSeries.setData(data);
 
-    ctx.strokeStyle = "#2a3542";
-    ctx.lineWidth = 1;
-    for (let i = 0; i < 4; i++) {
-      const gy = pad + (h * i) / 3;
-      ctx.beginPath();
-      ctx.moveTo(pad, gy);
-      ctx.lineTo(pad + w, gy);
-      ctx.stroke();
+    const vols = candles
+      .map((c) => {
+        const time = toTvTime(c.time);
+        if (time == null) return null;
+        const up = Number(c.close) >= Number(c.open);
+        return {
+          time,
+          value: Number(c.volume) || 0,
+          color: up ? "rgba(62,207,142,0.35)" : "rgba(240,113,120,0.35)",
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.time - b.time);
+    if (volumeSeries) volumeSeries.setData(vols);
+
+    const last = data[data.length - 1];
+    if (last) {
+      $("tv-legend").textContent = `${state?.controls?.symbol || ""}  O ${fmtNum(last.open, 4)}  H ${fmtNum(last.high, 4)}  L ${fmtNum(last.low, 4)}  C ${fmtNum(last.close, 4)}`;
     }
 
-    candles.forEach((c, i) => {
-      const x = pad + i * xStep;
-      const up = c.close >= c.open;
-      ctx.strokeStyle = up ? "#3ecf8e" : "#f07178";
-      ctx.fillStyle = ctx.strokeStyle;
-      ctx.beginPath();
-      ctx.moveTo(x, y(c.high));
-      ctx.lineTo(x, y(c.low));
-      ctx.stroke();
-      const bodyTop = y(Math.max(c.open, c.close));
-      const bodyBot = y(Math.min(c.open, c.close));
-      ctx.fillRect(x - Math.max(xStep * 0.25, 1), bodyTop, Math.max(xStep * 0.5, 2), Math.max(bodyBot - bodyTop, 1));
-    });
-
+    // Analysis / trade markers on the chart
+    const tvMarkers = [];
     markers.forEach((m) => {
-      if (!m.price) return;
-      const t0 = candles[0].time;
-      const t1 = candles[candles.length - 1].time;
-      let x = pad + w;
-      if (t1 > t0 && m.time) {
-        const tt = m.time < 2e10 ? m.time : m.time / 1000;
-        x = pad + ((tt - t0) / (t1 - t0)) * w;
-        x = Math.min(pad + w, Math.max(pad, x));
-      }
-      const py = y(m.price);
-      ctx.fillStyle = m.side === "SELL" ? "#f07178" : "#3ecf8e";
-      ctx.beginPath();
-      ctx.arc(x, py, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#e7eef7";
-      ctx.font = "11px sans-serif";
-      const label =
-        m.label ||
-        (m.kind === "exit"
-          ? `EXIT ${m.exit_reason || ""}`
-          : m.kind === "structure"
-            ? m.reason || "structure"
-            : m.kind === "reject"
-              ? `NO TRADE · ${m.reason || ""}`
-              : m.kind === "signal"
-                ? `SIGNAL ${m.side || ""} · ${m.reason || ""}`
-                : `ENTRY ${m.side || ""} · ${m.reason || ""}`);
-      ctx.fillText(String(label).slice(0, 48), x + 8, py - 6);
+      const time = toTvTime(m.time) || (last && last.time);
+      if (time == null || !m.price) return;
+      const sell = String(m.side || "").toUpperCase() === "SELL" || m.kind === "reject";
+      let shape = "circle";
+      let position = sell ? "aboveBar" : "belowBar";
+      let color = sell ? "#f07178" : "#3ecf8e";
+      let text = String(m.label || m.reason || m.kind || "").slice(0, 42);
       if (m.kind === "entry") {
+        shape = sell ? "arrowDown" : "arrowUp";
+        text = `ENTRY ${m.side} · ${m.reason || m.structure || ""}`.slice(0, 42);
+      } else if (m.kind === "exit") {
+        shape = "square";
+        text = `EXIT ${m.exit_reason || ""}`.slice(0, 42);
+      } else if (m.kind === "structure") {
+        shape = "square";
+        color = "#3d9cfd";
+        text = String(m.label || m.reason || "BOS/CHoCH").slice(0, 42);
+      } else if (m.kind === "signal") {
+        shape = sell ? "arrowDown" : "arrowUp";
+        text = `SIGNAL ${m.side} ${m.score ?? ""} · ${m.reason || ""}`.slice(0, 42);
+      } else if (m.kind === "reject") {
+        shape = "circle";
+        color = "#e6c07b";
+        text = `NO TRADE · ${m.reason || ""}`.slice(0, 42);
+      }
+      tvMarkers.push({ time, position, color, shape, text });
+    });
+    // Keep marker times within candle range when possible
+    const tMin = data[0].time;
+    const tMax = data[data.length - 1].time;
+    const clamped = tvMarkers
+      .map((m) => ({ ...m, time: Math.min(tMax, Math.max(tMin, m.time)) }))
+      .sort((a, b) => a.time - b.time);
+    candleSeries.setMarkers(clamped);
+
+    clearPriceLines();
+    // SL / TP / mark / analysis lines
+    markers
+      .filter((m) => m.kind === "entry")
+      .forEach((m) => {
         if (m.sl) {
-          ctx.strokeStyle = "#f07178";
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.moveTo(pad, y(m.sl));
-          ctx.lineTo(pad + w, y(m.sl));
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.fillStyle = "#f07178";
-          ctx.fillText("SL", pad + 4, y(m.sl) - 4);
+          priceLines.push(
+            candleSeries.createPriceLine({
+              price: Number(m.sl),
+              color: "#f07178",
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: "SL",
+            })
+          );
         }
         if (m.tp) {
-          ctx.strokeStyle = "#3ecf8e";
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.moveTo(pad, y(m.tp));
-          ctx.lineTo(pad + w, y(m.tp));
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.fillStyle = "#3ecf8e";
-          ctx.fillText("TP", pad + 4, y(m.tp) - 4);
+          priceLines.push(
+            candleSeries.createPriceLine({
+              price: Number(m.tp),
+              color: "#3ecf8e",
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: "TP",
+            })
+          );
         }
-      }
+        if (m.price) {
+          priceLines.push(
+            candleSeries.createPriceLine({
+              price: Number(m.price),
+              color: "#3d9cfd",
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.SparseDotted,
+              axisLabelVisible: true,
+              title: "ENTRY",
+            })
+          );
+        }
+      });
+    if (state?.mark_price) {
+      priceLines.push(
+        candleSeries.createPriceLine({
+          price: Number(state.mark_price),
+          color: "#e6c07b",
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: "MARK",
+        })
+      );
+    }
+    const inv = state?.analysis?.last_event?.level;
+    if (inv) {
+      priceLines.push(
+        candleSeries.createPriceLine({
+          price: Number(inv),
+          color: "#a78bfa",
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: state.analysis.last_event.event_type || "STRUCT",
+        })
+      );
+    }
+
+    try {
+      tvChart.timeScale().fitContent();
+    } catch (_) {}
+  }
+
+  function renderTfBar(active) {
+    const bar = $("tf-bar");
+    if (!bar) return;
+    bar.innerHTML = TF_OPTIONS.map(
+      (tf) => `<button type="button" data-tf="${tf}" class="${tf === active ? "active" : ""}">${tf}</button>`
+    ).join("");
+    bar.querySelectorAll("button").forEach((btn) => {
+      btn.onclick = async () => {
+        const interval = btn.getAttribute("data-tf");
+        const st = await api("/api/controls", {
+          method: "POST",
+          body: JSON.stringify({ interval, chart_source: "live" }),
+        });
+        applyControls(st.controls);
+      };
     });
   }
 
@@ -539,6 +685,10 @@
     .catch(() => showApp(false));
 
   window.addEventListener("resize", () => {
+    if (tvChart) {
+      const el = $("tv-chart");
+      tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 480 });
+    }
     if (state && state.chart) drawChart(state.chart);
   });
 })();
