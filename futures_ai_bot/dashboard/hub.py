@@ -24,7 +24,7 @@ class DashboardControls:
     leverage: int = 10
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
     symbol: str = "BTCUSDT"
-    mode: str = "paper"  # paper | live(blocked unless armed)
+    mode: str = "live"  # paper | live (server arming still required)
     interval: str = "15m"
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
@@ -602,12 +602,13 @@ class BotHub:
                         still_open.append(t)
                 self.open_trades = still_open
 
-                # Analysis-driven paper entries (not random) when Start is on
+                # Analysis-driven entries when Start is on (paper or live)
                 if (
                     self.controls.trading_enabled
                     and not self.controls.kill_switch
-                    and self.controls.mode == "paper"
+                    and self.controls.mode in {"paper", "live"}
                     and len(self.open_trades) < 3
+                    and len(self.exchange_positions) < 3
                     and self.analysis.get("decision", {}).get("ok")
                     and now - self._last_analysis_trade_ts > 90
                 ):
@@ -633,18 +634,188 @@ class BotHub:
                             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
                         }
                         await self.push_signal(sig)
-                        await self.place_paper_trade(
-                            side=side,
-                            score=score,
-                            structure=str(structure),
-                            reason=str(d.get("reason") or "structure_score_ok"),
-                            why=str(why or ""),
-                        )
+                        if self.controls.mode == "live":
+                            await self.place_live_trade(
+                                side=side,
+                                score=score,
+                                structure=str(structure),
+                                reason=str(d.get("reason") or "structure_score_ok"),
+                                why=str(why or ""),
+                            )
+                        else:
+                            await self.place_paper_trade(
+                                side=side,
+                                score=score,
+                                structure=str(structure),
+                                reason=str(d.get("reason") or "structure_score_ok"),
+                                why=str(why or ""),
+                            )
                         self._last_analysis_trade_ts = now
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 await self.log_activity(f"loop_error: {exc}", level="error")
+
+    def _rounded_qty(self, symbol: str, mark: float, settings: Any) -> float:
+        import math
+
+        info = self._public.exchange_info()
+        row = next((s for s in info.get("symbols", []) if s.get("symbol") == symbol), None)
+        step = 0.001
+        min_qty = 0.001
+        min_notional = 5.0
+        if row:
+            for f in row.get("filters", []):
+                ft = f.get("filterType")
+                if ft == "LOT_SIZE":
+                    step = float(f.get("stepSize") or step)
+                    min_qty = float(f.get("minQty") or min_qty)
+                if ft in {"MIN_NOTIONAL", "NOTIONAL"}:
+                    min_notional = float(f.get("notional") or f.get("minNotional") or min_notional)
+        notional = max(float(settings.notional_usdt()), float(min_notional))
+        # Ensure notional meets exchange floor
+        raw = notional / float(mark)
+        if step <= 0:
+            return 0.0
+        qty = math.floor(raw / step) * step
+        # bump one step if still under min notional / min qty
+        while qty + 1e-12 < min_qty or qty * mark + 1e-9 < min_notional:
+            qty = round(qty + step, 10)
+            if qty * mark > float(self.account_summary.get("available_balance") or 0) * max(
+                int(self.controls.leverage), 1
+            ):
+                return 0.0
+            if qty > raw * 3:
+                return 0.0
+        return float(f"{qty:.10f}".rstrip("0").rstrip(".") or 0)
+
+    async def place_live_trade(
+        self,
+        *,
+        side: str,
+        score: float,
+        structure: str = "unknown",
+        reason: str = "structure_score_ok",
+        why: str = "",
+    ) -> dict[str, Any]:
+        """Arming-gated live entry with algo SL/TP via LiveBroker."""
+        if self.controls.kill_switch:
+            raise PermissionError("kill_switch_on")
+        from futures_ai_bot.config import load_settings
+        from futures_ai_bot.execution.live import LiveBroker
+        from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+        from futures_ai_bot.risk.state import AccountRiskState
+
+        settings = load_settings()
+        if not settings.live_armed():
+            await self.log_activity("Live trade blocked — server not live-armed", level="warn")
+            return {"ok": False, "reason": "live_not_armed"}
+
+        key, secret = load_api_credentials()
+        if not key or not secret:
+            await self.log_activity("Live trade blocked — API keys missing", level="error")
+            return {"ok": False, "reason": "missing_credentials"}
+
+        # Sync risk state from last account snapshot
+        bal = float(self.account_summary.get("available_balance") or self.account_summary.get("wallet_balance") or 0)
+        if bal <= 0:
+            await self.refresh_account_readonly()
+            bal = float(self.account_summary.get("available_balance") or self.account_summary.get("wallet_balance") or 0)
+        state = AccountRiskState(
+            wallet_balance_usdt=bal,
+            available_balance_usdt=bal,
+            equity_usdt=bal,
+            peak_equity_usdt=max(bal, 1.0),
+            open_positions=len(self.exchange_positions),
+        )
+        # Apply dashboard sizing overrides into env-backed settings via replace
+        from dataclasses import replace
+
+        settings = replace(
+            settings,
+            margin_per_trade_usdt=float(self.controls.margin_per_trade_usdt),
+            default_leverage=int(self.controls.leverage),
+            margin_type=self.controls.margin_type,
+            stop_loss_pct=float(self.controls.stop_loss_pct),
+            take_profit_pct=float(self.controls.take_profit_pct),
+            max_position_notional_usdt=max(
+                float(settings.max_position_notional_usdt),
+                float(self.controls.margin_per_trade_usdt) * float(self.controls.leverage),
+            ),
+        )
+        client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
+        broker = LiveBroker(settings=settings, client=client, state=state)
+        mark = float(self.mark_price or self.last_price)
+        # Round qty to exchange LOT_SIZE / MIN_NOTIONAL
+        qty = await asyncio.to_thread(self._rounded_qty, self.controls.symbol, mark, settings)
+        if qty <= 0:
+            await self.log_activity(
+                f"LIVE entry blocked — qty below exchange filters for {self.controls.symbol} "
+                f"(need ~min notional; try higher margin or lower-priced symbol)",
+                level="error",
+            )
+            return {"ok": False, "reason": "qty_below_exchange_filters"}
+        result = await asyncio.to_thread(
+            lambda: broker.open_entry(
+                symbol=self.controls.symbol,
+                side=side,
+                mark_price=mark,
+                quantity=qty,
+                structure_type=structure,
+                score=score,
+            )
+        )
+        if not result.get("ok"):
+            await self.log_activity(
+                f"LIVE entry failed: {result.get('reason')} {result.get('rejects')}",
+                level="error",
+                extra={k: v for k, v in result.items() if k not in {"entry", "sl", "tp", "open_algo_orders"}},
+            )
+            return result
+
+        qty = float(result.get("quantity") or 0)
+        sl_pct = float(self.controls.stop_loss_pct)
+        tp_pct = float(self.controls.take_profit_pct)
+        if side == "BUY":
+            sl = mark * (1 - sl_pct / 100)
+            tp = mark * (1 + tp_pct / 100)
+        else:
+            sl = mark * (1 + sl_pct / 100)
+            tp = mark * (1 - tp_pct / 100)
+        why_text = why or f"LIVE {side} · {reason} · {structure}"
+        trade = {
+            "position_id": f"live-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
+            "symbol": self.controls.symbol,
+            "side": side,
+            "entry_price": mark,
+            "quantity": qty,
+            "margin_usdt": float(self.controls.margin_per_trade_usdt),
+            "leverage": int(self.controls.leverage),
+            "margin_type": self.controls.margin_type,
+            "notional_usdt": float(self.controls.margin_per_trade_usdt) * float(self.controls.leverage),
+            "sl": sl,
+            "tp": tp,
+            "score": score,
+            "structure_type": structure,
+            "reason": reason,
+            "why": why_text,
+            "opened_at": time.time(),
+            "mode": "live",
+            "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "live_result": {
+                "reason": result.get("reason"),
+                "reconcile": result.get("reconcile"),
+            },
+        }
+        self.open_trades.append(trade)
+        await self.broadcast({"type": "trade", "event": "opened", "trade": trade})
+        await self.log_activity(
+            f"LIVE trade placed {side} {trade['symbol']} @ {mark:.4f} SL={sl:.4f} TP={tp:.4f} WHY: {why_text}",
+            level="trade",
+            extra=trade,
+        )
+        await self.refresh_account_readonly()
+        return {"ok": True, "trade": trade, "broker": result}
 
     async def place_paper_trade(
         self,

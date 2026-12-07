@@ -77,9 +77,20 @@ def create_app() -> FastAPI:
         except Exception:
             pass
         await HUB.ensure_demo_loop()
-        await HUB.log_activity(
-            "Dashboard started. Live chart + MTF analysis on; API keys optional; live trading gated.",
-        )
+        from futures_ai_bot.config import load_settings
+
+        settings = load_settings()
+        if settings.live_armed():
+            HUB.controls.mode = "live"
+            await HUB.log_activity(
+                "Dashboard started LIVE-ARMED. Chart+analysis on. Press Start to allow live entries with SL/TP.",
+                level="warn",
+            )
+        else:
+            HUB.controls.mode = "paper"
+            await HUB.log_activity(
+                "Dashboard started paper (live not armed). Chart+analysis on.",
+            )
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:
@@ -236,6 +247,13 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="trading_not_started")
         if HUB.controls.kill_switch:
             raise HTTPException(status_code=400, detail="kill_switch_on")
+        if HUB.controls.mode == "live":
+            result = await HUB.place_live_trade(
+                side=side, score=float(body.get("score") or 80), structure="manual", reason="manual_live"
+            )
+            if not result.get("ok"):
+                raise HTTPException(status_code=400, detail=result.get("reason") or "live_entry_failed")
+            return result
         trade = await HUB.place_paper_trade(
             side=side, score=float(body.get("score") or 80), structure="manual"
         )
