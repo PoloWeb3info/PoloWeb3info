@@ -101,7 +101,18 @@
     $("t-fund").textContent = Number.isFinite(fr) ? `${(fr * 100).toFixed(4)}%` : "—";
     $("t-fund-eta").textContent = fundingEta(m.next_funding_time);
     const w = account?.available_balance ?? account?.wallet_balance;
-    $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
+    const lead = account?.lead || {};
+    const labelEl = $("t-wallet-label");
+    if (labelEl) {
+      labelEl.textContent = account?.wallet_label || (lead.is_lead_trader ? "Lead Wallet" : "Wallet");
+    }
+    if (account?.configured && lead.checked && !lead.is_lead_trader && (state?.controls?.mode === "public_lead" || state?.controls?.mode === "live")) {
+      $("t-wallet").textContent = "need Lead API";
+      $("t-wallet").title = lead.note || "Save Copy Trading Lead portfolio API key to show Lead Wallet";
+    } else {
+      $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
+      $("t-wallet").title = account?.wallet_label || "";
+    }
     updateSizeHint();
   }
 
@@ -279,12 +290,17 @@
       ? `Signal ${d.side || ""} score ${fmtNum(d.score, 0)}`
       : `Wait (${humanReason(d.reason)})`;
     const bal = a.available_balance ?? a.wallet_balance;
+    const lead = a.lead || {};
+    const walletChip =
+      live && lead.checked && !lead.is_lead_trader
+        ? "Lead Wallet · need Lead API key"
+        : `${a.wallet_label || (live ? "Lead Wallet" : "Wallet")} ${bal != null ? fmtNum(bal, 2) : "—"} USDT`;
     el.innerHTML = `
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
       <span class="status-chip"><span class="dot"></span>Flip close on reverse</span>
-      <span class="status-chip"><span class="dot"></span>Wallet ${bal != null ? fmtNum(bal, 2) : "—"} USDT</span>
+      <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
   }

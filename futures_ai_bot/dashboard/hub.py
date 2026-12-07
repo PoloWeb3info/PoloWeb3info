@@ -633,18 +633,64 @@ class BotHub:
                 }
                 for a in algos
             ]
+            wallet = ping.get("total_wallet_balance")
+            avail = ping.get("available_balance")
+            lead_info: dict[str, Any] = {
+                "checked": False,
+                "is_lead_trader": False,
+                "wallet_scope": "futures",
+            }
+            try:
+                from futures_ai_bot.execution.lead_trading import lead_trader_status
+
+                st = await asyncio.to_thread(
+                    lambda: lead_trader_status(api_key=key, api_secret=secret)
+                )
+                is_lead = bool(st.get("is_lead_trader"))
+                lead_info = {
+                    "checked": True,
+                    "is_lead_trader": is_lead,
+                    # Lead portfolio API key → fapi balance IS the lead wallet.
+                    "wallet_scope": "public_lead" if is_lead else "futures",
+                    "note": (
+                        None
+                        if is_lead
+                        else (
+                            "Saved key is not a Copy Trading Lead portfolio key — "
+                            "Lead wallet balance cannot be read. Create key under "
+                            "Futures → Copy Trading → My Lead → API."
+                        )
+                    ),
+                }
+            except Exception as lead_exc:  # noqa: BLE001
+                lead_info["error"] = str(lead_exc)[:160]
+
+            mode = str(self.controls.mode or "")
+            want_lead = mode in {"public_lead", "live"}
             self.account_summary = {
                 "configured": True,
                 "can_trade": ping.get("can_trade"),
                 "can_withdraw": ping.get("can_withdraw"),
-                "wallet_balance": ping.get("total_wallet_balance"),
-                "available_balance": ping.get("available_balance"),
+                "wallet_balance": wallet,
+                "available_balance": avail,
                 "withdraw_warning": bool(ping.get("can_withdraw")),
+                "wallet_label": (
+                    "Lead Wallet"
+                    if want_lead and lead_info.get("wallet_scope") == "public_lead"
+                    else ("Futures Wallet" if not want_lead else "Lead Wallet (key missing)")
+                ),
+                "lead": lead_info,
             }
             self._last_account_fetch = time.time()
             if ping.get("can_withdraw"):
                 await self.log_activity(
                     "WARNING: API key can withdraw — disable withdrawals on Binance",
+                    level="warn",
+                )
+            if want_lead and lead_info.get("checked") and not lead_info.get("is_lead_trader"):
+                await self.log_activity(
+                    "Lead Wallet not visible — save Copy Trading Lead portfolio API key "
+                    "(Futures → Copy Trading → My Lead → API). Current key reads main Futures only.",
                     level="warn",
                 )
         except Exception as exc:  # noqa: BLE001
