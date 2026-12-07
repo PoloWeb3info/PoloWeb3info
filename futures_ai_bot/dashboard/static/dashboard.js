@@ -10,10 +10,8 @@
   let regBaseSeries = null;
   let regUpSeries = null;
   let regDownSeries = null;
-  let stochChart = null;
   let stochKSeries = null;
   let stochDSeries = null;
-  let stochSyncing = false;
   let priceLines = [];
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
@@ -60,14 +58,9 @@
     if (on) {
       requestAnimationFrame(() => {
         ensureTvChart();
-        ensureStochChart();
         if (tvChart) {
           const el = $("tv-chart");
           tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 480 });
-        }
-        if (stochChart) {
-          const sel = $("tv-stoch");
-          if (sel) stochChart.applyOptions({ width: sel.clientWidth, height: sel.clientHeight || 140 });
         }
         if (state && state.chart) drawChart(state.chart);
       });
@@ -584,78 +577,6 @@
     return { k: kLine, d: dLine };
   }
 
-  function ensureStochChart() {
-    if (stochChart || typeof LightweightCharts === "undefined") return;
-    const el = $("tv-stoch");
-    if (!el || el.clientWidth < 40) return;
-    stochChart = LightweightCharts.createChart(el, {
-      layout: {
-        background: { color: "#0c1117" },
-        textColor: "#9db0c7",
-        fontFamily: "IBM Plex Sans, Segoe UI, sans-serif",
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: { color: "#1c2633" },
-        horzLines: { color: "#1c2633" },
-      },
-      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      rightPriceScale: {
-        borderColor: "#2a3542",
-        scaleMargins: { top: 0.08, bottom: 0.08 },
-      },
-      timeScale: {
-        borderColor: "#2a3542",
-        timeVisible: true,
-        secondsVisible: false,
-        visible: false,
-      },
-      width: el.clientWidth,
-      height: el.clientHeight || 140,
-    });
-    const stochScaleOpts = {
-      autoscaleInfoProvider: () => ({
-        priceRange: { minValue: 0, maxValue: 100 },
-      }),
-    };
-    stochKSeries = stochChart.addLineSeries({
-      color: "#2962ff",
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: true,
-      title: "%K",
-      ...stochScaleOpts,
-    });
-    stochDSeries = stochChart.addLineSeries({
-      color: "#ff6d00",
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: true,
-      title: "%D",
-      ...stochScaleOpts,
-    });
-    // Overbought / mid / oversold guides (display only)
-    [80, 50, 20].forEach((lvl) => {
-      stochKSeries.createPriceLine({
-        price: lvl,
-        color: lvl === 50 ? "#3a4554" : "#2a3542",
-        lineWidth: 1,
-        lineStyle: LightweightCharts.LineStyle.Dashed,
-        axisLabelVisible: false,
-        title: "",
-      });
-    });
-  }
-
-  function syncStochRange(range) {
-    if (!stochChart || !range || stochSyncing) return;
-    stochSyncing = true;
-    try {
-      stochChart.timeScale().setVisibleLogicalRange(range);
-    } catch (_) {}
-    stochSyncing = false;
-  }
-
   function ensureTvChart() {
     if (tvChart || typeof LightweightCharts === "undefined") return;
     const el = $("tv-chart");
@@ -672,6 +593,11 @@
       },
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
       rightPriceScale: { borderColor: "#2a3542" },
+      leftPriceScale: {
+        visible: true,
+        borderColor: "#2a3542",
+        scaleMargins: { top: 0.72, bottom: 0.02 },
+      },
       timeScale: {
         borderColor: "#2a3542",
         timeVisible: true,
@@ -714,18 +640,52 @@
       crosshairMarkerVisible: false,
       title: "Reg down",
     });
+    // Stoch overlay inside same chart (left 0–100 scale) — display only
+    const stochScaleOpts = {
+      priceScaleId: "left",
+      autoscaleInfoProvider: () => ({
+        priceRange: { minValue: 0, maxValue: 100 },
+      }),
+    };
+    stochKSeries = tvChart.addLineSeries({
+      color: "#2962ff",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: true,
+      title: "Stoch %K",
+      ...stochScaleOpts,
+    });
+    stochDSeries = tvChart.addLineSeries({
+      color: "#ff6d00",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: true,
+      title: "Stoch %D",
+      ...stochScaleOpts,
+    });
+    [80, 50, 20].forEach((lvl) => {
+      stochKSeries.createPriceLine({
+        price: lvl,
+        color: lvl === 50 ? "#3a4554" : "#2a3542",
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible: lvl !== 50,
+        title: "",
+      });
+    });
     volumeSeries = tvChart.addHistogramSeries({
       priceFormat: { type: "volume" },
       priceScaleId: "",
       color: "#3d9cfd55",
     });
     volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.8, bottom: 0 },
+      scaleMargins: { top: 0.88, bottom: 0 },
     });
     candleSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.08, bottom: 0.22 },
+      scaleMargins: { top: 0.05, bottom: 0.3 },
     });
-    ensureStochChart();
     tvChart.subscribeCrosshairMove((param) => {
       const legend = $("tv-legend");
       if (!legend) return;
@@ -734,37 +694,22 @@
       }
       const bar = param.seriesData.get(candleSeries);
       if (!bar) return;
+      const k = stochKSeries ? param.seriesData.get(stochKSeries) : null;
+      const d = stochDSeries ? param.seriesData.get(stochDSeries) : null;
       let extra = "";
-      if (stochKSeries && stochDSeries && param.seriesData) {
-        // Stoch values come from the synced pane via last published stoch lookup on time
-      }
+      if (k && k.value != null) extra += `  %K ${fmtNum(k.value, 2)}`;
+      if (d && d.value != null) extra += `  %D ${fmtNum(d.value, 2)}`;
       legend.textContent = `O ${fmtNum(bar.open, 4)}  H ${fmtNum(bar.high, 4)}  L ${fmtNum(bar.low, 4)}  C ${fmtNum(bar.close, 4)}${extra}`;
     });
     // If user pans/zooms, lock viewport until they click Follow live / change TF / reload
-    tvChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
       if (ignoreRangeEvent || !chartBootstrapped) return;
       userPinnedView = true;
       updateFollowBtn();
-      syncStochRange(range);
     });
-    if (stochChart) {
-      stochChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-        if (stochSyncing || !tvChart || !range) return;
-        stochSyncing = true;
-        try {
-          tvChart.timeScale().setVisibleLogicalRange(range);
-        } catch (_) {}
-        stochSyncing = false;
-        if (!ignoreRangeEvent && chartBootstrapped) {
-          userPinnedView = true;
-          updateFollowBtn();
-        }
-      });
-    }
   }
 
   function updateStochSeries(ohlcData, sig) {
-    ensureStochChart();
     if (!stochKSeries || !stochDSeries || !ohlcData.length) return;
     if (sig && sig === lastStochSig) return;
     // Wait for timeframe closes: compute on closed bars only (drop forming bar)
@@ -773,28 +718,16 @@
     stochKSeries.setData(stoch.k);
     stochDSeries.setData(stoch.d);
     lastStochSig = sig || "";
-    if (tvChart) {
-      try {
-        syncStochRange(tvChart.timeScale().getVisibleLogicalRange());
-      } catch (_) {}
-    }
   }
 
   function fitChartContent() {
     if (!tvChart) return;
     ignoreRangeEvent = true;
-    stochSyncing = true;
     try {
       tvChart.timeScale().fitContent();
-      if (stochChart) stochChart.timeScale().fitContent();
     } catch (_) {}
     requestAnimationFrame(() => {
       ignoreRangeEvent = false;
-      stochSyncing = false;
-      try {
-        const range = tvChart.timeScale().getVisibleLogicalRange();
-        syncStochRange(range);
-      } catch (_) {}
     });
   }
 
@@ -907,7 +840,6 @@
     }
 
     if (!candles.length) return;
-    ensureStochChart();
 
     // Deduplicate / sort ascending by time for lightweight-charts
     const byTime = new Map();
@@ -1365,15 +1297,10 @@
       connectWs();
       ingest(await api("/api/state"));
       ensureTvChart();
-      ensureStochChart();
       requestAnimationFrame(() => {
         if (tvChart) {
           const el = $("tv-chart");
           tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 520 });
-        }
-        if (stochChart) {
-          const sel = $("tv-stoch");
-          if (sel) stochChart.applyOptions({ width: sel.clientWidth, height: sel.clientHeight || 140 });
         }
       });
     } catch (err) {
@@ -1527,10 +1454,6 @@
     if (tvChart) {
       const el = $("tv-chart");
       tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 480 });
-    }
-    if (stochChart) {
-      const sel = $("tv-stoch");
-      if (sel) stochChart.applyOptions({ width: sel.clientWidth, height: sel.clientHeight || 140 });
     }
     if (state && state.chart) drawChart(state.chart);
   });
