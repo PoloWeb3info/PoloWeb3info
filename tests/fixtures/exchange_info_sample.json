@@ -1,0 +1,74 @@
+{
+  "symbols": [
+    {
+      "symbol": "BTCUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "BTC"
+    },
+    {
+      "symbol": "ETHUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "ETH"
+    },
+    {
+      "symbol": "SOLUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "SOL"
+    },
+    {
+      "symbol": "ADAUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "ADA"
+    },
+    {
+      "symbol": "XRPUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "XRP"
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "DOGE"
+    },
+    {
+      "symbol": "USDCUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "USDC"
+    },
+    {
+      "symbol": "BTCUSDT_250328",
+      "status": "TRADING",
+      "contractType": "CURRENT_QUARTER",
+      "quoteAsset": "USDT",
+      "baseAsset": "BTC"
+    },
+    {
+      "symbol": "LUNAUSDT",
+      "status": "BREAK",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "LUNA"
+    },
+    {
+      "symbol": "EURUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "quoteAsset": "USDT",
+      "baseAsset": "EUR"
+    }
+  ]
+}
