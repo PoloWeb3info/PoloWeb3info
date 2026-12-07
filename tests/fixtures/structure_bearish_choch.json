@@ -1,0 +1,29 @@
+{
+  "pivot_n": 2,
+  "description": "Bullish HL/HH then close below HL yields bearish CHoCH",
+  "candles": [
+    {"open_time": 1, "open": 10.0, "high": 10.2, "low": 9.8, "close": 10.0, "volume": 1},
+    {"open_time": 2, "open": 9.9, "high": 10.3, "low": 9.7, "close": 9.9, "volume": 1},
+    {"open_time": 3, "open": 9.2, "high": 10.1, "low": 9.0, "close": 9.2, "volume": 1},
+    {"open_time": 4, "open": 9.4, "high": 9.5, "low": 9.1, "close": 9.4, "volume": 1},
+    {"open_time": 5, "open": 9.6, "high": 9.8, "low": 9.2, "close": 9.6, "volume": 1},
+    {"open_time": 6, "open": 10.8, "high": 11.0, "low": 9.5, "close": 10.8, "volume": 1},
+    {"open_time": 7, "open": 10.5, "high": 10.9, "low": 10.4, "close": 10.5, "volume": 1},
+    {"open_time": 8, "open": 10.3, "high": 10.7, "low": 10.2, "close": 10.3, "volume": 1},
+    {"open_time": 9, "open": 9.7, "high": 10.6, "low": 9.5, "close": 9.7, "volume": 1},
+    {"open_time": 10, "open": 9.8, "high": 10.0, "low": 9.6, "close": 9.8, "volume": 1},
+    {"open_time": 11, "open": 10.0, "high": 10.2, "low": 9.7, "close": 10.0, "volume": 1},
+    {"open_time": 12, "open": 11.8, "high": 12.0, "low": 10.0, "close": 11.8, "volume": 1},
+    {"open_time": 13, "open": 11.4, "high": 11.9, "low": 11.3, "close": 11.4, "volume": 1},
+    {"open_time": 14, "open": 11.2, "high": 11.6, "low": 11.1, "close": 11.2, "volume": 1},
+    {"open_time": 15, "open": 11.0, "high": 11.4, "low": 10.8, "close": 11.0, "volume": 1},
+    {"open_time": 16, "open": 10.6, "high": 11.1, "low": 10.5, "close": 10.6, "volume": 1},
+    {"open_time": 17, "open": 9.1, "high": 10.8, "low": 9.0, "close": 9.1, "volume": 1},
+    {"open_time": 18, "open": 9.0, "high": 9.3, "low": 8.8, "close": 9.0, "volume": 1},
+    {"open_time": 19, "open": 8.9, "high": 9.2, "low": 8.7, "close": 8.9, "volume": 1}
+  ],
+  "expect": {
+    "has_bearish_choch": true,
+    "choch_level": 9.5
+  }
+}
