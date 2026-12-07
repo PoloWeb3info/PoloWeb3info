@@ -236,7 +236,8 @@ class BotHub:
                 if cleaned:
                     c.watchlist = cleaned
             if "mode" in patch and patch["mode"] in {"paper", "live", "public_lead"}:
-                c.mode = patch["mode"]
+                # All real trading is Public Lead (legacy "live" maps here).
+                c.mode = "paper" if patch["mode"] == "paper" else "public_lead"
             if "interval" in patch and patch["interval"] in {
                 "1m",
                 "3m",
@@ -830,7 +831,7 @@ class BotHub:
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
-                    execution_mode=self.controls.mode,
+                    execution_mode="public_lead",
                 )
             else:
                 await self.place_paper_trade(
@@ -1019,9 +1020,12 @@ class BotHub:
         from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
         from futures_ai_bot.risk.state import AccountRiskState
 
-        exec_mode = str(execution_mode or self.controls.mode or "live")
-        is_lead = exec_mode == "public_lead"
-        label = "PUBLIC LEAD" if is_lead else "LIVE"
+        # All exchange entries go to Public Lead portfolio (never main Futures wallet).
+        exec_mode = str(execution_mode or self.controls.mode or "public_lead")
+        if exec_mode == "live":
+            exec_mode = "public_lead"
+        is_lead = True
+        label = "PUBLIC LEAD"
         sym = str(symbol or self.controls.symbol).upper()
         settings = load_settings()
         if not settings.live_armed():
@@ -1127,7 +1131,7 @@ class BotHub:
         actual_notional = float(qty) * float(use_mark)
         actual_margin = actual_notional / float(lev) if lev else actual_notional
         exit_mode = "fixed_tp" if use_fixed_tp else "opposite_signal"
-        trade_mode = "public_lead" if is_lead else "live"
+        trade_mode = "public_lead"
         trade = {
             "position_id": f"{trade_mode}-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
             "symbol": sym,

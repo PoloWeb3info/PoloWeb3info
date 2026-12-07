@@ -159,16 +159,17 @@ def create_app() -> FastAPI:
         _require_auth(request)
         patch = {k: v for k, v in body.model_dump().items() if v is not None}
         live_block = None
-        if patch.get("mode") in {"live", "public_lead"}:
+        # Coerce legacy "live" → Public Lead (all real places use lead portfolio).
+        if patch.get("mode") == "live":
+            patch["mode"] = "public_lead"
+        if patch.get("mode") == "public_lead":
             from futures_ai_bot.admin.live_arming import live_arming_status
             from futures_ai_bot.config import load_settings
 
             settings = load_settings()
             arming = live_arming_status(settings)
-            wanted = patch.get("mode")
             if not settings.live_armed():
                 patch["mode"] = "paper"
-                label = "Public Lead" if wanted == "public_lead" else "Live"
                 live_block = {
                     "blocked": True,
                     "reasons": list(arming.get("reasons") or ["live_not_armed"]),
@@ -176,23 +177,13 @@ def create_app() -> FastAPI:
                         "TRADING_MODE=live",
                         "FUTURES_LIVE_ENABLED=1",
                         "PAPER_LIMITS_VALIDATED_FOR_LIVE=1",
-                        *(
-                            [
-                                "Save Copy Trading Lead API key (Futures → Copy Trading → My Lead → API)"
-                            ]
-                            if wanted == "public_lead"
-                            else []
-                        ),
+                        "Save Copy Trading Lead API key (Futures → Copy Trading → My Lead → API)",
                     ],
                     "message": (
-                        f"{label} mode locked for safety. Server still paper-armed. "
+                        "Public Lead locked for safety. Server still paper-armed. "
                         "Need TRADING_MODE=live + FUTURES_LIVE_ENABLED=1 + "
-                        "PAPER_LIMITS_VALIDATED_FOR_LIVE=1, then restart dashboard."
-                        + (
-                            " For Public Lead, use the Lead portfolio API key (not regular Futures)."
-                            if wanted == "public_lead"
-                            else ""
-                        )
+                        "PAPER_LIMITS_VALIDATED_FOR_LIVE=1, then restart. "
+                        "Use the Lead portfolio API key (not regular Futures)."
                     ),
                 }
                 await HUB.log_activity(live_block["message"], level="warn")

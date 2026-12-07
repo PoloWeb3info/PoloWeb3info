@@ -273,8 +273,7 @@
     const d = state?.analysis?.decision || {};
     const live = c.mode === "live" || c.mode === "public_lead";
     const started = !!c.trading_enabled;
-    const armedHint =
-      c.mode === "public_lead" ? "Public Lead" : c.mode === "live" ? "Live Futures" : "Paper mode";
+    const armedHint = live ? "Public Lead" : "Paper mode";
     const startHint = started ? "AUTO ON" : "AUTO OFF";
     const sigHint = d.ok
       ? `Signal ${d.side || ""} score ${fmtNum(d.score, 0)}`
@@ -510,7 +509,8 @@
       $("tp-pct").value = c.take_profit_pct ?? 1.5;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
-    $("trade-mode").value = c.mode || "paper";
+    $("trade-mode").value =
+      c.mode === "live" ? "public_lead" : c.mode === "public_lead" ? "public_lead" : "paper";
     $("mode-pill").textContent = c.mode || "paper";
     const title = $("chart-title");
     if (title) title.textContent = `Chart · ${c.symbol || "BTCUSDT"}`;
@@ -1371,8 +1371,9 @@
   updateSizeHint();
 
   $("btn-apply").addEventListener("click", async () => {
-    const wantedLive =
-      $("trade-mode").value === "live" || $("trade-mode").value === "public_lead";
+    let mode = $("trade-mode").value;
+    if (mode === "live") mode = "public_lead";
+    const wantedLead = mode === "public_lead";
     const st = await api("/api/controls", {
       method: "POST",
       body: JSON.stringify({
@@ -1385,13 +1386,13 @@
         stop_loss_pct: Number($("sl-pct").value),
         take_profit_pct: Number($("tp-pct")?.type === "text" ? 1.5 : $("tp-pct").value) || 1.5,
         trigger_type: $("trigger-type").value,
-        mode: $("trade-mode").value,
+        mode,
       }),
     });
     applyControls(st.controls);
-    if (wantedLive && st.live_block) {
+    if (wantedLead && st.live_block) {
       alert(
-        (st.live_block.message || "Live / Public Lead blocked") +
+        (st.live_block.message || "Public Lead blocked") +
           "\n\nNeed:\n- " +
           (st.live_block.need || []).join("\n- ") +
           "\n\nReasons: " +
