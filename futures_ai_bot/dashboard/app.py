@@ -1,0 +1,170 @@
+"""FastAPI dashboard: auth + REST controls + WebSocket realtime."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from futures_ai_bot.dashboard.auth import (
+    SessionStore,
+    load_dashboard_password,
+    password_matches,
+    session_cookie_name,
+)
+from futures_ai_bot.dashboard.hub import HUB
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+SESSIONS = SessionStore()
+COOKIE = session_cookie_name()
+
+
+class LoginBody(BaseModel):
+    password: str = Field(default="")
+
+
+class ControlsBody(BaseModel):
+    trading_enabled: bool | None = None
+    margin_per_trade_usdt: float | None = None
+    leverage: int | None = None
+    margin_type: str | None = None
+    symbol: str | None = None
+    mode: str | None = None
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Futures AI Dashboard", version="0.8.0")
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def _authed(request: Request) -> bool:
+        return SESSIONS.valid(request.cookies.get(COOKIE))
+
+    @app.on_event("startup")
+    async def _startup() -> None:
+        HUB.seed_candles()
+        await HUB.ensure_demo_loop()
+        await HUB.log_activity("Dashboard started (paper demo realtime). Deploy still locked.")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {"ok": True, "service": "futures-ai-dashboard", "deploy": False}
+
+    @app.post("/api/login")
+    async def login(body: LoginBody, response: Response) -> dict[str, Any]:
+        if not password_matches(body.password):
+            raise HTTPException(status_code=401, detail="invalid_password")
+        token = SESSIONS.create()
+        response.set_cookie(
+            COOKIE,
+            token,
+            httponly=True,
+            samesite="lax",
+            max_age=SESSIONS.ttl_sec,
+        )
+        return {"ok": True, "auth": True}
+
+    @app.post("/api/logout")
+    async def logout(request: Request, response: Response) -> dict[str, Any]:
+        SESSIONS.revoke(request.cookies.get(COOKIE))
+        response.delete_cookie(COOKIE)
+        return {"ok": True}
+
+    @app.get("/api/session")
+    async def session(request: Request) -> dict[str, Any]:
+        return {"ok": True, "authenticated": _authed(request)}
+
+    @app.get("/api/state")
+    async def state(request: Request) -> dict[str, Any]:
+        if not _authed(request):
+            raise HTTPException(status_code=401, detail="unauthorized")
+        return HUB.snapshot()
+
+    @app.post("/api/controls")
+    async def controls(body: ControlsBody, request: Request) -> dict[str, Any]:
+        if not _authed(request):
+            raise HTTPException(status_code=401, detail="unauthorized")
+        patch = {k: v for k, v in body.model_dump().items() if v is not None}
+        if patch.get("mode") == "live":
+            # Live stays gated — dashboard will not silently enable live orders.
+            # Keep control visible but force paper unless env arming is complete.
+            from futures_ai_bot.config import load_settings
+
+            settings = load_settings()
+            if not settings.live_armed():
+                patch["mode"] = "paper"
+                await HUB.log_activity(
+                    "Live mode requested but not armed — staying paper. "
+                    "Need trading_mode=live + FUTURES_LIVE_ENABLED + PAPER_LIMITS_VALIDATED_FOR_LIVE.",
+                    level="warn",
+                )
+        ctrl = await HUB.update_controls(patch)
+        if "trading_enabled" in patch:
+            await HUB.log_activity(
+                "Trading STARTED" if ctrl.trading_enabled else "Trading STOPPED",
+                level="trade",
+            )
+        return {"ok": True, "controls": ctrl.as_dict()}
+
+    @app.post("/api/manual-trade")
+    async def manual_trade(request: Request) -> dict[str, Any]:
+        if not _authed(request):
+            raise HTTPException(status_code=401, detail="unauthorized")
+        body = await request.json()
+        side = str(body.get("side") or "BUY").upper()
+        if side not in {"BUY", "SELL"}:
+            raise HTTPException(status_code=400, detail="invalid_side")
+        if not HUB.controls.trading_enabled:
+            raise HTTPException(status_code=400, detail="trading_not_started")
+        trade = await HUB.place_paper_trade(side=side, score=float(body.get("score") or 80), structure="manual")
+        return {"ok": True, "trade": trade}
+
+    @app.websocket("/ws")
+    async def ws_endpoint(websocket: WebSocket) -> None:
+        token = websocket.cookies.get(COOKIE)
+        if not SESSIONS.valid(token):
+            # Also allow ?token= for tools; primary is cookie
+            q = websocket.query_params.get("token")
+            if not SESSIONS.valid(q):
+                await websocket.close(code=4401)
+                return
+        await websocket.accept()
+        HUB.subscribers.add(websocket)
+        try:
+            await websocket.send_json(HUB.snapshot())
+            while True:
+                # Keepalive / ignore client pings
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            HUB.subscribers.discard(websocket)
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    host = os.getenv("DASHBOARD_HOST") or "0.0.0.0"
+    port = int(os.getenv("DASHBOARD_PORT") or os.getenv("ADMIN_PORT") or 8080)
+    # Touch password loader so misconfig is obvious in logs without printing secret
+    _ = load_dashboard_password()
+    uvicorn.run("futures_ai_bot.dashboard.app:app", host=host, port=port, reload=False)
+
+
+if __name__ == "__main__":
+    main()

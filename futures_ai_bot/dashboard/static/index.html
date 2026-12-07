@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Futures AI Dashboard</title>
+  <link rel="stylesheet" href="/static/dashboard.css" />
+</head>
+<body>
+  <div id="login-view" class="login-wrap">
+    <form id="login-form" class="login-card">
+      <h1>Futures AI</h1>
+      <p class="muted">Sign in with admin env password</p>
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
+      <button type="submit">Enter dashboard</button>
+      <p id="login-error" class="error" hidden></p>
+    </form>
+  </div>
+
+  <div id="app-view" class="app" hidden>
+    <header class="top">
+      <div>
+        <strong>Futures AI Bot</strong>
+        <span id="conn" class="pill off">WS offline</span>
+        <span id="mode-pill" class="pill">paper</span>
+      </div>
+      <div class="top-right">
+        <span id="last-price" class="price">—</span>
+        <button id="logout" type="button" class="ghost">Logout</button>
+      </div>
+    </header>
+
+    <section class="controls">
+      <div class="ctrl">
+        <label>Start trade</label>
+        <button id="btn-start" type="button" class="primary">Start</button>
+      </div>
+      <div class="ctrl">
+        <label>Per trade amount (USDT margin)</label>
+        <input id="amount" type="number" min="0.5" step="0.5" value="3" />
+      </div>
+      <div class="ctrl">
+        <label>Trade type</label>
+        <select id="margin-type">
+          <option value="CROSSED">Cross</option>
+          <option value="ISOLATED">Isolated</option>
+        </select>
+      </div>
+      <div class="ctrl">
+        <label>Leverage</label>
+        <input id="leverage" type="number" min="1" max="20" step="1" value="10" />
+      </div>
+      <div class="ctrl">
+        <label>Symbol</label>
+        <input id="symbol" type="text" value="BTCUSDT" />
+      </div>
+      <div class="ctrl">
+        <label>Apply</label>
+        <button id="btn-apply" type="button">Save settings</button>
+      </div>
+    </section>
+
+    <main class="grid">
+      <section class="panel chart-panel">
+        <div class="panel-head">
+          <h2>Chart · trade positions</h2>
+          <span class="muted" id="chart-meta">SL / TP / entry marks</span>
+        </div>
+        <canvas id="chart" width="900" height="360"></canvas>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Signals</h2><span class="muted">when / why / score</span></div>
+        <div id="signals" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL · TP</span></div>
+        <div id="opens" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Closed / activity</h2><span class="muted">bot events</span></div>
+        <div id="activity" class="list"></div>
+      </section>
+    </main>
+
+    <footer class="foot muted">
+      No profitability promise · paper demo realtime · live deploy stays locked until explicit unlock
+    </footer>
+  </div>
+
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>

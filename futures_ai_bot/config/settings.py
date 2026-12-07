@@ -123,8 +123,8 @@ class FuturesSettings:
             raise ValueError("exchange must be binance")
         if self.trading_mode not in {"paper", "simulation", "backtest", "live"}:
             raise ValueError("trading_mode must be paper|simulation|backtest|live")
-        if self.margin_type.upper() != "CROSSED":
-            raise ValueError("margin_type locked to CROSSED for Step 1 rebuild")
+        if self.margin_type.upper() not in {"CROSSED", "ISOLATED"}:
+            raise ValueError("margin_type must be CROSSED or ISOLATED")
         if self.default_leverage < 1 or self.default_leverage > self.max_leverage:
             raise ValueError("default_leverage out of bounds")
         if self.max_leverage > 10:
