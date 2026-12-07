@@ -20,6 +20,7 @@ class PositionSizePlan:
     margin_type: str
     ok: bool
     reason: str
+    quantity: float | None = None  # notional / mark_price when mark known (pre-filter)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -84,6 +85,10 @@ def plan_position_size(
             reason="invalid_mark_price",
         )
 
+    qty: float | None = None
+    if mark_price is not None and mark_price > 0:
+        qty = notional / float(mark_price)
+
     return PositionSizePlan(
         margin_usdt=float(settings.margin_per_trade_usdt),
         leverage=int(settings.default_leverage),
@@ -91,4 +96,5 @@ def plan_position_size(
         margin_type=settings.margin_type,
         ok=True,
         reason="ok",
+        quantity=qty,
     )
