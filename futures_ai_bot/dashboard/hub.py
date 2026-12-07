@@ -17,16 +17,18 @@ from futures_ai_bot.market_data.binance_futures_public import (
 )
 
 
+# Fallback if Binance top-N fetch fails (seed majors only)
 DEFAULT_WATCHLIST = (
     "BTCUSDT",
     "ETHUSDT",
     "SOLUSDT",
     "BNBUSDT",
-    "XAUUSDT",
+    "XRPUSDT",
     "DOGEUSDT",
-    "NVDAUSDT",
-    "SPCXUSDT",
-    "ANTUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "DOTUSDT",
 )
 
 
@@ -79,6 +81,7 @@ class BotHub:
     # 4h Reg arm per symbol (wait for 30m + 2h Stoch confirm; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
+    _last_watchlist_refresh: float = 0.0
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -576,21 +579,71 @@ class BotHub:
                 self.analysis = err
             await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
 
+    async def refresh_top_watchlist(self, *, force: bool = False) -> list[str]:
+        """Replace watchlist with Binance USDT-M top-N by 24h quote volume."""
+        from futures_ai_bot.config import load_settings
+        from futures_ai_bot.universe.top100 import fetch_top100_usdtm_symbols
+
+        now = time.time()
+        # Refresh ranking at most every 6h unless forced (startup)
+        if not force and self._last_watchlist_refresh and now - self._last_watchlist_refresh < 6 * 3600:
+            return list(self.controls.watchlist)
+
+        settings = load_settings()
+        n = int(settings.dashboard_watchlist_size or 50)
+        try:
+            rows = await asyncio.to_thread(
+                fetch_top100_usdtm_symbols, settings=settings, client=self._public, size=n
+            )
+            symbols = [str(r.get("symbol") or "").upper() for r in rows if r.get("symbol")]
+            symbols = [s for s in symbols if s.endswith("USDT")]
+            if len(symbols) < 5:
+                raise RuntimeError(f"top_watchlist_too_small:{len(symbols)}")
+            prev = list(self.controls.watchlist)
+            self.controls.watchlist = symbols
+            if self.controls.symbol not in symbols:
+                self.controls.symbol = symbols[0]
+            self._last_watchlist_refresh = now
+            if symbols != prev:
+                await self.log_activity(
+                    f"Watchlist → Binance top {len(symbols)} by 24h volume "
+                    f"({symbols[0].replace('USDT', '')}…{symbols[-1].replace('USDT', '')})",
+                    level="info",
+                )
+                await self.broadcast({"type": "controls", "controls": self.controls.as_dict()})
+            return symbols
+        except Exception as exc:  # noqa: BLE001
+            if not self.controls.watchlist:
+                self.controls.watchlist = list(DEFAULT_WATCHLIST)
+            await self.log_activity(f"top_watchlist_refresh_failed: {exc}", level="warn")
+            return list(self.controls.watchlist)
+
     async def refresh_watchlist_analysis(self) -> None:
-        """Analyze every watchlist pair (crypto + TradFi perps)."""
+        """Analyze every watchlist pair (parallel, capped concurrency)."""
         pairs = list(self.controls.watchlist) or list(DEFAULT_WATCHLIST)
-        for sym in pairs:
-            try:
-                payload = await self.analyze_symbol(sym)
-                self.analyses[sym] = payload
-            except Exception as exc:  # noqa: BLE001
-                self.analyses[sym] = {
-                    "ts": time.time(),
-                    "symbol": sym,
-                    "status": "error",
-                    "why": str(exc)[:180],
-                }
-                await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
+        sem = asyncio.Semaphore(8)
+
+        async def _one(sym: str) -> tuple[str, dict[str, Any]]:
+            async with sem:
+                try:
+                    return sym, await self.analyze_symbol(sym)
+                except Exception as exc:  # noqa: BLE001
+                    await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
+                    return sym, {
+                        "ts": time.time(),
+                        "symbol": sym,
+                        "status": "error",
+                        "why": str(exc)[:180],
+                    }
+
+        results = await asyncio.gather(*[_one(sym) for sym in pairs])
+        for sym, payload in results:
+            self.analyses[sym] = payload
+        # Drop analyses for symbols no longer on the list
+        keep = set(pairs)
+        for old in list(self.analyses.keys()):
+            if old not in keep:
+                self.analyses.pop(old, None)
         focus = self.controls.symbol
         if focus in self.analyses:
             self.analysis = self.analyses[focus]
@@ -818,7 +871,9 @@ class BotHub:
 
                 if now - self._last_account_fetch > 20:
                     await self.refresh_account_readonly()
-                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 20:
+                if now - self._last_watchlist_refresh > 6 * 3600:
+                    await self.refresh_top_watchlist()
+                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 45:
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
 

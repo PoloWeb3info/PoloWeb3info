@@ -43,6 +43,8 @@ class FuturesSettings:
     # Universe
     quote_asset: str = "USDT"
     universe_size: int = 100
+    # Dashboard auto-watchlist = top N USDT-M by 24h quote volume
+    dashboard_watchlist_size: int = 50
     min_quote_volume_24h: float = 1_000_000.0
 
     # Sizing — $3 margin × 10x ≈ $30 notional
@@ -211,6 +213,9 @@ def load_settings() -> FuturesSettings:
         market_type=market_type,
         trading_mode=mode,
         universe_size=min(100, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 100))),
+        dashboard_watchlist_size=min(
+            100, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 50))
+        ),
         min_quote_volume_24h=_env_float("FUTURES_MIN_QUOTE_VOLUME_24H", 1_000_000.0),
         margin_per_trade_usdt=margin,
         default_leverage=leverage,

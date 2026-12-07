@@ -33,16 +33,18 @@
   let wsRetryTimer = null;
   let pingTimer = null;
   const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"];
+  // Fallback only — live watchlist comes from server (Binance top 50)
   const PAIR_OPTIONS = [
     "BTCUSDT",
     "ETHUSDT",
     "SOLUSDT",
     "BNBUSDT",
-    "XAUUSDT",
+    "XRPUSDT",
     "DOGEUSDT",
-    "NVDAUSDT",
-    "SPCXUSDT",
-    "ANTUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "DOTUSDT",
   ];
 
   async function api(path, opts = {}) {
