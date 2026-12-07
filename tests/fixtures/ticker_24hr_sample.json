@@ -1,0 +1,13 @@
+[
+  {"symbol": "BTCUSDT", "quoteVolume": "9000000000", "priceChangePercent": "1.2", "lastPrice": "95000"},
+  {"symbol": "ETHUSDT", "quoteVolume": "4000000000", "priceChangePercent": "-0.5", "lastPrice": "3500"},
+  {"symbol": "SOLUSDT", "quoteVolume": "1500000000", "priceChangePercent": "3.1", "lastPrice": "180"},
+  {"symbol": "XRPUSDT", "quoteVolume": "800000000", "priceChangePercent": "0.2", "lastPrice": "2.1"},
+  {"symbol": "DOGEUSDT", "quoteVolume": "500000000", "priceChangePercent": "4.0", "lastPrice": "0.35"},
+  {"symbol": "ADAUSDT", "quoteVolume": "500000", "priceChangePercent": "1.0", "lastPrice": "0.9"},
+  {"symbol": "USDCUSDT", "quoteVolume": "2000000000", "priceChangePercent": "0.0", "lastPrice": "1.0"},
+  {"symbol": "EURUSDT", "quoteVolume": "1000000000", "priceChangePercent": "0.1", "lastPrice": "1.08"},
+  {"symbol": "LUNAUSDT", "quoteVolume": "3000000000", "priceChangePercent": "10.0", "lastPrice": "0.01"},
+  {"symbol": "BTCUSDT_250328", "quoteVolume": "7000000000", "priceChangePercent": "1.0", "lastPrice": "96000"},
+  {"symbol": "LOWLIQUSDT", "quoteVolume": "100", "priceChangePercent": "50", "lastPrice": "1"}
+]

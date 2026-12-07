@@ -20,8 +20,9 @@ Professional **USDT-M Futures** trading bot rebuild — paper-first, structure +
 
 ## Status
 
-- **Step 1 (this branch):** package skeleton, locked config, sizing, security/arming stubs, tests
-- **Not started here:** market data, structure engine, scoring, live, droplet deploy
+- **Step 1:** package skeleton, locked config, sizing, security/arming stubs
+- **Step 2 (this branch):** public fapi client + **strict** Top 100 universe + MTF klines helper
+- **Not started here:** structure engine, scoring, live, droplet deploy
 - Droplet `188.166.180.145` stays undeployed until a later explicit step
 
 ## Quick check
