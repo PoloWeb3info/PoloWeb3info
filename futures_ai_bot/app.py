@@ -17,7 +17,7 @@ def main() -> None:
     payload = {
         "product": __product__,
         "version": __version__,
-        "step": 4,
+        "step": 5,
         "settings": settings.as_dict(),
         "sizing": size.as_dict(),
         "arming": arming.as_dict(),
@@ -25,13 +25,14 @@ def main() -> None:
         "modules_ready": [
             "config",
             "risk.sizing",
+            "risk.gates",
             "security.arming",
             "market_data",
             "universe",
             "structure",
             "analysis",
         ],
-        "deploy": "not_in_step_4",
+        "deploy": "not_in_step_5",
     }
     print(json.dumps(payload, indent=2, sort_keys=True))
 
