@@ -1,0 +1,155 @@
+"""AI BUY/SELL decision with hard gates (deterministic; no LLM orders)."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
+from futures_ai_bot.config.settings import FuturesSettings, load_settings
+from futures_ai_bot.structure.types import MTFStructureSummary
+
+Side = Literal["BUY", "SELL"]
+
+
+@dataclass(frozen=True)
+class TradeDecision:
+    ok: bool
+    side: Side | None
+    score: float
+    tier: str  # reject|eligible|strong
+    reason: str
+    rejects: tuple[str, ...] = ()
+    soft_notes: tuple[str, ...] = ()
+    breakdown: dict[str, float] = field(default_factory=dict)
+    mtf_reason: str = ""
+    honesty: str = (
+        "Deterministic structure+score gate only — not a profitability promise."
+    )
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _reject(
+    *,
+    reason: str,
+    rejects: list[str],
+    score: float = 0.0,
+    soft_notes: tuple[str, ...] = (),
+    breakdown: dict[str, float] | None = None,
+    mtf_reason: str = "",
+    side: Side | None = None,
+) -> TradeDecision:
+    return TradeDecision(
+        ok=False,
+        side=side,
+        score=float(score),
+        tier="reject",
+        reason=reason,
+        rejects=tuple(dict.fromkeys(rejects)),
+        soft_notes=soft_notes,
+        breakdown=breakdown or {},
+        mtf_reason=mtf_reason,
+    )
+
+
+def decide_trade(
+    mtf: MTFStructureSummary,
+    *,
+    settings: FuturesSettings | None = None,
+    soft: SoftContext | None = None,
+    signal_age_sec: float | None = None,
+) -> TradeDecision:
+    """Return BUY/SELL only when structure + score hard gates pass.
+
+    Reject taxonomy (hard):
+    - no_clear_structure
+    - tf_not_aligned
+    - side_disabled
+    - score_below_floor
+    - signal_stale
+    - volume_ratio_below (only if require_volume_spike)
+    """
+    settings = settings or load_settings()
+    soft = soft or SoftContext()
+    rejects: list[str] = []
+
+    if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
+        return _reject(
+            reason="signal_stale",
+            rejects=["signal_stale"],
+            mtf_reason=mtf.reason,
+        )
+
+    if mtf.reason == "tf_not_aligned" or (
+        mtf.direction.character in {"bullish", "bearish"}
+        and mtf.confirmation.character in {"bullish", "bearish"}
+        and mtf.direction.character != mtf.confirmation.character
+    ):
+        return _reject(
+            reason="tf_not_aligned",
+            rejects=["tf_not_aligned"],
+            mtf_reason=mtf.reason,
+        )
+
+    if mtf.bias not in {"bullish", "bearish"} or mtf.reason == "no_clear_structure":
+        return _reject(
+            reason="no_clear_structure",
+            rejects=["no_clear_structure"],
+            mtf_reason=mtf.reason,
+        )
+
+    if not mtf.agreed:
+        # Hard gate: require MTF agreement for order eligibility in this rebuild.
+        return _reject(
+            reason="tf_not_aligned",
+            rejects=["tf_not_aligned", mtf.reason],
+            mtf_reason=mtf.reason,
+        )
+
+    side: Side = "BUY" if mtf.bias == "bullish" else "SELL"
+    if side == "BUY" and not settings.allow_long:
+        return _reject(reason="side_disabled", rejects=["side_disabled_long"], side=side)
+    if side == "SELL" and not settings.allow_short:
+        return _reject(reason="side_disabled", rejects=["side_disabled_short"], side=side)
+
+    if settings.require_volume_spike:
+        if soft.volume_ratio is None or float(soft.volume_ratio) < float(settings.min_volume_ratio):
+            return _reject(
+                reason="volume_ratio_below",
+                rejects=[f"volume_ratio_below:{settings.min_volume_ratio}"],
+                side=side,
+                mtf_reason=mtf.reason,
+            )
+
+    breakdown: ScoreBreakdown = score_structure_side(
+        side=side,
+        mtf=mtf,
+        soft=soft,
+        min_volume_ratio=settings.min_volume_ratio,
+    )
+    score = float(breakdown.total)
+    if score < float(settings.min_signal_score):
+        return _reject(
+            reason="score_below_floor",
+            rejects=[f"score_below_floor:{settings.min_signal_score}"],
+            score=score,
+            soft_notes=breakdown.notes,
+            breakdown=dict(breakdown.parts),
+            mtf_reason=mtf.reason,
+            side=side,
+        )
+
+    tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
+    return TradeDecision(
+        ok=True,
+        side=side,
+        score=score,
+        tier=tier,
+        reason="structure_score_ok",
+        rejects=(),
+        soft_notes=breakdown.notes,
+        breakdown=dict(breakdown.parts),
+        mtf_reason=mtf.reason,
+    )
