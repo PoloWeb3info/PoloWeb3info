@@ -8,6 +8,11 @@
   let candleSeries = null;
   let volumeSeries = null;
   let priceLines = [];
+  let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
+  let ignoreRangeEvent = false;
+  let chartBootstrapped = false;
+  let lastChartInterval = null;
+  let lastChartSymbol = null;
   const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 
   async function api(path, opts = {}) {
@@ -273,6 +278,40 @@
       if (!bar) return;
       legend.textContent = `O ${fmtNum(bar.open, 4)}  H ${fmtNum(bar.high, 4)}  L ${fmtNum(bar.low, 4)}  C ${fmtNum(bar.close, 4)}`;
     });
+    // If user pans/zooms, lock viewport until they click Follow live / change TF / reload
+    tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      if (ignoreRangeEvent || !chartBootstrapped) return;
+      userPinnedView = true;
+      updateFollowBtn();
+    });
+  }
+
+  function fitChartContent() {
+    if (!tvChart) return;
+    ignoreRangeEvent = true;
+    try {
+      tvChart.timeScale().fitContent();
+    } catch (_) {}
+    requestAnimationFrame(() => {
+      ignoreRangeEvent = false;
+    });
+  }
+
+  function unlockFollowLive() {
+    userPinnedView = false;
+    updateFollowBtn();
+    fitChartContent();
+  }
+
+  function updateFollowBtn() {
+    const btn = $("btn-follow-live");
+    if (!btn) return;
+    if (userPinnedView) {
+      btn.hidden = false;
+      btn.textContent = "Follow live";
+    } else {
+      btn.hidden = true;
+    }
   }
 
   function clearPriceLines() {
@@ -297,8 +336,19 @@
     const candles = (chart && chart.candles) || [];
     const markers = (chart && chart.markers) || [];
     const interval = chart?.interval || state?.controls?.interval || "15m";
+    const symbol = state?.controls?.symbol || chart?.symbol || "";
     $("chart-meta").textContent = `TradingView · ${chart?.source || "live"} · ${interval} · analysis on chart`;
     renderTfBar(interval);
+
+    // New symbol/TF => allow auto view again (like a fresh chart load)
+    const contextChanged = interval !== lastChartInterval || symbol !== lastChartSymbol;
+    if (contextChanged) {
+      lastChartInterval = interval;
+      lastChartSymbol = symbol;
+      userPinnedView = false;
+      chartBootstrapped = false;
+      updateFollowBtn();
+    }
 
     if (!candles.length) return;
 
@@ -316,6 +366,7 @@
       });
     });
     const data = [...byTime.values()].sort((a, b) => a.time - b.time);
+    // Preserve visible range: setData alone does not jump; never fitContent while pinned
     candleSeries.setData(data);
 
     const vols = candles
@@ -444,20 +495,33 @@
       );
     }
 
-    try {
-      tvChart.timeScale().fitContent();
-    } catch (_) {}
+    // Auto-fit only on first paint / TF-symbol change — never while user has panned
+    if (!userPinnedView && (!chartBootstrapped || contextChanged)) {
+      fitChartContent();
+      chartBootstrapped = true;
+    }
+    updateFollowBtn();
   }
 
   function renderTfBar(active) {
     const bar = $("tf-bar");
     if (!bar) return;
+    const existing = bar.querySelectorAll("button[data-tf]");
+    if (existing.length === TF_OPTIONS.length) {
+      existing.forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-tf") === active);
+      });
+      return; // avoid wiping listeners every WS tick
+    }
     bar.innerHTML = TF_OPTIONS.map(
       (tf) => `<button type="button" data-tf="${tf}" class="${tf === active ? "active" : ""}">${tf}</button>`
     ).join("");
-    bar.querySelectorAll("button").forEach((btn) => {
+    bar.querySelectorAll("button[data-tf]").forEach((btn) => {
       btn.onclick = async () => {
         const interval = btn.getAttribute("data-tf");
+        userPinnedView = false;
+        chartBootstrapped = false;
+        updateFollowBtn();
         const st = await api("/api/controls", {
           method: "POST",
           body: JSON.stringify({ interval, chart_source: "live" }),
@@ -595,6 +659,7 @@
 
   $("btn-tab-trade").addEventListener("click", () => showTab("trade"));
   $("btn-tab-settings").addEventListener("click", () => showTab("settings"));
+  $("btn-follow-live").addEventListener("click", () => unlockFollowLive());
 
   $("btn-start").addEventListener("click", async () => {
     const enabled = $("btn-start").textContent === "Start";

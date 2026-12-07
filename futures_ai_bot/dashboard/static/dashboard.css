@@ -158,8 +158,9 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
   margin-bottom: 8px;
   flex-wrap: wrap;
 }
+.tf-wrap { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tf-bar { display: flex; gap: 6px; flex-wrap: wrap; }
-.tf-bar button {
+.tf-bar button, .follow-live {
   padding: 4px 10px;
   font-size: 0.78rem;
   border-radius: 8px;
@@ -170,6 +171,11 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
   color: #041018;
   border-color: transparent;
   font-weight: 600;
+}
+.follow-live {
+  background: #2a3d55;
+  color: var(--text);
+  border: 1px solid var(--accent);
 }
 .tv-chart {
   width: 100%;
