@@ -131,7 +131,7 @@
       missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Reg + Stoch" },
       missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Reg + Stoch" },
       regression_not_ready: { icon: "R", cls: "wait", text: "4h Regression not ready" },
-      regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting 4h Reg up/down/base hit" },
+      regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting 4h Reg up/down/base line break" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
       regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch path" },
       stoch_not_ready: { icon: "S", cls: "wait", text: "2h Stochastic not ready — wait" },
@@ -345,7 +345,7 @@
         <span class="meta-pill"><span class="reason-ico">2h</span>${a.stochastic_tf || st.timeframe || "2h"} K ${stochK}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">↕</span>Hit ${hitLabel}</span>
+        <span class="meta-pill"><span class="reason-ico">↕</span>Break ${hitLabel}</span>
         <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${counts.buy ?? 0}</span>
         <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${counts.sell ?? 0}</span>
         <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>

@@ -50,12 +50,17 @@ def test_regression_slope_bias_on_up_fixture() -> None:
     assert "buy" in reg.signal_counts and "sell" in reg.signal_counts
 
 
-def test_reg_down_hit_is_buy() -> None:
+def test_reg_down_break_is_buy() -> None:
     rows = _rising_channel()
-    # Force last bar to pierce lower band
+    # Close must cross below lower band (break), not wick-only touch
+    prev = dict(rows[-2])
     last = dict(rows[-1])
-    last["low"] = float(last["close"]) - 50.0
-    last["close"] = float(last["close"]) - 1.0
+    px = float(prev.get("close") or last.get("close") or 100.0)
+    prev["close"] = px
+    last["high"] = px
+    last["low"] = px - 80.0
+    last["close"] = px - 60.0
+    rows[-2] = prev
     rows[-1] = last
     reg = compute_regression_trend(rows, lookback=40, min_pearson_abs=0.05, hit_lookback=3)
     assert reg.channel_hit == "reg_down"
@@ -65,11 +70,16 @@ def test_reg_down_hit_is_buy() -> None:
     assert reg.signal_counts["buy"] >= 1
 
 
-def test_reg_up_hit_is_sell() -> None:
+def test_reg_up_break_is_sell() -> None:
     rows = _rising_channel()
+    prev = dict(rows[-2])
     last = dict(rows[-1])
-    last["high"] = float(last["close"]) + 50.0
-    last["close"] = float(last["close"]) + 1.0
+    px = float(prev.get("close") or last.get("close") or 100.0)
+    prev["close"] = px
+    last["low"] = px
+    last["high"] = px + 80.0
+    last["close"] = px + 60.0
+    rows[-2] = prev
     rows[-1] = last
     reg = compute_regression_trend(rows, lookback=40, min_pearson_abs=0.05, hit_lookback=3)
     assert reg.channel_hit == "reg_up"
@@ -77,6 +87,72 @@ def test_reg_up_hit_is_sell() -> None:
     assert reg.bias == "bearish"
     assert reg.signal_counts["reg_up"] >= 1
     assert reg.signal_counts["sell"] >= 1
+
+
+def test_reg_band_touch_only_does_not_signal() -> None:
+    from futures_ai_bot.analysis.regression import _classify_bar_hit
+
+    # Wick touches upper but close stays below → no reg_up
+    hit, side = _classify_bar_hit(
+        high=104.05,
+        low=100.0,
+        close=102.0,
+        prev_close=101.0,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit is None and side is None
+
+    # Wick touches lower but close stays above → no reg_down
+    hit, side = _classify_bar_hit(
+        high=100.0,
+        low=95.95,
+        close=98.0,
+        prev_close=99.0,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit is None and side is None
+
+
+def test_reg_up_down_close_break_rules() -> None:
+    from futures_ai_bot.analysis.regression import _classify_bar_hit
+
+    hit, side = _classify_bar_hit(
+        high=106.0,
+        low=103.0,
+        close=105.5,
+        prev_close=103.5,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit == "reg_up" and side == "SELL"
+
+    hit, side = _classify_bar_hit(
+        high=97.0,
+        low=94.0,
+        close=94.5,
+        prev_close=96.5,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit == "reg_down" and side == "BUY"
 
 
 def test_reg_base_breakout_and_breakdown_rules() -> None:
@@ -154,8 +230,15 @@ def test_decide_trade_requires_regression_object() -> None:
 
 def test_decide_trade_places_on_channel_buy_with_structure() -> None:
     rows = _bull_rows()
+    prev = dict(rows[-2])
     last = dict(rows[-1])
-    last["low"] = float(min(float(last["low"]), float(last["close"]))) - abs(float(last["close"])) * 0.25
+    px = float(prev.get("close") or last.get("close") or 1.0)
+    prev["close"] = px
+    last["open"] = px
+    last["high"] = px
+    last["low"] = px * 0.55
+    last["close"] = px * 0.60
+    rows[-2] = prev
     rows[-1] = last
     reg = compute_regression_trend(rows, lookback=40, min_pearson_abs=0.05, hit_lookback=5)
     settings = FuturesSettings(

@@ -1,10 +1,10 @@
 """TradingView-style Regression Trend channel (linear fit + std-dev bands).
 
-Channel hit signals (user rules):
-- Reg down hit  → BUY
-- Reg up hit    → SELL (down)
-- Reg base hit + breakout  → BUY
-- Reg base hit + breakdown → SELL
+Channel break signals (user rules — line break, not mere touch):
+- Reg Up line break   → SELL (down)
+- Reg Down line break → BUY (up)
+- Reg base breakout   → BUY
+- Reg base breakdown  → SELL
 """
 
 from __future__ import annotations
@@ -159,34 +159,39 @@ def _classify_bar_hit(
     use_lower: bool,
     touch_eps: float,
 ) -> tuple[ChannelHit | None, ChannelSide | None]:
-    """Map one bar to channel hit + side using user rules.
+    """Map one bar to channel break + side (close must cross the line).
 
-    Priority: extreme bands first, then base breakout/breakdown.
+    Priority: extreme band breaks first, then base breakout/breakdown.
+    Touch-only (wick to the line without close-through) does NOT signal.
     """
-    # Reg up hit → Down/SELL
-    if use_upper and high >= upper - touch_eps:
-        return "reg_up", "SELL"
-    # Reg down hit → BUY
-    if use_lower and low <= lower + touch_eps:
-        return "reg_down", "BUY"
-
-    # Reg base hit: candle spans base and closes through with meaningful distance
-    spans_base = low <= base + touch_eps and high >= base - touch_eps
-    if not spans_base:
+    if prev_close is None:
         return None, None
 
     band_half = max(abs(upper - base), abs(base - lower), touch_eps)
     min_break = max(touch_eps, band_half * 0.12)
-    crossed_up = (
-        prev_close is not None
-        and prev_close <= base + touch_eps
-        and close >= base + min_break
-    )
-    crossed_dn = (
-        prev_close is not None
-        and prev_close >= base - touch_eps
-        and close <= base - min_break
-    )
+
+    # Reg Up line BREAK (close crosses above upper) → SELL
+    if (
+        use_upper
+        and prev_close <= upper + touch_eps
+        and close >= upper + min_break
+    ):
+        return "reg_up", "SELL"
+    # Reg Down line BREAK (close crosses below lower) → BUY
+    if (
+        use_lower
+        and prev_close >= lower - touch_eps
+        and close <= lower - min_break
+    ):
+        return "reg_down", "BUY"
+
+    # Reg base: candle spans base and closes through with meaningful distance
+    spans_base = low <= base + touch_eps and high >= base - touch_eps
+    if not spans_base:
+        return None, None
+
+    crossed_up = prev_close <= base + touch_eps and close >= base + min_break
+    crossed_dn = prev_close >= base - touch_eps and close <= base - min_break
     if crossed_up:
         return "reg_base_breakout", "BUY"
     if crossed_dn:

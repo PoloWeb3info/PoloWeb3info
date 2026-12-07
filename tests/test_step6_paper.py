@@ -115,8 +115,13 @@ def test_end_to_end_structure_score_risk_paper() -> None:
     rows = [dict(c) for c in _bull_rows()]
     last = dict(rows[-1])
     px = float(last.get("close") or 0.0) or 1.0
-    last["low"] = px - abs(px) * 0.35
-    last["close"] = px - abs(px) * 0.02
+    prev = dict(rows[-2])
+    prev["close"] = px
+    last["open"] = px
+    last["high"] = px
+    last["low"] = px * 0.55
+    last["close"] = px * 0.60
+    rows[-2] = prev
     rows[-1] = last
     decision = decide_trade(
         mtf,

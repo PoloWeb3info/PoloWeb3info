@@ -415,7 +415,7 @@ class BotHub:
         counts = dict(regression.signal_counts or {})
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
-        hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel hit"
+        hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel break"
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
         stoch_txt = f"2h Stoch {stoch.move}"
         if stoch.k is not None:

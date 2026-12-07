@@ -33,12 +33,17 @@ def _bull_mtf():
 
 
 def _bull_reg():
-    """Bullish structure fixture + Reg-down hit so channel signal is BUY."""
+    """Bullish structure fixture + Reg-down close break so channel signal is BUY."""
     rows = [dict(c) for c in _bull_rows()]
+    prev = dict(rows[-2])
     last = dict(rows[-1])
-    px = float(last.get("close") or 0.0) or 1.0
-    last["low"] = px - abs(px) * 0.35
-    last["close"] = px - abs(px) * 0.02
+    px = float(prev.get("close") or last.get("close") or 0.0) or 1.0
+    prev["close"] = px
+    last["open"] = px
+    last["high"] = px
+    last["low"] = px * 0.55
+    last["close"] = px * 0.60  # close-through below lower band
+    rows[-2] = prev
     rows[-1] = last
     return compute_regression_trend(rows, lookback=40, min_pearson_abs=0.1, hit_lookback=5)
 
