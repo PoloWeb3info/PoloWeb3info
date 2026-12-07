@@ -99,6 +99,29 @@ def check_symbol_in_top100(
             "symbol": sym,
             "universe_size": len(allowed),
         }
+
+    # Soft-allow: if the symbol is a valid TRADING USDT-M perpetual but just
+    # missed the computed Top-N slice (due to min_quote_volume floor or
+    # rounding), don't silently swallow live buys.
+    try:
+        if is_tradable_usdtm_perp(sym, cfg=cfg, client=client):
+            return {
+                "ok": True,
+                "reason": "outside_top100_but_tradable_perp",
+                "symbol": sym,
+                "universe_size": len(allowed),
+                "soft": True,
+            }
+    except Exception as exc:  # noqa: BLE001
+        # Preserve original Top-N failure reason when the soft check fails.
+        return {
+            "ok": False,
+            "reason": "not_in_top100_universe",
+            "symbol": sym,
+            "universe_size": len(allowed),
+            "soft_check_error": str(exc)[:200],
+        }
+
     return {
         "ok": False,
         "reason": "not_in_top100_universe",

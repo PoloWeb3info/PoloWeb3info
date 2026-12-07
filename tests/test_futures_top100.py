@@ -186,6 +186,21 @@ def test_check_symbol_in_top100_fallback_on_fetch_fail(monkeypatch) -> None:
     assert out["reason"] == "universe_rank_unavailable_perp_ok"
 
 
+def test_check_symbol_in_top100_soft_allows_tradable_outside_top100(monkeypatch) -> None:
+    from spot_ta_bot.modules.futures import universe as uni
+
+    monkeypatch.setattr(
+        uni,
+        "fetch_top100_usdtm_symbols",
+        lambda cfg=None, client=None: [{"symbol": "BTCUSDT", "quote_volume_24h": 1e9}],
+    )
+    monkeypatch.setattr(uni, "is_tradable_usdtm_perp", lambda symbol, cfg=None, client=None: True)
+    out = uni.check_symbol_in_top100("PHAUSDT")
+    assert out["ok"] is True
+    assert out["reason"] == "outside_top100_but_tradable_perp"
+    assert out.get("soft") is True
+
+
 def test_fill_confirmation_counts_futures_market_entry() -> None:
     from spot_ta_bot.modules.trade_placement.fill_confirmation import confirm_fill_from_execution
 
