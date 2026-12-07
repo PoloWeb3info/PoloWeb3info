@@ -93,6 +93,38 @@ def place_market_order(
     return _signed_request("POST", "/fapi/v1/order", params)
 
 
+def place_algo_conditional(
+    *,
+    symbol: str,
+    side: str,
+    order_type: str,
+    trigger_price: float,
+    quantity: float,
+    working_type: str = "MARK_PRICE",
+    close_position: bool = False,
+) -> dict[str, Any]:
+    """Place conditional SL/TP via Algo Order API (required after Binance -4120).
+
+    ``STOP_MARKET`` / ``TAKE_PROFIT_MARKET`` must use ``POST /fapi/v1/algoOrder``
+    with ``algoType=CONDITIONAL`` and ``triggerPrice`` (not ``/fapi/v1/order``).
+    """
+    params: dict[str, Any] = {
+        "algoType": "CONDITIONAL",
+        "symbol": symbol.replace("/", "").upper(),
+        "side": side.upper(),
+        "type": str(order_type).upper(),
+        "triggerPrice": trigger_price,
+        "workingType": working_type,
+    }
+    if close_position:
+        # Close-all: do not send quantity / reduceOnly together with closePosition.
+        params["closePosition"] = "true"
+    else:
+        params["quantity"] = quantity
+        params["reduceOnly"] = "true"
+    return _signed_request("POST", "/fapi/v1/algoOrder", params)
+
+
 def place_stop_market(
     *,
     symbol: str,
@@ -101,18 +133,14 @@ def place_stop_market(
     quantity: float,
     working_type: str = "MARK_PRICE",
 ) -> dict[str, Any]:
-    return _signed_request(
-        "POST",
-        "/fapi/v1/order",
-        {
-            "symbol": symbol.replace("/", "").upper(),
-            "side": side.upper(),
-            "type": "STOP_MARKET",
-            "stopPrice": stop_price,
-            "quantity": quantity,
-            "reduceOnly": "true",
-            "workingType": working_type,
-        },
+    return place_algo_conditional(
+        symbol=symbol,
+        side=side,
+        order_type="STOP_MARKET",
+        trigger_price=stop_price,
+        quantity=quantity,
+        working_type=working_type,
+        close_position=False,
     )
 
 
@@ -124,18 +152,14 @@ def place_take_profit_market(
     quantity: float,
     working_type: str = "MARK_PRICE",
 ) -> dict[str, Any]:
-    return _signed_request(
-        "POST",
-        "/fapi/v1/order",
-        {
-            "symbol": symbol.replace("/", "").upper(),
-            "side": side.upper(),
-            "type": "TAKE_PROFIT_MARKET",
-            "stopPrice": stop_price,
-            "quantity": quantity,
-            "reduceOnly": "true",
-            "workingType": working_type,
-        },
+    return place_algo_conditional(
+        symbol=symbol,
+        side=side,
+        order_type="TAKE_PROFIT_MARKET",
+        trigger_price=stop_price,
+        quantity=quantity,
+        working_type=working_type,
+        close_position=False,
     )
 
 

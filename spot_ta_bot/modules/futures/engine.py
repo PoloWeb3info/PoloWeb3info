@@ -308,11 +308,22 @@ def open_futures_position(
         sl = _round_price(mark_price * (1 + cfg.stop_loss_pct / 100.0), filt["tick"])
         tp = _round_price(mark_price * (1 - cfg.take_profit_pct / 100.0), filt["tick"])
 
-    sl_order = fclient.place_stop_market(symbol=sym, side=exit_side, stop_price=sl, quantity=qty)
-    tp_order = fclient.place_take_profit_market(symbol=sym, side=exit_side, stop_price=tp, quantity=qty)
+    # Conditional SL/TP must use Algo Order API (/fapi/v1/algoOrder) — classic
+    # /fapi/v1/order returns -4120 for STOP_MARKET / TAKE_PROFIT_MARKET.
+    protection_errors: list[str] = []
+    try:
+        sl_order = fclient.place_stop_market(symbol=sym, side=exit_side, stop_price=sl, quantity=qty)
+    except Exception as exc:  # noqa: BLE001
+        sl_order = {"ok": False, "error": str(exc)[:400]}
+        protection_errors.append(f"stop_loss:{exc}")
+    try:
+        tp_order = fclient.place_take_profit_market(symbol=sym, side=exit_side, stop_price=tp, quantity=qty)
+    except Exception as exc:  # noqa: BLE001
+        tp_order = {"ok": False, "error": str(exc)[:400]}
+        protection_errors.append(f"take_profit:{exc}")
 
     return {
-        "ok": True,
+        "ok": not protection_errors,
         "executed": True,
         "dry_run": False,
         "plan": plan,
@@ -323,4 +334,13 @@ def open_futures_position(
         "take_profit": tp_order,
         "sl_price": sl,
         "tp_price": tp,
+        "protection_ok": not protection_errors,
+        "protection_errors": protection_errors or None,
+        "reason": ("protection_failed:" + ",".join(protection_errors[:2])) if protection_errors else None,
+        "hint": (
+            "Entry filled; conditional SL/TP use Algo Order API. "
+            "If protection_failed, check Futures wallet USDT + algoOrder permission."
+            if protection_errors
+            else None
+        ),
     }

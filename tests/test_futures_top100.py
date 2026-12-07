@@ -117,6 +117,35 @@ def test_decide_side_requires_dual_tf_agree() -> None:
     assert decide_side(direction_bias="neutral", confirmation_bias="bullish", cfg=cfg) is None
 
 
+def test_protective_orders_use_algo_order_api(monkeypatch) -> None:
+    """Binance -4120: STOP_MARKET / TAKE_PROFIT_MARKET must use /fapi/v1/algoOrder."""
+    from spot_ta_bot.modules.futures import client as fclient
+
+    calls: list[tuple[str, str, dict]] = []
+
+    def _fake_signed(method: str, path: str, params: dict | None = None) -> dict:
+        calls.append((method, path, dict(params or {})))
+        return {"algoId": 1, "algoStatus": "NEW", "path": path, "type": (params or {}).get("type")}
+
+    monkeypatch.setattr(fclient, "_signed_request", _fake_signed)
+
+    sl = fclient.place_stop_market(symbol="PHAUSDT", side="SELL", stop_price=0.1, quantity=10.0)
+    tp = fclient.place_take_profit_market(symbol="PHAUSDT", side="SELL", stop_price=0.12, quantity=10.0)
+
+    assert sl["algoId"] == 1
+    assert tp["algoId"] == 1
+    assert len(calls) == 2
+    assert calls[0][1] == "/fapi/v1/algoOrder"
+    assert calls[1][1] == "/fapi/v1/algoOrder"
+    assert calls[0][2]["algoType"] == "CONDITIONAL"
+    assert calls[0][2]["type"] == "STOP_MARKET"
+    assert calls[0][2]["triggerPrice"] == 0.1
+    assert calls[0][2]["reduceOnly"] == "true"
+    assert "stopPrice" not in calls[0][2]
+    assert calls[1][2]["type"] == "TAKE_PROFIT_MARKET"
+    assert calls[1][2]["triggerPrice"] == 0.12
+
+
 def test_spot_live_removed(monkeypatch) -> None:
     monkeypatch.setenv("MARKET_TYPE", "futures")
     from spot_ta_bot.modules.execution.engine import ExecutionEngine
