@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=10" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=11" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -106,9 +106,19 @@
 
       <main class="grid trade-grid">
         <section class="panel chart-panel">
-          <div class="panel-head">
+          <div class="panel-head chart-head">
             <h2 id="chart-title">Chart · BTCUSDT</h2>
-            <span class="muted" id="chart-meta">analysis · entry · SL · TP</span>
+            <div id="chart-legend" class="chart-legend" title="Analysis colours">
+              <span class="leg"><i class="sw bos-long"></i>BOS↑</span>
+              <span class="leg"><i class="sw bos-short"></i>BOS↓</span>
+              <span class="leg"><i class="sw choch-long"></i>CHoCH↑</span>
+              <span class="leg"><i class="sw choch-short"></i>CHoCH↓</span>
+              <span class="leg"><i class="sw reg"></i>Reg</span>
+              <span class="leg"><i class="sw sl"></i>SL</span>
+              <span class="leg"><i class="sw tp"></i>TP</span>
+              <span class="leg"><i class="sw entry"></i>Entry</span>
+            </div>
+            <span class="muted" id="chart-meta">live</span>
           </div>
           <div class="chart-switch">
             <div id="pair-tabs" class="pair-tabs" aria-label="Chart pairs"></div>
@@ -196,6 +206,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=10"></script>
+  <script src="/static/dashboard.js?v=11"></script>
 </body>
 </html>

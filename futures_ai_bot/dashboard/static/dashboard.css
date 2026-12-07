@@ -211,6 +211,41 @@ button.pair-chip:hover { border-color: var(--accent); }
   color: var(--text);
   border: 1px solid var(--accent);
 }
+.chart-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  align-items: center;
+  margin-left: auto;
+  margin-right: 8px;
+}
+.chart-legend .leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+.chart-legend .sw {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.chart-legend .sw.bos-long { background: #3ecf8e; clip-path: polygon(50% 0, 100% 100%, 0 100%); border-radius: 0; }
+.chart-legend .sw.bos-short { background: #f07178; clip-path: polygon(0 0, 100% 0, 50% 100%); border-radius: 0; }
+.chart-legend .sw.choch-long { background: #22d3ee; border-radius: 50%; }
+.chart-legend .sw.choch-short { background: #c084fc; border-radius: 50%; }
+.chart-legend .sw.reg { background: #e6c07b; }
+.chart-legend .sw.sl { background: #f07178; height: 3px; width: 12px; }
+.chart-legend .sw.tp { background: #3ecf8e; height: 3px; width: 12px; }
+.chart-legend .sw.entry { background: #3d9cfd; height: 3px; width: 12px; border-style: dotted; }
+
 .chart-switch { display: grid; gap: 8px; margin-bottom: 8px; }
 .pair-tabs {
   display: flex;

@@ -16,6 +16,10 @@
   let chartBootstrapped = false;
   let lastChartInterval = null;
   let lastChartSymbol = null;
+  let lastCandleSig = "";
+  let lastMarkerSig = "";
+  let lastRegSig = "";
+  let markPriceLine = null;
   let wsRetryTimer = null;
   let pingTimer = null;
   const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
@@ -206,6 +210,9 @@
     chartBootstrapped = false;
     updateFollowBtn();
     clearPriceLines();
+    lastCandleSig = "";
+    lastMarkerSig = "";
+    lastRegSig = "";
     if (candleSeries) candleSeries.setMarkers([]);
     if (regBaseSeries) regBaseSeries.setData([]);
     if (regUpSeries) regUpSeries.setData([]);
@@ -612,6 +619,7 @@
       } catch (_) {}
     });
     priceLines = [];
+    markPriceLine = null;
   }
 
   function toTvTime(t) {
@@ -620,9 +628,52 @@
     return Math.floor(n < 2e10 ? n : n / 1000);
   }
 
-  function drawChart(chart) {
+  function syncMarkLine(price) {
+    if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) return;
+    const px = Number(price);
+    if (markPriceLine) {
+      try {
+        markPriceLine.applyOptions({ price: px });
+        return;
+      } catch (_) {
+        markPriceLine = null;
+      }
+    }
+    markPriceLine = candleSeries.createPriceLine({
+      price: px,
+      color: "#e6c07b",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dotted,
+      axisLabelVisible: true,
+      title: "MARK",
+    });
+  }
+
+  function structureStyle(m, sell) {
+    const tag = `${m.label || ""} ${m.reason || ""}`.toUpperCase();
+    const isBos = tag.includes("BOS");
+    // Icon only — no chart text for BOS / CHoCH
+    if (isBos) {
+      return {
+        shape: sell ? "arrowDown" : "arrowUp",
+        color: sell ? "#f07178" : "#3ecf8e",
+        position: sell ? "aboveBar" : "belowBar",
+        text: "",
+      };
+    }
+    // CHoCH (or other structure)
+    return {
+      shape: "circle",
+      color: sell ? "#c084fc" : "#22d3ee",
+      position: sell ? "aboveBar" : "belowBar",
+      text: "",
+    };
+  }
+
+  function drawChart(chart, opts = {}) {
     ensureTvChart();
     if (!tvChart || !candleSeries) return;
+    const light = !!opts.light;
     const candles = (chart && chart.candles) || [];
     const focus = String(chart?.symbol || state?.controls?.symbol || chartSymbol()).toUpperCase();
     const markers = ((chart && chart.markers) || []).filter((m) => {
@@ -631,17 +682,23 @@
     });
     const interval = chart?.interval || state?.controls?.interval || "15m";
     const symbol = focus;
-    $("chart-meta").textContent = `TradingView · ${chart?.source || "live"} · ${interval} · analysis on chart`;
-    renderTfBar(interval);
+    if (!light) {
+      $("chart-meta").textContent = `${chart?.source || "live"} · ${interval}`;
+      renderTfBar(interval);
+    }
 
     // New symbol/TF => allow auto view again (like a fresh chart load)
     const contextChanged = interval !== lastChartInterval || symbol !== lastChartSymbol;
     if (contextChanged) {
       lastChartInterval = interval;
       lastChartSymbol = symbol;
+      lastCandleSig = "";
+      lastMarkerSig = "";
+      lastRegSig = "";
       userPinnedView = false;
       chartBootstrapped = false;
       updateFollowBtn();
+      clearPriceLines();
     }
 
     if (!candles.length) return;
@@ -660,161 +717,179 @@
       });
     });
     const data = [...byTime.values()].sort((a, b) => a.time - b.time);
-    // Preserve visible range: setData alone does not jump; never fitContent while pinned
-    candleSeries.setData(data);
-
-    const vols = candles
-      .map((c) => {
-        const time = toTvTime(c.time);
-        if (time == null) return null;
-        const up = Number(c.close) >= Number(c.open);
-        return {
-          time,
-          value: Number(c.volume) || 0,
-          color: up ? "rgba(62,207,142,0.35)" : "rgba(240,113,120,0.35)",
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.time - b.time);
-    if (volumeSeries) volumeSeries.setData(vols);
-
     const last = data[data.length - 1];
-    if (last) {
-      $("tv-legend").textContent = `${state?.controls?.symbol || ""}  O ${fmtNum(last.open, 4)}  H ${fmtNum(last.high, 4)}  L ${fmtNum(last.low, 4)}  C ${fmtNum(last.close, 4)}`;
-    }
+    const candleSig = last
+      ? `${data.length}:${data[0].time}:${last.time}:${last.open}:${last.high}:${last.low}:${last.close}`
+      : "";
 
-    // Analysis / trade markers on the chart
-    const tvMarkers = [];
-    markers.forEach((m) => {
-      const time = toTvTime(m.time) || (last && last.time);
-      if (time == null || !m.price) return;
-      const sell = String(m.side || "").toUpperCase() === "SELL" || m.kind === "reject";
-      let shape = "circle";
-      let position = sell ? "aboveBar" : "belowBar";
-      let color = sell ? "#f07178" : "#3ecf8e";
-      let text = String(m.label || m.reason || m.kind || "").slice(0, 42);
-      if (m.kind === "entry") {
-        shape = sell ? "arrowDown" : "arrowUp";
-        text = `ENTRY ${m.side} · ${m.reason || m.structure || ""}`.slice(0, 42);
-      } else if (m.kind === "exit") {
-        shape = "square";
-        text = `EXIT ${m.exit_reason || ""}`.slice(0, 42);
-      } else if (m.kind === "structure") {
-        shape = "square";
-        color = "#3d9cfd";
-        text = String(m.label || m.reason || "BOS/CHoCH").slice(0, 42);
-      } else if (m.kind === "signal") {
-        shape = sell ? "arrowDown" : "arrowUp";
-        text = `SIGNAL ${m.side} ${m.score ?? ""} · ${m.reason || ""}`.slice(0, 42);
-      } else if (m.kind === "reject") {
-        shape = "circle";
-        color = "#e6c07b";
-        text = `NO TRADE · ${m.reason || ""}`.slice(0, 42);
+    // Full setData only when series shape changes — otherwise update last bar (keeps pan smooth)
+    if (!light || contextChanged || candleSig !== lastCandleSig) {
+      const lenChanged =
+        !lastCandleSig ||
+        candleSig.split(":")[0] !== lastCandleSig.split(":")[0] ||
+        candleSig.split(":")[1] !== lastCandleSig.split(":")[1] ||
+        candleSig.split(":")[2] !== lastCandleSig.split(":")[2];
+      if (contextChanged || lenChanged || !lastCandleSig) {
+        candleSeries.setData(data);
+        const vols = candles
+          .map((c) => {
+            const time = toTvTime(c.time);
+            if (time == null) return null;
+            const up = Number(c.close) >= Number(c.open);
+            return {
+              time,
+              value: Number(c.volume) || 0,
+              color: up ? "rgba(62,207,142,0.35)" : "rgba(240,113,120,0.35)",
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.time - b.time);
+        if (volumeSeries) volumeSeries.setData(vols);
+      } else if (last) {
+        try {
+          candleSeries.update(last);
+          if (volumeSeries) {
+            const c = candles[candles.length - 1];
+            const time = toTvTime(c?.time);
+            if (time != null) {
+              volumeSeries.update({
+                time,
+                value: Number(c.volume) || 0,
+                color:
+                  Number(c.close) >= Number(c.open)
+                    ? "rgba(62,207,142,0.35)"
+                    : "rgba(240,113,120,0.35)",
+              });
+            }
+          }
+        } catch (_) {
+          candleSeries.setData(data);
+        }
       }
-      tvMarkers.push({ time, position, color, shape, text });
-    });
-    // Keep marker times within candle range when possible
-    const tMin = data[0].time;
-    const tMax = data[data.length - 1].time;
-    const clamped = tvMarkers
-      .map((m) => ({ ...m, time: Math.min(tMax, Math.max(tMin, m.time)) }))
-      .sort((a, b) => a.time - b.time);
-    candleSeries.setMarkers(clamped);
+      lastCandleSig = candleSig;
+    }
 
-    clearPriceLines();
-    // SL / TP / mark / analysis lines
-    markers
-      .filter((m) => m.kind === "entry")
-      .forEach((m) => {
-        if (m.sl) {
-          priceLines.push(
-            candleSeries.createPriceLine({
-              price: Number(m.sl),
-              color: "#f07178",
-              lineWidth: 1,
-              lineStyle: LightweightCharts.LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: "SL",
-            })
-          );
+    if (last) {
+      $("tv-legend").textContent = `${symbol}  O ${fmtNum(last.open, 4)}  H ${fmtNum(last.high, 4)}  L ${fmtNum(last.low, 4)}  C ${fmtNum(last.close, 4)}`;
+    }
+
+    // Markers: BOS/CHoCH icon-only; skip heavy rebuild on light ticks if unchanged
+    const markerSig = markers
+      .map((m) => `${m.kind}:${m.time}:${m.price}:${m.side}:${m.label || m.reason || ""}`)
+      .join("|");
+    if (!light || contextChanged || markerSig !== lastMarkerSig) {
+      const tvMarkers = [];
+      markers.forEach((m) => {
+        const time = toTvTime(m.time) || (last && last.time);
+        if (time == null || !m.price) return;
+        const sell = String(m.side || "").toUpperCase() === "SELL" || m.kind === "reject";
+        let shape = "circle";
+        let position = sell ? "aboveBar" : "belowBar";
+        let color = sell ? "#f07178" : "#3ecf8e";
+        let text = "";
+        if (m.kind === "entry") {
+          shape = sell ? "arrowDown" : "arrowUp";
+          color = "#3d9cfd";
+        } else if (m.kind === "exit") {
+          shape = "square";
+          color = "#e6c07b";
+        } else if (m.kind === "structure") {
+          const st = structureStyle(m, sell);
+          shape = st.shape;
+          color = st.color;
+          position = st.position;
+          text = "";
+        } else if (m.kind === "signal") {
+          shape = sell ? "arrowDown" : "arrowUp";
+        } else if (m.kind === "reject") {
+          // skip reject text noise on chart
+          return;
         }
-        if (m.tp) {
-          priceLines.push(
-            candleSeries.createPriceLine({
-              price: Number(m.tp),
-              color: "#3ecf8e",
-              lineWidth: 1,
-              lineStyle: LightweightCharts.LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: "TP",
-            })
-          );
-        }
-        if (m.price) {
-          priceLines.push(
-            candleSeries.createPriceLine({
-              price: Number(m.price),
-              color: "#3d9cfd",
-              lineWidth: 1,
-              lineStyle: LightweightCharts.LineStyle.SparseDotted,
-              axisLabelVisible: true,
-              title: "ENTRY",
-            })
-          );
-        }
+        tvMarkers.push({ time, position, color, shape, text });
       });
-    if (state?.mark_price) {
-      priceLines.push(
-        candleSeries.createPriceLine({
-          price: Number(state.mark_price),
-          color: "#e6c07b",
-          lineWidth: 1,
-          lineStyle: LightweightCharts.LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: "MARK",
-        })
-      );
-    }
-    const inv = state?.analysis?.last_event?.level;
-    if (inv) {
-      priceLines.push(
-        candleSeries.createPriceLine({
-          price: Number(inv),
-          color: "#a78bfa",
-          lineWidth: 1,
-          lineStyle: LightweightCharts.LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: state.analysis.last_event.event_type || "STRUCT",
-        })
-      );
+      const tMin = data[0].time;
+      const tMax = data[data.length - 1].time;
+      const clamped = tvMarkers
+        .map((m) => ({ ...m, time: Math.min(tMax, Math.max(tMin, m.time)) }))
+        .sort((a, b) => a.time - b.time);
+      candleSeries.setMarkers(clamped);
+
+      // Rebuild trade lines only when markers change (not every tick)
+      priceLines.forEach((line) => {
+        if (line === markPriceLine) return;
+        try {
+          candleSeries.removePriceLine(line);
+        } catch (_) {}
+      });
+      priceLines = markPriceLine ? [markPriceLine] : [];
+      markers
+        .filter((m) => m.kind === "entry")
+        .forEach((m) => {
+          if (m.sl) {
+            priceLines.push(
+              candleSeries.createPriceLine({
+                price: Number(m.sl),
+                color: "#f07178",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "SL",
+              })
+            );
+          }
+          if (m.tp) {
+            priceLines.push(
+              candleSeries.createPriceLine({
+                price: Number(m.tp),
+                color: "#3ecf8e",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "TP",
+              })
+            );
+          }
+          if (m.price) {
+            priceLines.push(
+              candleSeries.createPriceLine({
+                price: Number(m.price),
+                color: "#3d9cfd",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.SparseDotted,
+                axisLabelVisible: true,
+                title: "ENTRY",
+              })
+            );
+          }
+        });
+      lastMarkerSig = markerSig;
     }
 
-    // Regression Trend channel (base / upper / lower)
+    // Mark line: cheap update every tick
+    const markPx =
+      focus === String(state?.controls?.symbol || "").toUpperCase()
+        ? state?.mark_price
+        : state?.analyses?.[focus]?.mark || state?.mark_price;
+    syncMarkLine(markPx);
+
+    // Regression: only when analysis channel changes
     const regLines = state?.analysis?.regression_lines || {};
-    const toLine = (pts) =>
-      (pts || [])
-        .map((p) => {
-          const time = toTvTime(p.time);
-          if (time == null || !Number.isFinite(Number(p.value))) return null;
-          return { time, value: Number(p.value) };
-        })
-        .filter(Boolean)
-        .sort((a, b) => a.time - b.time);
-    if (regBaseSeries) regBaseSeries.setData(toLine(regLines.base));
-    if (regUpSeries) regUpSeries.setData(toLine(regLines.up));
-    if (regDownSeries) regDownSeries.setData(toLine(regLines.down));
     const reg = state?.analysis?.regression;
-    if (reg && Number.isFinite(Number(reg.last_base))) {
-      priceLines.push(
-        candleSeries.createPriceLine({
-          price: Number(reg.last_base),
-          color: "#e6c07b",
-          lineWidth: 1,
-          lineStyle: LightweightCharts.LineStyle.SparseDotted,
-          axisLabelVisible: true,
-          title: `REG r=${fmtNum(reg.pearson_r, 2)}`,
-        })
-      );
+    const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}`;
+    if (!light || contextChanged || regSig !== lastRegSig) {
+      const toLine = (pts) =>
+        (pts || [])
+          .map((p) => {
+            const time = toTvTime(p.time);
+            if (time == null || !Number.isFinite(Number(p.value))) return null;
+            return { time, value: Number(p.value) };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.time - b.time);
+      if (regBaseSeries) regBaseSeries.setData(toLine(regLines.base));
+      if (regUpSeries) regUpSeries.setData(toLine(regLines.up));
+      if (regDownSeries) regDownSeries.setData(toLine(regLines.down));
+      lastRegSig = regSig;
     }
 
     // Auto-fit only on first paint / TF-symbol change — never while user has panned
@@ -901,7 +976,9 @@
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.chart) {
         state.chart = { ...(state.chart || {}), ...msg.chart };
-        drawChart(state.chart);
+        drawChart(state.chart, { light: true });
+      } else {
+        syncMarkLine(state.mark_price);
       }
       return;
     }
