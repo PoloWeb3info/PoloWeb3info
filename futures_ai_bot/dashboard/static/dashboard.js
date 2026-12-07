@@ -101,17 +101,19 @@
   function reasonMeta(code) {
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
-      bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "BOS + CHoCH + Regression same direction" },
-      mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "30m structure clear" },
-      tf_not_aligned: { icon: "≠", cls: "wait", text: "30m structure unclear — wait" },
-      no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear 30m structure — wait" },
-      confirmation_unclear: { icon: "?", cls: "wait", text: "30m confirmation unclear — wait" },
-      direction_unclear: { icon: "?", cls: "wait", text: "30m direction unclear — wait" },
-      triple_not_aligned: { icon: "↯", cls: "wait", text: "30m BOS/CHoCH + 4h Reg not same way" },
-      missing_bos: { icon: "B", cls: "wait", text: "Waiting for 30m BOS" },
-      missing_choch: { icon: "C", cls: "wait", text: "Waiting for 30m CHoCH" },
+      regression_signal_ok: { icon: "R", cls: "ok", text: "4h Regression signal — trade allowed" },
+      bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "Legacy triple align (disabled)" },
+      mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "Structure clear (optional)" },
+      tf_not_aligned: { icon: "≠", cls: "wait", text: "Structure unclear — wait" },
+      no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear structure — wait" },
+      confirmation_unclear: { icon: "?", cls: "wait", text: "Confirmation unclear — wait" },
+      direction_unclear: { icon: "?", cls: "wait", text: "Direction unclear — wait" },
+      triple_not_aligned: { icon: "↯", cls: "wait", text: "Triple not aligned (disabled path)" },
+      missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Regression only" },
+      missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Regression only" },
       regression_not_ready: { icon: "R", cls: "wait", text: "4h Regression not ready" },
       regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting 4h Reg up/down/base hit" },
+      regression_only: { icon: "R", cls: "ok", text: "Regression-only mode" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
       htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
       htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
@@ -230,7 +232,7 @@
         method: "POST",
         body: JSON.stringify({
           symbol,
-          interval: $("interval").value || "30m",
+          interval: $("interval").value || "4h",
           chart_source: $("chart-source").value || "live",
         }),
       });
@@ -301,10 +303,9 @@
         <span class="muted">${fmtTime(a.ts)}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">B</span>BOS ${tri.bos_direction || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">C</span>CHoCH ${tri.choch_direction || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
+        <span class="meta-pill"><span class="reason-ico">4h</span>${a.regression_tf || "4h"}</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">↕</span>Hit ${hitLabel}</span>
@@ -315,13 +316,11 @@
         <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">30</span>${a.confirmation_character || a.direction_character || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">4h</span>Reg ${a.tf_4h_character || (a.regression || {}).bias || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["30m","4h"]).join(" + ")}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h"]).join(" + ")}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "no_clear_structure")} ${place ? reasonChip(d.reason || "bos_choch_regression_aligned") : ""}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_only")} ${place ? reasonChip(d.reason || "regression_signal_ok") : ""}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -482,7 +481,7 @@
     $("leverage").value = c.leverage;
     $("margin-type").value = c.margin_type === "ISOLATED" ? "ISOLATED" : "CROSSED";
     $("symbol").value = c.symbol || "BTCUSDT";
-    $("interval").value = c.interval || "30m";
+    $("interval").value = c.interval || "4h";
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 1;
     if ($("tp-pct") && $("tp-pct").type !== "text") {
@@ -703,7 +702,7 @@
       const ms = String(m.symbol || focus).toUpperCase();
       return ms === focus && m.price != null && Number(m.price) > 0;
     });
-    const interval = chart?.interval || state?.controls?.interval || "30m";
+    const interval = chart?.interval || state?.controls?.interval || "4h";
     const symbol = focus;
     if (!light) {
       $("chart-meta").textContent = `${chart?.source || "live"} · ${interval}`;

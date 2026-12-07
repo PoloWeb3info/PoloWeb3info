@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=18" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=19" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -100,7 +100,7 @@
           <button id="btn-apply" type="button">Apply</button>
         </div>
         <input id="symbol" type="hidden" value="BTCUSDT" />
-        <input id="interval" type="hidden" value="30m" />
+        <input id="interval" type="hidden" value="4h" />
       </section>
       <div id="size-hint" class="size-hint muted">Size = margin × leverage (exchange min may raise it)</div>
 
@@ -109,10 +109,6 @@
           <div class="panel-head chart-head">
             <h2 id="chart-title">Chart · BTCUSDT</h2>
             <div id="chart-legend" class="chart-legend" title="Analysis colours">
-              <span class="leg"><i class="sw bos-long"></i>BOS↑</span>
-              <span class="leg"><i class="sw bos-short"></i>BOS↓</span>
-              <span class="leg"><i class="sw choch-long"></i>CHoCH↑</span>
-              <span class="leg"><i class="sw choch-short"></i>CHoCH↓</span>
               <span class="leg"><i class="sw reg"></i>Reg</span>
               <span class="leg"><i class="sw sl"></i>SL</span>
               <span class="leg"><i class="sw tp"></i>Flip</span>
@@ -135,7 +131,7 @@
         </section>
 
         <section class="panel signal-board">
-          <div class="panel-head"><h2>Signal board</h2><span class="muted">BOS+CHoCH 30m · Reg 4h · trade when all agree</span></div>
+          <div class="panel-head"><h2>Signal board</h2><span class="muted">4h Regression only · hold until flip</span></div>
           <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
           <div id="bot-status" class="status-strip">Checking…</div>
           <div id="analysis" class="list"></div>
@@ -206,6 +202,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=18"></script>
+  <script src="/static/dashboard.js?v=19"></script>
 </body>
 </html>

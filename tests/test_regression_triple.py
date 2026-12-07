@@ -141,13 +141,10 @@ def test_no_channel_hit_falls_back_to_slope_bias() -> None:
 
 
 def test_decide_trade_requires_regression_object() -> None:
-    rows = _bull_rows()
-    mtf = summarize_mtf_structure(
-        direction_candles=rows, confirmation_candles=rows, pivot_n=2, break_mode="close"
+    settings = FuturesSettings(
+        require_htf_align=False, require_structure_align=False, require_triple_align=False
     )
-    # Unit-test regression gate without full 1h/2h/4h pack
-    settings = FuturesSettings(require_htf_align=False)
-    missing = decide_trade(mtf, settings=settings, regression=None)
+    missing = decide_trade(None, settings=settings, regression=None)
     assert missing.ok is False
     assert missing.reason == "regression_not_ready"
 
@@ -157,16 +154,14 @@ def test_decide_trade_places_on_channel_buy_with_structure() -> None:
     last = dict(rows[-1])
     last["low"] = float(min(float(last["low"]), float(last["close"]))) - abs(float(last["close"])) * 0.25
     rows[-1] = last
-    mtf = summarize_mtf_structure(
-        direction_candles=rows, confirmation_candles=rows, pivot_n=2, break_mode="close"
-    )
     reg = compute_regression_trend(rows, lookback=40, min_pearson_abs=0.05, hit_lookback=5)
-    settings = FuturesSettings(require_htf_align=False)
-    if reg.channel_signal == "BUY" and mtf.agreed and mtf.bias == "bullish":
-        ok = decide_trade(mtf, settings=settings, soft=SoftContext(rsi=55), regression=reg)
+    settings = FuturesSettings(
+        require_htf_align=False, require_structure_align=False, require_triple_align=False
+    )
+    if reg.channel_signal == "BUY" or reg.bias == "bullish":
+        ok = decide_trade(None, settings=settings, soft=SoftContext(rsi=55), regression=reg)
         assert ok.ok is True
         assert ok.side == "BUY"
-        assert ok.reason == "bos_choch_regression_aligned"
+        assert ok.reason == "regression_signal_ok"
     else:
-        # Channel upgrade still counted hits in window
         assert sum(int(v) for k, v in reg.signal_counts.items() if k not in {"buy", "sell"} or True) >= 0

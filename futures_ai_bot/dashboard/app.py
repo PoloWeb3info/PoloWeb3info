@@ -87,7 +87,7 @@ def create_app() -> FastAPI:
             HUB.controls.mode = "live"
             await HUB.log_activity(
                 "AUTO ON · LIVE — watching BTC/ETH/SOL/BNB. "
-                "BOS+CHoCH (30m) + Reg (4h) → place; hold until opposite signal (no fixed TP).",
+                "4h Regression trend → place; hold until opposite signal (no fixed TP).",
                 level="warn",
             )
         else:
@@ -266,7 +266,7 @@ def create_app() -> FastAPI:
         _require_auth(request)
         raise HTTPException(
             status_code=403,
-            detail="manual_trade_disabled — press Start; bot places only on BOS+CHoCH+Regression signal",
+            detail="manual_trade_disabled — press Start; bot places only on 4h Regression signal",
         )
 
     @app.websocket("/ws")

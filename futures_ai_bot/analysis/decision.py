@@ -6,7 +6,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from futures_ai_bot.analysis.regression import RegressionTrend
-from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
+from futures_ai_bot.analysis.scoring import (
+    SoftContext,
+    ScoreBreakdown,
+    score_regression_side,
+    score_structure_side,
+)
 from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
 from futures_ai_bot.config.settings import FuturesSettings, load_settings
 from futures_ai_bot.structure.htf import HTFBias
@@ -29,7 +34,7 @@ class TradeDecision:
     triple: dict[str, Any] = field(default_factory=dict)
     htf: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "Deterministic BOS+CHoCH (30m) + Regression (4h) — not a profitability promise."
+        "Deterministic 4h Regression trend only — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -64,7 +69,7 @@ def _reject(
 
 
 def decide_trade(
-    mtf: MTFStructureSummary,
+    mtf: MTFStructureSummary | None = None,
     *,
     settings: FuturesSettings | None = None,
     soft: SoftContext | None = None,
@@ -72,68 +77,86 @@ def decide_trade(
     regression: RegressionTrend | None = None,
     htf: HTFBias | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL when 30m BOS+CHoCH and 4h Regression all agree."""
+    """Return BUY/SELL from 4h Regression by default (BOS/CHoCH optional/off)."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
+    mtf_reason = mtf.reason if mtf is not None else "regression_only"
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
             reason="signal_stale",
             rejects=["signal_stale"],
-            mtf_reason=mtf.reason,
+            mtf_reason=mtf_reason,
             htf=htf_dict,
         )
 
-    if mtf.reason == "tf_not_aligned" or (
-        mtf.direction.character in {"bullish", "bearish"}
-        and mtf.confirmation.character in {"bullish", "bearish"}
-        and mtf.direction.character != mtf.confirmation.character
-    ):
-        return _reject(
-            reason="tf_not_aligned",
-            rejects=["tf_not_aligned"],
-            mtf_reason=mtf.reason,
-            htf=htf_dict,
-        )
+    # --- Optional structure / BOS/CHoCH gates (off by default) ---
+    if bool(settings.require_structure_align):
+        if mtf is None:
+            return _reject(
+                reason="no_clear_structure",
+                rejects=["missing_mtf"],
+                mtf_reason=mtf_reason,
+                htf=htf_dict,
+            )
+        if mtf.reason == "tf_not_aligned" or (
+            mtf.direction.character in {"bullish", "bearish"}
+            and mtf.confirmation.character in {"bullish", "bearish"}
+            and mtf.direction.character != mtf.confirmation.character
+        ):
+            return _reject(
+                reason="tf_not_aligned",
+                rejects=["tf_not_aligned"],
+                mtf_reason=mtf.reason,
+                htf=htf_dict,
+            )
+        if mtf.bias not in {"bullish", "bearish"} or mtf.reason == "no_clear_structure":
+            return _reject(
+                reason="no_clear_structure",
+                rejects=["no_clear_structure"],
+                mtf_reason=mtf.reason,
+                htf=htf_dict,
+            )
+        if not mtf.agreed:
+            return _reject(
+                reason="tf_not_aligned",
+                rejects=["tf_not_aligned", mtf.reason],
+                mtf_reason=mtf.reason,
+                htf=htf_dict,
+            )
 
-    if mtf.bias not in {"bullish", "bearish"} or mtf.reason == "no_clear_structure":
-        return _reject(
-            reason="no_clear_structure",
-            rejects=["no_clear_structure"],
-            mtf_reason=mtf.reason,
-            htf=htf_dict,
-        )
-
-    if not mtf.agreed:
-        return _reject(
-            reason="tf_not_aligned",
-            rejects=["tf_not_aligned", mtf.reason],
-            mtf_reason=mtf.reason,
-            htf=htf_dict,
-        )
-
-    # Optional HTF structure pack (off by default — 30m BOS/CHoCH + 4h Reg)
     if bool(settings.require_htf_align):
         if htf is None or not htf.ok:
             return _reject(
                 reason="htf_conflict" if htf and "htf_conflict" in (htf.rejects or ()) else "htf_unclear",
                 rejects=list(htf.rejects) if htf else ["htf_unclear"],
                 soft_notes=htf.notes if htf else (),
-                mtf_reason=mtf.reason,
+                mtf_reason=mtf_reason,
                 htf=htf_dict,
             )
-        if htf.bias in {"bullish", "bearish"} and htf.bias != mtf.bias:
+        if (
+            mtf is not None
+            and htf.bias in {"bullish", "bearish"}
+            and htf.bias != mtf.bias
+        ):
             return _reject(
                 reason="htf_against_entry",
                 rejects=["htf_against_entry", f"htf={htf.bias}", f"entry={mtf.bias}"],
                 soft_notes=htf.notes,
-                mtf_reason=mtf.reason,
+                mtf_reason=mtf_reason,
                 htf=htf_dict,
             )
 
     triple: TripleAlign | None = None
     if bool(settings.require_triple_align):
+        if mtf is None:
+            return _reject(
+                reason="triple_not_aligned",
+                rejects=["missing_mtf"],
+                mtf_reason=mtf_reason,
+                htf=htf_dict,
+            )
         triple = align_bos_choch_regression(mtf, regression, settings=settings)
         if not triple.ok:
             reason = "triple_not_aligned"
@@ -149,12 +172,51 @@ def decide_trade(
                 reason=reason,
                 rejects=list(triple.rejects) or ["triple_not_aligned"],
                 soft_notes=triple.notes,
-                mtf_reason=mtf.reason,
+                mtf_reason=mtf_reason,
                 triple=triple.as_dict(),
                 htf=htf_dict,
             )
 
-    side: Side = "BUY" if mtf.bias == "bullish" else "SELL"
+    # --- Side from Regression (primary path) ---
+    side: Side | None = None
+    if not bool(settings.require_structure_align) and not bool(settings.require_triple_align):
+        if regression is None:
+            return _reject(
+                reason="regression_not_ready",
+                rejects=["missing_regression"],
+                mtf_reason=mtf_reason,
+                htf=htf_dict,
+            )
+        if regression.channel_signal in {"BUY", "SELL"}:
+            side = regression.channel_signal  # type: ignore[assignment]
+        elif regression.bias == "bullish":
+            side = "BUY"
+        elif regression.bias == "bearish":
+            side = "SELL"
+        else:
+            reason = "regression_not_ready"
+            rejects = ["regression_neutral"]
+            if "no_recent_channel_hit" in (regression.notes or ()):
+                reason = "regression_no_channel_hit"
+                rejects.append("regression_no_channel_hit")
+            return _reject(
+                reason=reason,
+                rejects=rejects,
+                soft_notes=tuple(regression.notes),
+                mtf_reason=mtf_reason,
+                htf=htf_dict,
+            )
+    else:
+        if mtf is None or mtf.bias not in {"bullish", "bearish"}:
+            return _reject(
+                reason="no_clear_structure",
+                rejects=["no_clear_structure"],
+                mtf_reason=mtf_reason,
+                htf=htf_dict,
+            )
+        side = "BUY" if mtf.bias == "bullish" else "SELL"
+
+    assert side is not None
     if side == "BUY" and not settings.allow_long:
         return _reject(
             reason="side_disabled",
@@ -176,20 +238,34 @@ def decide_trade(
                 reason="volume_ratio_below",
                 rejects=[f"volume_ratio_below:{settings.min_volume_ratio}"],
                 side=side,
-                mtf_reason=mtf.reason,
+                mtf_reason=mtf_reason,
                 triple=triple.as_dict() if triple else {},
                 htf=htf_dict,
             )
 
-    breakdown: ScoreBreakdown = score_structure_side(
-        side=side,
-        mtf=mtf,
-        soft=soft,
-        min_volume_ratio=settings.min_volume_ratio,
-        regression=regression,
-        triple_ok=bool(triple.ok) if triple else False,
-        htf=htf,
-    )
+    if not bool(settings.require_structure_align) and not bool(settings.require_triple_align):
+        breakdown = score_regression_side(
+            side=side,
+            soft=soft,
+            min_volume_ratio=settings.min_volume_ratio,
+            regression=regression,
+        )
+        ok_reason = "regression_signal_ok"
+    else:
+        assert mtf is not None
+        breakdown = score_structure_side(
+            side=side,
+            mtf=mtf,
+            soft=soft,
+            min_volume_ratio=settings.min_volume_ratio,
+            regression=regression,
+            triple_ok=bool(triple.ok) if triple else False,
+            htf=htf,
+        )
+        ok_reason = (
+            "bos_choch_regression_aligned" if settings.require_triple_align else "structure_score_ok"
+        )
+
     score = float(breakdown.total)
     if score < float(settings.min_signal_score):
         return _reject(
@@ -198,7 +274,7 @@ def decide_trade(
             score=score,
             soft_notes=breakdown.notes,
             breakdown=dict(breakdown.parts),
-            mtf_reason=mtf.reason,
+            mtf_reason=mtf_reason,
             side=side,
             triple=triple.as_dict() if triple else {},
             htf=htf_dict,
@@ -210,11 +286,21 @@ def decide_trade(
         side=side,
         score=score,
         tier=tier,
-        reason="bos_choch_regression_aligned" if settings.require_triple_align else "structure_score_ok",
+        reason=ok_reason,
         rejects=(),
         soft_notes=breakdown.notes,
         breakdown=dict(breakdown.parts),
-        mtf_reason=mtf.reason,
-        triple=triple.as_dict() if triple else {},
+        mtf_reason=mtf_reason,
+        triple=triple.as_dict() if triple else (
+            {
+                "ok": True,
+                "bias": "bullish" if side == "BUY" else "bearish",
+                "bos_direction": None,
+                "choch_direction": None,
+                "regression_bias": regression.bias if regression else None,
+            }
+            if regression
+            else {}
+        ),
         htf=htf_dict,
     )

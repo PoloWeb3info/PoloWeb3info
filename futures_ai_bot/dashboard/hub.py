@@ -29,7 +29,7 @@ class DashboardControls:
     symbol: str = "BTCUSDT"  # chart focus symbol
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "live"  # paper | live (server arming still required)
-    interval: str = "30m"
+    interval: str = "4h"
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
     chart_source: str = "live"  # live public fapi | demo
@@ -154,23 +154,7 @@ class BotHub:
                     "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        # Only latest BOS/CHoCH icons (engine already one-per-swing; still cap display)
-        for ev in (analysis.get("events") or [])[-4:]:
-            if ev.get("event_type") not in {"BOS", "CHoCH"}:
-                continue
-            marks.append(
-                {
-                    "time": (ev.get("open_time") or 0) / 1000
-                    if (ev.get("open_time") or 0) > 2e10
-                    else ev.get("open_time"),
-                    "price": ev.get("level"),
-                    "side": "BUY" if ev.get("direction") == "bullish" else "SELL",
-                    "kind": "structure",
-                    "symbol": sym,
-                    "reason": f"{ev.get('event_type')} {ev.get('direction')} · {ev.get('note') or ''}",
-                    "label": f"{ev.get('event_type')} {ev.get('direction')}",
-                }
-            )
+        # BOS/CHoCH markers removed — Regression-only signal path
         if analysis.get("decision"):
             d = analysis["decision"]
             marks.append(
@@ -366,34 +350,19 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """BOS+CHoCH on 30m + Regression on 4h; trade when all agree."""
+        """Regression trend only (4h) — no BOS/CHoCH entry signals."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
         from futures_ai_bot.config import load_settings
-        from futures_ai_bot.structure.mtf import summarize_mtf_structure
 
         settings = load_settings()
-        tf_struct = settings.confirmation_timeframe or settings.direction_timeframe or "30m"
         tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
-        rows_30m, rows_4h = await asyncio.gather(
-            asyncio.to_thread(self._public.klines, sym, tf_struct, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
-        )
-        candles_30m = parse_kline_rows(rows_30m)
+        rows_4h = await asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120)
         candles_4h = parse_kline_rows(rows_4h)
-        if len(candles_30m) < 20 or len(candles_4h) < 20:
+        if len(candles_4h) < 20:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
-        # BOS / CHoCH only on 30m (same series for direction + confirmation)
-        mtf = summarize_mtf_structure(
-            direction_candles=candles_30m,
-            confirmation_candles=candles_30m,
-            settings=settings,
-            direction_timeframe=tf_struct,
-            confirmation_timeframe=tf_struct,
-        )
-        # Regression trend only on 4h
         regression = compute_regression_trend(
             candles_4h,
             lookback=int(settings.regression_lookback),
@@ -403,28 +372,19 @@ class BotHub:
             extend_lines=True,
         )
 
-        vols = [c["volume"] for c in candles_30m[-21:-1] if c.get("volume")]
+        vols = [c["volume"] for c in candles_4h[-21:-1] if c.get("volume")]
         avg = sum(vols) / len(vols) if vols else 0.0
-        last_vol = float(candles_30m[-1].get("volume") or 0.0)
+        last_vol = float(candles_4h[-1].get("volume") or 0.0)
         ratio = (last_vol / avg) if avg > 0 else 0.0
         soft = SoftContext(volume_ratio=ratio)
         decision = decide_trade(
-            mtf,
+            None,
             settings=settings,
             soft=soft,
             signal_age_sec=0.0,
             regression=regression,
             htf=None,
         )
-        last_ev = mtf.confirmation.last_event or mtf.direction.last_event
-        events = []
-        bos = [e for e in mtf.confirmation.events if e.event_type == "BOS"]
-        choch = [e for e in mtf.confirmation.events if e.event_type == "CHoCH"]
-        for ev in list(bos[-1:]) + list(choch[-1:]):
-            row = ev.as_dict()
-            row["tf"] = tf_struct
-            events.append(row)
-        events = events[:4]
         reg_times: list[int] = []
         for c in candles_4h[regression.start_index : regression.end_index + 1]:
             t = int(c.get("open_time") or 0)
@@ -435,46 +395,42 @@ class BotHub:
             step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 14_400
             reg_times = [reg_times[0], reg_times[-1] + step * 8]
         triple = decision.triple or {}
-        mark = float(candles_30m[-1].get("close") or 0)
+        mark = float(candles_4h[-1].get("close") or 0)
         counts = dict(regression.signal_counts or {})
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
         hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel hit"
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
-        tf_txt = f"BOS/CHoCH={tf_struct} Reg={tf_reg}"
         if decision.ok:
             why_place = (
-                f"{decision.side} — 30m BOS+CHoCH + 4h Reg ({hit_txt}); "
-                f"{tf_txt}; {mtf.reason}; score {decision.score:.1f}; "
-                f"r={regression.pearson_r:.2f}; {count_txt}"
+                f"{decision.side} — 4h Regression only ({hit_txt}); "
+                f"score {decision.score:.1f}; r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{tf_txt}; MTF {mtf.reason}; BOS={triple.get('bos_direction')} "
-                f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')} "
-                f"({hit_txt}); {count_txt}; score={decision.score:.1f}"
+                f"Reg={regression.bias} ({hit_txt}); {count_txt}; score={decision.score:.1f}"
             )
         return {
             "ts": time.time(),
             "symbol": sym,
             "status": "ok",
-            "bias": mtf.bias,
-            "mtf_agreed": mtf.agreed,
-            "mtf_reason": mtf.reason,
-            "signal_timeframes": [tf_struct, tf_reg],
-            "structure_tf": tf_struct,
+            "bias": regression.bias,
+            "mtf_agreed": decision.ok,
+            "mtf_reason": "regression_only",
+            "signal_timeframes": [tf_reg],
+            "structure_tf": None,
             "regression_tf": tf_reg,
-            "direction_tf": tf_struct,
-            "confirmation_tf": tf_struct,
-            "direction_character": mtf.direction.character,
-            "confirmation_character": mtf.confirmation.character,
+            "direction_tf": tf_reg,
+            "confirmation_tf": tf_reg,
+            "direction_character": regression.bias,
+            "confirmation_character": regression.bias,
             "htf": {},
             "tf_4h_character": regression.bias,
-            "last_event": last_ev.as_dict() if last_ev else None,
-            "events": events,
+            "last_event": None,
+            "events": [],
             "regression": regression.as_dict(),
             "regression_by_tf": {"4h": regression.as_dict()},
             "regression_lines": regression.chart_lines(times=reg_times),
@@ -793,7 +749,7 @@ class BotHub:
                 await self.log_activity(f"loop_error: {exc}", level="error")
 
     async def maybe_auto_trade_watchlist(self) -> None:
-        """Auto place when BOS+CHoCH+Regression match on any watchlist pair."""
+        """Auto place when 4h Regression signal matches on any watchlist pair."""
         if not self.controls.trading_enabled or self.controls.kill_switch:
             return
         if self.controls.mode not in {"paper", "live"}:
@@ -845,7 +801,7 @@ class BotHub:
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "bos_choch_regression_aligned"),
+                    reason=str(d.get("reason") or "regression_signal_ok"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
@@ -855,7 +811,7 @@ class BotHub:
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "bos_choch_regression_aligned"),
+                    reason=str(d.get("reason") or "regression_signal_ok"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,

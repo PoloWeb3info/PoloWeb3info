@@ -58,6 +58,87 @@ def _tf_points(snap: StructureSnapshot, want: str, weight: float, notes: list[st
     return max(0.0, pts)
 
 
+def score_regression_side(
+    *,
+    side: Side,
+    soft: SoftContext | None = None,
+    min_volume_ratio: float = 1.5,
+    regression: RegressionTrend | None = None,
+) -> ScoreBreakdown:
+    """Score BUY/SELL from 4h Regression trend only (no BOS/CHoCH)."""
+    soft = soft or SoftContext()
+    parts: dict[str, float] = {}
+    notes: list[str] = []
+    want = "bullish" if side == "BUY" else "bearish"
+    want_side: Side = side
+
+    if regression is None:
+        return ScoreBreakdown(total=0.0, parts={"regression": 0.0}, notes=("missing_regression",))
+
+    if regression.channel_signal == want_side:
+        parts["reg_channel"] = 52.0
+        notes.append(f"channel_hit:{regression.channel_hit or 'hit'}")
+    elif regression.bias == want:
+        parts["reg_bias"] = 42.0
+        notes.append("regression_bias")
+    else:
+        parts["reg"] = 0.0
+        notes.append("regression_against_or_neutral")
+
+    r_abs = abs(float(regression.pearson_r))
+    if r_abs >= 0.5:
+        parts["pearson"] = 18.0
+    elif r_abs >= 0.25:
+        parts["pearson"] = 12.0
+    else:
+        parts["pearson"] = 4.0
+        notes.append("weak_pearson")
+
+    if regression.channel_hit:
+        parts["hit_bonus"] = 12.0
+    else:
+        parts["hit_bonus"] = 0.0
+
+    counts = regression.signal_counts or {}
+    buy_n = int(counts.get("buy", 0))
+    sell_n = int(counts.get("sell", 0))
+    if want_side == "BUY" and buy_n > sell_n:
+        parts["count_edge"] = 4.0
+    elif want_side == "SELL" and sell_n > buy_n:
+        parts["count_edge"] = 4.0
+    else:
+        parts["count_edge"] = 0.0
+
+    if soft.volume_ratio is not None:
+        if float(soft.volume_ratio) >= float(min_volume_ratio):
+            parts["volume"] = 8.0
+        else:
+            parts["volume"] = 0.0
+            notes.append(f"volume_ratio_soft:{soft.volume_ratio}<{min_volume_ratio}")
+    else:
+        parts["volume"] = 0.0
+
+    if soft.rsi is not None:
+        rsi = float(soft.rsi)
+        if side == "BUY" and 40.0 <= rsi <= 68.0:
+            parts["rsi"] = 4.0
+        elif side == "SELL" and 32.0 <= rsi <= 60.0:
+            parts["rsi"] = 4.0
+        else:
+            parts["rsi"] = 0.0
+    else:
+        parts["rsi"] = 0.0
+
+    ema = (soft.ema_trend or "").strip().lower()
+    if ema and ((side == "BUY" and ema == "bullish") or (side == "SELL" and ema == "bearish")):
+        parts["ema"] = 3.0
+    else:
+        parts["ema"] = 0.0
+
+    total = _clamp(sum(float(v) for v in parts.values()))
+    return ScoreBreakdown(total=total, parts=parts, notes=tuple(dict.fromkeys(notes)))
+
+
 def score_structure_side(
     *,
     side: Side,
