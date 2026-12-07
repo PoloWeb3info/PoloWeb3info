@@ -10,7 +10,7 @@ from typing import Any
 
 from spot_ta_bot.engines.runtime import BackendRuntime
 from spot_ta_bot.modules.strategy_controls import load_controls
-from spot_ta_bot.security import security_state
+from spot_ta_bot.security import live_execution_authorized, security_state
 
 WORKFLOW_STAGES: tuple[str, ...] = (
     "binance_market_data",
@@ -1173,6 +1173,7 @@ class SystemWorkflow:
         from spot_ta_bot.modules.futures.config import market_type_is_futures as _mt_fut
 
         _futures_mode = _mt_fut()
+        _live_exec_ok, _live_exec_reason = live_execution_authorized()
         if ctrl.kill_switch_active:
             exec_result = {
                 "engine": "order_engine",
@@ -1961,7 +1962,7 @@ class SystemWorkflow:
                 development_phases_snap.get("completion_pct") if isinstance(development_phases_snap, dict) else None
             ),
             live_mode_locked_unless_independently_approved=True,
-            live_orders_allowed=sec.live_orders_allowed,
+            live_orders_allowed=_live_exec_ok,
             hard_rules={
                 "phases_are_sequential_guidance_not_live_unlock": True,
                 "live_mode_remains_locked_unless_independently_approved": True,
@@ -1995,7 +1996,7 @@ class SystemWorkflow:
                 else None
             ),
             live_trading_disabled_until_legal_and_independent_approval=True,
-            live_orders_allowed=sec.live_orders_allowed,
+            live_orders_allowed=_live_exec_ok,
             hard_rules={
                 "project_incomplete_until_all_criteria_satisfied": True,
                 "live_trading_disabled_until_legal_and_independent_approval": True,

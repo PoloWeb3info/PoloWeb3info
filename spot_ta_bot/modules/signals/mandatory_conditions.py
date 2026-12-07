@@ -18,7 +18,31 @@ from typing import Any
 from spot_ta_bot.modules.analysis.engine import AnalysisSnapshot
 from spot_ta_bot.modules.market.engine import MarketSnapshot
 from spot_ta_bot.modules.signals.engine import TradeSignal
-from spot_ta_bot.security import security_state
+from spot_ta_bot.security import live_execution_authorized, security_state
+
+
+def _futures_mtf_confluence_ok(mtf: dict[str, Any] | None, scored: dict[str, Any] | None) -> bool:
+    """Futures path: 15m+30m agree + score floor — bypass spot-era regression/setup only.
+
+    Requires explicit MARKET_TYPE=futures (no default) so spot-era unit tests stay strict.
+    """
+    raw = (os.getenv("MARKET_TYPE") or os.getenv("TRADE_MARKET") or "").strip().lower()
+    if raw not in {"futures", "usdtm", "perp", "perpetual", "fapi"}:
+        return False
+    try:
+        from spot_ta_bot.modules.futures.config import load_futures_config
+
+        min_score = float(load_futures_config().min_signal_score or 80)
+    except Exception:  # noqa: BLE001
+        min_score = 80.0
+    mtf = mtf or {}
+    scored = scored or {}
+    direction = mtf.get("direction") if isinstance(mtf.get("direction"), dict) else {}
+    confirmation = mtf.get("confirmation") if isinstance(mtf.get("confirmation"), dict) else {}
+    d = str(direction.get("bias") or "").lower()
+    c = str(confirmation.get("bias") or "").lower()
+    score = float(scored.get("score") or 0)
+    return d == c and d in {"bullish", "bearish"} and score >= min_score
 
 MANDATORY_CONDITIONS: tuple[str, ...] = (
     "higher_timeframe_confirmation",
@@ -339,9 +363,22 @@ def evaluate_mandatory_buy_conditions(
     soft_live = bool(strategy_eval.get("soft_live_winner") or (winner_meta or {}).get("soft_live"))
     live_mode = str(requested_mode or os.getenv("TRADING_MODE") or "").strip().lower() == "live"
     soft_htf_on = (os.getenv("LIVE_SOFT_HTF") or "1").strip().lower() in {"1", "true", "yes", "on"}
+    fut_confluence = _futures_mtf_confluence_ok(
+        mtf if isinstance(mtf, dict) else {},
+        scored if isinstance(scored, dict) else {},
+    )
     h1_ok = True
     h1_detail = "mtf_unavailable"
-    if mtf.get("ready"):
+    if mtf.get("ready") and conf.get("veto"):
+        h1_ok = False
+        h1_detail = f"veto:{conf.get('veto_reason')}"
+    elif fut_confluence and mtf.get("ready"):
+        # Futures long/short: both TFs agree — do not require spot-era bullish-only HTF.
+        h1_ok = True
+        h1_detail = (
+            f"futures_mtf_aligned {dir_tf}={direction.get('bias')} {conf_tf}={confirmation.get('bias')}"
+        )
+    elif mtf.get("ready"):
         if conf.get("veto"):
             h1_ok = False
             h1_detail = f"veto:{conf.get('veto_reason')}"
@@ -391,12 +428,14 @@ def evaluate_mandatory_buy_conditions(
             and conf.get("buy_candidate")
             and (reg.get("near_lower") or "lower_channel_reclaim" in buy_codes)
         )
+        or fut_confluence
     )
     results.append(
         ConditionResult(
             "primary_strategy_setup",
             setup_ok,
-            f"opp={opp} winner={(winner or {}).get('strategy_id')} channel={buy_codes} mtf_buy={bool(conf.get('buy_candidate'))}",
+            f"opp={opp} winner={(winner or {}).get('strategy_id')} channel={buy_codes} "
+            f"mtf_buy={bool(conf.get('buy_candidate'))} futures_confluence={fut_confluence}",
         )
     )
 
@@ -492,11 +531,15 @@ def evaluate_mandatory_buy_conditions(
         )
     if cfg.require_regression_trend_signal:
         reg_ok = data_ok and has_reg_buy_signal
+        # Futures long/short confluence does not require spot-era bullish regression reclaim.
+        if fut_confluence and data_ok:
+            reg_ok = True
         reg_detail = (
             f"ready={reg_ready} reason={reg_reason or 'ok'} class={cls} "
             f"buy_codes={buy_codes} setup={setup_hit} factor_setup={factor_setup} "
             f"near_lower={near_lower} vbr_c_setup={vbr_c_setup} "
-            f"require_setup={int(require_setup)} signal_ok={has_reg_buy_signal}"
+            f"require_setup={int(require_setup)} signal_ok={has_reg_buy_signal} "
+            f"futures_confluence={fut_confluence}"
         )
     else:
         reg_ok = data_ok
@@ -586,13 +629,14 @@ def evaluate_mandatory_buy_conditions(
     )
 
     # 10) Execution mode and legal authorization
+    # Futures: FUTURES_LIVE_ENABLED path (spot LIVE_TRADING_ENABLED stays false by design).
     mode = (requested_mode or "simulation").lower()
     if mode in {"simulation", "paper", "backtest"}:
         mode_ok = True
         mode_detail = f"mode={mode}_permitted"
     elif mode == "live":
-        mode_ok = bool(sec.live_orders_allowed)
-        mode_detail = f"live allowed={mode_ok} reason={sec.reason}"
+        mode_ok, live_reason = live_execution_authorized()
+        mode_detail = f"live allowed={mode_ok} reason={live_reason} spot_sec={sec.reason}"
     else:
         mode_ok = False
         mode_detail = f"unknown_mode={mode}"

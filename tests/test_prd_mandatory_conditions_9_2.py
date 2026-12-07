@@ -148,6 +148,11 @@ def test_htf_veto_blocks_executable_buy() -> None:
 
 def test_live_soft_htf_allows_neutral_1h_with_bullish_15m(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LIVE_SOFT_HTF", "1")
+    monkeypatch.setenv("MARKET_TYPE", "spot")  # spot-era soft HTF path (not futures gate)
+    monkeypatch.setattr(
+        "spot_ta_bot.modules.signals.mandatory_conditions.live_execution_authorized",
+        lambda: (True, "authorized"),
+    )
     monkeypatch.setattr(
         "spot_ta_bot.modules.signals.mandatory_conditions.security_state",
         lambda: type(

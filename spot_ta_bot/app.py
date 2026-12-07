@@ -27,7 +27,7 @@ from spot_ta_bot.modules.performance_metrics import (
 from spot_ta_bot.modules.risk import RiskEngine
 from spot_ta_bot.modules.strategy_controls import load_controls
 from spot_ta_bot.modules.system_status import system_status_from_runtime
-from spot_ta_bot.security import security_state
+from spot_ta_bot.security import live_execution_authorized, security_state
 from spot_ta_bot.status_io import write_status
 from spot_ta_bot.workflow import WORKFLOW_STAGES, SystemWorkflow
 
@@ -88,17 +88,24 @@ class SpotTABot:
         self.cfg = cfg or load_config()
         self.cfg.validate()
         mode = self.cfg.trading_mode
-        from spot_ta_bot.security import security_state
+        from spot_ta_bot.security import live_execution_authorized, security_state
 
         sec = security_state()
-        if mode == "live" and not sec.live_orders_allowed:
+        live_ok, live_reason = live_execution_authorized()
+        if mode == "live" and not live_ok:
             logger.warning(
-                "trading_mode=live requested but live orders gated by PRD §2 #15 (%s)",
+                "trading_mode=live requested but live orders gated (%s; spot_sec=%s)",
+                live_reason,
                 sec.reason,
             )
             effective_mode = "simulation"
-        elif mode == "live" and sec.live_orders_allowed:
-            logger.warning("LIVE TRADING AUTHORIZED — real Binance spot orders enabled")
+        elif mode == "live" and live_ok:
+            logger.warning(
+                "LIVE TRADING AUTHORIZED — market=%s reason=%s (spot LIVE flag stays %s)",
+                self.cfg.market_type,
+                live_reason,
+                sec.live_trading_enabled_flag,
+            )
             effective_mode = "live"
         else:
             effective_mode = mode if mode in {"simulation", "paper", "backtest", "live"} else "simulation"
@@ -153,10 +160,11 @@ class SpotTABot:
         # Recently evaluated symbols that rejected — rotate away briefly to hunt setups.
         self._signal_hunt_cooldown: list[str] = []
         # PRD §14 Mode 3: restart never promotes live — execution stays sim until gates pass.
-        if self._requested_mode == "live" and not security_state().live_orders_allowed:
+        _live_ok, _live_reason = live_execution_authorized()
+        if self._requested_mode == "live" and not _live_ok:
             logger.warning(
                 "Mode 3 live requested but blocked (%s); never auto-enabled after restart",
-                security_state().reason,
+                _live_reason,
             )
 
     def _hydrate_live_open_positions(self, bal: dict[str, Any] | None = None) -> list[str]:
@@ -803,8 +811,10 @@ class SpotTABot:
             "backend_engines": self.backend.engine_status_block(),
             "backend_engine_catalog": list(BACKEND_ENGINES),
             "security": {
-                "live_orders_allowed": sec.live_orders_allowed,
-                "reason": sec.reason,
+                "live_orders_allowed": live_ok if mode == "live" else sec.live_orders_allowed,
+                "reason": live_reason if mode == "live" else sec.reason,
+                "spot_live_orders_allowed": sec.live_orders_allowed,
+                "spot_reason": sec.reason,
                 "legal_requirements_verified": sec.legal_requirements_verified,
                 "live_trading_enabled_flag": sec.live_trading_enabled_flag,
             },
@@ -1290,8 +1300,10 @@ class SpotTABot:
             "order_path": "strategy_intent → risk_approval → order_management",
             "invariant": result.get("invariant"),
             "security": {
-                "live_orders_allowed": sec.live_orders_allowed,
-                "reason": sec.reason,
+                "live_orders_allowed": (live_execution_authorized()[0]),
+                "reason": (live_execution_authorized()[1]),
+                "spot_live_orders_allowed": sec.live_orders_allowed,
+                "spot_reason": sec.reason,
                 "legal_requirements_verified": sec.legal_requirements_verified,
                 "live_trading_enabled_flag": sec.live_trading_enabled_flag,
                 "api_key_present": sec.api_key_present,
@@ -1318,8 +1330,8 @@ class SpotTABot:
             risk=status["risk"],
             trading_mode=status["trading_mode"],
             effective_execution_mode=status["effective_execution_mode"],
-            live_orders_allowed=sec.live_orders_allowed,
-            security_reason=sec.reason,
+            live_orders_allowed=live_execution_authorized()[0],
+            security_reason=live_execution_authorized()[1],
         )
         status["_candles_for_db"] = candles
         db_write = self.db.persist_cycle(status)
@@ -1341,7 +1353,7 @@ class SpotTABot:
             len(BACKEND_ENGINES),
             (self.db_startup.get("postgres") or {}).get("ok"),
             (self.db_startup.get("redis") or {}).get("ok"),
-            security_state().live_orders_allowed,
+            live_execution_authorized()[0],
         )
         try:
             while self.running:
