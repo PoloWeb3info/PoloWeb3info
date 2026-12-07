@@ -62,6 +62,13 @@ def test_futures_live_gate_independent_of_spot_flag(monkeypatch) -> None:
     assert gate3["reason"] == "authorized"
 
 
+def test_volume_spike_config_defaults_optional(monkeypatch) -> None:
+    monkeypatch.setenv("MARKET_TYPE", "futures")
+    monkeypatch.delenv("FUTURES_REQUIRE_VOLUME_SPIKE", raising=False)
+    cfg = load_futures_config()
+    assert cfg.require_volume_spike is False
+
+
 def test_open_futures_dry_when_unarmed(monkeypatch) -> None:
     monkeypatch.setenv("MARKET_TYPE", "futures")
     monkeypatch.setenv("FUTURES_LIVE_ENABLED", "0")
@@ -114,21 +121,33 @@ def test_spot_live_removed(monkeypatch) -> None:
     assert out.get("reason") == "spot_live_removed_use_futures"
 
 
-def test_futures_signal_rsi_volume_filters() -> None:
+def test_futures_signal_volume_optional_rsi_hard() -> None:
     from spot_ta_bot.modules.futures.signals import evaluate_futures_signal
 
-    ok = evaluate_futures_signal(
-        direction={"bias": "bullish", "rsi": 55, "ema_trend": "bullish", "volume_ratio": 1.8},
-        confirmation={"bias": "bullish", "rsi": 52, "ema_trend": "bullish", "volume_ratio": 1.8},
+    # Low volume still OK when spike not required (default).
+    soft = evaluate_futures_signal(
+        direction={"bias": "bullish", "rsi": 55, "ema_trend": "bullish", "volume_ratio": 0.8},
+        confirmation={"bias": "bullish", "rsi": 52, "ema_trend": "bullish", "volume_ratio": 0.8},
         signal_score=85,
+        require_volume_spike=False,
     )
-    assert ok["ok"] is True
-    assert ok["side"] == "BUY"
+    assert soft["ok"] is True
+    assert soft["side"] == "BUY"
+    assert soft.get("soft_notes")
 
-    bad = evaluate_futures_signal(
+    # Hard volume filter when explicitly required.
+    hard = evaluate_futures_signal(
+        direction={"bias": "bullish", "rsi": 55, "ema_trend": "bullish", "volume_ratio": 0.8},
+        confirmation={"bias": "bullish", "rsi": 52, "ema_trend": "bullish", "volume_ratio": 0.8},
+        signal_score=85,
+        require_volume_spike=True,
+    )
+    assert hard["ok"] is False
+
+    bad_rsi = evaluate_futures_signal(
         direction={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
         confirmation={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
         signal_score=85,
     )
-    assert bad["ok"] is False
-    assert bad["reason"] == "futures_signal_filters"
+    assert bad_rsi["ok"] is False
+    assert bad_rsi["reason"] == "futures_signal_filters"

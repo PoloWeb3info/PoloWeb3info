@@ -170,6 +170,8 @@ def open_futures_position(
         min_score=float(cfg.min_signal_score),
         allow_long=bool(cfg.allow_long),
         allow_short=bool(cfg.allow_short),
+        min_volume_ratio=float(getattr(cfg, "min_volume_ratio", 1.5) or 1.5),
+        require_volume_spike=bool(getattr(cfg, "require_volume_spike", False)),
     )
     if not sig.get("ok"):
         return {

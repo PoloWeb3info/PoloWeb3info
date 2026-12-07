@@ -46,10 +46,13 @@ class FuturesConfig:
     require_api_futures_permission: bool = True
     # Separate from spot LIVE_TRADING_ENABLED — must be explicitly armed.
     futures_live_enabled: bool = False
+    # Volume ≥1.5× is optional soft note unless require_volume_spike=True.
+    require_volume_spike: bool = False
+    min_volume_ratio: float = 1.5
     note: str = (
         "USDT-M Top 100 futures path. Low leverage for small equity. "
         "Spot live placement disabled while MARKET_TYPE=futures. "
-        "FUTURES_LIVE_ENABLED must be 1 to place real futures orders. "
+        "FUTURES_LIVE_ENABLED=1 places real futures orders. "
         "No profitability promise."
     )
     extra: dict[str, Any] = field(default_factory=dict)
@@ -99,4 +102,11 @@ def load_futures_config() -> FuturesConfig:
         "yes",
         "on",
     }
+    cfg.require_volume_spike = (os.getenv("FUTURES_REQUIRE_VOLUME_SPIKE") or "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    cfg.min_volume_ratio = float(os.getenv("FUTURES_MIN_VOLUME_RATIO") or cfg.min_volume_ratio)
     return cfg
