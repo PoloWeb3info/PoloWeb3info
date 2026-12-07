@@ -73,11 +73,12 @@ def create_app() -> FastAPI:
         try:
             await HUB.refresh_klines()
             await HUB.refresh_market()
+            await HUB.refresh_analysis()
         except Exception:
             pass
         await HUB.ensure_demo_loop()
         await HUB.log_activity(
-            "Dashboard started. Public chart live; API keys optional; live trading gated.",
+            "Dashboard started. Live chart + MTF analysis on; API keys optional; live trading gated.",
         )
 
     @app.get("/", response_class=HTMLResponse)

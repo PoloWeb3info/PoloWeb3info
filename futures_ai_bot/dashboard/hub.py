@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import random
 import time
 import uuid
@@ -49,6 +48,8 @@ class BotHub:
     candles: list[dict[str, Any]] = field(default_factory=list)
     market: dict[str, Any] = field(default_factory=dict)
     account_summary: dict[str, Any] = field(default_factory=dict)
+    analysis: dict[str, Any] = field(default_factory=dict)
+    analysis_history: Deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))
     last_price: float = 50_000.0
     mark_price: float = 50_000.0
     subscribers: set[Any] = field(default_factory=set)
@@ -57,6 +58,8 @@ class BotHub:
     _public: BinanceFuturesPublicClient = field(default_factory=BinanceFuturesPublicClient)
     _last_kline_fetch: float = 0.0
     _last_account_fetch: float = 0.0
+    _last_analysis_fetch: float = 0.0
+    _last_analysis_trade_ts: float = 0.0
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -67,6 +70,8 @@ class BotHub:
             "mark_price": self.mark_price,
             "market": dict(self.market),
             "account": dict(self.account_summary),
+            "analysis": dict(self.analysis),
+            "analysis_history": list(self.analysis_history)[-20:],
             "api_keys": api_key_status().as_dict(),
             "signals": list(self.signals)[-30:],
             "activities": list(self.activities)[-50:],
@@ -101,6 +106,10 @@ class BotHub:
                     "sl": t.get("sl"),
                     "tp": t.get("tp"),
                     "position_id": t.get("position_id"),
+                    "reason": t.get("reason") or t.get("why"),
+                    "structure": t.get("structure_type"),
+                    "score": t.get("score"),
+                    "label": f"ENTRY {t.get('side')} · {t.get('reason') or t.get('structure_type') or ''}",
                 }
             )
         for t in list(self.closed_trades)[-20:]:
@@ -112,6 +121,38 @@ class BotHub:
                     "kind": "exit",
                     "exit_reason": t.get("exit_reason"),
                     "position_id": t.get("position_id"),
+                    "reason": t.get("reason"),
+                    "label": f"EXIT {t.get('exit_reason')} · {t.get('reason') or ''}",
+                }
+            )
+        # Structure event markers from latest analysis
+        for ev in (self.analysis.get("events") or [])[-8:]:
+            marks.append(
+                {
+                    "time": (ev.get("open_time") or 0) / 1000 if (ev.get("open_time") or 0) > 2e10 else ev.get("open_time"),
+                    "price": ev.get("level"),
+                    "side": "BUY" if ev.get("direction") == "bullish" else "SELL",
+                    "kind": "structure",
+                    "reason": f"{ev.get('event_type')} {ev.get('direction')} · {ev.get('note') or ''}",
+                    "label": f"{ev.get('event_type')} {ev.get('direction')}",
+                }
+            )
+        # Latest decision marker at current price
+        if self.analysis.get("decision"):
+            d = self.analysis["decision"]
+            marks.append(
+                {
+                    "time": self.analysis.get("ts") or time.time(),
+                    "price": self.last_price,
+                    "side": d.get("side") or "BUY",
+                    "kind": "signal" if d.get("ok") else "reject",
+                    "reason": d.get("reason"),
+                    "score": d.get("score"),
+                    "label": (
+                        f"SIGNAL {d.get('side')} score={d.get('score')} · {d.get('reason')}"
+                        if d.get("ok")
+                        else f"NO TRADE · {d.get('reason')}"
+                    ),
                 }
             )
         return marks
@@ -281,6 +322,99 @@ class BotHub:
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
+    async def refresh_analysis(self) -> None:
+        """Live MTF structure + deterministic score decision (why trade / why not)."""
+        from futures_ai_bot.analysis.decision import decide_trade
+        from futures_ai_bot.analysis.scoring import SoftContext
+        from futures_ai_bot.config import load_settings
+        from futures_ai_bot.structure.mtf import summarize_mtf_structure
+
+        sym = self.controls.symbol
+        settings = load_settings()
+        try:
+            dir_rows = await asyncio.to_thread(
+                self._public.klines, sym, settings.direction_timeframe, limit=120
+            )
+            conf_rows = await asyncio.to_thread(
+                self._public.klines, sym, settings.confirmation_timeframe, limit=120
+            )
+            direction = parse_kline_rows(dir_rows)
+            confirmation = parse_kline_rows(conf_rows)
+            if len(direction) < 20 or len(confirmation) < 20:
+                self.analysis = {
+                    "ts": time.time(),
+                    "symbol": sym,
+                    "status": "warming",
+                    "why": "need_more_candles",
+                }
+                return
+            mtf = summarize_mtf_structure(
+                direction_candles=direction,
+                confirmation_candles=confirmation,
+                settings=settings,
+            )
+            # Soft volume context from confirmation TF
+            vols = [c["volume"] for c in confirmation[-21:-1] if c.get("volume")]
+            avg = sum(vols) / len(vols) if vols else 0.0
+            last_vol = float(confirmation[-1].get("volume") or 0.0)
+            ratio = (last_vol / avg) if avg > 0 else 0.0
+            soft = SoftContext(volume_ratio=ratio)
+            decision = decide_trade(mtf, settings=settings, soft=soft, signal_age_sec=0.0)
+            last_ev = mtf.confirmation.last_event or mtf.direction.last_event
+            events = []
+            for snap in (mtf.direction, mtf.confirmation):
+                for ev in snap.events[-4:]:
+                    events.append(ev.as_dict())
+            why_place = None
+            why_reject = None
+            if decision.ok:
+                why_place = (
+                    f"{decision.side} because {decision.reason}; "
+                    f"MTF {mtf.reason}; score {decision.score:.1f}; "
+                    f"structure={getattr(last_ev, 'event_type', None) or mtf.bias}"
+                )
+            else:
+                why_reject = (
+                    f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
+                    f"MTF {mtf.reason}; score={decision.score:.1f}"
+                )
+            payload = {
+                "ts": time.time(),
+                "symbol": sym,
+                "status": "ok",
+                "bias": mtf.bias,
+                "mtf_agreed": mtf.agreed,
+                "mtf_reason": mtf.reason,
+                "direction_tf": mtf.direction_timeframe,
+                "confirmation_tf": mtf.confirmation_timeframe,
+                "direction_character": mtf.direction.character,
+                "confirmation_character": mtf.confirmation.character,
+                "last_event": last_ev.as_dict() if last_ev else None,
+                "events": events,
+                "decision": decision.as_dict(),
+                "why_place": why_place,
+                "why_reject": why_reject,
+                "volume_ratio": round(ratio, 3),
+                "mark": self.mark_price,
+                "last": self.last_price,
+            }
+            self.analysis = payload
+            self.analysis_history.append(
+                {
+                    "ts": payload["ts"],
+                    "ok": decision.ok,
+                    "side": decision.side,
+                    "score": decision.score,
+                    "reason": decision.reason,
+                    "why": why_place or why_reject,
+                }
+            )
+            self._last_analysis_fetch = time.time()
+            await self.broadcast({"type": "analysis", "analysis": payload})
+        except Exception as exc:  # noqa: BLE001
+            self.analysis = {"ts": time.time(), "status": "error", "why": str(exc)[:180]}
+            await self.log_activity(f"analysis_error: {exc}", level="warn")
+
     async def refresh_account_readonly(self) -> None:
         key, secret = load_api_credentials()
         if not key or not secret:
@@ -410,6 +544,8 @@ class BotHub:
 
                 if now - self._last_account_fetch > 20:
                     await self.refresh_account_readonly()
+                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 15:
+                    await self.refresh_analysis()
 
                 await self.broadcast(
                     {
@@ -418,6 +554,7 @@ class BotHub:
                         "price": self.last_price,
                         "mark_price": self.mark_price,
                         "market": self.market,
+                        "analysis": self.analysis,
                         "ts": time.time(),
                         "chart": {
                             "candles": self.candles[-180:],
@@ -465,27 +602,45 @@ class BotHub:
                         still_open.append(t)
                 self.open_trades = still_open
 
+                # Analysis-driven paper entries (not random) when Start is on
                 if (
                     self.controls.trading_enabled
                     and not self.controls.kill_switch
                     and self.controls.mode == "paper"
                     and len(self.open_trades) < 3
-                    and random.random() < 0.05
+                    and self.analysis.get("decision", {}).get("ok")
+                    and now - self._last_analysis_trade_ts > 90
                 ):
-                    side = "BUY" if math.sin(time.time() / 17) > 0 else "SELL"
-                    score = round(80 + random.random() * 15, 1)
-                    sig = {
-                        "symbol": self.controls.symbol,
-                        "side": side,
-                        "score": score,
-                        "reason": "structure_score_ok",
-                        "structure": "bos_cont" if side == "BUY" else "choch_shift",
-                        "tf": self.controls.interval,
-                        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                    await self.push_signal(sig)
-                    if score >= 80:
-                        await self.place_paper_trade(side=side, score=score, structure=sig["structure"])
+                    d = self.analysis["decision"]
+                    side = str(d.get("side") or "").upper()
+                    score = float(d.get("score") or 0)
+                    if side in {"BUY", "SELL"} and score >= 80:
+                        structure = (
+                            (self.analysis.get("last_event") or {}).get("event_type")
+                            or self.analysis.get("bias")
+                            or "structure"
+                        )
+                        why = self.analysis.get("why_place") or d.get("reason")
+                        sig = {
+                            "symbol": self.controls.symbol,
+                            "side": side,
+                            "score": score,
+                            "reason": d.get("reason"),
+                            "why": why,
+                            "structure": structure,
+                            "tf": f"{self.analysis.get('direction_tf')}+{self.analysis.get('confirmation_tf')}",
+                            "breakdown": d.get("breakdown") or {},
+                            "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        }
+                        await self.push_signal(sig)
+                        await self.place_paper_trade(
+                            side=side,
+                            score=score,
+                            structure=str(structure),
+                            reason=str(d.get("reason") or "structure_score_ok"),
+                            why=str(why or ""),
+                        )
+                        self._last_analysis_trade_ts = now
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -497,6 +652,8 @@ class BotHub:
         side: str,
         score: float,
         structure: str = "unknown",
+        reason: str = "manual_or_signal",
+        why: str = "",
     ) -> dict[str, Any]:
         if self.controls.kill_switch:
             raise PermissionError("kill_switch_on")
@@ -513,6 +670,7 @@ class BotHub:
         else:
             sl = px * (1 + sl_pct / 100)
             tp = px * (1 - tp_pct / 100)
+        why_text = why or f"{side} @ score {score} · {reason} · {structure}"
         trade = {
             "position_id": f"pos-{uuid.uuid4().hex[:8]}",
             "symbol": self.controls.symbol,
@@ -527,6 +685,8 @@ class BotHub:
             "tp": tp,
             "score": score,
             "structure_type": structure,
+            "reason": reason,
+            "why": why_text,
             "opened_at": time.time(),
             "mode": self.controls.mode,
             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -537,7 +697,7 @@ class BotHub:
         )
         await self.log_activity(
             f"Trade placed {side} {trade['symbol']} @ {px:.4f} SL={sl:.4f} TP={tp:.4f} "
-            f"({self.controls.margin_type} {lev}x ${margin})",
+            f"WHY: {why_text}",
             level="trade",
             extra=trade,
         )

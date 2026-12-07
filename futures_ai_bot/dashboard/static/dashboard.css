@@ -168,3 +168,14 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
 .checklist { line-height: 1.6; }
 .sep { border: none; border-top: 1px solid var(--line); margin: 18px 0; }
 .foot { font-size: 0.78rem; }
+.why-banner {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #121820;
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+.why-banner.ok { color: var(--good); border-color: #2f6b4f; }
+.why-banner.no { color: var(--warn); }

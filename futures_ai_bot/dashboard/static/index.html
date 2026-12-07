@@ -122,10 +122,21 @@
       <main class="grid">
         <section class="panel chart-panel">
           <div class="panel-head">
-            <h2>Real futures chart</h2>
-            <span class="muted" id="chart-meta">entry · SL · TP</span>
+            <h2>Live Binance chart</h2>
+            <span class="muted" id="chart-meta">entry · SL · TP · why</span>
           </div>
-          <canvas id="chart" width="900" height="380"></canvas>
+          <canvas id="chart" width="900" height="400"></canvas>
+          <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>Live analysis</h2><span class="muted">MTF structure + score</span></div>
+          <div id="analysis" class="list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>Why trade / reject</h2><span class="muted">side panel reason</span></div>
+          <div id="why" class="list"></div>
         </section>
 
         <section class="panel">
@@ -134,17 +145,17 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Paper positions</h2><span class="muted">entry · SL · TP</span></div>
+          <div class="panel-head"><h2>Paper positions</h2><span class="muted">entry · SL · TP · why</span></div>
           <div id="opens" class="list"></div>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Exchange positions</h2><span class="muted">read-only via API</span></div>
+          <div class="panel-head"><h2>Live tracking</h2><span class="muted">exchange positions</span></div>
           <div id="ex-pos" class="list"></div>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Open orders / algo</h2><span class="muted">read-only</span></div>
+          <div class="panel-head"><h2>Open orders / algo</h2><span class="muted">live SL/TP tracking</span></div>
           <div id="orders" class="list"></div>
         </section>
 

@@ -67,6 +67,30 @@
     $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
   }
 
+  function renderAnalysis(a) {
+    const el = $("analysis");
+    const whyEl = $("why");
+    const banner = $("chart-why");
+    if (!a || !Object.keys(a).length) {
+      el.innerHTML = `<div class="muted">Waiting for live analysis…</div>`;
+      whyEl.innerHTML = `<div class="muted">—</div>`;
+      return;
+    }
+    const d = a.decision || {};
+    el.innerHTML = `<div class="item">
+      <div class="row"><strong>${a.symbol || ""}</strong><span>${a.status || ""}</span></div>
+      <div>Bias <b>${a.bias || "—"}</b> · MTF ${a.mtf_agreed ? "aligned" : "not aligned"} (${a.mtf_reason || ""})</div>
+      <div class="muted">${a.direction_tf}: ${a.direction_character || "—"} · ${a.confirmation_tf}: ${a.confirmation_character || "—"}</div>
+      <div>Decision: <span class="${(d.side || "").toLowerCase()}">${d.ok ? d.side : "NO TRADE"}</span> · score ${fmtNum(d.score, 1)} · ${d.reason || ""}</div>
+      <div class="muted">Vol ratio ${a.volume_ratio ?? "—"} · mark ${fmtNum(a.mark, 2)}</div>
+    </div>`;
+    const whyText = a.why_place || a.why_reject || a.why || "—";
+    whyEl.innerHTML = `<div class="item"><div class="row"><strong>${d.ok ? "WHY PLACE" : "WHY REJECT"}</strong><span>${fmtTime(a.ts)}</span></div><div>${whyText}</div>
+      <div class="muted">rejects: ${(d.rejects || []).join(", ") || "none"}</div></div>`;
+    banner.textContent = whyText;
+    banner.className = "why-banner " + (d.ok ? "ok" : "no");
+  }
+
   function renderSignals(rows) {
     $("signals").innerHTML =
       (rows || [])
@@ -75,7 +99,8 @@
         .map(
           (s) => `<div class="item">
         <div class="row"><strong class="${(s.side || "").toLowerCase()}">${s.side || "?"} ${s.symbol || ""}</strong><span>score ${s.score ?? "—"}</span></div>
-        <div class="muted">${s.when || fmtTime(s.ts)} · ${s.reason || ""} · ${s.structure || ""} · ${s.tf || ""}</div>
+        <div>${s.why || s.reason || ""}</div>
+        <div class="muted">${s.when || fmtTime(s.ts)} · ${s.structure || ""} · ${s.tf || ""}</div>
       </div>`
         )
         .join("") || `<div class="muted">No signals yet</div>`;
@@ -88,7 +113,8 @@
           (t) => `<div class="item">
         <div class="row"><strong class="${(t.side || "").toLowerCase()}">${t.side} ${t.symbol}</strong><span>${t.margin_type || ""} ${t.leverage || ""}x</span></div>
         <div>Entry ${fmtNum(t.entry_price, 4)} · SL ${fmtNum(t.sl, 4)} · TP ${fmtNum(t.tp, 4)}</div>
-        <div class="muted">${t.when || fmtTime(t.opened_at)} · margin $${t.margin_usdt} · score ${t.score}</div>
+        <div><b>Why:</b> ${t.why || t.reason || "—"}</div>
+        <div class="muted">${t.when || fmtTime(t.opened_at)} · margin $${t.margin_usdt} · score ${t.score} · ${t.structure_type || ""}</div>
       </div>`
         )
         .join("") || `<div class="muted">No paper positions</div>`;
@@ -256,7 +282,18 @@
       ctx.fill();
       ctx.fillStyle = "#e7eef7";
       ctx.font = "11px sans-serif";
-      ctx.fillText(m.kind === "exit" ? `EXIT ${m.exit_reason || ""}` : `ENTRY ${m.side || ""}`, x + 8, py - 6);
+      const label =
+        m.label ||
+        (m.kind === "exit"
+          ? `EXIT ${m.exit_reason || ""}`
+          : m.kind === "structure"
+            ? m.reason || "structure"
+            : m.kind === "reject"
+              ? `NO TRADE · ${m.reason || ""}`
+              : m.kind === "signal"
+                ? `SIGNAL ${m.side || ""} · ${m.reason || ""}`
+                : `ENTRY ${m.side || ""} · ${m.reason || ""}`);
+      ctx.fillText(String(label).slice(0, 48), x + 8, py - 6);
       if (m.kind === "entry") {
         if (m.sl) {
           ctx.strokeStyle = "#f07178";
@@ -291,6 +328,7 @@
       applyControls(msg.controls);
       renderApiStatus(msg.api_keys);
       renderTicker(msg.market, msg.account);
+      renderAnalysis(msg.analysis);
       renderSignals(msg.signals);
       renderOpens(msg.open_trades);
       renderExPos(msg.exchange_positions);
@@ -299,19 +337,27 @@
       drawChart(msg.chart);
       return;
     }
+    if (msg.type === "analysis") {
+      if (!state) state = {};
+      state.analysis = msg.analysis;
+      renderAnalysis(msg.analysis);
+      if (state.chart) drawChart({ ...state.chart, markers: state.chart.markers });
+      return;
+    }
     if (msg.type === "price") {
       if (!state) state = {};
       state.last_price = msg.price;
       state.mark_price = msg.mark_price;
       state.market = msg.market;
       state.account = msg.account || state.account;
+      state.analysis = msg.analysis || state.analysis;
       state.exchange_positions = msg.exchange_positions || state.exchange_positions;
       state.open_orders = msg.open_orders || state.open_orders;
       renderTicker(msg.market, state.account);
+      if (msg.analysis) renderAnalysis(msg.analysis);
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.chart) {
-        if (state.chart) msg.chart.markers = msg.chart.markers || state.chart.markers;
         state.chart = { ...(state.chart || {}), ...msg.chart };
         drawChart(state.chart);
       }
