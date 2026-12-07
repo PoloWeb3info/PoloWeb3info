@@ -420,7 +420,8 @@ class BotHub:
             times: list[int] = []
             for c in candles[reg.start_index : reg.end_index + 1]:
                 t = int(c.get("open_time") or 0)
-                if t > 2_000_000_000_000:
+                # Binance open_time is ms (~1.7e12); chart needs unix seconds
+                if t > 10_000_000_000:
                     t = t // 1000
                 times.append(t)
             if reg.extend_lines and times:
