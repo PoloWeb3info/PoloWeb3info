@@ -238,26 +238,12 @@ def create_app() -> FastAPI:
 
     @app.post("/api/manual-trade")
     async def manual_trade(request: Request) -> dict[str, Any]:
+        """Disabled — entries only from signal auto-loop when Start is ON."""
         _require_auth(request)
-        body = await request.json()
-        side = str(body.get("side") or "BUY").upper()
-        if side not in {"BUY", "SELL"}:
-            raise HTTPException(status_code=400, detail="invalid_side")
-        if not HUB.controls.trading_enabled:
-            raise HTTPException(status_code=400, detail="trading_not_started")
-        if HUB.controls.kill_switch:
-            raise HTTPException(status_code=400, detail="kill_switch_on")
-        if HUB.controls.mode == "live":
-            result = await HUB.place_live_trade(
-                side=side, score=float(body.get("score") or 80), structure="manual", reason="manual_live"
-            )
-            if not result.get("ok"):
-                raise HTTPException(status_code=400, detail=result.get("reason") or "live_entry_failed")
-            return result
-        trade = await HUB.place_paper_trade(
-            side=side, score=float(body.get("score") or 80), structure="manual"
+        raise HTTPException(
+            status_code=403,
+            detail="manual_trade_disabled — press Start; bot places only on BOS+CHoCH+Regression signal",
         )
-        return {"ok": True, "trade": trade}
 
     @app.websocket("/ws")
     async def ws_endpoint(websocket: WebSocket) -> None:

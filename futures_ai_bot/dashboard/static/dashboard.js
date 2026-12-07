@@ -148,7 +148,7 @@
     const live = c.mode === "live";
     const started = !!c.trading_enabled;
     const armedHint = live ? "Live mode" : "Paper mode";
-    const startHint = started ? "Start ON — can place" : "Start OFF — press Start";
+    const startHint = started ? "Start ON — auto place" : "Start OFF — waiting";
     const sigHint = d.ok
       ? `Signal ready ${d.side || ""} score ${fmtNum(d.score, 0)}`
       : `Waiting / no trade (${humanReason(d.reason)})`;
@@ -157,6 +157,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
+      <span class="status-chip"><span class="dot"></span>Auto only · no manual</span>
       <span class="status-chip"><span class="dot"></span>Wallet ${bal != null ? fmtNum(bal, 2) : "—"} USDT</span>
     `;
   }
@@ -926,11 +927,7 @@
     }
   });
 
-  async function manual(side) {
-    await api("/api/manual-trade", { method: "POST", body: JSON.stringify({ side }) });
-  }
-  $("btn-long").addEventListener("click", () => manual("BUY"));
-  $("btn-short").addEventListener("click", () => manual("SELL"));
+  // Manual Long/Short removed — bot auto-places only on signal when Start is ON.
 
   $("btn-save-keys").addEventListener("click", async () => {
     $("api-msg").textContent = "Saving…";
