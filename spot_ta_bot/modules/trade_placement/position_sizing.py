@@ -36,6 +36,8 @@ class PositionSizingConfig:
     risk_per_trade_pct: float = 0.25  # PRD §12 paper default
     max_position_frac: float = 0.25
     min_position_usdt: float = 5.0
+    # Hard notional cap (VBR Top 100 path: $50). 0 = disabled.
+    max_position_usdt: float = 50.0
     taker_fee_rate: float = 0.001
     slippage_bps_one_way: float = 5.0
     stop_loss_pct: float = 1.0  # used only to derive absolute prices when missing
@@ -43,7 +45,17 @@ class PositionSizingConfig:
     min_entry_price: float = 1e-8
 
     def normalized(self) -> "PositionSizingConfig":
-        return PositionSizingConfig(**{k: getattr(self, k) for k in self.__dataclass_fields__})
+        return PositionSizingConfig(
+            risk_per_trade_pct=max(0.0, float(self.risk_per_trade_pct)),
+            max_position_frac=min(1.0, max(0.01, float(self.max_position_frac))),
+            min_position_usdt=max(0.0, float(self.min_position_usdt)),
+            max_position_usdt=max(0.0, float(self.max_position_usdt)),
+            taker_fee_rate=max(0.0, float(self.taker_fee_rate)),
+            slippage_bps_one_way=max(0.0, float(self.slippage_bps_one_way)),
+            stop_loss_pct=max(0.01, float(self.stop_loss_pct)),
+            take_profit_pct=max(0.01, float(self.take_profit_pct)),
+            min_entry_price=max(1e-12, float(self.min_entry_price)),
+        )
 
 
 @dataclass
@@ -231,13 +243,22 @@ def calculate_position_size(
 
     # Quantity from maximum permitted risk (full economics)
     qty = risk_budget / risk_per_unit
-    # Cap by cash / max fraction using entry fill + entry fee (cash needed to open)
+    # Cap by cash / max fraction / hard USDT cap using entry fill + entry fee
     cash_per_unit = entry_fill * (1.0 + fee)
     max_by_cash = available_usdt / cash_per_unit if cash_per_unit > 0 else 0.0
     max_by_frac = (equity_usdt * cfg.max_position_frac) / cash_per_unit if cash_per_unit > 0 else 0.0
-    qty = max(0.0, min(qty, max_by_cash, max_by_frac))
+    max_by_hard = (
+        float(cfg.max_position_usdt) / cash_per_unit
+        if cash_per_unit > 0 and float(cfg.max_position_usdt) > 0
+        else qty
+    )
+    qty = max(0.0, min(qty, max_by_cash, max_by_frac, max_by_hard))
 
     position_usdt = qty * entry_fill
+    if float(cfg.max_position_usdt) > 0 and position_usdt > float(cfg.max_position_usdt) + 1e-9:
+        # Final hard clamp on notional (fee-inclusive cash path already applied above)
+        qty = float(cfg.max_position_usdt) / cash_per_unit if cash_per_unit > 0 else 0.0
+        position_usdt = qty * entry_fill
     entry_commission = qty * entry_fill * fee
     exit_comm_stop = qty * stop_fill * fee
     exit_comm_target = qty * exit_fill * fee

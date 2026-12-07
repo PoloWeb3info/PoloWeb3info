@@ -130,7 +130,7 @@ class ExecutionEngine:
         )
         self._live_client = None
         self._symbol_filters: dict[str, dict[str, float]] = {}
-        self.max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
+        self.max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 6))
 
     def _fee(self, notional: float) -> float:
         return abs(notional) * self.FEE_RATE
@@ -155,7 +155,8 @@ class ExecutionEngine:
         return str(symbol or "").replace("/", "").replace("-", "").replace(" ", "").upper()
 
     def _max_live_size(self, requested: float) -> float:
-        cap = float(os.getenv("LIVE_MAX_POSITION_USDT") or 25.0)
+        # VBR Top 100 path prefers $100/trade; fall back to LIVE_MAX_POSITION_USDT then 100.
+        cap = float(os.getenv("VBR_MAX_POSITION_USDT") or os.getenv("LIVE_MAX_POSITION_USDT") or 100.0)
         return max(0.0, min(float(requested), cap))
 
     def _filters_for(self, symbol: str) -> dict[str, float]:
@@ -742,9 +743,9 @@ class ExecutionEngine:
                 post_only = bool((order.meta or {}).get("post_only"))
                 already_upgraded = bool((order.meta or {}).get("upgraded_to_marketable"))
                 try:
-                    stale_maker_sec = float(os.getenv("ENTRY_STALE_MAKER_SEC") or 45.0)
+                    stale_maker_sec = float(os.getenv("ENTRY_STALE_MAKER_SEC") or 60.0)
                 except ValueError:
-                    stale_maker_sec = 45.0
+                    stale_maker_sec = 60.0
                 prefer_mkt = (os.getenv("LIVE_PREFER_MARKETABLE") or "1").strip().lower() in {
                     "1",
                     "true",

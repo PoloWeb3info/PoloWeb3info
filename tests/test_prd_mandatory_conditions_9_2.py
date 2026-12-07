@@ -202,6 +202,69 @@ def test_insufficient_regression_blocks() -> None:
     assert "primary_strategy_setup" in mandatory["failed"]
 
 
+def test_regression_ready_without_buy_signal_blocks() -> None:
+    """Ready engine alone is not enough — need Regression Trend buy/setup signal."""
+    analysis = _bull_analysis()
+    analysis.regression = {
+        "ready": True,
+        "reason": "ok",
+        "classification": "sideways",
+        "trend": "flat",
+        "near_lower": False,
+        "channel_signals": {"buy_candidates": [], "active_codes": []},
+    }
+    mandatory = evaluate_mandatory_buy_conditions(
+        symbol="BTC/USDT",
+        analysis=analysis,
+        market=_bull_market(),
+        mtf=_bull_mtf(),
+        scored=_scored_buy(),
+        portfolio=_portfolio(),
+        requested_mode="simulation",
+        strategy_eval={"any_primary_setup": True, "winner": {"strategy_id": "strategy_a_ema_rsi_pullback"}},
+        market_detection={"opportunity_detected": True},
+        cfg=MandatoryConditionsConfig(
+            stop_loss_pct=1.0,
+            take_profit_pct=1.5,
+            min_rr=1.5,
+            require_regression_trend_signal=True,
+        ),
+    )
+    assert "regression_valid" in mandatory["failed"]
+    assert mandatory["executable_buy_candidate"] is False
+
+
+def test_regression_buy_code_passes_signal_gate() -> None:
+    analysis = _bull_analysis()
+    # Explicit reclaim code — must pass even if we strip near_lower
+    analysis.regression = {
+        "ready": True,
+        "reason": "ok",
+        "classification": "sideways",
+        "trend": "flat",
+        "near_lower": False,
+        "channel_signals": {"buy_candidates": ["lower_channel_reclaim"], "active_codes": []},
+    }
+    mandatory = evaluate_mandatory_buy_conditions(
+        symbol="BTC/USDT",
+        analysis=analysis,
+        market=_bull_market(),
+        mtf=_bull_mtf(),
+        scored=_scored_buy(),
+        portfolio=_portfolio(),
+        requested_mode="simulation",
+        strategy_eval={"any_primary_setup": True, "winner": {"strategy_id": "strategy_b_regression_channel_reclaim"}},
+        market_detection={"opportunity_detected": True},
+        cfg=MandatoryConditionsConfig(
+            stop_loss_pct=1.0,
+            take_profit_pct=1.5,
+            min_rr=1.5,
+            require_regression_trend_signal=True,
+        ),
+    )
+    assert "regression_valid" not in mandatory["failed"]
+
+
 def test_spread_and_daily_loss_and_conflict_and_live() -> None:
     # Wide spread
     mkt = _bull_market()

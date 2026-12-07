@@ -54,11 +54,12 @@ def test_required_defaults_and_values(env: Path) -> None:
     assert cfg.rsi_buy_below == 30.0
     assert cfg.rsi_sell_above == 70.0
     assert cfg.adx_period == 14
-    assert cfg.adx_trend_threshold == 20.0
+    assert cfg.adx_trend_threshold == 25.0
     assert cfg.is_enabled("ema") and cfg.is_enabled("rsi") and cfg.is_enabled("adx") and cfg.is_enabled("vwap")
     assert cfg.is_enabled("supertrend") is False
     assert cfg.is_enabled("stoch_rsi") is False
     assert cfg.is_enabled("obv") is False
+    assert cfg.is_enabled("support_resistance") is True
 
     out = compute_indicators(_candles(220), cfg)
     assert out["ready"] is True
@@ -108,24 +109,28 @@ def test_anti_redundancy_scales_correlated_trend_votes(env: Path) -> None:
     cfg.trend_family_secondary_weight_scale = 0.25
     candles = _candles(220)
     ind = compute_indicators(candles, cfg)
-    # Force bullish trend-family alignment
+    # Force bullish trend-family with true EMA cross event + MACD flip
     vals = dict(ind["values"])
     vals["ema_9"] = 110.0
     vals["ema_20"] = 100.0
+    vals["ema_crossover_bullish"] = True
+    vals["ema_aligned_bullish"] = True
     vals["macd_hist"] = 1.0
+    vals["macd_hist_cross_up"] = True
     vals["supertrend_direction"] = 1
     vals["rsi"] = 50.0
     vals["adx_regime"] = "trending"
     vals["plus_di"] = 30.0
     vals["minus_di"] = 10.0
     vals["price_vs_vwap"] = "above"
-    vals["volume_ratio"] = 1.0
+    vals["volume_ratio"] = 1.6
+    vals["volume_breakout"] = True
     analysis = AnalysisSnapshot(symbol="BTC/USDT", indicators={"values": vals, "ready": True}, regression={}, ready=True, note="t")
     market = MarketSnapshot(
         symbol="BTC/USDT",
         ready=True,
         structure={"trend": "uptrend"},
-        volume={"ratio": 1.0},
+        volume={"ratio": 1.6},
         order_book={"spread_bps": 5},
         support_resistance={},
         note="t",
@@ -162,6 +167,8 @@ def test_admin_exposes_6_1_catalog(env: Path, monkeypatch: pytest.MonkeyPatch) -
     assert by_id["ema"]["params"]["ema_slow"] == 20
     assert by_id["rsi"]["params"]["rsi_buy_below"] == 30.0
     assert by_id["supertrend"]["enabled"] is False
+    assert by_id["support_resistance"]["enabled"] is True
+    assert float(by_id["adx"]["params"]["adx_trend_threshold"]) >= 25.0
     html = client.get("/").text
     assert "§6 / §6.1" in html or "6.1" in html
 
@@ -172,3 +179,4 @@ def test_catalog_entries_match_required_optional(env: Path) -> None:
     optional = [k for k, v in entries.items() if v.get("optional")]
     assert "ema" in required and "adx" in required and "vwap" in required
     assert "supertrend" in optional and entries["supertrend"]["enabled"] is False
+    assert "support_resistance" in optional and entries["support_resistance"]["enabled"] is True

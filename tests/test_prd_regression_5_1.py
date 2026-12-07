@@ -147,7 +147,7 @@ def test_admin_regression_api_and_ui(reg_env: Path, monkeypatch: pytest.MonkeyPa
 
     client = TestClient(app)
     r = client.get(
-        "/api/admin/regression/?symbol=BTC/USDT&interval=15m&lookback=100",
+        "/api/admin/regression/?symbol=BTC/USDT&interval=15m&lookback=100&primary_only=0",
         headers={"X-Admin-Password": "change-me"},
     )
     assert r.status_code == 200
@@ -174,8 +174,22 @@ def test_admin_regression_api_and_ui(reg_env: Path, monkeypatch: pytest.MonkeyPa
     assert len((primary["lines"] or {}).get("regression") or []) == 100
     assert "linear_regression_trendline" in body["features"]
     assert "deterministic_candle_indexing" in body["features"]
+    assert isinstance(body.get("candlestick") or primary.get("candlestick"), list)
+    assert len(body.get("candlestick") or primary.get("candlestick") or []) > 0
+
+    # Fast admin path: only requested TF
+    fast = client.get(
+        "/api/admin/regression/?symbol=BTC/USDT&interval=15m&lookback=100&primary_only=1",
+        headers={"X-Admin-Password": "change-me"},
+    )
+    assert fast.status_code == 200
+    fj = fast.json()
+    assert fj["primary_only"] is True
+    assert list(fj["drawings_by_timeframe"].keys()) == ["15m"]
 
     html = client.get("/").text
     assert "Regression Channel" in html
+    assert "ws/admin" in html or "ADMIN_LIVE" in html
+    assert "Poll: off" in html or "auto_refresh_default" in html
     assert "view-regression" in html
     assert "reg-chart-box" in html

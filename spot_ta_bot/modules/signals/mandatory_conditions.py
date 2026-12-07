@@ -34,9 +34,9 @@ MANDATORY_CONDITIONS: tuple[str, ...] = (
 )
 
 CONDITION_LABELS: dict[str, str] = {
-    "higher_timeframe_confirmation": "Required higher timeframe confirmation",
+    "higher_timeframe_confirmation": "Required 30m direction + 15m confirmation (trade TFs)",
     "primary_strategy_setup": "At least one primary strategy setup valid",
-    "regression_valid": "Regression analysis valid / sufficient data",
+    "regression_valid": "Regression Trend Engine buy signal required (ready + bullish setup)",
     "spread_and_liquidity": "Spread and liquidity filters",
     "expected_net_profit_positive": "Expected net profit positive after fees & slippage",
     "risk_reward_minimum": "Risk/Reward meets configured minimum",
@@ -57,9 +57,34 @@ def _env_float(name: str, default: float) -> float:
         return float(default)
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return bool(default)
+    return raw in {"1", "true", "yes", "on"}
+
+
+# Regression Trend Engine codes that authorize a spot BUY (never shorts).
+# Real channel setups that authorize a BUY (classification alone is not enough under VBR).
+REGRESSION_BUY_SETUP_CODES: frozenset[str] = frozenset(
+    {
+        "lower_channel_reclaim",
+        "regression_breakout_up",
+        "regression_retest_support",
+        "reg_near_lower_uptrend",
+    }
+)
+# Legacy alias — includes classification tag used by Signal Engine factor votes.
+REGRESSION_BUY_SIGNAL_CODES: frozenset[str] = frozenset(
+    {*REGRESSION_BUY_SETUP_CODES, "regression_bullish"}
+)
+
+
 @dataclass
 class MandatoryConditionsConfig:
-    max_spread_bps: float = field(default_factory=lambda: _env_float("MAX_SPREAD_BPS", 40.0))
+    max_spread_bps: float = field(
+        default_factory=lambda: _env_float("VBR_MAX_SPREAD_BPS", _env_float("MAX_SPREAD_BPS", 50.0))
+    )
     # Live alts often sit under 5k top-of-book; env override for hunting.
     min_liquidity_quote: float = field(default_factory=lambda: _env_float("MIN_LIQUIDITY_QUOTE", 2_000.0))
     min_rr: float = 1.5
@@ -72,6 +97,10 @@ class MandatoryConditionsConfig:
     max_daily_loss_usdt: float | None = None
     require_h1_bullish_for_buy: bool = True
     require_m15_not_bearish: bool = True
+    # Hard rule: every BUY needs a Regression Trend Engine buy signal.
+    require_regression_trend_signal: bool = field(
+        default_factory=lambda: _bool_env("REQUIRE_REGRESSION_TREND_SIGNAL", True)
+    )
 
     def normalized(self) -> "MandatoryConditionsConfig":
         return MandatoryConditionsConfig(
@@ -89,6 +118,7 @@ class MandatoryConditionsConfig:
             ),
             require_h1_bullish_for_buy=bool(self.require_h1_bullish_for_buy),
             require_m15_not_bearish=bool(self.require_m15_not_bearish),
+            require_regression_trend_signal=bool(self.require_regression_trend_signal),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -106,6 +136,8 @@ class MandatoryConditionsConfig:
             "max_daily_loss_usdt": c.max_daily_loss_usdt,
             "require_h1_bullish_for_buy": c.require_h1_bullish_for_buy,
             "require_m15_not_bearish": c.require_m15_not_bearish,
+            "require_regression_trend_signal": c.require_regression_trend_signal,
+            "regression_buy_signal_codes": sorted(REGRESSION_BUY_SIGNAL_CODES),
             "conditions": list(MANDATORY_CONDITIONS),
             "section": "9.2_mandatory_signal_conditions",
         }
@@ -276,7 +308,7 @@ def evaluate_mandatory_buy_conditions(
     starting = float(getattr(portfolio, "starting_capital_usdt", equity) or equity) if portfolio is not None else equity
     position = None
     open_count = 0
-    max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4))
+    max_positions = max(1, int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 6))
     if portfolio is not None:
         try:
             position = portfolio.position_for(symbol)  # type: ignore[attr-defined]
@@ -295,10 +327,14 @@ def evaluate_mandatory_buy_conditions(
         max_position_frac=max_position_frac,
     )
 
-    # 1) Higher timeframe confirmation
+    # 1) Trade TF confirmation — direction (default 30m) + confirmation (default 15m).
+    # 1h/5m are not required for entry under the 15m/30m pipeline upgrade.
     direction = mtf.get("direction") if isinstance(mtf.get("direction"), dict) else {}
     confirmation = mtf.get("confirmation") if isinstance(mtf.get("confirmation"), dict) else {}
     conf = mtf.get("confluence") or {}
+    mtf_cfg = mtf.get("config") if isinstance(mtf.get("config"), dict) else {}
+    dir_tf = str(mtf_cfg.get("direction_timeframe") or "30m")
+    conf_tf = str(mtf_cfg.get("confirmation_timeframe") or "15m")
     winner_meta = strategy_eval.get("winner") if isinstance(strategy_eval.get("winner"), dict) else {}
     soft_live = bool(strategy_eval.get("soft_live_winner") or (winner_meta or {}).get("soft_live"))
     live_mode = str(requested_mode or os.getenv("TRADING_MODE") or "").strip().lower() == "live"
@@ -310,31 +346,33 @@ def evaluate_mandatory_buy_conditions(
             h1_ok = False
             h1_detail = f"veto:{conf.get('veto_reason')}"
         elif cfg.require_h1_bullish_for_buy and direction.get("bias") != "bullish":
-            # Live soft path: allow 1h neutral when 15m is bullish and soft strategy winner
-            # (or 1h EMAs still aligned bullish). Hard veto / 15m bearish still block.
+            # Allow direction-neutral when 15m confirmation bullish + EMA/soft/volume.
             m15_bias = str(confirmation.get("bias") or "")
-            h1_ema_ok = bool(direction.get("ema_alignment_bullish"))
+            dir_ema_ok = bool(direction.get("ema_alignment_bullish"))
+            vals_htf = ((analysis.indicators or {}) if analysis else {}).get("values") or {}
+            vol_htf = float(vals_htf.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+            vbr_vol_ok = vol_htf >= 1.5 or bool(vals_htf.get("volume_breakout"))
             soft_ok = (
                 soft_htf_on
                 and live_mode
                 and m15_bias == "bullish"
-                and (soft_live or h1_ema_ok)
+                and (soft_live or dir_ema_ok or vbr_vol_ok)
                 and str(direction.get("bias") or "") in {"neutral", "flat", ""}
             )
             if soft_ok:
                 h1_ok = True
                 h1_detail = (
-                    f"soft_live_htf:1h={direction.get('bias')} 15m={m15_bias} "
-                    f"ema_align={h1_ema_ok} soft_winner={soft_live}"
+                    f"soft_live_htf:{dir_tf}={direction.get('bias')} {conf_tf}={m15_bias} "
+                    f"ema_align={dir_ema_ok} soft_winner={soft_live} vbr_vol={vbr_vol_ok}"
                 )
             else:
                 h1_ok = False
-                h1_detail = f"1h_bias={direction.get('bias')}"
+                h1_detail = f"{dir_tf}_bias={direction.get('bias')}"
         elif cfg.require_m15_not_bearish and confirmation.get("bias") == "bearish":
             h1_ok = False
-            h1_detail = f"15m_bias={confirmation.get('bias')}"
+            h1_detail = f"{conf_tf}_bias={confirmation.get('bias')}"
         else:
-            h1_detail = f"1h={direction.get('bias')} 15m={confirmation.get('bias')}"
+            h1_detail = f"{dir_tf}={direction.get('bias')} {conf_tf}={confirmation.get('bias')}"
     else:
         h1_ok = False
         h1_detail = "mtf_not_ready"
@@ -362,17 +400,108 @@ def evaluate_mandatory_buy_conditions(
         )
     )
 
-    # 3) Regression valid
+    # 3) Regression Trend Engine — data ready AND buy signal (hard gate for all trades)
     reg_ready = bool(reg.get("ready"))
     reg_reason = str(reg.get("reason") or "")
-    reg_ok = reg_ready and reg_reason not in {"insufficient_candles", "insufficient_data"}
-    results.append(
-        ConditionResult(
-            "regression_valid",
-            reg_ok,
-            f"ready={reg_ready} reason={reg_reason or 'ok'} classification={reg.get('classification')}",
-        )
+    data_ok = reg_ready and reg_reason not in {"insufficient_candles", "insufficient_data"}
+    buy_codes = [str(c) for c in list(channel.get("buy_candidates") or [])]
+    active_codes = [str(c) for c in list(channel.get("active_codes") or [])]
+    setup_hit = any(
+        c in REGRESSION_BUY_SETUP_CODES
+        or (c.startswith("reg5_4_") and "down" not in c and "exit" not in c and "warn" not in c)
+        for c in (buy_codes + active_codes)
     )
+    cls = str(reg.get("classification") or "")
+    trend = str(reg.get("trend") or "")
+    class_buy = cls in {"bullish", "neutral_bullish"} or trend in {"up", "bullish"}
+    near_lower = bool(reg.get("near_lower"))
+    # Factor path: prefer real setup codes over bare "regression_bullish" classification vote
+    factors = scored.get("factor_breakdown") or scored.get("factors") or []
+    factor_setup = False
+    factor_class_only = False
+    if isinstance(factors, list):
+        for f in factors:
+            if not isinstance(f, dict):
+                continue
+            if str(f.get("factor") or "") != "regression_trend":
+                continue
+            if str(f.get("side") or "").lower() != "buy":
+                continue
+            code = str(f.get("code") or "")
+            if code in REGRESSION_BUY_SETUP_CODES or code.startswith("reg5_4_"):
+                factor_setup = True
+            elif code in {"regression_bullish", "reg_near_lower_uptrend"} or "bullish" in code:
+                factor_class_only = True
+    struct_buy = bool(near_lower and class_buy)
+    # VBR volume-breakout hold: strong surge + bullish regression counts as setup
+    # (classic reclaim/retest often never prints on vertical pumps — MINA-class miss).
+    vals = ((analysis.indicators or {}) if analysis else {}).get("values") or {}
+    vol_ratio = float(vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+    if vol_ratio < 1.5:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == sym_raw:
+                    vol_ratio = max(vol_ratio, float(row.get("volume_ratio") or 0))
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+    vbr_break_hold = bool(
+        class_buy
+        and (vol_ratio >= 2.0 or bool(vals.get("volume_breakout")))
+        and not bool(reg.get("near_upper"))
+    )
+    # Strategy C winner (including optional-structure soft C) counts as regression setup
+    # so §9.2 regression_valid tracks primary_strategy_setup instead of double-blocking.
+    winner_id = str((winner or {}).get("strategy_id") or "")
+    vbr_c_setup = bool(
+        winner_id == "strategy_c_volume_breakout_retest"
+        and class_buy
+        and not bool(reg.get("near_upper"))
+    )
+    # VBR strict: classification alone / soft factor_buy is not enough — need a channel setup
+    # OR a documented volume-breakout hold OR Strategy C winner setup.
+    import os as _os
+
+    vbr_strict = (_os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    require_setup = vbr_strict or (_os.getenv("REG_REQUIRE_SETUP") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if require_setup:
+        has_reg_buy_signal = bool(
+            setup_hit or factor_setup or struct_buy or vbr_break_hold or vbr_c_setup
+        )
+    else:
+        has_reg_buy_signal = bool(
+            setup_hit
+            or factor_setup
+            or factor_class_only
+            or struct_buy
+            or vbr_break_hold
+            or vbr_c_setup
+        )
+    if cfg.require_regression_trend_signal:
+        reg_ok = data_ok and has_reg_buy_signal
+        reg_detail = (
+            f"ready={reg_ready} reason={reg_reason or 'ok'} class={cls} "
+            f"buy_codes={buy_codes} setup={setup_hit} factor_setup={factor_setup} "
+            f"near_lower={near_lower} vbr_c_setup={vbr_c_setup} "
+            f"require_setup={int(require_setup)} signal_ok={has_reg_buy_signal}"
+        )
+    else:
+        reg_ok = data_ok
+        reg_detail = f"ready={reg_ready} reason={reg_reason or 'ok'} classification={cls} require_signal=0"
+    results.append(ConditionResult("regression_valid", reg_ok, reg_detail))
 
     # 4) Spread and liquidity
     spread = float(book.get("spread_bps") or 0)

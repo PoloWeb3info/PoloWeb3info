@@ -34,15 +34,17 @@ class RegressionConfig:
     show_channel: bool = True
     signals_enabled: bool = True
     active_timeframe: str = "15m"
-    # §5.3 — never classify on raw slope alone
+    # §5.3 — never classify on raw slope alone (VBR-hardened defaults)
     slope_normalize: str = "price_bps"  # price_bps | atr
     atr_period: int = 14
-    min_slope_norm: float = 1.5
-    sideways_slope_norm: float = 0.75
-    min_r_squared: float = 0.20
+    min_slope_norm: float = 2.0  # was 1.5 — fewer weak “bullish” labels
+    sideways_slope_norm: float = 1.0  # was 0.75 — mild drift stays sideways
+    min_r_squared: float = 0.45  # was 0.20 — require real fit quality
     baseline_bias_frac: float = 0.55
     major_bearish_regime_bps: float = -80.0
     block_bullish_on_downtrend_regime: bool = True
+    # Reject bullish when price is extended into the upper channel (chase filter)
+    max_bullish_channel_position: float = 0.85  # 0=lower, 1=upper; >0.85 → sideways/extended
 
     def normalized(self) -> "RegressionConfig":
         src = (self.source or "close").strip().lower()
@@ -75,6 +77,9 @@ class RegressionConfig:
             baseline_bias_frac=min(1.0, max(0.5, float(self.baseline_bias_frac))),
             major_bearish_regime_bps=float(self.major_bearish_regime_bps),
             block_bullish_on_downtrend_regime=bool(self.block_bullish_on_downtrend_regime),
+            max_bullish_channel_position=min(
+                1.0, max(0.5, float(getattr(self, "max_bullish_channel_position", 0.85) or 0.85))
+            ),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -99,7 +104,13 @@ class RegressionConfig:
             "baseline_bias_frac": c.baseline_bias_frac,
             "major_bearish_regime_bps": c.major_bearish_regime_bps,
             "block_bullish_on_downtrend_regime": c.block_bullish_on_downtrend_regime,
+            "max_bullish_channel_position": c.max_bullish_channel_position,
             "method": "least_squares_linear_regression",
+            "professional_notes": [
+                "min_r_squared 0.45 + min_slope_norm 2.0 for quality bullish labels",
+                "baseline_bias_frac enforced for generally_above/below",
+                "extended upper-channel position blocks bullish chase entries",
+            ],
         }
 
 
@@ -108,15 +119,65 @@ def _settings_path() -> Path:
     return Path(raw).resolve().parent / "regression_settings.json"
 
 
+def apply_professional_regression_upgrade(cfg: RegressionConfig, *, force: bool = False) -> RegressionConfig:
+    """One-shot VBR-hardened regression defaults (quality bullish labels, less chase)."""
+    enabled = (os.getenv("REG_PROFESSIONAL_UPGRADE") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not enabled and not force:
+        return cfg
+
+    path = _settings_path()
+    raw: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw = loaded
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            raw = {}
+    if raw.get("professional_upgrade_v1") and not force:
+        return cfg
+
+    c = cfg.normalized()
+    # Raise floors; keep lookback / σ / source / enable toggles if admin already set them
+    c.min_r_squared = max(float(c.min_r_squared or 0), 0.45)
+    c.min_slope_norm = max(float(c.min_slope_norm or 0), 2.0)
+    c.sideways_slope_norm = max(float(c.sideways_slope_norm or 0), 1.0)
+    c.baseline_bias_frac = max(float(c.baseline_bias_frac or 0.55), 0.55)
+    c.block_bullish_on_downtrend_regime = True
+    c.max_bullish_channel_position = min(float(getattr(c, "max_bullish_channel_position", 0.85) or 0.85), 0.85)
+    # Only force channel/signals on for fresh installs — respect admin off toggles
+    if not raw:
+        c.signals_enabled = True
+        c.channel_enabled = True
+
+    saved = save_regression_settings(c)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            payload["professional_upgrade_v1"] = True
+            payload["professional_upgrade_note"] = (
+                "min_r²≥0.45, min_slope≥2.0, sideways≥1.0, baseline bias enforced, no upper-chase bullish"
+            )
+            path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return saved
+
+
 def load_regression_settings(base: RegressionConfig | None = None) -> RegressionConfig:
     cfg = (base or RegressionConfig()).normalized()
     path = _settings_path()
     if not path.is_file():
-        return cfg
+        return apply_professional_regression_upgrade(cfg)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        return cfg
+        return apply_professional_regression_upgrade(cfg)
     up = raw.get("upper_deviation", cfg.upper_deviation)
     lo = raw.get("lower_deviation", cfg.lower_deviation)
     if raw.get("upper_deviation") is None and raw.get("channel_std") is not None:
@@ -126,7 +187,7 @@ def load_regression_settings(base: RegressionConfig | None = None) -> Regression
     tfs = raw.get("timeframes") or list(cfg.timeframes)
     if isinstance(tfs, str):
         tfs = [t.strip() for t in tfs.split(",") if t.strip()]
-    return RegressionConfig(
+    merged = RegressionConfig(
         source=str(raw.get("source") or cfg.source),
         lookback=int(raw.get("lookback") or cfg.lookback),
         upper_deviation=float(up),
@@ -156,7 +217,13 @@ def load_regression_settings(base: RegressionConfig | None = None) -> Regression
         block_bullish_on_downtrend_regime=bool(
             raw.get("block_bullish_on_downtrend_regime", cfg.block_bullish_on_downtrend_regime)
         ),
+        max_bullish_channel_position=float(
+            raw.get("max_bullish_channel_position")
+            if raw.get("max_bullish_channel_position") is not None
+            else getattr(cfg, "max_bullish_channel_position", 0.85)
+        ),
     ).normalized()
+    return apply_professional_regression_upgrade(merged)
 
 
 def save_regression_settings(cfg: RegressionConfig) -> RegressionConfig:
@@ -165,6 +232,15 @@ def save_regression_settings(cfg: RegressionConfig) -> RegressionConfig:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = c.as_dict()
     payload["updated_at"] = time.time()
+    if path.is_file():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(old, dict) and old.get("professional_upgrade_v1"):
+                payload["professional_upgrade_v1"] = True
+                if old.get("professional_upgrade_note"):
+                    payload["professional_upgrade_note"] = old["professional_upgrade_note"]
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return c
 
@@ -320,12 +396,26 @@ def classify_regression_trend(
     frac_on_below = on_or_below / n if n else 0.5
     hug_tol = max(float(residual_std) * 0.05, abs(price_ref) * 1e-8, eps)
     hugging_line = abs(mean_resid) <= hug_tol
-    # Generally above/below the baseline (mean residual + share on that side; hugs count)
-    generally_above = (mean_resid >= -hug_tol) and (frac_on_above >= 0.45 or hugging_line)
-    generally_below = (mean_resid <= hug_tol) and (frac_on_below >= 0.45 or hugging_line)
+    bias = float(cfg.baseline_bias_frac)
+    # Enforce baseline_bias_frac when price is skewed off the line; hugs still count as baseline support.
+    if hugging_line:
+        generally_above = mean_resid >= -hug_tol
+        generally_below = mean_resid <= hug_tol
+    else:
+        generally_above = mean_resid > 0 and frac_on_above >= bias
+        generally_below = mean_resid < 0 and frac_on_below >= bias
     around_baseline = hugging_line or abs(frac_above - frac_below) < 0.25
     fit_ok = r_squared >= cfg.min_r_squared
     directional_strength = abs(slope_norm)
+
+    # Channel position 0=lower … 1=upper (chase filter for bullish)
+    yhat = float(predicted[-1]) if predicted else price_ref
+    band = max(float(residual_std), eps)
+    upper_px = yhat + float(cfg.upper_deviation) * band
+    lower_px = yhat - float(cfg.lower_deviation) * band
+    span = max(upper_px - lower_px, eps)
+    channel_position = (price_ref - lower_px) / span
+    extended_upper = channel_position >= float(cfg.max_bullish_channel_position)
 
     # Local / market regime (blocks bullish when major bearish confirmation)
     tail = max(5, n // 4)
@@ -343,6 +433,16 @@ def classify_regression_trend(
     reasons: list[str] = []
     classification = "sideways"
 
+    # Bullish needs real slope + fit + baseline bias — not “around baseline” alone.
+    bullish_ok = (
+        slope_norm >= cfg.min_slope_norm
+        and fit_ok
+        and generally_above
+        and not major_bearish_confirmation
+        and not extended_upper
+    )
+    bearish_ok = slope_norm <= -cfg.min_slope_norm and fit_ok and generally_below
+
     # Sideways first: weak normalized slope OR poor directional strength around baseline
     if directional_strength <= cfg.sideways_slope_norm:
         classification = "sideways"
@@ -351,16 +451,12 @@ def classify_regression_trend(
             reasons.append("price_fluctuates_around_baseline")
         if not fit_ok:
             reasons.append("insufficient_trend_fit")
-    elif slope_norm >= cfg.min_slope_norm and fit_ok and (generally_above or around_baseline) and not major_bearish_confirmation:
+    elif bullish_ok:
         classification = "bullish"
         reasons.extend(["positive_normalized_slope", "price_generally_above_baseline", "sufficient_trend_fit"])
-        if around_baseline:
-            reasons.append("price_hugging_baseline_with_up_slope")
-    elif slope_norm <= -cfg.min_slope_norm and fit_ok and (generally_below or around_baseline):
+    elif bearish_ok:
         classification = "bearish"
         reasons.extend(["negative_normalized_slope", "price_generally_below_baseline", "sufficient_trend_fit"])
-        if around_baseline:
-            reasons.append("price_hugging_baseline_with_down_slope")
     else:
         classification = "sideways"
         reasons.append("failed_directional_criteria")
@@ -372,6 +468,8 @@ def classify_regression_trend(
             reasons.append("insufficient_trend_fit")
         if slope_norm >= cfg.min_slope_norm and major_bearish_confirmation:
             reasons.append("bullish_blocked_by_bearish_regime")
+        if slope_norm >= cfg.min_slope_norm and extended_upper:
+            reasons.append("bullish_blocked_extended_upper_channel")
 
     legacy = {"bullish": "up", "bearish": "down", "sideways": "flat"}[classification]
     return {
@@ -394,6 +492,8 @@ def classify_regression_trend(
             "generally_above": generally_above,
             "generally_below": generally_below,
             "around_baseline": around_baseline,
+            "channel_position": round(channel_position, 4),
+            "extended_upper": extended_upper,
         },
         "atr": atr,
         "recent_return_bps": recent_return_bps,
@@ -409,6 +509,7 @@ def classify_regression_trend(
             "baseline_bias_frac": cfg.baseline_bias_frac,
             "major_bearish_regime_bps": cfg.major_bearish_regime_bps,
             "block_bullish_on_downtrend_regime": cfg.block_bullish_on_downtrend_regime,
+            "max_bullish_channel_position": cfg.max_bullish_channel_position,
         },
     }
 

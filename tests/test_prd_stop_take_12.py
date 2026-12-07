@@ -162,7 +162,7 @@ def test_admin_stop_take(env: Path) -> None:
     assert body["paper_limits"]["max_daily_loss_pct"] == 1.0
     assert body["paper_limits"]["max_weekly_loss_pct"] == 2.5
     assert body["paper_limits"]["max_drawdown_pct"] == 5.0
-    assert body["paper_limits"]["max_simultaneous_positions"] == 4
+    assert body["paper_limits"]["max_simultaneous_positions"] == 6
     assert body["paper_limits"]["max_consecutive_losses"] == 3
     assert body["paper_limits"]["validated_for_live"] is False
     assert "spot_only_never_short" in body["features"]

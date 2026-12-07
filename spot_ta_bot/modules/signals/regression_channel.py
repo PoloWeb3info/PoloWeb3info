@@ -94,7 +94,8 @@ def _rsi_buy_ok(vals: dict[str, Any], cfg_buy_below: float = 35.0) -> bool:
     return float(rsi) <= float(cfg_buy_below) + 15.0  # oversold zone or recovering through mid-low
 
 
-def _volume_expanded(market: dict[str, Any], min_ratio: float = 1.2) -> bool:
+def _volume_expanded(market: dict[str, Any], min_ratio: float = 1.5) -> bool:
+    """Breakout-grade volume — aligned with VBR / indicator breakout (1.5×)."""
     ratio = float(((market or {}).get("volume") or {}).get("ratio") or 0)
     return ratio >= min_ratio
 
@@ -204,7 +205,16 @@ def detect_regression_channel_signals(
     bull_conf = _bullish_candle(cur)
     rsi_ok = _rsi_buy_ok(vals, rsi_buy_below)
     htf_ok = _htf_bullish(market, regression, htf_trend)
-    if touched_or_below and closed_back_inside and bull_conf and rsi_ok and htf_ok:
+    # Require non-bearish regression regime — reclaim against bearish slope is a trap
+    cls_now = regression.get("classification") or (regression.get("trend_analysis") or {}).get("classification")
+    regime_ok = cls_now in {None, "", "bullish", "sideways", "neutral_bullish"} or regression.get("trend") in {
+        None,
+        "",
+        "up",
+        "flat",
+        "side",
+    }
+    if touched_or_below and closed_back_inside and bull_conf and rsi_ok and htf_ok and regime_ok:
         reasons = [
             "lower_channel_touched_or_breached",
             "close_back_inside_channel",

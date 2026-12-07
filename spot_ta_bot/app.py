@@ -428,11 +428,11 @@ class SpotTABot:
                     price=px,
                     status="partial" if filled_q > 0 else "open",
                     # Age unknown after restart — treat as already stale so upgrade can run.
-                    created_at=now - float(os.getenv("ENTRY_STALE_MAKER_SEC") or 45),
+                    created_at=now - float(os.getenv("ENTRY_STALE_MAKER_SEC") or 60),
                     meta={
                         "style": "post_only_limit" if typ == "LIMIT_MAKER" else "limit",
                         "post_only": typ == "LIMIT_MAKER",
-                        "entry_timeout_sec": float(os.getenv("ENTRY_TIMEOUT_SEC") or 180),
+                        "entry_timeout_sec": float(os.getenv("ENTRY_TIMEOUT_SEC") or 60),
                         "filled_qty": filled_q,
                         "live": True,
                         "exchange_order_id": int(oid) if oid.isdigit() else oid,
@@ -882,17 +882,21 @@ class SpotTABot:
             pending_entry_symbols=pending_syms,
             max_open_positions=int(
                 getattr(self.cfg, "max_simultaneous_positions", None)
-                or getattr(self.execution, "max_positions", 4)
+                or getattr(self.execution, "max_positions", 6)
                 or 4
             ),
             multi_pair_enabled=bool(scan_cfg.multi_pair_enabled),
             min_scanner_score=float(scan_cfg.min_scanner_score_for_route),
             max_candidates=min(40, max(12, int(scan_cfg.deep_scan_top_n or 40))),
             cycle_index=int(self.cycle),
-            rotate_top_n=min(12, max(6, int(scan_cfg.deep_scan_top_n or 40))),
+            # Keep rotate tight — was 6–12 and diluted real volume pumps with junk.
+            rotate_top_n=min(3, max(1, int(getattr(scan_cfg, "rotate_top_n", 3) or 3))),
             cooldown_symbols=set(self._signal_hunt_cooldown[-12:]),
             max_entry_change_24h_pct=float(
                 getattr(scan_cfg, "max_entry_change_24h_pct", None) or 12.0
+            ),
+            max_scan_change_24h_pct=float(
+                getattr(scan_cfg, "max_scan_change_24h_pct", None) or 28.0
             ),
         )
         active_symbol = str(multi_pair.get("active_symbol") or self.cfg.symbol)

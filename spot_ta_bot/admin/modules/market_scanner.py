@@ -40,6 +40,7 @@ class UniverseBody(BaseModel):
     min_scanner_score_for_route: float | None = None
     deep_scan_top_n: int | None = None
     max_entry_change_24h_pct: float | None = None
+    max_scan_change_24h_pct: float | None = None
 
 
 @router.get("/")

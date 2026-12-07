@@ -1,10 +1,9 @@
 """PRD §8 — Multi-Timeframe Analysis.
 
-Recommended roles:
-  1h  — main market direction
-  15m — main entry / position analysis (all pairs)
-  5m  — short-term timing
-  1m  — optional execution timing
+Live pipeline roles (user upgrade):
+  30m — main market direction (trade HTF)
+  15m — main entry / confirmation (trade LTF)
+  5m / 1m / 1h — optional context only (do not authorize trades)
 
 Synchronization: never mix a completed lower-TF candle with an incomplete
 higher-TF candle as if both were final. All TFs are truncated to a shared
@@ -32,11 +31,13 @@ TF_MS: dict[str, int] = {
     "1d": 86_400_000,
 }
 
-DEFAULT_MTF_TIMEFRAMES: tuple[str, ...] = ("1h", "15m", "5m", "1m")
+# Trade signals authorize from 30m + 15m only.
+DEFAULT_MTF_TIMEFRAMES: tuple[str, ...] = ("30m", "15m")
 TF_PURPOSE: dict[str, str] = {
-    "1h": "main_market_direction",
-    "15m": "main_entry_analysis",
-    "5m": "short_term_timing",
+    "30m": "main_market_direction",
+    "15m": "main_entry_confirmation",
+    "1h": "optional_context",
+    "5m": "optional_short_term_timing",
     "1m": "optional_execution_timing",
 }
 
@@ -44,34 +45,43 @@ TF_PURPOSE: dict[str, str] = {
 @dataclass
 class MultiTimeframeConfig:
     timeframes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_MTF_TIMEFRAMES)
-    required_timeframes: tuple[str, ...] = ("1h", "15m", "5m")
-    optional_timeframes: tuple[str, ...] = ("1m",)
+    required_timeframes: tuple[str, ...] = ("30m", "15m")
+    optional_timeframes: tuple[str, ...] = ()
     entry_timeframe: str = "15m"
-    direction_timeframe: str = "1h"
+    direction_timeframe: str = "30m"
     confirmation_timeframe: str = "15m"
-    execution_timeframe: str = "5m"
+    execution_timeframe: str = "15m"
     execution_optional: bool = True
-    # HTF veto
+    # HTF veto uses direction_timeframe (30m), not 1h.
     htf_strong_bearish_blocks_buy: bool = True
     htf_strong_bullish_blocks_sell: bool = True  # spot exits still allowed; blocks short-style buys only
     htf_conflict_score_scale: float = 0.35  # when not hard-blocked, scale score
-    min_buy_confluence: int = 4
+    min_buy_confluence: int = 3
     kline_limits: dict[str, int] = field(
-        default_factory=lambda: {"1h": 200, "15m": 200, "5m": 250, "1m": 300}
+        default_factory=lambda: {"30m": 200, "15m": 200, "1h": 200, "5m": 250, "1m": 300}
     )
 
     def normalized(self) -> "MultiTimeframeConfig":
         tfs = tuple(t for t in (self.timeframes or DEFAULT_MTF_TIMEFRAMES) if t in TF_MS) or DEFAULT_MTF_TIMEFRAMES
-        req = tuple(t for t in (self.required_timeframes or ("1h", "15m", "5m")) if t in tfs)
-        opt = tuple(t for t in (self.optional_timeframes or ("1m",)) if t in tfs)
+        default_req = tuple(t for t in ("30m", "15m") if t in tfs) or tuple(tfs[:2])
+        req = tuple(t for t in (self.required_timeframes or default_req) if t in tfs)
+        opt = tuple(t for t in (self.optional_timeframes or ()) if t in tfs)
+        direction_default = "30m" if "30m" in tfs else (tfs[0] if tfs else "30m")
+        confirm_default = "15m" if "15m" in tfs else direction_default
         return MultiTimeframeConfig(
             timeframes=tfs,
-            required_timeframes=req or ("1h", "15m", "5m"),
+            required_timeframes=req or default_req,
             optional_timeframes=opt,
-            entry_timeframe=self.entry_timeframe if self.entry_timeframe in tfs else "15m",
-            direction_timeframe=self.direction_timeframe if self.direction_timeframe in tfs else "1h",
-            confirmation_timeframe=self.confirmation_timeframe if self.confirmation_timeframe in tfs else "15m",
-            execution_timeframe=self.execution_timeframe if self.execution_timeframe in tfs else "5m",
+            entry_timeframe=self.entry_timeframe if self.entry_timeframe in tfs else confirm_default,
+            direction_timeframe=(
+                self.direction_timeframe if self.direction_timeframe in tfs else direction_default
+            ),
+            confirmation_timeframe=(
+                self.confirmation_timeframe if self.confirmation_timeframe in tfs else confirm_default
+            ),
+            execution_timeframe=(
+                self.execution_timeframe if self.execution_timeframe in tfs else confirm_default
+            ),
             execution_optional=bool(self.execution_optional),
             htf_strong_bearish_blocks_buy=bool(self.htf_strong_bearish_blocks_buy),
             htf_strong_bullish_blocks_sell=bool(self.htf_strong_bullish_blocks_sell),
@@ -356,37 +366,77 @@ def analyze_timeframe(
 
 
 def evaluate_buy_confluence(frames: dict[str, dict[str, Any]], cfg: MultiTimeframeConfig) -> dict[str, Any]:
-    """Example confluence from PRD §8 → BUY candidate scoring."""
+    """BUY confluence from direction (30m) + confirmation/entry (15m) only."""
     cfg = cfg.normalized()
-    h1 = frames.get(cfg.direction_timeframe) or {}
-    m15 = frames.get(cfg.confirmation_timeframe) or {}
-    m5 = frames.get(cfg.entry_timeframe) or {}
-    m1 = frames.get(cfg.execution_timeframe) or {}
+    direction_frame = frames.get(cfg.direction_timeframe) or {}
+    confirm_frame = frames.get(cfg.confirmation_timeframe) or {}
+    entry_frame = frames.get(cfg.entry_timeframe) or confirm_frame
+    exec_frame = frames.get(cfg.execution_timeframe) or {}
 
     checks: list[dict[str, Any]] = []
 
     def _add(code: str, ok: bool, detail: str, weight: float = 1.0) -> None:
         checks.append({"code": code, "ok": ok, "detail": detail, "weight": weight})
 
-    h1b = (h1.get("bias") or {})
-    m15b = (m15.get("bias") or {})
-    m5b = (m5.get("bias") or {})
-    m5_ind = ((m5.get("indicators") or {}).get("values") or {})
-    m5_reg = m5.get("regression") or {}
+    dir_b = direction_frame.get("bias") or {}
+    conf_b = confirm_frame.get("bias") or {}
+    entry_b = entry_frame.get("bias") or {}
+    entry_ind = ((entry_frame.get("indicators") or {}).get("values") or {})
+    entry_reg = entry_frame.get("regression") or {}
+    dir_tf = cfg.direction_timeframe
+    conf_tf = cfg.confirmation_timeframe
 
-    _add("h1_bullish", h1b.get("bias") == "bullish", f"1h bias={h1b.get('bias')}/{h1b.get('strength')}", 1.5)
-    _add("m15_bullish", m15b.get("bias") == "bullish", f"15m bias={m15b.get('bias')}", 1.2)
-    _add("m5_pullback", bool(m5b.get("pullback")) or bool(m5_ind.get("ema_pullback_near_20")), "5m pullback", 1.0)
-    _add("rsi_bullish_recovery", bool(m5b.get("rsi_bullish_recovery")), f"RSI={m5_ind.get('rsi')}", 1.0)
-    _add("ema_bullish_alignment", bool(m5b.get("ema_alignment_bullish")), f"ema_trend={m5_ind.get('ema_trend')}", 1.0)
-    reclaim = "lower_channel_reclaim" in (m5_reg.get("buy_candidates") or []) or bool(m5_reg.get("near_lower"))
+    _add(
+        "direction_bullish",
+        dir_b.get("bias") == "bullish",
+        f"{dir_tf} bias={dir_b.get('bias')}/{dir_b.get('strength')}",
+        1.5,
+    )
+    _add(
+        "confirmation_bullish",
+        conf_b.get("bias") == "bullish",
+        f"{conf_tf} bias={conf_b.get('bias')}",
+        1.5,
+    )
+    _add(
+        "entry_pullback_or_hold",
+        bool(entry_b.get("pullback"))
+        or bool(entry_ind.get("ema_pullback_near_20"))
+        or entry_b.get("bias") == "bullish",
+        f"{cfg.entry_timeframe} pullback/hold",
+        1.0,
+    )
+    _add(
+        "rsi_bullish_recovery",
+        bool(entry_b.get("rsi_bullish_recovery")) or bool(conf_b.get("rsi_bullish_recovery")),
+        f"RSI={entry_ind.get('rsi')}",
+        1.0,
+    )
+    _add(
+        "ema_bullish_alignment",
+        bool(entry_b.get("ema_alignment_bullish")) or bool(conf_b.get("ema_alignment_bullish")),
+        f"ema_trend={entry_ind.get('ema_trend')}",
+        1.0,
+    )
+    reclaim = "lower_channel_reclaim" in (entry_reg.get("buy_candidates") or []) or bool(
+        entry_reg.get("near_lower")
+    )
     _add("regression_lower_reclaim", reclaim, "regression lower reclaim / near lower", 1.2)
-    vol_ok = float(m5_ind.get("volume_ratio") or 0) >= 1.2 or bool(m5_ind.get("volume_breakout"))
-    _add("volume_confirmation", vol_ok, f"vol_ratio={m5_ind.get('volume_ratio')}", 0.8)
+    vol_ok = float(entry_ind.get("volume_ratio") or 0) >= 1.2 or bool(entry_ind.get("volume_breakout"))
+    _add("volume_confirmation", vol_ok, f"vol_ratio={entry_ind.get('volume_ratio')}", 0.8)
 
-    if not cfg.execution_optional and m1:
-        m1b = m1.get("bias") or {}
-        _add("m1_not_opposed", m1b.get("bias") != "bearish", f"1m bias={m1b.get('bias')}", 0.5)
+    if not cfg.execution_optional and exec_frame and cfg.execution_timeframe not in {
+        cfg.confirmation_timeframe,
+        cfg.entry_timeframe,
+        cfg.direction_timeframe,
+    }:
+        exec_b = exec_frame.get("bias") or {}
+        _add(
+            "execution_not_opposed",
+            exec_b.get("bias") != "bearish",
+            f"{cfg.execution_timeframe} bias={exec_b.get('bias')}",
+            0.5,
+        )
 
     hits = [c for c in checks if c["ok"]]
     score = sum(float(c["weight"]) for c in hits)
@@ -396,18 +446,18 @@ def evaluate_buy_confluence(frames: dict[str, dict[str, Any]], cfg: MultiTimefra
     veto = False
     veto_reason = None
     scale = 1.0
-    if h1b.get("strong_bearish"):
+    if dir_b.get("strong_bearish"):
         if cfg.htf_strong_bearish_blocks_buy:
             veto = True
-            veto_reason = "1h_strongly_bearish_blocks_ltf_buy"
+            veto_reason = f"{dir_tf}_strongly_bearish_blocks_ltf_buy"
         else:
             scale = cfg.htf_conflict_score_scale
-            veto_reason = "1h_strongly_bearish_score_scaled"
+            veto_reason = f"{dir_tf}_strongly_bearish_score_scaled"
 
-    # Soft conflict: 1h bearish (not strong) while LTF bullish → scale
-    if not veto and h1b.get("bias") == "bearish" and m5b.get("bias") == "bullish":
+    # Soft conflict: direction bearish while confirmation bullish → scale (not hard block)
+    if not veto and dir_b.get("bias") == "bearish" and conf_b.get("bias") == "bullish":
         scale = min(scale, cfg.htf_conflict_score_scale)
-        veto_reason = veto_reason or "1h_bearish_conflicts_5m_bullish_scaled"
+        veto_reason = veto_reason or f"{dir_tf}_bearish_conflicts_{conf_tf}_bullish_scaled"
 
     normalized = round(100.0 * score / max_score * scale, 2)
     buy_candidate = (not veto) and confluence_count >= cfg.min_buy_confluence and scale > 0
@@ -423,12 +473,17 @@ def evaluate_buy_confluence(frames: dict[str, dict[str, Any]], cfg: MultiTimefra
         "confluence_count": confluence_count,
         "min_buy_confluence": cfg.min_buy_confluence,
         "checks": checks,
+        "trade_timeframes": {"direction": dir_tf, "confirmation": conf_tf, "entry": cfg.entry_timeframe},
         "example_path": {
-            "1h": "Bullish" if h1b.get("bias") == "bullish" else h1b.get("bias"),
-            "15m": "Bullish" if m15b.get("bias") == "bullish" else m15b.get("bias"),
-            "5m": "Pullback" if (m5b.get("pullback") or m5_ind.get("ema_pullback_near_20")) else m5b.get("bias"),
-            "rsi": "Bullish recovery" if m5b.get("rsi_bullish_recovery") else "—",
-            "ema": "Bullish alignment" if m5b.get("ema_alignment_bullish") else "—",
+            dir_tf: "Bullish" if dir_b.get("bias") == "bullish" else dir_b.get("bias"),
+            conf_tf: "Bullish" if conf_b.get("bias") == "bullish" else conf_b.get("bias"),
+            cfg.entry_timeframe: (
+                "Pullback"
+                if (entry_b.get("pullback") or entry_ind.get("ema_pullback_near_20"))
+                else entry_b.get("bias")
+            ),
+            "rsi": "Bullish recovery" if entry_b.get("rsi_bullish_recovery") else "—",
+            "ema": "Bullish alignment" if entry_b.get("ema_alignment_bullish") else "—",
             "regression": "Lower Channel Reclaim" if reclaim else "—",
             "volume": "Confirmation" if vol_ok else "—",
         },
@@ -496,16 +551,16 @@ def analyze_multi_timeframe(
         "confluence": confluence,
         "features": [
             "multi_timeframe_analysis",
-            "tf_1h_main_direction",
-            "tf_15m_main_entry_analysis",
-            "tf_5m_short_term_timing",
-            "tf_1m_optional_execution",
+            "tf_30m_main_direction",
+            "tf_15m_main_entry_confirmation",
+            "trade_signals_15m_30m_only",
             "synchronized_closed_candles",
             "no_incomplete_htf_with_complete_ltf",
             "htf_bearish_veto_or_score_penalty",
             "buy_confluence_evaluation",
         ],
         "note": (
+            "Trade authorization uses 30m direction + 15m confirmation only. "
             "All timeframe series share sync_ts_ms from the earliest required TF closed-end. "
             "Forming candles are never treated as final."
         ),

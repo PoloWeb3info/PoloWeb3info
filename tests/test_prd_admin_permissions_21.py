@@ -104,7 +104,7 @@ def test_registry_wiring() -> None:
     assert any(e["id"] == "admin_permissions_engine" for e in BACKEND_ENGINES)
     assert "admin_permissions" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("admin_permissions") < WORKFLOW_STAGES.index("admin_dashboard")
-    assert len(ADMIN_MODULES) == 33
+    assert len(ADMIN_MODULES) == 34
     assert len(BACKEND_ENGINES) == 23
     assert len(WORKFLOW_STAGES) == 33
 
@@ -159,4 +159,4 @@ def test_admin_endpoints_and_emergency_gate(tmp_path: Path, monkeypatch: pytest.
     assert ok.status_code == 200
     assert ok.json().get("ok") is True or ok.json().get("action") == "emergency_kill_switch"
 
-    assert client.get("/api/health").json()["admin_modules"] == 33
+    assert client.get("/api/health").json()["admin_modules"] == 34

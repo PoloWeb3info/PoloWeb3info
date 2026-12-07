@@ -17,7 +17,11 @@ from spot_ta_bot.modules.analysis.regression import (
     regression_drawing_overlay,
     save_regression_settings,
 )
-from spot_ta_bot.modules.charting import analysis_candles_for_signals, split_closed_and_forming
+from spot_ta_bot.modules.charting import (
+    _ohlc_series,
+    analysis_candles_for_signals,
+    split_closed_and_forming,
+)
 from spot_ta_bot.modules.analysis.regression_drawing import apply_regression_drawing_rules
 from spot_ta_bot.modules.analysis.regression_history import load_history
 from spot_ta_bot.modules.signals.regression_channel import detect_regression_channel_signals
@@ -119,10 +123,13 @@ def _build_tf_drawing(
         lookback_changed=lookback_changed,
         persist=True,
     )
+    display = analysis if analysis else closed
     return {
         "interval": interval,
         "candle_count_raw": len(raw),
         "candle_count_closed": len(closed),
+        # Embed OHLC so the admin UI does not need a second chart-analysis round-trip.
+        "candlestick": _ohlc_series(display),
         "forming_candle": (
             {
                 "time": int((forming.get("ts") or 0) // 1000)
@@ -165,19 +172,16 @@ def _build_tf_drawing(
     }
 
 
-def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
+def _envelope(
+    *,
+    sym: str,
+    primary: str,
+    cfg: RegressionConfig,
+    primary_payload: dict,
+    drawings: dict[str, dict],
+    preview: bool = False,
+) -> dict:
     st = current_status()
-    sym = symbol or st.get("symbol") or "BTC/USDT"
-    cfg = _effective_cfg()
-    tfs = list(cfg.timeframes) if cfg.timeframes else list(DEFAULT_REGRESSION_TIMEFRAMES)
-    primary = interval or cfg.active_timeframe or (st.get("kline_interval") or tfs[0])
-    client = _client()
-    drawings: dict[str, dict] = {}
-    for tf in tfs:
-        drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=cfg, client=client)
-    if primary not in drawings:
-        drawings[primary] = _build_tf_drawing(symbol=sym, interval=primary, cfg=cfg, client=client)
-    primary_payload = drawings.get(primary) or next(iter(drawings.values()))
     live_status_reg = (st.get("analysis") or {}).get("regression") or {}
     return {
         "module": "regression",
@@ -193,6 +197,9 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
         ],
         "symbol": sym,
         "primary_interval": primary,
+        "preview": preview,
+        "candlestick": primary_payload.get("candlestick") or [],
+        "primary_only": len(drawings) <= 1,
         "defaults": {
             "source": "close",
             "lookback": 100,
@@ -206,10 +213,11 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "show_channel": True,
             "signals_enabled": True,
             "slope_normalize": "price_bps",
-            "min_slope_norm": 1.5,
-            "sideways_slope_norm": 0.75,
-            "min_r_squared": 0.20,
+            "min_slope_norm": 2.0,
+            "sideways_slope_norm": 1.0,
+            "min_r_squared": 0.45,
             "baseline_bias_frac": 0.55,
+            "max_bullish_channel_position": 0.85,
         },
         "admin_controls": {
             "channel_enabled": cfg.channel_enabled,
@@ -217,7 +225,7 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "upper_deviation": cfg.upper_deviation,
             "lower_deviation": cfg.lower_deviation,
             "source": cfg.source,
-            "active_timeframe": cfg.active_timeframe,
+            "active_timeframe": cfg.active_timeframe or primary,
             "show_regression_line": cfg.show_regression_line,
             "show_channel": cfg.show_channel,
             "signals_enabled": cfg.signals_enabled,
@@ -229,6 +237,7 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "baseline_bias_frac": cfg.baseline_bias_frac,
             "major_bearish_regime_bps": cfg.major_bearish_regime_bps,
             "block_bullish_on_downtrend_regime": cfg.block_bullish_on_downtrend_regime,
+            "max_bullish_channel_position": getattr(cfg, "max_bullish_channel_position", 0.85),
             "supported_sources": list(SUPPORTED_REGRESSION_SOURCES),
             "supported_timeframes": list(DEFAULT_REGRESSION_TIMEFRAMES),
             "classifications": ["bullish", "bearish", "sideways"],
@@ -285,6 +294,8 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
             "historical_signal_drawing_store",
             "no_future_leakage",
             "no_repaint_confirmed_signals",
+            "embedded_candlestick_for_admin_chart",
+            "primary_only_fast_path",
         ],
         "trend": primary_payload.get("trend"),
         "classification": primary_payload.get("classification"),
@@ -306,6 +317,35 @@ def _payload(symbol: str | None = None, interval: str | None = None) -> dict:
     }
 
 
+def _payload(
+    symbol: str | None = None,
+    interval: str | None = None,
+    *,
+    primary_only: bool = False,
+) -> dict:
+    st = current_status()
+    sym = symbol or st.get("symbol") or "BTC/USDT"
+    cfg = _effective_cfg()
+    tfs = list(cfg.timeframes) if cfg.timeframes else list(DEFAULT_REGRESSION_TIMEFRAMES)
+    primary = interval or cfg.active_timeframe or (st.get("kline_interval") or tfs[0])
+    client = _client()
+    drawings: dict[str, dict] = {}
+    drawings[primary] = _build_tf_drawing(symbol=sym, interval=primary, cfg=cfg, client=client)
+    if not primary_only:
+        for tf in tfs:
+            if tf not in drawings:
+                drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=cfg, client=client)
+    primary_payload = drawings.get(primary) or next(iter(drawings.values()))
+    return _envelope(
+        sym=sym,
+        primary=primary,
+        cfg=cfg,
+        primary_payload=primary_payload,
+        drawings=drawings,
+        preview=False,
+    )
+
+
 @router.get("/")
 async def regression(
     _: None = Depends(require_admin),
@@ -315,6 +355,10 @@ async def regression(
     source: str | None = Query(default=None),
     upper_deviation: float | None = Query(default=None, ge=0, le=10),
     lower_deviation: float | None = Query(default=None, ge=0, le=10),
+    primary_only: bool = Query(
+        default=True,
+        description="Fast path: compute only the requested timeframe (admin chart default).",
+    ),
 ) -> dict:
     # Optional query overrides for one-shot preview without saving
     if any(v is not None for v in (lookback, source, upper_deviation, lower_deviation, interval)):
@@ -331,35 +375,45 @@ async def regression(
             show_channel=cfg.show_channel,
             signals_enabled=cfg.signals_enabled,
             active_timeframe=interval or cfg.active_timeframe,
+            slope_normalize=cfg.slope_normalize,
+            atr_period=cfg.atr_period,
+            min_slope_norm=cfg.min_slope_norm,
+            sideways_slope_norm=cfg.sideways_slope_norm,
+            min_r_squared=cfg.min_r_squared,
+            baseline_bias_frac=cfg.baseline_bias_frac,
+            major_bearish_regime_bps=cfg.major_bearish_regime_bps,
+            block_bullish_on_downtrend_regime=cfg.block_bullish_on_downtrend_regime,
         )
-        # Temporarily apply preview by saving is NOT done — patch via overlay only
         st = current_status()
         sym = symbol or st.get("symbol") or "BTC/USDT"
         client = _client()
+        primary_tf = preview.active_timeframe or "15m"
         try:
             primary = _build_tf_drawing(
                 symbol=sym,
-                interval=preview.active_timeframe,
+                interval=primary_tf,
                 cfg=preview,
                 client=client,
             )
-            drawings = {preview.active_timeframe: primary}
-            for tf in preview.timeframes:
-                if tf not in drawings:
-                    drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=preview, client=client)
+            drawings = {primary_tf: primary}
+            # Only expand other TFs when explicitly requested (slow path).
+            if not primary_only:
+                for tf in preview.timeframes or DEFAULT_REGRESSION_TIMEFRAMES:
+                    if tf not in drawings:
+                        drawings[tf] = _build_tf_drawing(symbol=sym, interval=tf, cfg=preview, client=client)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
-        base = _payload(symbol=sym, interval=preview.active_timeframe)
-        base["preview"] = True
-        base["config"] = preview.as_dict()
-        base["primary"] = primary
-        base["drawings_by_timeframe"] = drawings
-        base["lines"] = primary.get("lines")
-        base["channel"] = primary.get("channel")
-        base["regression_channel"] = primary.get("regression_channel")
-        return base
+        # Never call _payload() here — that previously recomputed every TF a second time.
+        return _envelope(
+            sym=sym,
+            primary=primary_tf,
+            cfg=preview,
+            primary_payload=primary,
+            drawings=drawings,
+            preview=True,
+        )
     try:
-        return _payload(symbol=symbol, interval=interval)
+        return _payload(symbol=symbol, interval=interval, primary_only=primary_only)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
 

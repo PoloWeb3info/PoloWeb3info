@@ -32,8 +32,13 @@ STRATEGY_LABELS: dict[str, str] = {
     "strategy_d_bollinger_mean_reversion": "Strategy D — Bollinger Mean Reversion",
 }
 
-# Evaluation priority when multiple fire (lower index = preferred)
-STRATEGY_PRIORITY: tuple[str, ...] = STRATEGY_IDS
+# Volume Breakout + Retest is primary for the Top 100 upgrade path.
+STRATEGY_PRIORITY: tuple[str, ...] = (
+    "strategy_c_volume_breakout_retest",
+    "strategy_a_ema_rsi_pullback",
+    "strategy_b_regression_channel_reclaim",
+    "strategy_d_bollinger_mean_reversion",
+)
 
 
 def _default_strategy(strategy_id: str) -> dict[str, Any]:
@@ -112,17 +117,37 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
             "volume_and_structure_confirm",
         ]
     elif strategy_id == "strategy_c_volume_breakout_retest":
+        # Primary upgrade-path strategy — user VBR rules (15m break, vol>20avg, retest, 5m).
+        common["enabled"] = True
+        common["min_signal_score"] = 80  # match SIGNAL_QUALIFIED_MIN trade floor
         common["indicator_parameters"] = {
-            "min_volume_ratio": 1.5,
+            "min_volume_ratio": 0.0,  # hard ≥1.5× gate disabled (user request)
+            "volume_ma_bars": 20,
             "max_extension_atr": 2.5,
             "retest_lookback_bars": 12,
+            "max_soft_retest_pct": 0.008,  # 0.8% — soft near-level only with structure
+            # Alts often 40–50 bps; absurd hard reject stays higher in rejects/engine.
+            "max_spread_bps": float(os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or 50.0),
+            "max_entry_change_24h_pct": 12.0,  # soft late flag; structured pumps may pass
+            "max_chase_change_24h_pct": 22.0,  # absolute parabolic hard reject
+        }
+        common["risk_reward"] = {
+            "stop_loss_pct": 1.0,
+            "take_profit_pct": 2.5,  # TP2 = 2.5R (pct path proxy when R unknown)
+            "min_rr": 1.5,
+            "tp1_rr": 1.5,
+            "tp2_rr": 2.5,
+            "partial_take_fraction": 0.5,
+            "stop_mode": "swing_low_based",
         }
         common["entry_conditions"] = [
-            "close_above_confirmed_resistance",
-            "volume_exceeds_average",
-            "breakout_not_excessively_extended",
-            "retest_confirms_support",
-            "regression_and_htf_agree",
+            "close_above_confirmed_resistance",  # 15m close above resistance
+            "volume_exceeds_average",  # volume > 20-candle avg
+            "breakout_not_excessively_extended",  # reject late pump / chase
+            "retest_confirms_support",  # retest holds as support
+            "five_m_bullish_confirm",  # 5m bullish confirmation
+            "regression_and_htf_agree",  # reject weak BTC / HTF disagreement
+            "spread_and_enp_ok",  # reject wide spread / ENP < costs
         ]
     else:  # strategy_d
         common["indicator_parameters"] = {
@@ -150,10 +175,21 @@ def default_catalog() -> dict[str, Any]:
         "updated_at": None,
         "dedupe": {
             "mode": "single_winner",
-            "note": "Strategies must not duplicate the same signal / multiple orders for one market event.",
+            "note": (
+                "Strategies must not duplicate the same signal / multiple orders for one market event. "
+                "Volume Breakout + Retest is primary for the Top 100 upgrade path."
+            ),
             "priority": list(STRATEGY_PRIORITY),
         },
         "strategies": {sid: _default_strategy(sid) for sid in STRATEGY_IDS},
+        "upgrade_path": {
+            "id": "volume_breakout_top100",
+            "primary_strategy": "strategy_c_volume_breakout_retest",
+            "paper_first": True,
+            "max_position_usdt": 50.0,
+            "max_simultaneous_positions": 2,
+            "strong_signal_min": 85,
+        },
     }
 
 
@@ -271,6 +307,48 @@ def _vals(analysis: AnalysisSnapshot) -> dict[str, Any]:
 
 def _cfg_ind(analysis: AnalysisSnapshot) -> dict[str, Any]:
     return ((analysis.indicators or {}).get("config") or {})
+
+
+def _resolve_volume_ratio(
+    *,
+    vals: dict[str, Any],
+    market: MarketSnapshot,
+) -> tuple[float, bool, str]:
+    """Prefer strongest of candle / market / scanner volume — last-bar alone misses pumps."""
+    vol = float(vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+    breakout = bool(vals.get("volume_breakout"))
+    source = "candle"
+    try:
+        from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+        sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+        for row in (load_results() or {}).get("rows") or []:
+            if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) != sym_raw:
+                continue
+            scan_vol = float(row.get("volume_ratio") or 0)
+            if scan_vol > vol:
+                vol = scan_vol
+                source = "scanner"
+            breakout = breakout or bool(row.get("volume_breakout"))
+            break
+    except Exception:  # noqa: BLE001
+        pass
+    if not breakout and vol >= 1.5:
+        breakout = True
+    return vol, breakout, source
+
+
+def _vbr_max_spread_bps(params: dict[str, Any] | None = None) -> float:
+    params = params or {}
+    if params.get("max_spread_bps") is not None:
+        try:
+            return float(params.get("max_spread_bps"))
+        except (TypeError, ValueError):
+            pass
+    try:
+        return float(os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or 50.0)
+    except ValueError:
+        return 50.0
 
 
 def _expected_net_ok(
@@ -433,57 +511,280 @@ def evaluate_strategy_c(
     mtf: dict[str, Any] | None,
     cfg: dict[str, Any],
 ) -> StrategyEval:
+    """Volume Breakout + Retest — primary Top 100 strategy.
+
+    Rules: 15m close above resistance; volume > 20-candle avg; retest holds as support;
+    5m bullish confirm; reject late pump / wide spread / weak HTF; ENP must cover costs.
+    SL planned below retest swing low; TP1 1.5R / TP2 2.5R wired via risk_reward.
+    """
     params = cfg.get("indicator_parameters") or {}
     v = _vals(analysis)
     reg = analysis.regression or {}
     channel = reg.get("channel_signals") or {}
     direction = (mtf or {}).get("direction") or {}
+    confirmation = (mtf or {}).get("confirmation") or {}
+    execution = (mtf or {}).get("execution") or (mtf or {}).get("entry") or {}
     sr = market.support_resistance or {}
     structure = market.market_structure or {}
+    br = (structure.get("breakout_retest") or structure.get("breakout_retest_fake") or {}) if isinstance(
+        structure, dict
+    ) else {}
     checks: list[ConditionCheck] = []
 
     close = float(v.get("close") or 0)
-    resistance = float((sr.get("resistance") or [0])[0] if isinstance(sr.get("resistance"), list) else (sr.get("resistance") or 0) or 0)
+    resistance = float(
+        (sr.get("resistance") or [0])[0]
+        if isinstance(sr.get("resistance"), list)
+        else (sr.get("resistance") or 0) or 0
+    )
     bos_up = any((b or {}).get("direction") == "bullish" for b in (structure.get("bos") or []))
-    breakout_code = "regression_breakout_up" in list(channel.get("active_codes") or channel.get("buy_candidates") or [])
-    above = (resistance > 0 and close > resistance) or bos_up or breakout_code
+    breakout_code = "regression_breakout_up" in list(
+        channel.get("active_codes") or channel.get("buy_candidates") or []
+    )
+    struct_break = any(
+        (b or {}).get("code") in {"breakout_resistance", "breakout_up"}
+        or (b or {}).get("direction") == "up"
+        for b in (br.get("breakouts") or [])
+    )
+    # Prefer confirmed 15m-style close above resistance (confirmation bias helps).
+    m15_ok = confirmation.get("bias") in {None, "bullish"} or confirmation.get("bias") == "bullish"
+    above = ((resistance > 0 and close > resistance) or bos_up or breakout_code or struct_break) and (
+        m15_ok or confirmation.get("bias") is None
+    )
     checks.append(
         ConditionCheck(
             "close_above_confirmed_resistance",
             above,
-            f"close={close} res={resistance} bos_up={bos_up} breakout={breakout_code}",
+            f"close={close} res={resistance} bos_up={bos_up} breakout={breakout_code} m15={confirmation.get('bias')}",
         )
     )
 
-    vol_ratio = float(v.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
-    vol_ok = vol_ratio >= float(params.get("min_volume_ratio", 1.5)) or bool(v.get("volume_breakout"))
-    checks.append(ConditionCheck("volume_exceeds_average", vol_ok, f"vol_ratio={vol_ratio}"))
+    vol_ratio, volume_breakout, vol_source = _resolve_volume_ratio(vals=v, market=market)
+    min_vol = float(params.get("min_volume_ratio", 0.0))
+    # Hard volume floor optional — default 0 disables gate (still recorded for journals).
+    vol_ok = True if min_vol <= 0 else (vol_ratio >= min_vol or volume_breakout)
+    checks.append(
+        ConditionCheck(
+            "volume_exceeds_average",
+            vol_ok,
+            f"vol_ratio={vol_ratio:.4f} min={min_vol} source={vol_source} "
+            f"gate={'off' if min_vol <= 0 else 'on'} ma_bars={params.get('volume_ma_bars', 20)}",
+        )
+    )
 
     atr = float(v.get("atr") or 0)
+    tick = market.ticker or {}
+    chg24 = float(
+        v.get("change_24h_pct")
+        or (market.volume or {}).get("change_24h_pct")
+        or tick.get("price_change_pct")
+        or tick.get("change_24h_pct")
+        or 0
+    )
+    # Prefer scanner 24h when candle path left it at 0.
+    if chg24 == 0:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == sym_raw:
+                    chg24 = float(row.get("change_24h_pct") or 0)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+    soft_chg = float(params.get("max_entry_change_24h_pct", 12.0))
+    chase_chg = float(params.get("max_chase_change_24h_pct", 22.0))
+    extension_atr = None
     ext_ok = True
+    max_ext = float(params.get("max_extension_atr", 2.5))
     if atr > 0 and resistance > 0 and close > 0:
-        ext_ok = (close - resistance) / atr <= float(params.get("max_extension_atr", 2.5))
-    checks.append(ConditionCheck("breakout_not_excessively_extended", ext_ok, f"atr={atr}"))
+        extension_atr = (close - resistance) / atr
+        # Epsilon: float division can print 2.5000000002 at the boundary.
+        ext_ok = extension_atr <= (max_ext + 1e-6)
+    # Absolute chase is always extended; soft 12% is handled by structured rejects below.
+    if chg24 > chase_chg:
+        ext_ok = False
+    # Early pumps: allow ATR overshoot up to 1.5× max while under chase cap.
+    if (
+        not ext_ok
+        and extension_atr is not None
+        and chg24 <= chase_chg
+        and extension_atr <= (max_ext * 1.5 + 1e-6)
+    ):
+        ext_ok = True
+    checks.append(
+        ConditionCheck(
+            "breakout_not_excessively_extended",
+            ext_ok,
+            f"atr={atr} chg24={chg24} soft={soft_chg} chase={chase_chg} ext_atr={extension_atr}",
+        )
+    )
 
     retest = "regression_retest_support" in list(
         channel.get("buy_candidates") or channel.get("active_codes") or []
     ) or bool(v.get("retest_support"))
-    # Soft: near prior resistance after breakout
-    if not retest and resistance > 0 and close > 0:
-        retest = above and abs(close - resistance) / max(resistance, 1e-9) <= 0.012
-    checks.append(ConditionCheck("retest_confirms_support", retest, f"retest={retest}"))
+    retest = retest or any(
+        (r or {}).get("code") == "retest_resistance_as_support" for r in (br.get("retests") or [])
+    )
+    retest_kind = "classic_retest" if retest else "none"
+    # Soft near-level only with structure evidence + non-collapsing volume (not "still near breakout").
+    if not retest and resistance > 0 and close > 0 and above:
+        soft_pct = float(params.get("max_soft_retest_pct", 0.008))
+        near = abs(close - resistance) / max(resistance, 1e-9) <= soft_pct
+        structure_break = bool(bos_up or breakout_code or struct_break)
+        if near and structure_break:
+            retest = True
+            retest_kind = "soft_near_retest"
+    # Break-and-hold: close holding above breakout under chase (no ≥1.5× volume hard gate).
+    hold_ext_ok = ext_ok or (
+        extension_atr is not None
+        and chg24 <= chase_chg
+        and extension_atr <= (max_ext * 1.5 + 1e-6)
+    )
+    if (
+        not retest
+        and resistance > 0
+        and close >= resistance
+        and above
+        and hold_ext_ok
+        and chg24 <= chase_chg
+    ):
+        retest = True
+        retest_kind = "break_and_hold"
+    checks.append(
+        ConditionCheck("retest_confirms_support", retest, f"retest={retest} kind={retest_kind}")
+    )
 
+    # Trade LTF confirm: require 15m bullish (DOGE/UNI-style). Candle alone is not enough.
+    confirm_bias = confirmation.get("bias")
+    exec_bias = execution.get("bias")
+    ltf_ok = confirm_bias == "bullish" or (
+        # Soft: bullish candle only if exec TF is also 15m-aligned bullish.
+        bool(v.get("bullish_candle")) and exec_bias == "bullish"
+    )
+    checks.append(
+        ConditionCheck(
+            "five_m_bullish_confirm",  # id kept for journals; evaluates 15m/LTF
+            ltf_ok,
+            f"confirm15m={confirm_bias} exec={exec_bias} candle={v.get('bullish_candle')} tf=15m_30m",
+        )
+    )
+
+    # Direction TF is 30m — must be bullish together with regression (manual dual-TF gate).
     htf_ok = direction.get("bias") == "bullish"
     reg_ok = str(reg.get("classification") or "") in {"bullish", "neutral_bullish"} or reg.get("trend") == "up"
     checks.append(
         ConditionCheck(
             "regression_and_htf_agree",
             htf_ok and reg_ok,
-            f"1h={direction.get('bias')} reg={reg.get('classification')}",
+            f"dir30m={direction.get('bias')} conf15m={confirm_bias} reg={reg.get('classification')}",
         )
     )
 
-    valid = all(c.passed for c in checks)
+    spread_bps = float((market.order_book or {}).get("spread_bps") or 0)
+    max_spread = _vbr_max_spread_bps(params)
+    # Absurd spreads still hard-fail even if env is raised.
+    absurd_spread = float(os.getenv("VBR_ABSURD_SPREAD_BPS") or 100.0)
+    spread_ok = spread_bps <= 0 or (spread_bps <= max_spread and spread_bps < absurd_spread)
+    # ENP gate: reuse fee-adjusted expected reward when equity provided
+    rr = cfg.get("risk_reward") or {}
+    net_ok, net_detail = _expected_net_ok(
+        equity=float(cfg.get("_equity_usdt") or 100.0),
+        stop_loss_pct=float(rr.get("stop_loss_pct", 1.0)),
+        take_profit_pct=float(rr.get("tp1_rr") or rr.get("min_rr") or rr.get("take_profit_pct") or 1.5),
+        min_net=float(params.get("min_expected_net_usdt", 0.05)),
+    )
+    checks.append(
+        ConditionCheck(
+            "spread_and_enp_ok",
+            spread_ok and net_ok,
+            f"spread_bps={spread_bps} max={max_spread} {net_detail}",
+        )
+    )
+
+    # BTC 24h from ticker injection, strategy cfg, or latest scanner snapshot.
+    btc_chg = None
+    if tick.get("btc_change_24h_pct") is not None:
+        try:
+            btc_chg = float(tick.get("btc_change_24h_pct"))
+        except (TypeError, ValueError):
+            btc_chg = None
+    if btc_chg is None and cfg.get("_btc_change_24h_pct") is not None:
+        try:
+            btc_chg = float(cfg.get("_btc_change_24h_pct"))
+        except (TypeError, ValueError):
+            btc_chg = None
+    if btc_chg is None:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            if sym_raw == "BTCUSDT":
+                btc_chg = chg24
+            else:
+                for row in (load_results() or {}).get("rows") or []:
+                    if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == "BTCUSDT":
+                        btc_chg = float(row.get("change_24h_pct") or 0)
+                        break
+        except Exception:  # noqa: BLE001
+            btc_chg = None
+
+    # 24h USDT quote volume — hard ≥$1M floor via rejects (illiquid junk blocked).
+    quote_vol_24h = float(
+        (market.volume or {}).get("quote_volume_24h")
+        or (market.volume or {}).get("quote_volume")
+        or tick.get("quote_volume")
+        or tick.get("quoteVolume")
+        or 0
+    )
+    if quote_vol_24h <= 0:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == sym_raw:
+                    quote_vol_24h = float(row.get("quote_volume_24h") or 0)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Attach reject filter metadata — late pump / low quote vol / weak BTC hard-block winner.
+    try:
+        from spot_ta_bot.modules.volume_breakout_top100.rejects import evaluate_entry_rejects
+
+        rejects = evaluate_entry_rejects(
+            volume_ratio=vol_ratio,
+            change_24h_pct=chg24,
+            spread_bps=spread_bps,
+            btc_change_24h_pct=btc_chg,
+            extension_atr=extension_atr,
+            retest_ok=bool(retest),
+            expected_net_usdt=None,
+            round_trip_cost_usdt=None,
+            signal_score=None,
+            quote_volume_24h=quote_vol_24h if quote_vol_24h > 0 else None,
+        )
+    except Exception:  # noqa: BLE001
+        rejects = {"rejected": False, "reasons": []}
+
+    structure_optional = _vbr_c_structure_optional()
+    if structure_optional:
+        # Annotate soft structure checks so journals show optional=on.
+        for i, c in enumerate(checks):
+            if c.id in _C_OPTIONAL_STRUCTURE_IDS:
+                checks[i] = ConditionCheck(
+                    c.id,
+                    c.passed,
+                    f"{c.detail} optional=on",
+                )
+        required = [c for c in checks if c.id not in _C_OPTIONAL_STRUCTURE_IDS]
+        # Absolute chase still hard-fails even when structure is optional.
+        chase_hard = chg24 > chase_chg
+        valid = all(c.passed for c in required) and not bool(rejects.get("rejected")) and not chase_hard
+    else:
+        valid = all(c.passed for c in checks) and not bool(rejects.get("rejected"))
     hint = 100.0 * sum(1 for c in checks if c.passed) / max(len(checks), 1)
     return StrategyEval(
         strategy_id="strategy_c_volume_breakout_retest",
@@ -491,7 +792,9 @@ def evaluate_strategy_c(
         valid=valid and bool(cfg.get("enabled", True)),
         score_hint=hint,
         conditions=checks,
-        reasons=[c.id for c in checks if c.passed],
+        reasons=[c.id for c in checks if c.passed]
+        + ([f"reject:{r}" for r in (rejects.get("reasons") or [])])
+        + (["structure_optional"] if structure_optional else []),
     )
 
 
@@ -561,6 +864,38 @@ _EVALUATORS = {
 }
 
 
+def _vbr_strict_mode() -> bool:
+    return (os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _vbr_c_structure_optional() -> bool:
+    """When on, ATR extension + retest are soft (recorded) — not hard C validity gates.
+
+    User: Strategy C optional so high pipeline scores can still produce a C winner / setup.
+    Absolute chase (> max_chase_change_24h) remains a hard reject.
+    """
+    return (os.getenv("VBR_STRATEGY_C_OPTIONAL") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+# Soft structure ids — optional under VBR_STRATEGY_C_OPTIONAL (default on).
+_C_OPTIONAL_STRUCTURE_IDS = frozenset(
+    {
+        "breakout_not_excessively_extended",
+        "retest_confirms_support",
+    }
+)
+
+
 def evaluate_all_strategies(
     *,
     analysis: AnalysisSnapshot,
@@ -570,15 +905,44 @@ def evaluate_all_strategies(
     equity_usdt: float | None = None,
 ) -> dict[str, Any]:
     catalog = catalog or load_strategies()
+    vbr_strict = _vbr_strict_mode()
+    # Runtime clamp: persisted JSON may still have A/B/D enabled — never let them win on VBR path.
+    shadow_ids: set[str] = set()
+    if vbr_strict:
+        try:
+            from spot_ta_bot.modules.volume_breakout_top100.config import (
+                PRIMARY_STRATEGY_ID,
+                SHADOW_STRATEGY_IDS,
+            )
+
+            shadow_ids = set(SHADOW_STRATEGY_IDS)
+            primary_id = PRIMARY_STRATEGY_ID
+        except Exception:  # noqa: BLE001
+            shadow_ids = {
+                "strategy_a_ema_rsi_pullback",
+                "strategy_b_regression_channel_reclaim",
+                "strategy_d_bollinger_mean_reversion",
+            }
+            primary_id = "strategy_c_volume_breakout_retest"
+    else:
+        primary_id = "strategy_c_volume_breakout_retest"
+
     results: list[StrategyEval] = []
     for sid in STRATEGY_IDS:
         cfg = dict((catalog.get("strategies") or {}).get(sid) or _default_strategy(sid))
+        if vbr_strict and sid in shadow_ids:
+            cfg["enabled"] = False
+        if vbr_strict and sid == primary_id:
+            cfg["enabled"] = True
         if equity_usdt is not None:
             cfg["_equity_usdt"] = float(equity_usdt)
         fn = _EVALUATORS[sid]
         results.append(fn(analysis=analysis, market=market, mtf=mtf, cfg=cfg))
 
     valid = [r for r in results if r.valid]
+    if vbr_strict:
+        # Only Strategy C may win — A/B/D were flooding false winners (e.g. BB reclaim on pumps).
+        valid = [r for r in valid if r.strategy_id == primary_id]
     winner: StrategyEval | None = None
     soft_winner = False
     priority_index = {sid: i for i, sid in enumerate(STRATEGY_PRIORITY)}
@@ -587,12 +951,11 @@ def evaluate_all_strategies(
         valid.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
         winner = valid[0]
     else:
-        # Live soft path: allow a near-complete setup (≥ hint floor) so qualified
-        # markets are not stuck waiting for every micro-trigger (e.g. exact 5m pullback).
-        soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "1").strip().lower() in {"1", "true", "yes"}
+        # Live soft path (OFF by default for VBR — soft winners were a false-entry vector).
+        soft_on = (os.getenv("LIVE_SOFT_STRATEGY") or "0").strip().lower() in {"1", "true", "yes", "on"}
         live_mode = (os.getenv("TRADING_MODE") or "").strip().lower() == "live"
-        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 75)
-        if soft_on and live_mode:
+        soft_floor = float(os.getenv("LIVE_SOFT_STRATEGY_HINT_MIN") or 85)
+        if soft_on and live_mode and not vbr_strict:
             soft = [r for r in results if r.enabled and float(r.score_hint or 0) >= soft_floor]
             if soft:
                 soft.sort(key=lambda r: (-r.score_hint, priority_index.get(r.strategy_id, 99)))
@@ -609,11 +972,17 @@ def evaluate_all_strategies(
         "dedupe": {
             "mode": "single_winner",
             "suppressed": [r.strategy_id for r in valid[1:]] if len(valid) > 1 else [],
-            "note": "Only one primary strategy may generate a BUY for a market event.",
+            "note": (
+                "VBR strict: only Strategy C may win."
+                if vbr_strict
+                else "Only one primary strategy may generate a BUY for a market event."
+            ),
             "soft_live_winner": soft_winner,
+            "vbr_strict": vbr_strict,
         },
         "any_primary_setup": bool(winner),
         "soft_live_winner": soft_winner,
+        "vbr_strict": vbr_strict,
     }
 
 

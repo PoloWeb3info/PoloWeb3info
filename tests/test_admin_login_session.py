@@ -70,3 +70,32 @@ def test_password_header_still_works(client: TestClient) -> None:
     r = client.get("/api/admin/modules", headers={"X-Admin-Password": "change-me"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
+
+
+def test_session_persists_across_memory_clear(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Redeploy used to wipe in-memory sessions — Redis/file persistence must keep cookie valid."""
+    from spot_ta_bot.modules.security_failure import auth as auth_mod
+
+    ok = client.post("/api/login", json={"password": "change-me"})
+    assert ok.status_code == 200
+    token = ok.cookies.get(SESSION_COOKIE)
+    assert token
+
+    # Simulate container process memory wipe while Redis/file still has the session.
+    auth_mod._SESSIONS.clear()
+    me = client.get("/api/me")
+    assert me.json()["authenticated"] is True
+
+    refreshed = client.post("/api/session/refresh")
+    assert refreshed.status_code == 200
+    body = refreshed.json()
+    assert body["ok"] is True
+    assert body["authenticated"] is True
+    assert body.get("ttl_sec", 0) >= 300
+
+
+def test_login_reports_persistent_session(client: TestClient) -> None:
+    ok = client.post("/api/login", json={"password": "change-me"})
+    body = ok.json()
+    assert body.get("persistent") is True
+    assert body.get("ttl_sec", 0) >= 3600

@@ -28,8 +28,9 @@ SCORE_WEIGHTS: dict[str, int] = {
 }
 
 SCORE_CONDITION_LABELS: dict[str, str] = {
-    "h1_trend": "1h Trend",
-    "m15_trend": "15m Trend",
+    # Key kept as h1_trend for compatibility; scores MTF direction TF (default 30m).
+    "h1_trend": "30m Direction Trend",
+    "m15_trend": "15m Confirmation Trend",
     "regression_trend": "Regression Trend",
     "regression_channel_setup": "Regression Channel Setup",
     "ema_confirmation": "EMA Confirmation",
@@ -40,9 +41,9 @@ SCORE_CONDITION_LABELS: dict[str, str] = {
     "risk_reward": "Risk/Reward",
 }
 
-# Classification bands (env-overridable). 75+ = qualified (trade floor).
+# Classification bands (env-overridable). 80+ = qualified (trade floor).
 STRONG_MIN = int(os.getenv("SIGNAL_STRONG_MIN") or 85)
-QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 75)
+QUALIFIED_MIN = int(os.getenv("SIGNAL_QUALIFIED_MIN") or 80)
 # Below QUALIFIED_MIN → Reject (no trade place)
 
 CLASSIFICATION_STRONG = "strong_candidate"
@@ -55,7 +56,9 @@ class SignalScoringConfig:
     weights: dict[str, int] = field(default_factory=lambda: dict(SCORE_WEIGHTS))
     strong_min: int = STRONG_MIN
     qualified_min: int = QUALIFIED_MIN
-    max_spread_bps: float = float(os.getenv("MAX_SPREAD_BPS") or 40.0)
+    max_spread_bps: float = float(
+        os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or 50.0
+    )
     min_liquidity_quote: float = float(os.getenv("MIN_LIQUIDITY_QUOTE") or 2_000.0)
     # Default R:R target for full points (TP/SL)
     target_rr: float = 1.5
@@ -179,8 +182,37 @@ def score_signal(
             }
         )
 
+    # Resolve volume early — last-bar ratio can undershoot scanner surge on pump bars.
+    vol_ratio = float(vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+    volume_breakout = bool(vals.get("volume_breakout"))
+    if vol_ratio < 1.5 and not volume_breakout:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or getattr(analysis, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) != sym_raw:
+                    continue
+                scan_vol = float(row.get("volume_ratio") or 0)
+                if scan_vol > vol_ratio:
+                    vol_ratio = scan_vol
+                volume_breakout = volume_breakout or bool(row.get("volume_breakout"))
+                break
+        except Exception:  # noqa: BLE001
+            pass
+    vbr_pump = volume_breakout or vol_ratio >= 1.5
+    vbr_strong = volume_breakout or vol_ratio >= 2.0
+
     # ── 1h Trend (15) ──────────────────────────────────────────────────
     direction = (mtf or {}).get("direction") if mtf else None
+    confirmation = (mtf or {}).get("confirmation") if mtf else None
+    m15_bull_strong = bool(
+        isinstance(confirmation, dict)
+        and confirmation.get("bias") == "bullish"
+        and confirmation.get("strength") in {"strong", "moderate", None, "weak"}
+    )
+    if isinstance(confirmation, dict) and confirmation.get("bias") == "bullish":
+        m15_bull_strong = True
     if isinstance(direction, dict):
         pts, detail = _bias_points(direction.get("bias"), direction.get("strength"), cfg.weights["h1_trend"], want=want)
         # Strong opposed HTF → zero (veto context reflected in score)
@@ -188,6 +220,16 @@ def score_signal(
             pts, detail = 0.0, "1h_strongly_bearish"
         elif direction.get("strong_bullish") and side == "sell":
             pts, detail = 0.0, "1h_strongly_bullish"
+        # VBR: 1h neutral + strong 15m + volume surge — partial HTF credit (don't zero the whole pump).
+        elif (
+            side == "buy"
+            and pts < cfg.weights["h1_trend"] * 0.5
+            and vbr_pump
+            and m15_bull_strong
+            and direction.get("bias") in {None, "neutral", "sideways"}
+        ):
+            pts = cfg.weights["h1_trend"] * 0.45
+            detail = "vbr_h1_neutral_m15_volume"
         add("h1_trend", pts, detail)
     else:
         # Fallback: use factor codes / ADX+EMA as weak proxy
@@ -195,7 +237,6 @@ def score_signal(
         add("h1_trend", cfg.weights["h1_trend"] * (0.5 if has else 0.0), "mtf_direction_unavailable")
 
     # ── 15m Trend (15) ─────────────────────────────────────────────────
-    confirmation = (mtf or {}).get("confirmation") if mtf else None
     if isinstance(confirmation, dict):
         pts, detail = _bias_points(
             confirmation.get("bias"), confirmation.get("strength"), cfg.weights["m15_trend"], want=want
@@ -229,11 +270,28 @@ def score_signal(
         buys = list(channel.get("buy_candidates") or [])
         if "lower_channel_reclaim" in buys or reg.get("near_lower"):
             add("regression_channel_setup", cfg.weights["regression_channel_setup"], "lower_reclaim_or_near_lower")
+        elif "regression_breakout_up" in buys or "breakout_up" in buys or any(
+            "breakout" in str(b) for b in buys
+        ):
+            add("regression_channel_setup", cfg.weights["regression_channel_setup"], ",".join(buys) or "breakout")
         elif buys:
             add("regression_channel_setup", cfg.weights["regression_channel_setup"] * 0.7, ",".join(buys))
+        elif vbr_strong and (classification == "bullish" or legacy == "up") and not reg.get("near_upper"):
+            # Volume-breakout hold — real pumps often sit mid-channel after ignition.
+            add(
+                "regression_channel_setup",
+                cfg.weights["regression_channel_setup"] * 0.85,
+                "vbr_breakout_hold",
+            )
+        elif vbr_pump and (classification == "bullish" or legacy == "up") and not reg.get("near_upper"):
+            add(
+                "regression_channel_setup",
+                cfg.weights["regression_channel_setup"] * 0.55,
+                "vbr_mid_channel_volume",
+            )
         elif (classification == "bullish" or legacy == "up") and not reg.get("near_upper"):
-            # Strong bull trends often sit mid-channel — award partial continuation credit.
-            frac = 0.55 if h1_strong_bull else 0.4
+            # Tiny continuation crumb only — mid-channel bullish alone was inflating false scores.
+            frac = 0.25 if h1_strong_bull else 0.1
             add(
                 "regression_channel_setup",
                 cfg.weights["regression_channel_setup"] * frac,
@@ -268,8 +326,7 @@ def score_signal(
         add("ema_confirmation", 0.0, f"ema_trend={ema_trend}")
 
     # ── RSI Confirmation (10) ──────────────────────────────────────────
-    # Pullback RSI scores highest; strong-bull continuation still gets partial credit
-    # so extended bull markets are not zeroed solely for high RSI.
+    # Pullback RSI scores highest; VBR volume pumps get momentum-zone credit (not only oversold).
     rsi = vals.get("rsi")
     if rsi is not None:
         rsi_f = float(rsi)
@@ -280,7 +337,15 @@ def score_signal(
                 add("rsi_confirmation", cfg.weights["rsi_confirmation"] * 0.9, f"bullish_recovery rsi={rsi_f:.1f}")
             elif vals.get("rsi_divergence") == "bullish":
                 add("rsi_confirmation", cfg.weights["rsi_confirmation"] * 0.85, "bullish_divergence")
-            elif h1_strong_bull and 55 < rsi_f <= 72 and float(vals.get("macd_hist") or 0) >= 0:
+            elif vbr_pump and 40.0 <= rsi_f <= 68.0 and float(vals.get("macd_hist") or 0) >= 0:
+                add(
+                    "rsi_confirmation",
+                    cfg.weights["rsi_confirmation"] * (0.8 if vbr_strong else 0.65),
+                    f"vbr_momentum rsi={rsi_f:.1f}",
+                )
+            elif (h1_strong_bull or (vbr_pump and m15_bull_strong)) and 55 < rsi_f <= 72 and float(
+                vals.get("macd_hist") or 0
+            ) >= 0:
                 add(
                     "rsi_confirmation",
                     cfg.weights["rsi_confirmation"] * 0.55,
@@ -305,8 +370,7 @@ def score_signal(
         add("rsi_confirmation", 0.0, "rsi_unavailable")
 
     # ── Volume Confirmation (10) ───────────────────────────────────────
-    vol_ratio = float(vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
-    if vol_ratio >= 1.5 or vals.get("volume_breakout"):
+    if vol_ratio >= 1.5 or volume_breakout:
         add("volume_confirmation", cfg.weights["volume_confirmation"], f"ratio={vol_ratio:.2f}")
     elif vol_ratio >= 1.2:
         add("volume_confirmation", cfg.weights["volume_confirmation"] * 0.7, f"ratio={vol_ratio:.2f}")
@@ -329,6 +393,9 @@ def score_signal(
             if isinstance(last, dict) and last.get("direction") == "bullish":
                 detail = "uptrend+bos"
         add("market_structure", pts, detail)
+    elif struct == "range" and vbr_pump and side == "buy":
+        # Volume breakout often prints before structure labels flip to uptrend.
+        add("market_structure", cfg.weights["market_structure"] * 0.6, "range_vbr_breakout")
     elif struct == "range":
         add("market_structure", cfg.weights["market_structure"] * 0.3, "range")
     else:

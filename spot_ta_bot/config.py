@@ -109,7 +109,9 @@ def load_config() -> SystemConfig:
             atr_period=int(os.getenv("IND_ATR_PERIOD") or 14),
             volume_ma=int(os.getenv("IND_VOLUME_MA") or 20),
             adx_period=int(os.getenv("IND_ADX_PERIOD") or 14),
-            adx_trend_threshold=float(os.getenv("IND_ADX_THRESHOLD") or 20),
+            adx_trend_threshold=float(os.getenv("IND_ADX_THRESHOLD") or 25),
+            volume_breakout_ratio=float(os.getenv("IND_VOLUME_BREAKOUT") or 1.5),
+            volume_unusual_ratio=float(os.getenv("IND_VOLUME_UNUSUAL") or 2.5),
             source=(os.getenv("IND_SOURCE") or "close").strip().lower(),
             active_timeframe=(os.getenv("IND_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
             anti_redundancy=_bool("IND_ANTI_REDUNDANCY", True),
@@ -137,12 +139,13 @@ def load_config() -> SystemConfig:
             active_timeframe=(os.getenv("REG_ACTIVE_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
             slope_normalize=(os.getenv("REG_SLOPE_NORMALIZE") or "price_bps").strip().lower(),
             atr_period=int(os.getenv("REG_ATR_PERIOD") or 14),
-            min_slope_norm=float(os.getenv("REG_MIN_SLOPE_NORM") or 1.5),
-            sideways_slope_norm=float(os.getenv("REG_SIDEWAYS_SLOPE_NORM") or 0.75),
-            min_r_squared=float(os.getenv("REG_MIN_R_SQUARED") or 0.20),
+            min_slope_norm=float(os.getenv("REG_MIN_SLOPE_NORM") or 2.0),
+            sideways_slope_norm=float(os.getenv("REG_SIDEWAYS_SLOPE_NORM") or 1.0),
+            min_r_squared=float(os.getenv("REG_MIN_R_SQUARED") or 0.45),
             baseline_bias_frac=float(os.getenv("REG_BASELINE_BIAS_FRAC") or 0.55),
             major_bearish_regime_bps=float(os.getenv("REG_MAJOR_BEARISH_BPS") or -80),
             block_bullish_on_downtrend_regime=_bool("REG_BLOCK_BULLISH_ON_DOWNTREND", True),
+            max_bullish_channel_position=float(os.getenv("REG_MAX_BULLISH_CHANNEL_POS") or 0.85),
         )
     )
     cfg = SystemConfig(
@@ -165,7 +168,7 @@ def load_config() -> SystemConfig:
         max_daily_loss_pct=float(os.getenv("MAX_DAILY_LOSS_PCT") or 1.0),
         max_weekly_loss_pct=float(os.getenv("MAX_WEEKLY_LOSS_PCT") or 2.5),
         max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT") or 5.0),
-        max_simultaneous_positions=int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 4),
+        max_simultaneous_positions=int(os.getenv("MAX_SIMULTANEOUS_POSITIONS") or 6),
         max_consecutive_losses=int(os.getenv("MAX_CONSECUTIVE_LOSSES") or 3),
         paper_limits_validated_for_live=_bool("PAPER_LIMITS_VALIDATED_FOR_LIVE", False),
         max_position_frac=float(os.getenv("MAX_POSITION_FRAC") or 0.25),
@@ -177,17 +180,24 @@ def load_config() -> SystemConfig:
         multi_timeframe=MultiTimeframeConfig(
             timeframes=tuple(
                 t.strip()
-                for t in (os.getenv("MTF_TIMEFRAMES") or "1h,15m,5m,1m").split(",")
+                for t in (os.getenv("MTF_TIMEFRAMES") or "30m,15m").split(",")
                 if t.strip()
             )
-            or ("1h", "15m", "5m", "1m"),
+            or ("30m", "15m"),
+            required_timeframes=tuple(
+                t.strip()
+                for t in (os.getenv("MTF_REQUIRED_TIMEFRAMES") or "30m,15m").split(",")
+                if t.strip()
+            )
+            or ("30m", "15m"),
             entry_timeframe=(os.getenv("MTF_ENTRY_TIMEFRAME") or os.getenv("KLINE_INTERVAL") or "15m").strip(),
-            direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "1h").strip(),
+            direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "30m").strip(),
             confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
-            execution_timeframe=(os.getenv("MTF_EXECUTION_TIMEFRAME") or "5m").strip(),
+            # Execution bias follows 15m — trades place on 15m/30m signals only (not 5m).
+            execution_timeframe=(os.getenv("MTF_EXECUTION_TIMEFRAME") or "15m").strip(),
             htf_strong_bearish_blocks_buy=_bool("MTF_HTF_BEARISH_BLOCKS_BUY", True),
             htf_conflict_score_scale=float(os.getenv("MTF_CONFLICT_SCORE_SCALE") or 0.35),
-            min_buy_confluence=int(os.getenv("MTF_MIN_BUY_CONFLUENCE") or 4),
+            min_buy_confluence=int(os.getenv("MTF_MIN_BUY_CONFLUENCE") or 3),
             execution_optional=_bool("MTF_1M_OPTIONAL", True),
         ).normalized(),
     )

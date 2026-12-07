@@ -131,7 +131,7 @@ def test_registry_wiring() -> None:
     assert any(e["id"] == "security_failure_engine" for e in BACKEND_ENGINES)
     assert "security_failure" in WORKFLOW_STAGES
     assert WORKFLOW_STAGES.index("security_failure") < WORKFLOW_STAGES.index("admin_dashboard")
-    assert len(ADMIN_MODULES) == 33
+    assert len(ADMIN_MODULES) == 34
     assert len(BACKEND_ENGINES) == 23
     assert len(WORKFLOW_STAGES) == 33
 
@@ -165,4 +165,4 @@ def test_admin_security_failure_endpoints(tmp_path: Path, monkeypatch: pytest.Mo
     assert sec.status_code == 200
     assert sec.json()["security_is_mandatory"] is True
 
-    assert client.get("/api/health").json()["admin_modules"] == 33
+    assert client.get("/api/health").json()["admin_modules"] == 34

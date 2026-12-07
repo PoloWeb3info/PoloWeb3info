@@ -96,6 +96,8 @@ def test_strategy_a_valid_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 def test_dedupe_single_winner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STATUS_PATH", str(tmp_path / "status.json"))
+    # Classic multi-strategy dedupe (A/B allowed). VBR strict C-only is covered separately.
+    monkeypatch.setenv("VBR_STRICT_STRATEGY", "0")
     # Craft analysis that can light up B as well (near lower + reclaim)
     analysis = _analysis_for_a()
     analysis.regression = {
