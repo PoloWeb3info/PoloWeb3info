@@ -68,8 +68,14 @@
           <input id="leverage" type="number" min="1" max="20" step="1" value="10" />
         </div>
         <div class="ctrl">
-          <label>Symbol</label>
-          <input id="symbol" type="text" value="BTCUSDT" />
+          <label>Chart pair</label>
+          <select id="symbol">
+            <option value="BTCUSDT" selected>BTCUSDT</option>
+            <option value="ETHUSDT">ETHUSDT</option>
+            <option value="SOLUSDT">SOLUSDT</option>
+            <option value="BNBUSDT">BNBUSDT</option>
+          </select>
+          <div class="auto-only-note muted">Always analyzing all 4 pairs · auto trade</div>
         </div>
         <div class="ctrl">
           <label>Chart TF</label>
@@ -136,7 +142,8 @@
         </section>
 
         <section class="panel signal-board">
-          <div class="panel-head"><h2>Signal board</h2><span class="muted">BOS + CHoCH + Regression · 15m/30m</span></div>
+          <div class="panel-head"><h2>Signal board</h2><span class="muted">BOS + CHoCH + Regression · 15m/30m · auto</span></div>
+          <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
           <div id="bot-status" class="status-strip">Checking…</div>
           <div id="analysis" class="list"></div>
           <div id="why" class="list"></div>

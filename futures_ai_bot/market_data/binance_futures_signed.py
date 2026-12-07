@@ -150,6 +150,13 @@ class BinanceFuturesSignedClient:
             return [row for row in data["orders"] if isinstance(row, dict)]
         return []
 
+    def cancel_algo_order(self, *, symbol: str, algo_id: int | str) -> Any:
+        return self._call(
+            "DELETE",
+            "/fapi/v1/algoOrder",
+            {"symbol": normalize_fapi_symbol(symbol), "algoId": int(algo_id)},
+        )
+
     def position_risk(self, symbol: str | None = None) -> list[dict[str, Any]]:
         params: dict[str, Any] = {}
         if symbol:

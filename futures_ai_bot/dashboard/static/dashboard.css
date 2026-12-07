@@ -112,6 +112,13 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
   line-height: 1.35;
 }
 .auto-only-note b { color: var(--text); }
+.pair-strip { margin-bottom: 8px; }
+button.pair-chip {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: #121820;
+}
+button.pair-chip:hover { border-color: var(--accent); }
 
 .grid {
   display: grid;

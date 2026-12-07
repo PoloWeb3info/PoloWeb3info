@@ -17,13 +17,17 @@ from futures_ai_bot.market_data.binance_futures_public import (
 )
 
 
+DEFAULT_WATCHLIST = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT")
+
+
 @dataclass
 class DashboardControls:
-    trading_enabled: bool = False
+    trading_enabled: bool = True  # always auto — signal-driven only
     margin_per_trade_usdt: float = 3.0
     leverage: int = 10
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
-    symbol: str = "BTCUSDT"
+    symbol: str = "BTCUSDT"  # chart focus symbol
+    watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "live"  # paper | live (server arming still required)
     interval: str = "15m"
     stop_loss_pct: float = 1.0
@@ -49,6 +53,7 @@ class BotHub:
     market: dict[str, Any] = field(default_factory=dict)
     account_summary: dict[str, Any] = field(default_factory=dict)
     analysis: dict[str, Any] = field(default_factory=dict)
+    analyses: dict[str, dict[str, Any]] = field(default_factory=dict)
     analysis_history: Deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))
     last_price: float = 50_000.0
     mark_price: float = 50_000.0
@@ -60,6 +65,7 @@ class BotHub:
     _last_account_fetch: float = 0.0
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
+    _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -71,6 +77,7 @@ class BotHub:
             "market": dict(self.market),
             "account": dict(self.account_summary),
             "analysis": dict(self.analysis),
+            "analyses": dict(self.analyses),
             "analysis_history": list(self.analysis_history)[-20:],
             "api_keys": api_key_status().as_dict(),
             "signals": list(self.signals)[-30:],
@@ -90,7 +97,8 @@ class BotHub:
                 "kill_switch": self.controls.kill_switch,
                 "live_default_off": True,
                 "withdrawals_must_stay_off": True,
-                "honesty": "No profitability promise. Paper-first; live stays gated.",
+                "auto_pairs": list(self.controls.watchlist),
+                "honesty": "No profitability promise. Auto signal-only on watchlist.",
             },
         }
 
@@ -209,6 +217,14 @@ class BotHub:
                     c.margin_type = "ISOLATED"
             if "symbol" in patch and patch["symbol"]:
                 c.symbol = str(patch["symbol"]).replace("/", "").upper()
+            if "watchlist" in patch and isinstance(patch["watchlist"], (list, tuple)):
+                cleaned = []
+                for s in patch["watchlist"]:
+                    sym = str(s or "").replace("/", "").upper()
+                    if sym and sym not in cleaned:
+                        cleaned.append(sym)
+                if cleaned:
+                    c.watchlist = cleaned
             if "mode" in patch and patch["mode"] in {"paper", "live"}:
                 c.mode = patch["mode"]
             if "interval" in patch and patch["interval"] in {
@@ -322,133 +338,160 @@ class BotHub:
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
-    async def refresh_analysis(self) -> None:
-        """Live MTF structure + BOS/CHoCH/Regression triple gate (why trade / why not)."""
+    async def analyze_symbol(self, sym: str) -> dict[str, Any]:
+        """Run BOS+CHoCH+Regression + 15m/30m gate for one pair."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
         from futures_ai_bot.config import load_settings
         from futures_ai_bot.structure.mtf import summarize_mtf_structure
 
-        sym = self.controls.symbol
         settings = load_settings()
-        try:
-            dir_rows = await asyncio.to_thread(
-                self._public.klines, sym, settings.direction_timeframe, limit=120
+        dir_rows = await asyncio.to_thread(
+            self._public.klines, sym, settings.direction_timeframe, limit=120
+        )
+        conf_rows = await asyncio.to_thread(
+            self._public.klines, sym, settings.confirmation_timeframe, limit=120
+        )
+        direction = parse_kline_rows(dir_rows)
+        confirmation = parse_kline_rows(conf_rows)
+        if len(direction) < 20 or len(confirmation) < 20:
+            return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
+        mtf = summarize_mtf_structure(
+            direction_candles=direction,
+            confirmation_candles=confirmation,
+            settings=settings,
+        )
+        regression = compute_regression_trend(
+            confirmation,
+            lookback=int(settings.regression_lookback),
+            upper_deviation=float(settings.regression_upper_deviation),
+            lower_deviation=float(settings.regression_lower_deviation),
+            min_pearson_abs=float(settings.regression_min_pearson_abs),
+            extend_lines=True,
+        )
+        vols = [c["volume"] for c in confirmation[-21:-1] if c.get("volume")]
+        avg = sum(vols) / len(vols) if vols else 0.0
+        last_vol = float(confirmation[-1].get("volume") or 0.0)
+        ratio = (last_vol / avg) if avg > 0 else 0.0
+        soft = SoftContext(volume_ratio=ratio)
+        decision = decide_trade(
+            mtf, settings=settings, soft=soft, signal_age_sec=0.0, regression=regression
+        )
+        last_ev = mtf.confirmation.last_event or mtf.direction.last_event
+        events = []
+        for snap in (mtf.direction, mtf.confirmation):
+            for ev in snap.events[-4:]:
+                events.append(ev.as_dict())
+        reg_times: list[int] = []
+        for c in confirmation[regression.start_index : regression.end_index + 1]:
+            t = int(c.get("open_time") or 0)
+            if t > 2_000_000_000_000:
+                t = t // 1000
+            reg_times.append(t)
+        if regression.extend_lines and reg_times:
+            step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 900
+            reg_times = [reg_times[0], reg_times[-1] + step * 8]
+        triple = decision.triple or {}
+        mark = float(confirmation[-1].get("close") or 0)
+        if decision.ok:
+            why_place = (
+                f"{decision.side} — BOS+CHoCH+Regression same way; "
+                f"15m/30m match ({mtf.reason}); score {decision.score:.1f}; "
+                f"r={regression.pearson_r:.2f}"
             )
-            conf_rows = await asyncio.to_thread(
-                self._public.klines, sym, settings.confirmation_timeframe, limit=120
-            )
-            direction = parse_kline_rows(dir_rows)
-            confirmation = parse_kline_rows(conf_rows)
-            if len(direction) < 20 or len(confirmation) < 20:
-                self.analysis = {
-                    "ts": time.time(),
-                    "symbol": sym,
-                    "status": "warming",
-                    "why": "need_more_candles",
-                }
-                return
-            mtf = summarize_mtf_structure(
-                direction_candles=direction,
-                confirmation_candles=confirmation,
-                settings=settings,
-            )
-            # Regression Trend on confirmation TF (15m) — TradingView-style channel
-            regression = compute_regression_trend(
-                confirmation,
-                lookback=int(settings.regression_lookback),
-                upper_deviation=float(settings.regression_upper_deviation),
-                lower_deviation=float(settings.regression_lower_deviation),
-                min_pearson_abs=float(settings.regression_min_pearson_abs),
-                extend_lines=True,
-            )
-            # Soft volume context from confirmation TF
-            vols = [c["volume"] for c in confirmation[-21:-1] if c.get("volume")]
-            avg = sum(vols) / len(vols) if vols else 0.0
-            last_vol = float(confirmation[-1].get("volume") or 0.0)
-            ratio = (last_vol / avg) if avg > 0 else 0.0
-            soft = SoftContext(volume_ratio=ratio)
-            decision = decide_trade(
-                mtf,
-                settings=settings,
-                soft=soft,
-                signal_age_sec=0.0,
-                regression=regression,
-            )
-            last_ev = mtf.confirmation.last_event or mtf.direction.last_event
-            events = []
-            for snap in (mtf.direction, mtf.confirmation):
-                for ev in snap.events[-4:]:
-                    events.append(ev.as_dict())
-            # Chart times for regression (seconds for lightweight-charts)
-            reg_times: list[int] = []
-            for c in confirmation[regression.start_index : regression.end_index + 1]:
-                t = int(c.get("open_time") or 0)
-                if t > 2_000_000_000_000:
-                    t = t // 1000
-                elif t > 2_000_000_000:
-                    pass
-                reg_times.append(t)
-            if regression.extend_lines and reg_times:
-                # Extend right by ~same window length in seconds (approx from last step)
-                step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 900
-                reg_times = [reg_times[0], reg_times[-1] + step * 8]
-            why_place = None
             why_reject = None
-            triple = decision.triple or {}
-            if decision.ok:
-                why_place = (
-                    f"{decision.side} — BOS+CHoCH+Regression same way; "
-                    f"15m/30m match ({mtf.reason}); score {decision.score:.1f}; "
-                    f"r={regression.pearson_r:.2f}"
-                )
-            else:
-                why_reject = (
-                    f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                    f"MTF {mtf.reason}; BOS={triple.get('bos_direction')} "
-                    f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')}; "
-                    f"score={decision.score:.1f}"
-                )
-            payload = {
-                "ts": time.time(),
-                "symbol": sym,
-                "status": "ok",
-                "bias": mtf.bias,
-                "mtf_agreed": mtf.agreed,
-                "mtf_reason": mtf.reason,
-                "direction_tf": mtf.direction_timeframe,
-                "confirmation_tf": mtf.confirmation_timeframe,
-                "direction_character": mtf.direction.character,
-                "confirmation_character": mtf.confirmation.character,
-                "last_event": last_ev.as_dict() if last_ev else None,
-                "events": events,
-                "regression": regression.as_dict(),
-                "regression_lines": regression.chart_lines(times=reg_times),
-                "triple": triple,
-                "decision": decision.as_dict(),
-                "why_place": why_place,
-                "why_reject": why_reject,
-                "volume_ratio": round(ratio, 3),
-                "mark": self.mark_price,
-                "last": self.last_price,
-            }
-            self.analysis = payload
+        else:
+            why_place = None
+            why_reject = (
+                f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
+                f"MTF {mtf.reason}; BOS={triple.get('bos_direction')} "
+                f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')}; "
+                f"score={decision.score:.1f}"
+            )
+        return {
+            "ts": time.time(),
+            "symbol": sym,
+            "status": "ok",
+            "bias": mtf.bias,
+            "mtf_agreed": mtf.agreed,
+            "mtf_reason": mtf.reason,
+            "direction_tf": mtf.direction_timeframe,
+            "confirmation_tf": mtf.confirmation_timeframe,
+            "direction_character": mtf.direction.character,
+            "confirmation_character": mtf.confirmation.character,
+            "last_event": last_ev.as_dict() if last_ev else None,
+            "events": events,
+            "regression": regression.as_dict(),
+            "regression_lines": regression.chart_lines(times=reg_times),
+            "triple": triple,
+            "decision": decision.as_dict(),
+            "why_place": why_place,
+            "why_reject": why_reject,
+            "volume_ratio": round(ratio, 3),
+            "mark": mark,
+            "last": mark,
+        }
+
+    async def refresh_analysis(self, symbol: str | None = None) -> None:
+        """Analyze chart focus symbol (and keep analyses map in sync)."""
+        sym = str(symbol or self.controls.symbol).upper()
+        try:
+            payload = await self.analyze_symbol(sym)
+            self.analyses[sym] = payload
+            if sym == self.controls.symbol:
+                self.analysis = payload
+                if payload.get("mark"):
+                    self.mark_price = float(payload["mark"])
+                    self.last_price = float(payload.get("last") or payload["mark"])
             self.analysis_history.append(
                 {
-                    "ts": payload["ts"],
-                    "ok": decision.ok,
-                    "side": decision.side,
-                    "score": decision.score,
-                    "reason": decision.reason,
-                    "why": why_place or why_reject,
+                    "ts": payload.get("ts"),
+                    "symbol": sym,
+                    "ok": (payload.get("decision") or {}).get("ok"),
+                    "side": (payload.get("decision") or {}).get("side"),
+                    "score": (payload.get("decision") or {}).get("score"),
+                    "reason": (payload.get("decision") or {}).get("reason"),
+                    "why": payload.get("why_place") or payload.get("why_reject"),
                 }
             )
             self._last_analysis_fetch = time.time()
-            await self.broadcast({"type": "analysis", "analysis": payload})
+            await self.broadcast(
+                {"type": "analysis", "analysis": payload, "analyses": dict(self.analyses)}
+            )
         except Exception as exc:  # noqa: BLE001
-            self.analysis = {"ts": time.time(), "status": "error", "why": str(exc)[:180]}
-            await self.log_activity(f"analysis_error: {exc}", level="warn")
+            err = {"ts": time.time(), "symbol": sym, "status": "error", "why": str(exc)[:180]}
+            self.analyses[sym] = err
+            if sym == self.controls.symbol:
+                self.analysis = err
+            await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
+
+    async def refresh_watchlist_analysis(self) -> None:
+        """Always analyze BTC/ETH/SOL/BNB (watchlist)."""
+        pairs = list(self.controls.watchlist) or list(DEFAULT_WATCHLIST)
+        for sym in pairs:
+            try:
+                payload = await self.analyze_symbol(sym)
+                self.analyses[sym] = payload
+            except Exception as exc:  # noqa: BLE001
+                self.analyses[sym] = {
+                    "ts": time.time(),
+                    "symbol": sym,
+                    "status": "error",
+                    "why": str(exc)[:180],
+                }
+                await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
+        focus = self.controls.symbol
+        if focus in self.analyses:
+            self.analysis = self.analyses[focus]
+        self._last_analysis_fetch = time.time()
+        await self.broadcast(
+            {
+                "type": "analysis",
+                "analysis": self.analysis,
+                "analyses": dict(self.analyses),
+            }
+        )
 
     async def refresh_account_readonly(self) -> None:
         key, secret = load_api_credentials()
@@ -462,9 +505,19 @@ class BotHub:
 
             client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
             ping = await asyncio.to_thread(client.ping_signed)
-            positions = await asyncio.to_thread(client.position_risk, self.controls.symbol)
-            orders = await asyncio.to_thread(client.open_orders, self.controls.symbol)
-            algos = await asyncio.to_thread(client.open_algo_orders, self.controls.symbol)
+            # All symbols — needed for multi-pair flip management
+            positions = await asyncio.to_thread(client.position_risk, None)
+            orders: list[dict[str, Any]] = []
+            algos: list[dict[str, Any]] = []
+            for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
+                try:
+                    orders.extend(await asyncio.to_thread(client.open_orders, sym) or [])
+                except Exception:
+                    pass
+                try:
+                    algos.extend(await asyncio.to_thread(client.open_algo_orders, sym) or [])
+                except Exception:
+                    pass
             open_pos = []
             for p in positions:
                 amt = float(p.get("positionAmt") or 0)
@@ -579,8 +632,9 @@ class BotHub:
 
                 if now - self._last_account_fetch > 20:
                     await self.refresh_account_readonly()
-                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 15:
-                    await self.refresh_analysis()
+                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 20:
+                    await self.refresh_watchlist_analysis()
+                    await self.maybe_auto_trade_watchlist()
 
                 await self.broadcast(
                     {
@@ -590,6 +644,7 @@ class BotHub:
                         "mark_price": self.mark_price,
                         "market": self.market,
                         "analysis": self.analysis,
+                        "analyses": self.analyses,
                         "ts": time.time(),
                         "chart": {
                             "candles": self.candles[-180:],
@@ -611,19 +666,22 @@ class BotHub:
                     sl = float(t.get("sl") or 0)
                     tp = float(t.get("tp") or 0)
                     hit = None
+                    t_ref = float(
+                        (self.analyses.get(str(t.get("symbol") or "")) or {}).get("mark") or ref
+                    )
                     if side == "BUY":
-                        if sl and ref <= sl:
+                        if sl and t_ref <= sl:
                             hit = "sl"
-                        elif tp and ref >= tp:
+                        elif tp and t_ref >= tp:
                             hit = "tp"
                     else:
-                        if sl and ref >= sl:
+                        if sl and t_ref >= sl:
                             hit = "sl"
-                        elif tp and ref <= tp:
+                        elif tp and t_ref <= tp:
                             hit = "tp"
                     if hit:
                         closed = dict(t)
-                        closed["exit_price"] = ref
+                        closed["exit_price"] = t_ref
                         closed["exit_reason"] = hit
                         closed["closed_at"] = time.time()
                         self.closed_trades.append(closed)
@@ -636,60 +694,180 @@ class BotHub:
                     else:
                         still_open.append(t)
                 self.open_trades = still_open
-
-                # Analysis-driven entries when Start is on (paper or live)
-                if (
-                    self.controls.trading_enabled
-                    and not self.controls.kill_switch
-                    and self.controls.mode in {"paper", "live"}
-                    and len(self.open_trades) < 3
-                    and len(self.exchange_positions) < 3
-                    and self.analysis.get("decision", {}).get("ok")
-                    and now - self._last_analysis_trade_ts > 90
-                ):
-                    d = self.analysis["decision"]
-                    side = str(d.get("side") or "").upper()
-                    score = float(d.get("score") or 0)
-                    if side in {"BUY", "SELL"} and score >= 80:
-                        structure = (
-                            (self.analysis.get("last_event") or {}).get("event_type")
-                            or self.analysis.get("bias")
-                            or "structure"
-                        )
-                        why = self.analysis.get("why_place") or d.get("reason")
-                        sig = {
-                            "symbol": self.controls.symbol,
-                            "side": side,
-                            "score": score,
-                            "reason": d.get("reason"),
-                            "why": why,
-                            "structure": structure,
-                            "tf": f"{self.analysis.get('direction_tf')}+{self.analysis.get('confirmation_tf')}",
-                            "breakdown": d.get("breakdown") or {},
-                            "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        }
-                        await self.push_signal(sig)
-                        if self.controls.mode == "live":
-                            await self.place_live_trade(
-                                side=side,
-                                score=score,
-                                structure=str(structure),
-                                reason=str(d.get("reason") or "structure_score_ok"),
-                                why=str(why or ""),
-                            )
-                        else:
-                            await self.place_paper_trade(
-                                side=side,
-                                score=score,
-                                structure=str(structure),
-                                reason=str(d.get("reason") or "structure_score_ok"),
-                                why=str(why or ""),
-                            )
-                        self._last_analysis_trade_ts = now
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 await self.log_activity(f"loop_error: {exc}", level="error")
+
+    async def maybe_auto_trade_watchlist(self) -> None:
+        """Auto place when BOS+CHoCH+Regression match on any watchlist pair."""
+        if not self.controls.trading_enabled or self.controls.kill_switch:
+            return
+        if self.controls.mode not in {"paper", "live"}:
+            return
+        now = time.time()
+        for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
+            payload = self.analyses.get(sym) or {}
+            d = payload.get("decision") or {}
+            if not d.get("ok"):
+                continue
+            side = str(d.get("side") or "").upper()
+            score = float(d.get("score") or 0)
+            if side not in {"BUY", "SELL"} or score < 80:
+                continue
+            last_ts = float(self._last_trade_ts_by_symbol.get(sym) or 0)
+            if now - last_ts < 90:
+                continue
+            # Same-side already open → skip; opposite → smart close then flip
+            existing = self._open_side_for_symbol(sym)
+            if existing == side:
+                continue
+            structure = (
+                (payload.get("last_event") or {}).get("event_type")
+                or payload.get("bias")
+                or "structure"
+            )
+            why = payload.get("why_place") or d.get("reason")
+            sig = {
+                "symbol": sym,
+                "side": side,
+                "score": score,
+                "reason": d.get("reason"),
+                "why": why,
+                "structure": structure,
+                "tf": f"{payload.get('direction_tf')}+{payload.get('confirmation_tf')}",
+                "breakdown": d.get("breakdown") or {},
+                "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            await self.push_signal(sig)
+            if existing and existing != side:
+                await self.close_symbol_position(
+                    symbol=sym, reason=f"flip_to_{side}", exit_side=existing
+                )
+            if self.controls.mode == "live":
+                await self.place_live_trade(
+                    side=side,
+                    score=score,
+                    structure=str(structure),
+                    reason=str(d.get("reason") or "bos_choch_regression_aligned"),
+                    why=str(why or ""),
+                    symbol=sym,
+                    mark=float(payload.get("mark") or 0) or None,
+                )
+            else:
+                await self.place_paper_trade(
+                    side=side,
+                    score=score,
+                    structure=str(structure),
+                    reason=str(d.get("reason") or "bos_choch_regression_aligned"),
+                    why=str(why or ""),
+                    symbol=sym,
+                    mark=float(payload.get("mark") or 0) or None,
+                )
+            self._last_trade_ts_by_symbol[sym] = now
+            self._last_analysis_trade_ts = now
+
+    def _open_side_for_symbol(self, symbol: str) -> str | None:
+        sym = str(symbol).upper()
+        for p in self.exchange_positions:
+            if str(p.get("symbol") or "").upper() == sym:
+                return str(p.get("side") or "").upper() or None
+        for t in self.open_trades:
+            if str(t.get("symbol") or "").upper() == sym:
+                return str(t.get("side") or "").upper() or None
+        return None
+
+    async def close_symbol_position(
+        self, *, symbol: str, reason: str = "signal_flip", exit_side: str | None = None
+    ) -> dict[str, Any]:
+        """Smart close: cancel algos + reduce-only market, and clear paper open trade."""
+        sym = str(symbol).upper()
+        closed_paper = []
+        still = []
+        for t in self.open_trades:
+            if str(t.get("symbol") or "").upper() == sym:
+                row = dict(t)
+                row["exit_price"] = float(
+                    (self.analyses.get(sym) or {}).get("mark") or t.get("entry_price") or 0
+                )
+                row["exit_reason"] = reason
+                row["closed_at"] = time.time()
+                closed_paper.append(row)
+                self.closed_trades.append(row)
+            else:
+                still.append(t)
+        self.open_trades = still
+        for row in closed_paper:
+            await self.broadcast({"type": "trade", "event": "closed", "trade": row})
+
+        if self.controls.mode != "live":
+            await self.log_activity(f"PAPER flip-close {sym} ({reason})", level="trade")
+            return {"ok": True, "mode": "paper", "closed": closed_paper}
+
+        key, secret = load_api_credentials()
+        if not key or not secret:
+            return {"ok": False, "reason": "missing_credentials"}
+        from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+
+        client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
+        # Cancel open algo SL/TP first
+        try:
+            algos = await asyncio.to_thread(client.open_algo_orders, sym)
+            for a in algos:
+                aid = a.get("algoId")
+                if aid is None:
+                    continue
+                try:
+                    await asyncio.to_thread(
+                        lambda aid=aid: client.cancel_algo_order(symbol=sym, algo_id=aid)
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    await self.log_activity(f"cancel_algo {sym}: {exc}", level="warn")
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"list_algo {sym}: {exc}", level="warn")
+
+        pos_side = exit_side
+        qty = 0.0
+        for p in self.exchange_positions:
+            if str(p.get("symbol") or "").upper() == sym:
+                pos_side = str(p.get("side") or pos_side or "").upper()
+                qty = float(p.get("size") or 0)
+                break
+        if qty <= 0 or pos_side not in {"BUY", "SELL"}:
+            # Refresh from exchange
+            try:
+                rows = await asyncio.to_thread(client.position_risk, sym)
+                for p in rows:
+                    amt = float(p.get("positionAmt") or 0)
+                    if abs(amt) > 0:
+                        pos_side = "BUY" if amt > 0 else "SELL"
+                        qty = abs(amt)
+                        break
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "reason": f"position_lookup_failed:{exc}"}
+        if qty <= 0 or pos_side not in {"BUY", "SELL"}:
+            return {"ok": True, "reason": "already_flat", "closed": closed_paper}
+
+        close_side = "SELL" if pos_side == "BUY" else "BUY"
+        try:
+            flat = await asyncio.to_thread(
+                lambda: client.place_market_order(
+                    symbol=sym,
+                    side=close_side,
+                    quantity=qty,
+                    reduce_only=True,
+                )
+            )
+            await self.log_activity(
+                f"LIVE flip-close {pos_side} {sym} qty={qty} → {reason}",
+                level="trade",
+                extra={"flatten": flat, "reason": reason},
+            )
+            await self.refresh_account_readonly()
+            return {"ok": True, "flatten": flat, "closed": closed_paper}
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"LIVE flip-close failed {sym}: {exc}", level="error")
+            return {"ok": False, "reason": str(exc)[:200]}
 
     def _rounded_qty(self, symbol: str, mark: float, settings: Any) -> float:
         import math
@@ -734,6 +912,8 @@ class BotHub:
         structure: str = "unknown",
         reason: str = "structure_score_ok",
         why: str = "",
+        symbol: str | None = None,
+        mark: float | None = None,
     ) -> dict[str, Any]:
         """Arming-gated live entry with algo SL/TP via LiveBroker."""
         if self.controls.kill_switch:
@@ -743,6 +923,7 @@ class BotHub:
         from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
         from futures_ai_bot.risk.state import AccountRiskState
 
+        sym = str(symbol or self.controls.symbol).upper()
         settings = load_settings()
         if not settings.live_armed():
             await self.log_activity("Live trade blocked — server not live-armed", level="warn")
@@ -782,21 +963,21 @@ class BotHub:
         )
         client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
         broker = LiveBroker(settings=settings, client=client, state=state)
-        mark = float(self.mark_price or self.last_price)
+        use_mark = float(mark or self.mark_price or self.last_price)
         # Round qty to exchange LOT_SIZE / MIN_NOTIONAL
-        qty = await asyncio.to_thread(self._rounded_qty, self.controls.symbol, mark, settings)
+        qty = await asyncio.to_thread(self._rounded_qty, sym, use_mark, settings)
         if qty <= 0:
             await self.log_activity(
-                f"LIVE entry blocked — qty below exchange filters for {self.controls.symbol} "
+                f"LIVE entry blocked — qty below exchange filters for {sym} "
                 f"(need ~min notional; try higher margin or lower-priced symbol)",
                 level="error",
             )
             return {"ok": False, "reason": "qty_below_exchange_filters"}
         result = await asyncio.to_thread(
             lambda: broker.open_entry(
-                symbol=self.controls.symbol,
+                symbol=sym,
                 side=side,
-                mark_price=mark,
+                mark_price=use_mark,
                 quantity=qty,
                 structure_type=structure,
                 score=score,
@@ -814,22 +995,22 @@ class BotHub:
         sl_pct = float(self.controls.stop_loss_pct)
         tp_pct = float(self.controls.take_profit_pct)
         if side == "BUY":
-            sl = mark * (1 - sl_pct / 100)
-            tp = mark * (1 + tp_pct / 100)
+            sl = use_mark * (1 - sl_pct / 100)
+            tp = use_mark * (1 + tp_pct / 100)
         else:
-            sl = mark * (1 + sl_pct / 100)
-            tp = mark * (1 - tp_pct / 100)
+            sl = use_mark * (1 + sl_pct / 100)
+            tp = use_mark * (1 - tp_pct / 100)
         why_text = why or f"LIVE {side} · {reason} · {structure}"
         lev = int(self.controls.leverage)
         requested_margin = float(self.controls.margin_per_trade_usdt)
         requested_notional = requested_margin * float(lev)
-        actual_notional = float(qty) * float(mark)
+        actual_notional = float(qty) * float(use_mark)
         actual_margin = actual_notional / float(lev) if lev else actual_notional
         trade = {
             "position_id": f"live-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
-            "symbol": self.controls.symbol,
+            "symbol": sym,
             "side": side,
-            "entry_price": mark,
+            "entry_price": use_mark,
             "quantity": qty,
             "margin_usdt": round(actual_margin, 4),
             "requested_margin_usdt": requested_margin,
@@ -861,7 +1042,7 @@ class BotHub:
         )
         await self.log_activity(
             f"LIVE trade placed {side} {trade['symbol']} qty={qty} "
-            f"size=${actual_notional:.2f} margin≈${actual_margin:.2f} @ {mark:.4f} "
+            f"size=${actual_notional:.2f} margin≈${actual_margin:.2f} @ {use_mark:.4f} "
             f"SL={sl:.4f} TP={tp:.4f}{bump_note} WHY: {why_text}",
             level="trade",
             extra=trade,
@@ -877,10 +1058,13 @@ class BotHub:
         structure: str = "unknown",
         reason: str = "manual_or_signal",
         why: str = "",
+        symbol: str | None = None,
+        mark: float | None = None,
     ) -> dict[str, Any]:
         if self.controls.kill_switch:
             raise PermissionError("kill_switch_on")
-        px = float(self.last_price)
+        sym = str(symbol or self.controls.symbol).upper()
+        px = float(mark or (self.analyses.get(sym) or {}).get("mark") or self.last_price)
         lev = int(self.controls.leverage)
         margin = float(self.controls.margin_per_trade_usdt)
         notional = margin * lev
@@ -896,7 +1080,7 @@ class BotHub:
         why_text = why or f"{side} @ score {score} · {reason} · {structure}"
         trade = {
             "position_id": f"pos-{uuid.uuid4().hex[:8]}",
-            "symbol": self.controls.symbol,
+            "symbol": sym,
             "side": side,
             "entry_price": px,
             "quantity": qty,

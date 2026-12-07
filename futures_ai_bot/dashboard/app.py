@@ -40,6 +40,7 @@ class ControlsBody(BaseModel):
     leverage: int | None = None
     margin_type: str | None = None
     symbol: str | None = None
+    watchlist: list[str] | None = None
     mode: str | None = None
     interval: str | None = None
     stop_loss_pct: float | None = None
@@ -80,17 +81,24 @@ def create_app() -> FastAPI:
         from futures_ai_bot.config import load_settings
 
         settings = load_settings()
+        HUB.controls.watchlist = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+        HUB.controls.trading_enabled = True
         if settings.live_armed():
             HUB.controls.mode = "live"
             await HUB.log_activity(
-                "Dashboard started LIVE-ARMED. Chart+analysis on. Press Start to allow live entries with SL/TP.",
+                "AUTO ON · LIVE — watching BTC/ETH/SOL/BNB. "
+                "BOS+CHoCH+Regression match → place; opposite signal → flip-close.",
                 level="warn",
             )
         else:
             HUB.controls.mode = "paper"
             await HUB.log_activity(
-                "Dashboard started paper (live not armed). Chart+analysis on.",
+                "AUTO ON · PAPER — watching BTC/ETH/SOL/BNB (live not armed).",
             )
+        try:
+            await HUB.refresh_watchlist_analysis()
+        except Exception:
+            pass
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:
@@ -167,7 +175,8 @@ def create_app() -> FastAPI:
         if "symbol" in patch or "interval" in patch or "chart_source" in patch:
             await HUB.refresh_klines()
             await HUB.refresh_market()
-        out = {"ok": True, "controls": ctrl.as_dict()}
+            await HUB.refresh_analysis(ctrl.symbol)
+        out = {"ok": True, "controls": ctrl.as_dict(), "analyses": dict(HUB.analyses)}
         if live_block:
             out["live_block"] = live_block
         return out

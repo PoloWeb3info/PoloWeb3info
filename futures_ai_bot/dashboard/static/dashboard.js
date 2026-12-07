@@ -139,6 +139,35 @@
     return `<span class="badge badge-wait"><span class="icon-pause"></span> WAIT</span>`;
   }
 
+  function renderPairStrip() {
+    const el = $("pair-strip");
+    if (!el) return;
+    const pairs = (state?.controls?.watchlist || ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]);
+    const analyses = state?.analyses || {};
+    el.innerHTML = pairs
+      .map((sym) => {
+        const a = analyses[sym] || {};
+        const d = a.decision || {};
+        const ok = !!d.ok;
+        const side = d.side || "";
+        const cls = ok ? "on" : a.status === "error" ? "off" : "warn";
+        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}">
+          <span class="dot"></span>${sym.replace("USDT", "")} ${ok ? side : a.bias || "…"}
+        </button>`;
+      })
+      .join("");
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = async () => {
+        const symbol = btn.getAttribute("data-pair");
+        const st = await api("/api/controls", {
+          method: "POST",
+          body: JSON.stringify({ symbol, chart_source: "live" }),
+        });
+        applyControls(st.controls);
+      };
+    });
+  }
+
   function renderBotStatus() {
     const el = $("bot-status");
     if (!el) return;
@@ -148,18 +177,19 @@
     const live = c.mode === "live";
     const started = !!c.trading_enabled;
     const armedHint = live ? "Live mode" : "Paper mode";
-    const startHint = started ? "Start ON — auto place" : "Start OFF — waiting";
+    const startHint = started ? "AUTO ON" : "AUTO OFF";
     const sigHint = d.ok
-      ? `Signal ready ${d.side || ""} score ${fmtNum(d.score, 0)}`
-      : `Waiting / no trade (${humanReason(d.reason)})`;
+      ? `Signal ${d.side || ""} score ${fmtNum(d.score, 0)}`
+      : `Wait (${humanReason(d.reason)})`;
     const bal = a.available_balance ?? a.wallet_balance;
     el.innerHTML = `
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip"><span class="dot"></span>Auto only · no manual</span>
+      <span class="status-chip"><span class="dot"></span>Flip close on reverse</span>
       <span class="status-chip"><span class="dot"></span>Wallet ${bal != null ? fmtNum(bal, 2) : "—"} USDT</span>
     `;
+    renderPairStrip();
   }
 
   function renderAnalysis(a) {
@@ -761,7 +791,9 @@
     if (msg.type === "analysis") {
       if (!state) state = {};
       state.analysis = msg.analysis;
+      if (msg.analyses) state.analyses = msg.analyses;
       renderAnalysis(msg.analysis);
+      renderPairStrip();
       if (state.chart) drawChart({ ...state.chart, markers: state.chart.markers });
       return;
     }
