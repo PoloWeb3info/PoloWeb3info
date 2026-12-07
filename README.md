@@ -25,9 +25,9 @@ Professional **USDT-M Futures** trading bot rebuild — paper-first, structure +
 - **Step 3:** market structure engine (HH/HL/LH/LL, BOS, CHoCH, MTF summary)
 - **Step 4:** deterministic AI BUY/SELL scoring + hard gates (score ≥ 80)
 - **Step 5:** Cross-aware risk gates (caps, DD/daily pauses, cooldown, kill switch)
-- **Step 6 (this branch):** paper broker + mandatory algo SL/TP sim + expectancy/PF/DD journal
-- **Not started here:** live fapi adapter, droplet deploy
-- Droplet `188.166.180.145` stays undeployed until a later explicit step
+- **Step 6:** paper broker + mandatory algo SL/TP sim + expectancy/PF/DD journal
+- **Step 7 (this branch):** live fapi adapter (HMAC + algo SL/TP + reconcile); **live default OFF**; **no deploy**
+- Droplet `188.166.180.145` stays undeployed until a later **explicit** unlock
 
 ## Quick check
 
