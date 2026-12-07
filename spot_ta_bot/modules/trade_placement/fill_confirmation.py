@@ -182,19 +182,65 @@ def confirm_fill_from_execution(
         conf.notes = list(conf.notes) + ["waited_for_execution_event"]
         return conf
 
-    # 3) Submitted / resting — NOT a completed trade
+    # 3a) Futures market entry already filled this cycle
+    if (
+        exec_result.get("executed")
+        and (exec_result.get("engine") == "futures_usdtm" or exec_result.get("entry"))
+    ):
+        entry = exec_result.get("entry") if isinstance(exec_result.get("entry"), dict) else {}
+        plan = exec_result.get("plan") if isinstance(exec_result.get("plan"), dict) else {}
+        qty = float(
+            entry.get("executedQty")
+            or entry.get("cumQty")
+            or plan.get("quantity")
+            or 0
+        )
+        avg = float(
+            entry.get("avgPrice")
+            or entry.get("price")
+            or plan.get("mark_price")
+            or 0
+        )
+        side = str(plan.get("side") or entry.get("side") or "BUY").lower()
+        if side == "buy":
+            side = "buy"
+        elif side == "sell":
+            side = "sell"
+        notes.append("futures_market_entry_filled")
+        return FillConfirmation(
+            confirmed=qty > 0,
+            trade_completed=qty > 0,
+            submitted_only=False,
+            actual_filled_quantity=qty,
+            average_fill_price=avg,
+            commission=0.0,
+            commission_asset=commission_asset,
+            execution_time=None,
+            execution_time_iso=None,
+            order_status=str(entry.get("status") or "FILLED"),
+            order_id=str(entry.get("orderId") or entry.get("order_id") or "") or None,
+            symbol=str(plan.get("symbol") or entry.get("symbol") or "") or None,
+            side=side,
+            source="futures_usdtm_entry",
+            events_waited=True,
+            notes=notes,
+        )
+
+    # 3b) Submitted / resting — NOT a completed trade
     # `gate` may be a str label or (futures) a nested dict from live_gate — never hash a dict.
     _gate_raw = exec_result.get("gate")
     _gate_label = _gate_raw if isinstance(_gate_raw, str) else str(
         exec_result.get("gate_label") or exec_result.get("placement_gate") or ""
     )
-    if exec_result.get("pending") or _gate_label in {
+    if (exec_result.get("pending") or _gate_label in {
         "order_placement_pending",
         "order_placement",
         "futures_order_placement",
-    }:
+    }) and not exec_result.get("executed"):
         notes.append("order_submitted_awaiting_fill")
         notes.append("submitted_order_is_not_completed_trade")
+        if exec_result.get("reason"):
+            notes.append(f"exec_reason:{exec_result.get('reason')}")
         return FillConfirmation(
             confirmed=False,
             trade_completed=False,

@@ -19,6 +19,94 @@ _STABLE_OR_JUNK = {
 }
 
 
+def _normalize_fapi_symbol(symbol: str) -> str:
+    return str(symbol or "").replace("/", "").replace("-", "").upper()
+
+
+def is_tradable_usdtm_perp(
+    symbol: str,
+    *,
+    cfg: FuturesConfig | None = None,
+    client: BinanceFuturesPublicClient | None = None,
+) -> bool:
+    """True when symbol is a TRADING USDT-M perpetual (not a Top-100 rank check)."""
+    cfg = cfg or load_futures_config()
+    client = client or BinanceFuturesPublicClient()
+    sym = _normalize_fapi_symbol(symbol)
+    if not sym.endswith("USDT") or sym in _STABLE_OR_JUNK or "_" in sym:
+        return False
+    info = client.exchange_info()
+    for s in info.get("symbols") or []:
+        if not isinstance(s, dict):
+            continue
+        if str(s.get("symbol") or "") != sym:
+            continue
+        ctype = str(s.get("contractType") or "PERPETUAL").upper()
+        if ctype != "PERPETUAL":
+            return False
+        if str(s.get("quoteAsset") or "") != cfg.quote_asset:
+            return False
+        return str(s.get("status") or "TRADING") == "TRADING"
+    return False
+
+
+def check_symbol_in_top100(
+    symbol: str,
+    *,
+    cfg: FuturesConfig | None = None,
+    client: BinanceFuturesPublicClient | None = None,
+) -> dict[str, Any]:
+    """Gate entry against Top-N USDT-M universe with clear failure reasons.
+
+    On ranking API failure, fall back to tradable-perp check so a live buy is not
+    silently swallowed as ``not_in_top100_universe``.
+    """
+    cfg = cfg or load_futures_config()
+    client = client or BinanceFuturesPublicClient()
+    sym = _normalize_fapi_symbol(symbol)
+    try:
+        rows = fetch_top100_usdtm_symbols(cfg=cfg, client=client)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            tradable = is_tradable_usdtm_perp(sym, cfg=cfg, client=client)
+        except Exception as exc2:  # noqa: BLE001
+            return {
+                "ok": False,
+                "reason": "universe_fetch_failed",
+                "symbol": sym,
+                "error": f"{exc};{exc2}"[:300],
+            }
+        if tradable:
+            return {
+                "ok": True,
+                "reason": "universe_rank_unavailable_perp_ok",
+                "symbol": sym,
+                "universe_size": 0,
+                "soft": True,
+            }
+        return {
+            "ok": False,
+            "reason": "universe_fetch_failed",
+            "symbol": sym,
+            "error": str(exc)[:300],
+        }
+
+    allowed = {str(r.get("symbol") or "") for r in rows}
+    if sym in allowed:
+        return {
+            "ok": True,
+            "reason": "in_top100_universe",
+            "symbol": sym,
+            "universe_size": len(allowed),
+        }
+    return {
+        "ok": False,
+        "reason": "not_in_top100_universe",
+        "symbol": sym,
+        "universe_size": len(allowed),
+    }
+
+
 def fetch_top100_usdtm_symbols(
     *,
     cfg: FuturesConfig | None = None,

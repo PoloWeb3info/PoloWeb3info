@@ -65,8 +65,10 @@ def test_futures_live_gate_independent_of_spot_flag(monkeypatch) -> None:
 def test_volume_spike_config_defaults_optional(monkeypatch) -> None:
     monkeypatch.setenv("MARKET_TYPE", "futures")
     monkeypatch.delenv("FUTURES_REQUIRE_VOLUME_SPIKE", raising=False)
+    monkeypatch.delenv("FUTURES_REQUIRE_RSI_EMA", raising=False)
     cfg = load_futures_config()
     assert cfg.require_volume_spike is False
+    assert cfg.require_rsi_ema is False
 
 
 def test_open_futures_dry_when_unarmed(monkeypatch) -> None:
@@ -74,8 +76,13 @@ def test_open_futures_dry_when_unarmed(monkeypatch) -> None:
     monkeypatch.setenv("FUTURES_LIVE_ENABLED", "0")
     monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
     monkeypatch.setattr(
-        "spot_ta_bot.modules.futures.engine.fetch_top100_usdtm_symbols",
-        lambda cfg=None: [{"symbol": "BTCUSDT", "quote_volume_24h": 1e9}],
+        "spot_ta_bot.modules.futures.engine.check_symbol_in_top100",
+        lambda symbol, cfg=None, client=None: {
+            "ok": True,
+            "reason": "in_top100_universe",
+            "symbol": "BTCUSDT",
+            "universe_size": 100,
+        },
     )
     monkeypatch.setattr(
         "spot_ta_bot.modules.futures.client.futures_balance_usdt",
@@ -121,7 +128,7 @@ def test_spot_live_removed(monkeypatch) -> None:
     assert out.get("reason") == "spot_live_removed_use_futures"
 
 
-def test_futures_signal_volume_optional_rsi_hard() -> None:
+def test_futures_signal_volume_rsi_ema_soft_by_default() -> None:
     from spot_ta_bot.modules.futures.signals import evaluate_futures_signal
 
     # Low volume still OK when spike not required (default).
@@ -144,10 +151,54 @@ def test_futures_signal_volume_optional_rsi_hard() -> None:
     )
     assert hard["ok"] is False
 
+    # RSI out of band is soft by default (score≥80 + MTF can still place).
+    soft_rsi = evaluate_futures_signal(
+        direction={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
+        confirmation={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
+        signal_score=85,
+        require_rsi_ema=False,
+    )
+    assert soft_rsi["ok"] is True
+    assert soft_rsi["side"] == "BUY"
+    assert soft_rsi.get("soft_notes")
+
     bad_rsi = evaluate_futures_signal(
         direction={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
         confirmation={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
         signal_score=85,
+        require_rsi_ema=True,
     )
     assert bad_rsi["ok"] is False
     assert bad_rsi["reason"] == "futures_signal_filters"
+
+
+def test_check_symbol_in_top100_fallback_on_fetch_fail(monkeypatch) -> None:
+    from spot_ta_bot.modules.futures import universe as uni
+
+    monkeypatch.setattr(
+        uni,
+        "fetch_top100_usdtm_symbols",
+        lambda cfg=None, client=None: (_ for _ in ()).throw(RuntimeError("451")),
+    )
+    monkeypatch.setattr(uni, "is_tradable_usdtm_perp", lambda symbol, cfg=None, client=None: True)
+    out = uni.check_symbol_in_top100("PHAUSDT")
+    assert out["ok"] is True
+    assert out["reason"] == "universe_rank_unavailable_perp_ok"
+
+
+def test_fill_confirmation_counts_futures_market_entry() -> None:
+    from spot_ta_bot.modules.trade_placement.fill_confirmation import confirm_fill_from_execution
+
+    conf = confirm_fill_from_execution(
+        exec_result={
+            "engine": "futures_usdtm",
+            "executed": True,
+            "ok": True,
+            "gate": "futures_order_placement",
+            "plan": {"symbol": "PHAUSDT", "side": "BUY", "quantity": 100.0, "mark_price": 0.12},
+            "entry": {"orderId": 1, "executedQty": "100", "avgPrice": "0.12", "status": "FILLED"},
+        }
+    )
+    assert conf.trade_completed is True
+    assert conf.submitted_only is False
+    assert conf.actual_filled_quantity == 100.0

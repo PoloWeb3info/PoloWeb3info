@@ -102,8 +102,12 @@ class StrategyEngine:
                     "risk_validation": rv,
                     "note": "reject_if_any_risk_condition_fails",
                 }
+        # Futures: qty/plan come from open_futures_position — skip spot §11.4/5 demotions.
+        from spot_ta_bot.modules.futures.config import market_type_is_futures
+
+        _futures_mode = market_type_is_futures()
         # §11 Step 4 — Position sizing must produce a valid qty (not SL% alone)
-        if scored_signal.get("action") == "buy":
+        if scored_signal.get("action") == "buy" and not _futures_mode:
             ps = scored_signal.get("position_sizing") or {}
             if not ps.get("ok"):
                 return {
@@ -115,7 +119,7 @@ class StrategyEngine:
                     "note": "not_stop_loss_pct_alone",
                 }
         # §11 Step 5 — Order placement plan must be ok (no chase / hold_no_chase blocks)
-        if scored_signal.get("action") == "buy":
+        if scored_signal.get("action") == "buy" and not _futures_mode:
             op = scored_signal.get("order_placement") or {}
             if not op.get("ok") or op.get("style") == "hold_no_chase":
                 return {

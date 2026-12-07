@@ -49,6 +49,8 @@ class FuturesConfig:
     # Volume ≥1.5× is optional soft note unless require_volume_spike=True.
     require_volume_spike: bool = False
     min_volume_ratio: float = 1.5
+    # RSI/EMA bands are soft notes unless require_rsi_ema=True.
+    require_rsi_ema: bool = False
     note: str = (
         "USDT-M Top 100 futures path. Low leverage for small equity. "
         "Spot live placement disabled while MARKET_TYPE=futures. "
@@ -109,4 +111,10 @@ def load_futures_config() -> FuturesConfig:
         "on",
     }
     cfg.min_volume_ratio = float(os.getenv("FUTURES_MIN_VOLUME_RATIO") or cfg.min_volume_ratio)
+    cfg.require_rsi_ema = (os.getenv("FUTURES_REQUIRE_RSI_EMA") or "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     return cfg

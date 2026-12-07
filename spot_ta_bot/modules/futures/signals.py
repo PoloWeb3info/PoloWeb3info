@@ -51,10 +51,12 @@ def evaluate_futures_signal(
     rsi_short_max: float = 60.0,
     min_volume_ratio: float = 1.5,
     require_volume_spike: bool = False,
+    require_rsi_ema: bool = False,
 ) -> dict[str, Any]:
     """Return side BUY/SELL or None with reject reasons (best-practice futures filter).
 
-    Volume ≥ min_volume_ratio is optional by default (soft hint only).
+    Volume / RSI / EMA are soft hints by default so score≥80 + MTF agree can place.
+    Set require_* flags to hard-reject.
     """
     d_bias = str((direction or {}).get("bias") or "").lower()
     c_bias = str((confirmation or {}).get("bias") or "").lower()
@@ -93,19 +95,24 @@ def evaluate_futures_signal(
             "confirmation": c_bias,
         }
 
+    soft_notes: list[str] = []
     side: str | None = None
     if d_bias == "bullish" and allow_long:
         side = "BUY"
         if rsi is not None and not (rsi_long_min <= float(rsi) <= rsi_long_max):
-            reasons.append(f"rsi_out_of_long_band:{rsi}")
+            msg = f"rsi_out_of_long_band:{rsi}"
+            (reasons if require_rsi_ema else soft_notes).append(msg)
         if not ema_bull and ema_trend and ema_trend != "bullish":
-            reasons.append("ema_not_bullish")
+            msg = "ema_not_bullish"
+            (reasons if require_rsi_ema else soft_notes).append(msg)
     elif d_bias == "bearish" and allow_short:
         side = "SELL"
         if rsi is not None and not (rsi_short_min <= float(rsi) <= rsi_short_max):
-            reasons.append(f"rsi_out_of_short_band:{rsi}")
+            msg = f"rsi_out_of_short_band:{rsi}"
+            (reasons if require_rsi_ema else soft_notes).append(msg)
         if not ema_bear and ema_trend and ema_trend != "bearish":
-            reasons.append("ema_not_bearish")
+            msg = "ema_not_bearish"
+            (reasons if require_rsi_ema else soft_notes).append(msg)
     else:
         return {
             "ok": False,
@@ -114,7 +121,6 @@ def evaluate_futures_signal(
             "direction": d_bias,
         }
 
-    soft_notes: list[str] = []
     if vol_ratio is not None and float(vol_ratio) < float(min_volume_ratio):
         if require_volume_spike:
             reasons.append(f"volume_ratio_below:{min_volume_ratio}")
@@ -141,6 +147,7 @@ def evaluate_futures_signal(
         "rsi": rsi,
         "volume_ratio": vol_ratio,
         "volume_optional": not require_volume_spike,
+        "rsi_ema_optional": not require_rsi_ema,
         "soft_notes": soft_notes,
         "ema_trend": ema_trend or ("bullish" if ema_bull else "bearish" if ema_bear else None),
         "pattern": "mtf_ema_rsi_volume",

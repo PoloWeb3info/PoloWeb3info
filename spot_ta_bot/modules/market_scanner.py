@@ -296,26 +296,51 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
             "reason": "universe_sync_disabled",
             "watchlist": list(cfg.watchlist),
         }
-    # Futures mode: Top-100 USDT-M perps only.
+    # Futures mode: Top-100 USDT-M perps only — never fall through to spot Top-100
+    # (spot fallback caused buy signals on pairs later rejected as not_in_top100).
     try:
         from spot_ta_bot.modules.futures.config import market_type_is_futures
         from spot_ta_bot.modules.futures.universe import fetch_top100_usdtm_symbols
 
         if market_type_is_futures():
-            rows = fetch_top100_usdtm_symbols()
-            cfg.watchlist = [str(r["symbol"]) for r in rows] or list(DEFAULT_WATCHLIST)
-            save_config(cfg)
-            return {
-                "ok": True,
-                "skipped": False,
-                "unlimited": False,
-                "mode": "futures_top100_usdtm",
-                "watchlist": list(cfg.watchlist),
-                "universe_size": len(cfg.watchlist),
-                "min_universe_quote_volume": cfg.min_universe_quote_volume,
-                "max_universe_pairs": cfg.max_universe_pairs,
-                "market_type": "futures",
-            }
+            try:
+                rows = fetch_top100_usdtm_symbols()
+                if rows:
+                    cfg.watchlist = [str(r["symbol"]) for r in rows]
+                    save_config(cfg)
+                    return {
+                        "ok": True,
+                        "skipped": False,
+                        "unlimited": False,
+                        "mode": "futures_top100_usdtm",
+                        "watchlist": list(cfg.watchlist),
+                        "universe_size": len(cfg.watchlist),
+                        "min_universe_quote_volume": cfg.min_universe_quote_volume,
+                        "max_universe_pairs": cfg.max_universe_pairs,
+                        "market_type": "futures",
+                    }
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "reason": "futures_universe_empty",
+                    "mode": "futures_top100_usdtm",
+                    "watchlist": list(cfg.watchlist),
+                    "universe_size": len(cfg.watchlist),
+                    "market_type": "futures",
+                    "note": "kept_previous_watchlist;refusing_spot_fallback",
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "reason": "futures_universe_fetch_failed",
+                    "error": str(exc)[:300],
+                    "mode": "futures_top100_usdtm",
+                    "watchlist": list(cfg.watchlist),
+                    "universe_size": len(cfg.watchlist),
+                    "market_type": "futures",
+                    "note": "kept_previous_watchlist;refusing_spot_fallback",
+                }
     except Exception:  # noqa: BLE001
         pass
 

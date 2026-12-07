@@ -10,7 +10,7 @@ from spot_ta_bot.market_data.binance_futures_public import BinanceFuturesPublicC
 from spot_ta_bot.modules.futures import client as fclient
 from spot_ta_bot.modules.futures.config import FuturesConfig, load_futures_config, market_type_is_futures
 from spot_ta_bot.modules.futures.signals import evaluate_futures_signal
-from spot_ta_bot.modules.futures.universe import fetch_top100_usdtm_symbols
+from spot_ta_bot.modules.futures.universe import check_symbol_in_top100
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -175,6 +175,7 @@ def open_futures_position(
         allow_short=bool(cfg.allow_short),
         min_volume_ratio=float(getattr(cfg, "min_volume_ratio", 1.5) or 1.5),
         require_volume_spike=bool(getattr(cfg, "require_volume_spike", False)),
+        require_rsi_ema=bool(getattr(cfg, "require_rsi_ema", False)),
     )
     if not sig.get("ok"):
         return {
@@ -182,6 +183,7 @@ def open_futures_position(
             "executed": False,
             "reason": sig.get("reason"),
             "signal": sig,
+            "filters_failed": sig.get("filters_failed"),
             "gate": gate,
         }
     side = str(sig.get("side") or "")
@@ -196,11 +198,17 @@ def open_futures_position(
             "gate": gate,
         }
 
-    universe = fetch_top100_usdtm_symbols(cfg=cfg)
-    allowed = {r["symbol"] for r in universe}
     sym = symbol.replace("/", "").upper()
-    if sym not in allowed:
-        return {"ok": False, "executed": False, "reason": "not_in_top100_universe", "symbol": sym, "gate": gate}
+    uni = check_symbol_in_top100(sym, cfg=cfg)
+    if not uni.get("ok"):
+        return {
+            "ok": False,
+            "executed": False,
+            "reason": uni.get("reason") or "not_in_top100_universe",
+            "symbol": sym,
+            "universe": uni,
+            "gate": gate,
+        }
 
     pub = BinanceFuturesPublicClient()
     if mark_price is None or mark_price <= 0:
