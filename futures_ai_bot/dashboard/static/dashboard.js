@@ -144,8 +144,8 @@
       reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "4h & 30m Reg disagree — wait" },
       reg_tf_not_ready: { icon: "R", cls: "wait", text: "Waiting 30m Reg line break confirm" },
       waiting_30m_confirm: { icon: "R", cls: "wait", text: "4h armed — waiting 30m Reg same side" },
-      signal_confirm_timeout: { icon: "⏱", cls: "skip", text: "15m confirm window expired — signal discarded" },
-      signal_discarded: { icon: "⊘", cls: "skip", text: "That 4h signal already used/expired — wait new break" },
+      signal_confirm_timeout: { icon: "⏱", cls: "skip", text: "Confirm window expired — signal discarded" },
+      signal_discarded: { icon: "⊘", cls: "skip", text: "That 4h signal already used — wait new break" },
       no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear structure — wait" },
       confirmation_unclear: { icon: "?", cls: "wait", text: "Confirmation unclear — wait" },
       direction_unclear: { icon: "?", cls: "wait", text: "Direction unclear — wait" },
@@ -157,7 +157,7 @@
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
       regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch path" },
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+30m Reg + 2h Stoch path" },
-      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 30m + 2h Stoch confirm (15m)" },
+      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 30m + 2h Stoch confirm (no time limit)" },
       stoch_not_ready: { icon: "S", cls: "wait", text: "2h Stochastic not ready — wait" },
       stoch_not_confirming: { icon: "S", cls: "wait", text: "4h armed — waiting 2h Stoch same side" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
@@ -363,7 +363,7 @@
     const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
     const armed = a.armed || {};
     const armPill = armed.side
-      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.remaining_sec || 0))}s`
+      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait confirm)`
       : "No 4h arm";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">

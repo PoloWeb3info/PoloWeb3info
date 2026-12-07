@@ -67,8 +67,8 @@ class FuturesSettings:
     mid_timeframe: str = "4h"
     regression_timeframe: str = "4h"
     regression_confirm_timeframe: str = "30m"
-    # After 4h Reg arms, wait this long for 30m Reg + 2h Stoch same-side confirm
-    regression_confirm_window_sec: int = 900
+    # 0 = no confirm time limit (wait until 30m Reg + 2h Stoch match armed 4h)
+    regression_confirm_window_sec: int = 0
     htf_1h_timeframe: str = "1h"
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
@@ -229,7 +229,7 @@ def load_settings() -> FuturesSettings:
         regression_timeframe=(os.getenv("REGRESSION_TIMEFRAME") or "4h").strip(),
         regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "30m").strip(),
         regression_confirm_window_sec=max(
-            60, _env_int("REGRESSION_CONFIRM_WINDOW_SEC", 900)
+            0, _env_int("REGRESSION_CONFIRM_WINDOW_SEC", 0)
         ),
         htf_1h_timeframe=(os.getenv("MTF_1H_TIMEFRAME") or "1h").strip(),
         htf_2h_timeframe=(os.getenv("MTF_2H_TIMEFRAME") or "2h").strip(),

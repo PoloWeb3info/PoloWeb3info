@@ -1,4 +1,4 @@
-"""4h Reg arms → 15m window → 30m Reg + 2h Stoch confirm."""
+"""4h Reg arms → wait (no time limit) for 30m Reg + 2h Stoch confirm."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def _settings(**kwargs) -> FuturesSettings:
         require_triple_align=False,
         require_stochastic_confirm=True,
         require_regression_mtf_agree=True,
-        regression_confirm_window_sec=900,
+        regression_confirm_window_sec=0,
     )
     base.update(kwargs)
     return replace(FuturesSettings(), **base)
@@ -96,7 +96,6 @@ def test_sync_arms_on_4h_break() -> None:
         symbol="BTCUSDT",
         regression=buy,
         now=1_000.0,
-        window_sec=900,
         current=None,
         discarded_ids=set(),
     )
@@ -113,7 +112,7 @@ def test_wait_for_30m_while_armed() -> None:
         settings=_settings(),
         soft=SoftContext(rsi=55),
         regression=buy,
-        regression_confirm=sell,  # wrong side → wait, do not place
+        regression_confirm=sell,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=10.0,
@@ -139,41 +138,41 @@ def test_arm_plus_30m_plus_stoch_places() -> None:
     assert ok.reason == "reg_arm_confirmed"
 
 
-def test_timeout_discards_arm() -> None:
+def test_arm_never_expires_without_window() -> None:
     buy = _channel_buy_reg()
-    armed, discarded, event = sync_armed_signal(
+    armed, discarded, _ = sync_armed_signal(
         symbol="BTCUSDT",
         regression=buy,
         now=1_000.0,
-        window_sec=900,
         current=None,
         discarded_ids=set(),
     )
     assert armed is not None
-    expired, discarded2, event2 = sync_armed_signal(
+    kept, discarded2, event2 = sync_armed_signal(
         symbol="BTCUSDT",
         regression=buy,
-        now=1_000.0 + 901.0,
-        window_sec=900,
+        now=1_000.0 + 10_000.0,
         current=armed,
         discarded_ids=discarded,
+        window_sec=0,
     )
-    assert event2 in {"expired", "blocked_discarded"}
-    assert expired is None
-    assert armed.signal_id in discarded2
+    assert event2 == "kept"
+    assert kept is not None and kept.signal_id == armed.signal_id
+    assert discarded2 == set()
 
-    decision = decide_trade(
+    # Even a very old armed_age still places when confirms are present (window=0)
+    ok = decide_trade(
         None,
         settings=_settings(),
-        soft=SoftContext(rsi=55),
+        soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
         regression_confirm=buy,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
-        armed_side=None,
-        armed_age_sec=None,
+        armed_side="BUY",
+        armed_age_sec=50_000.0,
     )
-    assert decision.ok is False
-    assert decision.reason == "signal_discarded"
+    assert ok.ok is True
+    assert ok.reason == "reg_arm_confirmed"
 
 
 def test_place_consumes_arm_id() -> None:
@@ -182,7 +181,6 @@ def test_place_consumes_arm_id() -> None:
         symbol="ETHUSDT",
         regression=buy,
         now=50.0,
-        window_sec=900,
         current=None,
         discarded_ids=set(),
     )
@@ -194,7 +192,6 @@ def test_place_consumes_arm_id() -> None:
         symbol="ETHUSDT",
         regression=buy,
         now=60.0,
-        window_sec=900,
         current=None,
         discarded_ids=discarded2,
     )

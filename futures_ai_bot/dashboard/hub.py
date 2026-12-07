@@ -76,7 +76,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 4h Reg arm window per symbol (wait for 30m + 2h Stoch confirm ≤15m)
+    # 4h Reg arm per symbol (wait for 30m + 2h Stoch confirm; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
 
@@ -468,12 +468,10 @@ class BotHub:
         stoch_txt = f"2h Stoch {stoch.move}"
         if stoch.k is not None:
             stoch_txt += f" K={stoch.k:.1f}"
-        armed_dict = (
-            armed.as_dict(now=now_ts, window_sec=confirm_window) if armed is not None else None
-        )
-        remain = int(armed_dict["remaining_sec"]) if armed_dict else 0
+        armed_dict = armed.as_dict(now=now_ts) if armed is not None else None
+        age = int(armed_dict["age_sec"]) if armed_dict else 0
         arm_txt = (
-            f"armed {armed.side} {remain}s left ({arm_event})"
+            f"armed {armed.side} for {age}s — waiting confirm ({arm_event})"
             if armed is not None
             else f"no 4h arm ({arm_event})"
         )

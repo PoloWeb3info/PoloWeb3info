@@ -91,7 +91,7 @@ def decide_trade(
     htf_dict = htf.as_dict() if htf else {}
     stoch_dict = stochastic.as_dict() if stochastic else {}
     mtf_reason = mtf.reason if mtf is not None else "regression_arm_confirm"
-    confirm_window = float(settings.regression_confirm_window_sec)
+    confirm_window = float(settings.regression_confirm_window_sec)  # 0 = no timeout
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
@@ -232,7 +232,12 @@ def decide_trade(
                     htf=htf_dict,
                     stochastic=stoch_dict,
                 )
-            if armed_age_sec is not None and float(armed_age_sec) > confirm_window:
+            # Optional timeout only when window_sec > 0 (default 0 = wait forever)
+            if (
+                confirm_window > 0
+                and armed_age_sec is not None
+                and float(armed_age_sec) > confirm_window
+            ):
                 return _reject(
                     reason="signal_confirm_timeout",
                     rejects=["signal_confirm_timeout", f"window_sec={int(confirm_window)}"],

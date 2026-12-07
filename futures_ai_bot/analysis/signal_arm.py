@@ -1,4 +1,4 @@
-"""4h Reg arm window: hold candidate side until 30m+2h Stoch confirm or timeout."""
+"""4h Reg arm: hold candidate side until 30m+2h Stoch confirm (no time limit)."""
 
 from __future__ import annotations
 
@@ -22,18 +22,12 @@ class ArmedRegSignal:
     def age_sec(self, now: float) -> float:
         return max(0.0, float(now) - float(self.armed_at))
 
-    def remaining_sec(self, now: float, window_sec: float) -> float:
-        return max(0.0, float(window_sec) - self.age_sec(now))
-
-    def expired(self, now: float, window_sec: float) -> bool:
-        return self.age_sec(now) > float(window_sec)
-
-    def as_dict(self, *, now: float | None = None, window_sec: float = 900.0) -> dict[str, Any]:
+    def as_dict(self, *, now: float | None = None) -> dict[str, Any]:
         out = asdict(self)
         if now is not None:
             out["age_sec"] = round(self.age_sec(now), 1)
-            out["remaining_sec"] = round(self.remaining_sec(now, window_sec), 1)
-            out["expired"] = self.expired(now, window_sec)
+            out["remaining_sec"] = None  # no confirm time limit
+            out["expired"] = False
         return out
 
 
@@ -61,30 +55,23 @@ def sync_armed_signal(
     symbol: str,
     regression: RegressionTrend,
     now: float,
-    window_sec: float,
     current: ArmedRegSignal | None,
     discarded_ids: set[str],
+    window_sec: float = 0.0,  # unused — kept for call-site compatibility; never expires
 ) -> tuple[ArmedRegSignal | None, set[str], str]:
     """
-    Arm on fresh 4h Reg break; keep until confirm window expires.
-    Returns (armed, updated_discarded_ids, event) where event is
-    none|armed|kept|rearmed|expired|blocked_discarded.
+    Arm on fresh 4h Reg break; keep until place/consume or a newer/opposite break.
+    No confirmation timeout.
+    Returns (armed, updated_discarded_ids, event):
+    none|armed|kept|rearmed|blocked_discarded.
     """
+    del window_sec  # no time-limit path
     discarded = set(discarded_ids)
     side_4h = regression.channel_signal if regression.channel_signal in {"BUY", "SELL"} else None
     new_id = regression_signal_id(regression) if side_4h else None
 
-    if current is not None and current.expired(now, window_sec):
-        discarded.add(current.signal_id)
-        current = None
-        event = "expired"
-        # Fall through — may re-arm only on a different signal_id
-    else:
-        event = "none"
-
     if current is not None:
         if side_4h and new_id and (side_4h != current.side or new_id != current.signal_id):
-            # Opposite or newer break replaces the waiting arm
             current = ArmedRegSignal(
                 symbol=symbol,
                 side=side_4h,  # type: ignore[arg-type]
@@ -95,7 +82,7 @@ def sync_armed_signal(
             )
             discarded.discard(new_id)
             return current, discarded, "rearmed"
-        return current, discarded, "kept" if event == "none" else event
+        return current, discarded, "kept"
 
     if side_4h and new_id:
         if new_id in discarded:
@@ -110,7 +97,7 @@ def sync_armed_signal(
         )
         return armed, discarded, "armed"
 
-    return None, discarded, event
+    return None, discarded, "none"
 
 
 def _hit_time(regression: RegressionTrend, side: str) -> int | None:
