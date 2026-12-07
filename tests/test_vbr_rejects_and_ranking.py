@@ -136,6 +136,73 @@ def test_readiness_prefers_volume_surge() -> None:
     assert pump >= 80
 
 
+def test_readiness_prefers_doge_uni_style_setup() -> None:
+    """Manual profitable picks: dual TF bull + RSI sweet zone + liquid."""
+    doge_like = score_breakout_readiness(
+        {
+            "signal_score": 80,
+            "quote_volume_24h": 45e6,
+            "volume_ratio": 1.9,
+            "change_24h_pct": 9.5,
+            "market_trend": "bullish",
+            "ema_trend": "bullish",
+            "m15_bias": "bullish",
+            "m30_bias": "bullish",
+            "rsi": 60.0,
+        }
+    )
+    hot_rsi = score_breakout_readiness(
+        {
+            "signal_score": 80,
+            "quote_volume_24h": 45e6,
+            "volume_ratio": 1.9,
+            "change_24h_pct": 9.5,
+            "market_trend": "bullish",
+            "ema_trend": "bullish",
+            "m15_bias": "bullish",
+            "m30_bias": "bullish",
+            "rsi": 82.0,
+        }
+    )
+    assert doge_like > hot_rsi
+
+
+def test_rank_excludes_under_1m_quote_volume(monkeypatch) -> None:
+    monkeypatch.setenv("VBR_MIN_QUOTE_VOLUME_24H", "1000000")
+    ranked = rank_top100_candidates(
+        [
+            {
+                "symbol_raw": "THINUSDT",
+                "signal_score": 90,
+                "passed_filters": True,
+                "tradable": True,
+                "scan_tier": "deep",
+                "change_24h_pct": 8.0,
+                "quote_volume_24h": 400_000,
+                "volume_ratio": 2.0,
+                "market_trend": "bullish",
+            },
+            {
+                "symbol_raw": "FATUSDT",
+                "signal_score": 84,
+                "passed_filters": True,
+                "tradable": True,
+                "scan_tier": "deep",
+                "change_24h_pct": 8.0,
+                "quote_volume_24h": 12_000_000,
+                "volume_ratio": 1.8,
+                "market_trend": "bullish",
+                "m15_bias": "bullish",
+                "m30_bias": "bullish",
+                "rsi": 55,
+            },
+        ]
+    )
+    syms = {r["symbol_raw"] for r in ranked}
+    assert "THINUSDT" not in syms
+    assert "FATUSDT" in syms
+
+
 def test_rank_excludes_chase_keeps_volume_pump() -> None:
     ranked = rank_top100_candidates(
         [

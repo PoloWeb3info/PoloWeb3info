@@ -656,13 +656,12 @@ def evaluate_strategy_c(
         ConditionCheck("retest_confirms_support", retest, f"retest={retest} kind={retest_kind}")
     )
 
-    # Trade LTF confirm: 15m confirmation/entry (not 5m). Pipeline places on 15m+30m only.
+    # Trade LTF confirm: require 15m bullish (DOGE/UNI-style). Candle alone is not enough.
     confirm_bias = confirmation.get("bias")
     exec_bias = execution.get("bias")
-    ltf_ok = (
-        confirm_bias == "bullish"
-        or exec_bias == "bullish"
-        or bool(v.get("bullish_candle"))
+    ltf_ok = confirm_bias == "bullish" or (
+        # Soft: bullish candle only if exec TF is also 15m-aligned bullish.
+        bool(v.get("bullish_candle")) and exec_bias == "bullish"
     )
     checks.append(
         ConditionCheck(
@@ -672,14 +671,14 @@ def evaluate_strategy_c(
         )
     )
 
-    # Direction TF is 30m under pipeline upgrade (mtf.direction), not 1h.
+    # Direction TF is 30m — must be bullish together with regression (manual dual-TF gate).
     htf_ok = direction.get("bias") == "bullish"
     reg_ok = str(reg.get("classification") or "") in {"bullish", "neutral_bullish"} or reg.get("trend") == "up"
     checks.append(
         ConditionCheck(
             "regression_and_htf_agree",
             htf_ok and reg_ok,
-            f"dir30m={direction.get('bias')} reg={reg.get('classification')}",
+            f"dir30m={direction.get('bias')} conf15m={confirm_bias} reg={reg.get('classification')}",
         )
     )
 

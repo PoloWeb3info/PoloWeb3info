@@ -9,11 +9,16 @@ from spot_ta_bot.modules.volume_breakout_top100.config import load_vbr_config
 
 
 def score_breakout_readiness(row: dict[str, Any]) -> float:
-    """0–100 heuristic: volume surge first, then liquidity / trend — not oversold grinders."""
+    """0–100 heuristic aligned with profitable manual picks (DOGE/UNI-style).
+
+    Prefer: liquid quote vol, 15m+30m bullish, RSI 40–68, volume surge,
+    not chase / not overbought. Illiquid (&lt;$1M) should be filtered upstream.
+    """
     cfg = load_vbr_config()
     base = float(row.get("signal_score") or 50.0)
     qv = float(row.get("quote_volume_24h") or 0)
-    liq = min(12.0, 12.0 * ((qv / 50_000_000.0) ** 0.5) if qv > 0 else 0.0)
+    # Stronger liquidity weight — manual picks were high-QV majors/alts.
+    liq = min(16.0, 16.0 * ((qv / 40_000_000.0) ** 0.5) if qv > 0 else 0.0)
     vol_ratio = float(row.get("volume_ratio") or 0)
     if vol_ratio <= 0:
         vol_ratio = float(((row.get("indicators") or {}).get("values") or {}).get("volume_ratio") or 0)
@@ -49,11 +54,37 @@ def score_breakout_readiness(row: dict[str, Any]) -> float:
         trend_bonus = 6.0
     if str(row.get("ema_trend") or "") == "bullish":
         trend_bonus += 3.0
+    # Dual-TF bullish (pipeline 15m+30m) — same gate as manual DOGE/UNI picks.
+    m15 = str(row.get("m15_bias") or row.get("confirmation_bias") or "").lower()
+    m30 = str(row.get("m30_bias") or row.get("direction_bias") or "").lower()
+    if m15 == "bullish" and m30 == "bullish":
+        trend_bonus += 12.0
+    elif m15 == "bullish" or m30 == "bullish":
+        trend_bonus += 4.0
+    # RSI sweet zone 40–68 (DOGE~60 / UNI~47); overbought haircut.
+    rsi = row.get("rsi")
+    if rsi is None:
+        rsi = ((row.get("indicators") or {}).get("values") or {}).get("rsi")
+    try:
+        rsi_f = float(rsi) if rsi is not None else None
+    except (TypeError, ValueError):
+        rsi_f = None
+    rsi_term = 0.0
+    if rsi_f is not None:
+        if 40.0 <= rsi_f <= 68.0:
+            rsi_term = 10.0
+        elif 68.0 < rsi_f <= 75.0:
+            rsi_term = 2.0
+        elif rsi_f > 75.0:
+            rsi_term = -12.0
+        elif rsi_f < 30.0:
+            rsi_term = -4.0
     if bool(row.get("volume_breakout")):
         vol_term += 4.0
-    # Deep signal_score is secondary — volume/structure dominate for VBR hunt.
-    blended = 0.35 * base + 0.65 * max(
-        0.0, min(100.0, 50.0 + liq + vol_term + pump_pen + spread_pen + trend_bonus)
+    # Deep signal_score is secondary — liquidity + dual-TF + RSI dominate hunt.
+    blended = 0.30 * base + 0.70 * max(
+        0.0,
+        min(100.0, 48.0 + liq + vol_term + pump_pen + spread_pen + trend_bonus + rsi_term),
     )
     return round(max(0.0, min(100.0, blended)), 2)
 
@@ -87,6 +118,11 @@ def rank_top100_candidates(
         chg = float(row.get("change_24h_pct") or 0)
         # Visibility window (wider than entry chase) so real pumps stay findable.
         if chg > scan_cap:
+            continue
+        # Hard liquidity floor (default $1M) — same as manual pick + live env.
+        min_qv = float(getattr(cfg, "min_quote_volume_24h", 1_000_000.0) or 0)
+        qv = float(row.get("quote_volume_24h") or 0)
+        if min_qv > 0 and qv > 0 and qv < min_qv:
             continue
         spread_bps = float(row.get("spread_bps") or (float(row.get("spread_pct") or 0) * 100.0))
         if spread_bps > float(cfg.max_spread_bps) and tier == "deep":
