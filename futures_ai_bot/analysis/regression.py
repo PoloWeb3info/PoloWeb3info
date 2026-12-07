@@ -404,3 +404,35 @@ def compute_regression_trend(
         signal_counts=counts,
         recent_hits=tuple(hits[-12:]),
     )
+
+
+def align_regression_timeframes(
+    *trends: RegressionTrend | None,
+) -> tuple[Bias, ChannelSide | None, ChannelHit | None, tuple[str, ...]]:
+    """Merge 1h/2h/4h regression — all present TFs must be clear and same bias."""
+    notes: list[str] = []
+    clear: list[Bias] = []
+    for i, t in enumerate(trends):
+        if t is None:
+            notes.append(f"tf{i}:missing")
+            continue
+        notes.append(f"tf{i}:{t.bias}:{t.channel_hit or 'no_hit'}")
+        if t.bias not in {"bullish", "bearish"}:
+            return "neutral", None, None, tuple(notes + ["regression_htf_neutral"])
+        clear.append(t.bias)  # type: ignore[arg-type]
+    if len(clear) < 2:
+        return "neutral", None, None, tuple(notes + ["regression_htf_neutral"])
+    if len(set(clear)) > 1:
+        return "neutral", None, None, tuple(notes + ["regression_htf_conflict"])
+    bias: Bias = clear[0]
+    want_side: ChannelSide = "BUY" if bias == "bullish" else "SELL"
+    hit: ChannelHit | None = None
+    side: ChannelSide | None = None
+    for t in reversed([x for x in trends if x is not None]):
+        if t.channel_signal == want_side and t.channel_hit:
+            hit = t.channel_hit
+            side = t.channel_signal
+            break
+    if side is None:
+        notes.append("regression_htf_bias_only")
+    return bias, side, hit, tuple(dict.fromkeys(notes))

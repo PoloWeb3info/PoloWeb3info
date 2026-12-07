@@ -22,7 +22,7 @@
   let markPriceLine = null;
   let wsRetryTimer = null;
   let pingTimer = null;
-  const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
+  const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"];
   const PAIR_OPTIONS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
 
   async function api(path, opts = {}) {
@@ -102,18 +102,23 @@
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
       bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "BOS + CHoCH + Regression same direction" },
-      mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "30m & 15m same direction" },
-      tf_not_aligned: { icon: "≠", cls: "wait", text: "15m/30m disagree — wait" },
+      mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "1h & 4h same direction" },
+      tf_not_aligned: { icon: "≠", cls: "wait", text: "1h/4h disagree — wait" },
       no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear market structure — wait" },
-      confirmation_unclear: { icon: "?", cls: "wait", text: "15m confirmation unclear — wait" },
-      direction_unclear: { icon: "?", cls: "wait", text: "30m direction unclear — wait" },
+      confirmation_unclear: { icon: "?", cls: "wait", text: "1h confirmation unclear — wait" },
+      direction_unclear: { icon: "?", cls: "wait", text: "4h direction unclear — wait" },
       triple_not_aligned: { icon: "↯", cls: "wait", text: "BOS / CHoCH / Regression not same way" },
       missing_bos: { icon: "B", cls: "wait", text: "Waiting for BOS" },
       missing_choch: { icon: "C", cls: "wait", text: "Waiting for CHoCH" },
       regression_not_ready: { icon: "R", cls: "wait", text: "Regression trend not ready" },
       regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting Reg up/down/base hit" },
-      htf_conflict: { icon: "1h", cls: "wait", text: "1h and 4h disagree — wait" },
-      htf_against_entry: { icon: "4h", cls: "wait", text: "Higher TF against entry — wait" },
+      htf_conflict: { icon: "TF", cls: "wait", text: "1h / 2h / 4h disagree — wait" },
+      htf_unclear: { icon: "TF", cls: "wait", text: "Need clear 1h + 2h + 4h — wait" },
+      htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
+      htf_1h_2h_4h_aligned: { icon: "⇅", cls: "ok", text: "1h / 2h / 4h aligned" },
+      need_1h_2h_4h: { icon: "TF", cls: "wait", text: "Signals only from 1h/2h/4h" },
+      regression_htf_conflict: { icon: "R", cls: "wait", text: "Regression 1h/2h/4h conflict" },
+      regression_htf_neutral: { icon: "R", cls: "wait", text: "Regression 1h/2h/4h neutral" },
       score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
       signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
       side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
@@ -228,7 +233,7 @@
         method: "POST",
         body: JSON.stringify({
           symbol,
-          interval: $("interval").value || "15m",
+          interval: $("interval").value || "1h",
           chart_source: $("chart-source").value || "live",
         }),
       });
@@ -313,10 +318,10 @@
         <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">4h</span>${a.tf_4h_character || (a.htf || {}).tf_4h || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">1h</span>${a.tf_1h_character || (a.htf || {}).tf_1h || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">30</span>${a.direction_character || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">15</span>${a.confirmation_character || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">2h</span>${a.tf_2h_character || (a.htf || {}).tf_2h || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">4h</span>${a.tf_4h_character || (a.htf || {}).tf_4h || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["1h","2h","4h"]).join("/")}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
@@ -481,7 +486,7 @@
     $("leverage").value = c.leverage;
     $("margin-type").value = c.margin_type === "ISOLATED" ? "ISOLATED" : "CROSSED";
     $("symbol").value = c.symbol || "BTCUSDT";
-    $("interval").value = c.interval || "15m";
+    $("interval").value = c.interval || "1h";
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 1;
     $("tp-pct").value = c.take_profit_pct ?? 1.5;
@@ -700,7 +705,7 @@
       const ms = String(m.symbol || focus).toUpperCase();
       return ms === focus && m.price != null && Number(m.price) > 0;
     });
-    const interval = chart?.interval || state?.controls?.interval || "15m";
+    const interval = chart?.interval || state?.controls?.interval || "1h";
     const symbol = focus;
     if (!light) {
       $("chart-meta").textContent = `${chart?.source || "live"} · ${interval}`;

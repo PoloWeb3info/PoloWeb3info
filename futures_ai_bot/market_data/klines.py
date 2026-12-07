@@ -1,4 +1,4 @@
-"""Kline fetch helpers for structure TFs (30m direction / 15m confirmation)."""
+"""Kline fetch helpers for structure TFs (4h direction / 1h confirmation)."""
 
 from __future__ import annotations
 

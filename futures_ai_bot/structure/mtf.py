@@ -1,4 +1,4 @@
-"""Multi-timeframe structure summary (30m direction + 15m confirmation)."""
+"""Multi-timeframe structure summary (default: 4h direction + 1h confirmation)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ def summarize_mtf_structure(
     pivot_n: int | None = None,
     break_mode: BreakMode = "close",
     min_break_pct: float | None = None,
+    direction_timeframe: str | None = None,
+    confirmation_timeframe: str | None = None,
 ) -> MTFStructureSummary:
     settings = settings or load_settings()
     n = int(pivot_n if pivot_n is not None else settings.structure_pivot_n)
@@ -57,8 +59,8 @@ def summarize_mtf_structure(
         agreed=agreed,
         bias=bias,
         reason=reason,
-        direction_timeframe=settings.direction_timeframe,
-        confirmation_timeframe=settings.confirmation_timeframe,
+        direction_timeframe=direction_timeframe or settings.direction_timeframe,
+        confirmation_timeframe=confirmation_timeframe or settings.confirmation_timeframe,
     )
 
 

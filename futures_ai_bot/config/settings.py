@@ -61,12 +61,16 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # Timeframes (structure bias / confirm)
-    direction_timeframe: str = "30m"
-    confirmation_timeframe: str = "15m"
+    # AI signal timeframes ONLY — 1h / 2h / 4h (no LTF entries)
+    direction_timeframe: str = "4h"
+    confirmation_timeframe: str = "1h"
+    mid_timeframe: str = "2h"
     htf_1h_timeframe: str = "1h"
+    htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = True
+    # Regression must agree across signal TFs
+    require_regression_mtf_agree: bool = True
     # Wider pivots + min break cut micro/false BOS spam
     structure_pivot_n: int = 5
     structure_min_break_pct: float = 0.0008
@@ -204,11 +208,14 @@ def load_settings() -> FuturesSettings:
         min_signal_score=max(80.0, _env_float("SIGNAL_QUALIFIED_MIN", 80.0)),
         preferred_strong_score=_env_float("SIGNAL_STRONG_MIN", 85.0),
         signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
-        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "30m").strip(),
-        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
+        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "4h").strip(),
+        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "1h").strip(),
+        mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or "2h").strip(),
         htf_1h_timeframe=(os.getenv("MTF_1H_TIMEFRAME") or "1h").strip(),
+        htf_2h_timeframe=(os.getenv("MTF_2H_TIMEFRAME") or "2h").strip(),
         htf_4h_timeframe=(os.getenv("MTF_4H_TIMEFRAME") or "4h").strip(),
         require_htf_align=_env_bool("REQUIRE_HTF_ALIGN", True),
+        require_regression_mtf_agree=_env_bool("REQUIRE_REGRESSION_MTF_AGREE", True),
         structure_pivot_n=max(2, _env_int("STRUCTURE_PIVOT_N", 5)),
         structure_min_break_pct=max(0.0, _env_float("STRUCTURE_MIN_BREAK_PCT", 0.0008)),
         structure_bos_max_age_bars=max(3, _env_int("STRUCTURE_BOS_MAX_AGE_BARS", 24)),

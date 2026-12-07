@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=15" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=16" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -100,7 +100,7 @@
           <button id="btn-apply" type="button">Apply</button>
         </div>
         <input id="symbol" type="hidden" value="BTCUSDT" />
-        <input id="interval" type="hidden" value="15m" />
+        <input id="interval" type="hidden" value="1h" />
       </section>
       <div id="size-hint" class="size-hint muted">Size = margin × leverage (exchange min may raise it)</div>
 
@@ -135,7 +135,7 @@
         </section>
 
         <section class="panel signal-board">
-          <div class="panel-head"><h2>Signal board</h2><span class="muted">BOS + CHoCH + Regression · 15m/30m · auto</span></div>
+          <div class="panel-head"><h2>Signal board</h2><span class="muted">BOS + CHoCH + Regression · 1h/2h/4h only · auto</span></div>
           <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
           <div id="bot-status" class="status-strip">Checking…</div>
           <div id="analysis" class="list"></div>
@@ -206,6 +206,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=15"></script>
+  <script src="/static/dashboard.js?v=16"></script>
 </body>
 </html>

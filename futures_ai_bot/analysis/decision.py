@@ -29,7 +29,7 @@ class TradeDecision:
     triple: dict[str, Any] = field(default_factory=dict)
     htf: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "Deterministic BOS+CHoCH+Regression + 15m/30m/1h/4h — not a profitability promise."
+        "Deterministic BOS+CHoCH+Regression on 1h/2h/4h only — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -72,7 +72,7 @@ def decide_trade(
     regression: RegressionTrend | None = None,
     htf: HTFBias | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL when 15m/30m match, HTF ok, and BOS+CHoCH+Reg agree."""
+    """Return BUY/SELL when 1h/2h/4h agree and BOS+CHoCH+Reg align."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
@@ -113,12 +113,13 @@ def decide_trade(
             htf=htf_dict,
         )
 
-    if bool(settings.require_htf_align) and htf is not None:
-        if "htf_conflict" in (htf.rejects or ()):
+    # Entries only when 1h/2h/4h structure agrees (LTF never drives signals)
+    if bool(settings.require_htf_align):
+        if htf is None or not htf.ok:
             return _reject(
-                reason="htf_conflict",
-                rejects=["htf_conflict"],
-                soft_notes=htf.notes,
+                reason="htf_conflict" if htf and "htf_conflict" in (htf.rejects or ()) else "htf_unclear",
+                rejects=list(htf.rejects) if htf else ["htf_unclear"],
+                soft_notes=htf.notes if htf else (),
                 mtf_reason=mtf.reason,
                 htf=htf_dict,
             )
