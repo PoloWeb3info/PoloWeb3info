@@ -1,0 +1,64 @@
+{
+  "description": "Recorded-shape fapi responses for live adapter contract tests (not live network)",
+  "leverage": {"leverage": 10, "maxNotionalValue": "1000000", "symbol": "BTCUSDT"},
+  "marginType": {"code": 200, "msg": "success"},
+  "marketOrder": {
+    "orderId": 1001,
+    "symbol": "BTCUSDT",
+    "status": "FILLED",
+    "clientOrderId": "fab-test-entry",
+    "side": "BUY",
+    "type": "MARKET",
+    "avgPrice": "50000",
+    "executedQty": "0.0006"
+  },
+  "algoStop": {
+    "algoId": 9001,
+    "clientAlgoId": "fab-test-entry-sl",
+    "algoType": "CONDITIONAL",
+    "orderType": "STOP_MARKET",
+    "type": "STOP_MARKET",
+    "symbol": "BTCUSDT",
+    "side": "SELL",
+    "triggerPrice": "49500",
+    "algoStatus": "NEW"
+  },
+  "algoTp": {
+    "algoId": 9002,
+    "clientAlgoId": "fab-test-entry-tp",
+    "algoType": "CONDITIONAL",
+    "orderType": "TAKE_PROFIT_MARKET",
+    "type": "TAKE_PROFIT_MARKET",
+    "symbol": "BTCUSDT",
+    "side": "SELL",
+    "triggerPrice": "50750",
+    "algoStatus": "NEW"
+  },
+  "openAlgoOrders": [
+    {
+      "algoId": 9001,
+      "algoType": "CONDITIONAL",
+      "type": "STOP_MARKET",
+      "symbol": "BTCUSDT",
+      "side": "SELL",
+      "triggerPrice": "49500"
+    },
+    {
+      "algoId": 9002,
+      "algoType": "CONDITIONAL",
+      "type": "TAKE_PROFIT_MARKET",
+      "symbol": "BTCUSDT",
+      "side": "SELL",
+      "triggerPrice": "50750"
+    }
+  ],
+  "positionRisk": [
+    {
+      "symbol": "BTCUSDT",
+      "positionAmt": "0.0006",
+      "entryPrice": "50000",
+      "leverage": "10",
+      "marginType": "cross"
+    }
+  ]
+}

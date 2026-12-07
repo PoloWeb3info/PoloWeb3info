@@ -1,0 +1,179 @@
+"""Live USDT-M execution adapter — arming-gated; default OFF.
+
+Does not deploy. Will not send orders unless FuturesSettings is fully live-armed
+and kill switch is clear. After market entry, places algo CONDITIONAL SL/TP and
+verifies via openAlgoOrders; flattens if SL missing.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from futures_ai_bot.config.settings import FuturesSettings, load_settings
+from futures_ai_bot.execution.reconcile import reconcile_symbol
+from futures_ai_bot.market_data.binance_futures_public import normalize_fapi_symbol
+from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+from futures_ai_bot.risk import AccountRiskState, evaluate_entry_risk
+from futures_ai_bot.security.arming import assert_orders_allowed
+
+
+@dataclass
+class LiveBroker:
+    settings: FuturesSettings = field(default_factory=load_settings)
+    client: BinanceFuturesSignedClient = field(default_factory=BinanceFuturesSignedClient)
+    state: AccountRiskState = field(default_factory=AccountRiskState)
+    kill_switch_path: str | Path | None = None
+
+    def open_entry(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        mark_price: float,
+        quantity: float | None = None,
+        structure_type: str = "unknown",
+        score: float = 0.0,
+        now_ts: float | None = None,
+        require_tp: bool = True,
+    ) -> dict[str, Any]:
+        now = float(time.time() if now_ts is None else now_ts)
+        # Hard arming gate — default config fails here (paper / not live-armed).
+        try:
+            assert_orders_allowed(self.settings, live=True, kill_switch_path=self.kill_switch_path)
+        except PermissionError as exc:
+            return {"ok": False, "reason": "live_not_armed", "rejects": [str(exc)], "deploy": False}
+
+        if not self.client.can_send():
+            return {"ok": False, "reason": "missing_credentials", "rejects": ["missing_binance_api_credentials"]}
+
+        risk = evaluate_entry_risk(
+            settings=self.settings,
+            state=self.state,
+            mark_price=mark_price,
+            now_ts=now,
+            kill_switch_path=self.kill_switch_path,
+            live=True,
+        )
+        if not risk.ok:
+            return {"ok": False, "reason": risk.reason, "rejects": list(risk.rejects), "risk": risk.as_dict()}
+
+        sizing = risk.sizing
+        qty = float(quantity if quantity is not None else sizing.get("quantity") or 0.0)
+        if qty <= 0:
+            return {"ok": False, "reason": "invalid_quantity", "rejects": ["invalid_quantity"]}
+
+        sym = normalize_fapi_symbol(symbol)
+        side_u = side.upper()
+        close_side = "SELL" if side_u == "BUY" else "BUY"
+        leverage = int(sizing["leverage"])
+
+        # Best-effort margin/leverage setup (marginType may no-op if already set)
+        try:
+            self.client.set_leverage(sym, leverage)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": "leverage_setup_failed", "rejects": [str(exc)[:200]]}
+        try:
+            self.client.set_margin_type(sym, self.settings.margin_type)
+        except Exception:
+            # Binance returns error if already CROSSED — ignore in adapter; contract tests cover happy path
+            pass
+
+        cid = f"fab-{uuid.uuid4().hex[:16]}"
+        try:
+            entry = self.client.place_market_order(
+                symbol=sym, side=side_u, quantity=qty, client_order_id=cid
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": "entry_failed", "rejects": [str(exc)[:300]]}
+
+        sl_pct = float(self.settings.stop_loss_pct)
+        tp_pct = float(self.settings.take_profit_pct)
+        if side_u == "BUY":
+            sl_trigger = mark_price * (1.0 - sl_pct / 100.0)
+            tp_trigger = mark_price * (1.0 + tp_pct / 100.0)
+        else:
+            sl_trigger = mark_price * (1.0 + sl_pct / 100.0)
+            tp_trigger = mark_price * (1.0 - tp_pct / 100.0)
+
+        sl_resp: Any = None
+        tp_resp: Any = None
+        try:
+            sl_resp = self.client.place_algo_conditional(
+                symbol=sym,
+                side=close_side,
+                order_type="STOP_MARKET",
+                trigger_price=float(sl_trigger),
+                quantity=qty,
+                client_algo_id=f"{cid}-sl",
+            )
+            if require_tp:
+                tp_resp = self.client.place_algo_conditional(
+                    symbol=sym,
+                    side=close_side,
+                    order_type="TAKE_PROFIT_MARKET",
+                    trigger_price=float(tp_trigger),
+                    quantity=qty,
+                    client_algo_id=f"{cid}-tp",
+                )
+        except Exception as exc:  # noqa: BLE001
+            flatten = self._emergency_flatten(sym, side_u, qty)
+            return {
+                "ok": False,
+                "reason": "protection_failed_flattened",
+                "rejects": [str(exc)[:300]],
+                "entry": entry,
+                "flatten": flatten,
+            }
+
+        algos = self.client.open_algo_orders(sym)
+        has_sl = any(
+            str(a.get("type") or a.get("orderType") or "").upper() in {"STOP_MARKET", "STOP"}
+            for a in algos
+        )
+        if not has_sl:
+            flatten = self._emergency_flatten(sym, side_u, qty)
+            return {
+                "ok": False,
+                "reason": "sl_not_visible_on_openAlgoOrders",
+                "rejects": ["missing_algo_stop_loss"],
+                "entry": entry,
+                "sl": sl_resp,
+                "tp": tp_resp,
+                "open_algo_orders": algos,
+                "flatten": flatten,
+            }
+
+        report = reconcile_symbol(self.client, sym, expect_open=True, require_algo_sl=True)
+        return {
+            "ok": True,
+            "reason": "live_opened_protected",
+            "symbol": sym,
+            "side": side_u,
+            "quantity": qty,
+            "structure_type": structure_type,
+            "score": score,
+            "entry": entry,
+            "sl": sl_resp,
+            "tp": tp_resp,
+            "open_algo_orders": algos,
+            "reconcile": report.as_dict(),
+            "deploy": False,
+            "note": "Live adapter only — droplet deploy is a separate explicit unlock.",
+        }
+
+    def _emergency_flatten(self, symbol: str, entry_side: str, quantity: float) -> Any:
+        close_side = "SELL" if entry_side.upper() == "BUY" else "BUY"
+        try:
+            return self.client.place_market_order(
+                symbol=symbol,
+                side=close_side,
+                quantity=quantity,
+                client_order_id=f"fab-flat-{uuid.uuid4().hex[:12]}",
+                reduce_only=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:300]}
