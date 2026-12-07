@@ -673,20 +673,22 @@ class BotHub:
                 if ft in {"MIN_NOTIONAL", "NOTIONAL"}:
                     min_notional = float(f.get("notional") or f.get("minNotional") or min_notional)
         notional = max(float(settings.notional_usdt()), float(min_notional))
-        # Ensure notional meets exchange floor
         raw = notional / float(mark)
-        if step <= 0:
+        if step <= 0 or mark <= 0:
             return 0.0
-        qty = math.floor(raw / step) * step
-        # bump one step if still under min notional / min qty
-        while qty + 1e-12 < min_qty or qty * mark + 1e-9 < min_notional:
+        # Round UP to exchange step so we clear MIN_NOTIONAL after floor truncation
+        qty = math.ceil(raw / step - 1e-12) * step
+        if qty + 1e-12 < min_qty:
+            qty = float(min_qty)
+        guard = 0
+        while qty * mark + 1e-9 < min_notional and guard < 20:
             qty = round(qty + step, 10)
-            if qty * mark > float(self.account_summary.get("available_balance") or 0) * max(
-                int(self.controls.leverage), 1
-            ):
-                return 0.0
-            if qty > raw * 3:
-                return 0.0
+            guard += 1
+        avail = float(self.account_summary.get("available_balance") or 0)
+        lev = max(int(self.controls.leverage), 1)
+        # Only enforce wallet cap when we know balance; required margin ≈ notional/lev
+        if avail > 0 and (qty * mark) / lev > avail + 1e-9:
+            return 0.0
         return float(f"{qty:.10f}".rstrip("0").rstrip(".") or 0)
 
     async def place_live_trade(
