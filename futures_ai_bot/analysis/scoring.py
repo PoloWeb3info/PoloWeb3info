@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from futures_ai_bot.analysis.regression import RegressionTrend
+from futures_ai_bot.analysis.supertrend import SuperTrendResult
+from futures_ai_bot.structure.htf import HTFBias
 from futures_ai_bot.structure.types import MTFStructureSummary, StructureSnapshot
 
 Side = Literal["BUY", "SELL"]
@@ -65,6 +67,8 @@ def score_structure_side(
     min_volume_ratio: float = 1.5,
     regression: RegressionTrend | None = None,
     triple_ok: bool = False,
+    htf: HTFBias | None = None,
+    supertrend: SuperTrendResult | None = None,
 ) -> ScoreBreakdown:
     """Score a proposed BUY/SELL from MTF structure + optional soft context."""
     soft = soft or SoftContext()
@@ -128,6 +132,18 @@ def score_structure_side(
                 quality += 2.0
             elif want_side == "SELL" and sell_n > buy_n:
                 quality += 2.0
+        if htf is not None and htf.bias == want:
+            quality += 4.0
+            notes.append(f"htf_{htf.reason}")
+        if supertrend is not None:
+            if supertrend.signal == want_side:
+                quality += 5.0
+                notes.append(f"st_touch:{supertrend.touch}")
+            elif supertrend.bias == want:
+                quality += 2.0
+                notes.append("st_trend_agree")
+            elif supertrend.bias not in {want, "neutral"}:
+                notes.append("st_trend_against")
     parts["quality_bonus"] = quality
 
     # --- Soft confirms (secondary) ---

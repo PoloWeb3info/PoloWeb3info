@@ -7,8 +7,10 @@ from typing import Any, Literal
 
 from futures_ai_bot.analysis.regression import RegressionTrend
 from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
+from futures_ai_bot.analysis.supertrend import SuperTrendResult
 from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
 from futures_ai_bot.config.settings import FuturesSettings, load_settings
+from futures_ai_bot.structure.htf import HTFBias
 from futures_ai_bot.structure.types import MTFStructureSummary
 
 Side = Literal["BUY", "SELL"]
@@ -26,8 +28,10 @@ class TradeDecision:
     breakdown: dict[str, float] = field(default_factory=dict)
     mtf_reason: str = ""
     triple: dict[str, Any] = field(default_factory=dict)
+    htf: dict[str, Any] = field(default_factory=dict)
+    supertrend: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "Deterministic BOS+CHoCH+Regression + 15m/30m gate — not a profitability promise."
+        "Deterministic BOS+CHoCH+Regression+SuperTrend + 15m/30m/1h/4h — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -44,6 +48,8 @@ def _reject(
     mtf_reason: str = "",
     side: Side | None = None,
     triple: dict[str, Any] | None = None,
+    htf: dict[str, Any] | None = None,
+    supertrend: dict[str, Any] | None = None,
 ) -> TradeDecision:
     return TradeDecision(
         ok=False,
@@ -56,6 +62,8 @@ def _reject(
         breakdown=breakdown or {},
         mtf_reason=mtf_reason,
         triple=triple or {},
+        htf=htf or {},
+        supertrend=supertrend or {},
     )
 
 
@@ -66,26 +74,32 @@ def decide_trade(
     soft: SoftContext | None = None,
     signal_age_sec: float | None = None,
     regression: RegressionTrend | None = None,
+    htf: HTFBias | None = None,
+    supertrend: SuperTrendResult | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL only when 15m/30m match AND BOS+CHoCH+Regression agree.
-
-    Reject taxonomy (hard):
-    - no_clear_structure
-    - tf_not_aligned
-    - triple_not_aligned / missing_bos / missing_choch / regression_neutral
-    - side_disabled
-    - score_below_floor
-    - signal_stale
-    - volume_ratio_below (only if require_volume_spike)
-    """
+    """Return BUY/SELL when 15m/30m match, HTF ok, and BOS+CHoCH+Reg(+ST) agree."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
+    htf_dict = htf.as_dict() if htf else {}
+    st_dict = (
+        {
+            "bias": supertrend.bias,
+            "touch": supertrend.touch,
+            "signal": supertrend.signal,
+            "last_value": supertrend.last_value,
+            "counts": supertrend.signal_counts,
+        }
+        if supertrend
+        else {}
+    )
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
             reason="signal_stale",
             rejects=["signal_stale"],
             mtf_reason=mtf.reason,
+            htf=htf_dict,
+            supertrend=st_dict,
         )
 
     if mtf.reason == "tf_not_aligned" or (
@@ -97,6 +111,8 @@ def decide_trade(
             reason="tf_not_aligned",
             rejects=["tf_not_aligned"],
             mtf_reason=mtf.reason,
+            htf=htf_dict,
+            supertrend=st_dict,
         )
 
     if mtf.bias not in {"bullish", "bearish"} or mtf.reason == "no_clear_structure":
@@ -104,15 +120,39 @@ def decide_trade(
             reason="no_clear_structure",
             rejects=["no_clear_structure"],
             mtf_reason=mtf.reason,
+            htf=htf_dict,
+            supertrend=st_dict,
         )
 
     if not mtf.agreed:
-        # Hard gate: 15m + 30m must match before any entry.
         return _reject(
             reason="tf_not_aligned",
             rejects=["tf_not_aligned", mtf.reason],
             mtf_reason=mtf.reason,
+            htf=htf_dict,
+            supertrend=st_dict,
         )
+
+    # 1h / 4h gate
+    if bool(settings.require_htf_align) and htf is not None:
+        if "htf_conflict" in (htf.rejects or ()):
+            return _reject(
+                reason="htf_conflict",
+                rejects=["htf_conflict"],
+                soft_notes=htf.notes,
+                mtf_reason=mtf.reason,
+                htf=htf_dict,
+                supertrend=st_dict,
+            )
+        if htf.bias in {"bullish", "bearish"} and htf.bias != mtf.bias:
+            return _reject(
+                reason="htf_against_entry",
+                rejects=["htf_against_entry", f"htf={htf.bias}", f"entry={mtf.bias}"],
+                soft_notes=htf.notes,
+                mtf_reason=mtf.reason,
+                htf=htf_dict,
+                supertrend=st_dict,
+            )
 
     triple: TripleAlign | None = None
     if bool(settings.require_triple_align):
@@ -133,13 +173,50 @@ def decide_trade(
                 soft_notes=triple.notes,
                 mtf_reason=mtf.reason,
                 triple=triple.as_dict(),
+                htf=htf_dict,
+                supertrend=st_dict,
             )
 
     side: Side = "BUY" if mtf.bias == "bullish" else "SELL"
     if side == "BUY" and not settings.allow_long:
-        return _reject(reason="side_disabled", rejects=["side_disabled_long"], side=side)
+        return _reject(
+            reason="side_disabled",
+            rejects=["side_disabled_long"],
+            side=side,
+            htf=htf_dict,
+            supertrend=st_dict,
+        )
     if side == "SELL" and not settings.allow_short:
-        return _reject(reason="side_disabled", rejects=["side_disabled_short"], side=side)
+        return _reject(
+            reason="side_disabled",
+            rejects=["side_disabled_short"],
+            side=side,
+            htf=htf_dict,
+            supertrend=st_dict,
+        )
+
+    # SuperTrend touch (optional hard gate; always used in scoring when present)
+    if bool(settings.require_supertrend_touch):
+        if supertrend is None or supertrend.signal is None:
+            return _reject(
+                reason="supertrend_no_touch",
+                rejects=["supertrend_no_touch"],
+                side=side,
+                mtf_reason=mtf.reason,
+                triple=triple.as_dict() if triple else {},
+                htf=htf_dict,
+                supertrend=st_dict,
+            )
+        if supertrend.signal != side:
+            return _reject(
+                reason="supertrend_against_side",
+                rejects=["supertrend_against_side"],
+                side=side,
+                mtf_reason=mtf.reason,
+                triple=triple.as_dict() if triple else {},
+                htf=htf_dict,
+                supertrend=st_dict,
+            )
 
     if settings.require_volume_spike:
         if soft.volume_ratio is None or float(soft.volume_ratio) < float(settings.min_volume_ratio):
@@ -149,6 +226,8 @@ def decide_trade(
                 side=side,
                 mtf_reason=mtf.reason,
                 triple=triple.as_dict() if triple else {},
+                htf=htf_dict,
+                supertrend=st_dict,
             )
 
     breakdown: ScoreBreakdown = score_structure_side(
@@ -158,6 +237,8 @@ def decide_trade(
         min_volume_ratio=settings.min_volume_ratio,
         regression=regression,
         triple_ok=bool(triple.ok) if triple else False,
+        htf=htf,
+        supertrend=supertrend,
     )
     score = float(breakdown.total)
     if score < float(settings.min_signal_score):
@@ -170,18 +251,25 @@ def decide_trade(
             mtf_reason=mtf.reason,
             side=side,
             triple=triple.as_dict() if triple else {},
+            htf=htf_dict,
+            supertrend=st_dict,
         )
 
     tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
+    reason = "bos_choch_regression_aligned" if settings.require_triple_align else "structure_score_ok"
+    if supertrend and supertrend.signal == side:
+        reason = "bos_choch_reg_supertrend_touch"
     return TradeDecision(
         ok=True,
         side=side,
         score=score,
         tier=tier,
-        reason="bos_choch_regression_aligned" if settings.require_triple_align else "structure_score_ok",
+        reason=reason,
         rejects=(),
         soft_notes=breakdown.notes,
         breakdown=dict(breakdown.parts),
         mtf_reason=mtf.reason,
         triple=triple.as_dict() if triple else {},
+        htf=htf_dict,
+        supertrend=st_dict,
     )

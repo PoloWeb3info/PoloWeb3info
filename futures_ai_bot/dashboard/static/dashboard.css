@@ -242,6 +242,7 @@ button.pair-chip:hover { border-color: var(--accent); }
 .chart-legend .sw.choch-long { background: #22d3ee; border-radius: 50%; }
 .chart-legend .sw.choch-short { background: #c084fc; border-radius: 50%; }
 .chart-legend .sw.reg { background: #e6c07b; }
+.chart-legend .sw.st { background: #7dd3fc; }
 .chart-legend .sw.sl { background: #f07178; height: 3px; width: 12px; }
 .chart-legend .sw.tp { background: #3ecf8e; height: 3px; width: 12px; }
 .chart-legend .sw.entry { background: #3d9cfd; height: 3px; width: 12px; border-style: dotted; }

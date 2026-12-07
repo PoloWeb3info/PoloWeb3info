@@ -10,6 +10,7 @@
   let regBaseSeries = null;
   let regUpSeries = null;
   let regDownSeries = null;
+  let stSeries = null;
   let priceLines = [];
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
@@ -19,6 +20,7 @@
   let lastCandleSig = "";
   let lastMarkerSig = "";
   let lastRegSig = "";
+  let lastStSig = "";
   let markPriceLine = null;
   let wsRetryTimer = null;
   let pingTimer = null;
@@ -112,6 +114,11 @@
       missing_choch: { icon: "C", cls: "wait", text: "Waiting for CHoCH" },
       regression_not_ready: { icon: "R", cls: "wait", text: "Regression trend not ready" },
       regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting Reg up/down/base hit" },
+      htf_conflict: { icon: "1h", cls: "wait", text: "1h and 4h disagree — wait" },
+      htf_against_entry: { icon: "4h", cls: "wait", text: "Higher TF against entry — wait" },
+      supertrend_no_touch: { icon: "ST", cls: "wait", text: "Waiting SuperTrend level touch" },
+      supertrend_against_side: { icon: "ST", cls: "skip", text: "SuperTrend against this side" },
+      bos_choch_reg_supertrend_touch: { icon: "☰", cls: "ok", text: "BOS+CHoCH+Reg+ST touch aligned" },
       score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
       signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
       side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
@@ -214,10 +221,12 @@
     lastCandleSig = "";
     lastMarkerSig = "";
     lastRegSig = "";
+    lastStSig = "";
     if (candleSeries) candleSeries.setMarkers([]);
     if (regBaseSeries) regBaseSeries.setData([]);
     if (regUpSeries) regUpSeries.setData([]);
     if (regDownSeries) regDownSeries.setData([]);
+    if (stSeries) stSeries.setData([]);
     const title = $("chart-title");
     if (title) title.textContent = `Chart · ${symbol}`;
     renderPairTabs(symbol);
@@ -288,6 +297,11 @@
     const hitLabel = hit
       ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
       : "no hit";
+    const st = a.supertrend || d.supertrend || {};
+    const stCounts = st.counts || {};
+    const stTouch = st.touch
+      ? `${String(st.touch).replace(/st_/g, "")} → ${st.signal || "—"}`
+      : `trend ${st.bias || "—"}`;
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
@@ -311,12 +325,20 @@
         <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
       </div>
       <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">ST</span>${stTouch}</span>
+        <span class="meta-pill"><span class="reason-ico">▲</span>ST Buy ${stCounts.buy ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">▼</span>ST Sell ${stCounts.sell ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(st.last_value, 2)}</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">4h</span>${a.tf_4h_character || (a.htf || {}).tf_4h || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>${a.tf_1h_character || (a.htf || {}).tf_1h || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">30</span>${a.direction_character || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">15</span>${a.confirmation_character || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "no_clear_structure")} ${place ? reasonChip("bos_choch_regression_aligned") : ""}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "no_clear_structure")} ${place ? reasonChip(d.reason || "bos_choch_regression_aligned") : ""}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -570,6 +592,14 @@
       crosshairMarkerVisible: false,
       title: "Reg down",
     });
+    stSeries = tvChart.addLineSeries({
+      color: "#7dd3fc",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "SuperTrend",
+    });
     volumeSeries = tvChart.addHistogramSeries({
       priceFormat: { type: "volume" },
       priceScaleId: "",
@@ -711,6 +741,7 @@
       lastCandleSig = "";
       lastMarkerSig = "";
       lastRegSig = "";
+      lastStSig = "";
       userPinnedView = false;
       chartBootstrapped = false;
       updateFollowBtn();
@@ -906,6 +937,28 @@
       if (regUpSeries) regUpSeries.setData(toLine(regLines.up));
       if (regDownSeries) regDownSeries.setData(toLine(regLines.down));
       lastRegSig = regSig;
+    }
+
+    const stLine = state?.analysis?.supertrend_line || [];
+    const stMeta = state?.analysis?.supertrend || {};
+    const stSig = `${stMeta.last_value}:${stMeta.bias}:${stLine.length}`;
+    if (!light || contextChanged || stSig !== lastStSig) {
+      const toLine = (pts) =>
+        (pts || [])
+          .map((p) => {
+            const time = toTvTime(p.time);
+            if (time == null || !Number.isFinite(Number(p.value))) return null;
+            return { time, value: Number(p.value) };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.time - b.time);
+      if (stSeries) {
+        stSeries.setData(toLine(stLine));
+        stSeries.applyOptions({
+          color: stMeta.bias === "bearish" ? "#f07178" : "#7dd3fc",
+        });
+      }
+      lastStSig = stSig;
     }
 
     // Auto-fit only on first paint / TF-symbol change — never while user has panned

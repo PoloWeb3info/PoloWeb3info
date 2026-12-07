@@ -1,6 +1,7 @@
 """Market structure — pivots, HH/HL/LH/LL, BOS, CHoCH."""
 
 from futures_ai_bot.structure.engine import analyze_structure, candles_from_rows
+from futures_ai_bot.structure.htf import HTFBias, summarize_htf_structure
 from futures_ai_bot.structure.mtf import summarize_from_mtf_pack, summarize_mtf_structure
 from futures_ai_bot.structure.pivots import find_confirmed_pivots, label_swings
 from futures_ai_bot.structure.types import (
@@ -13,6 +14,7 @@ from futures_ai_bot.structure.types import (
 
 __all__ = [
     "Candle",
+    "HTFBias",
     "MTFStructureSummary",
     "StructureEvent",
     "StructureSnapshot",
@@ -22,5 +24,6 @@ __all__ = [
     "find_confirmed_pivots",
     "label_swings",
     "summarize_from_mtf_pack",
+    "summarize_htf_structure",
     "summarize_mtf_structure",
 ]
