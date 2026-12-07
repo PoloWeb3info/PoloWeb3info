@@ -154,7 +154,10 @@ class BotHub:
                     "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        for ev in (analysis.get("events") or [])[-8:]:
+        # Only latest BOS/CHoCH icons (engine already one-per-swing; still cap display)
+        for ev in (analysis.get("events") or [])[-4:]:
+            if ev.get("event_type") not in {"BOS", "CHoCH"}:
+                continue
             marks.append(
                 {
                     "time": (ev.get("open_time") or 0) / 1000
@@ -402,10 +405,21 @@ class BotHub:
             mtf, settings=settings, soft=soft, signal_age_sec=0.0, regression=regression
         )
         last_ev = mtf.confirmation.last_event or mtf.direction.last_event
+        # Chart/signal board: keep only the freshest BOS + CHoCH (cuts spam markers)
         events = []
-        for snap in (mtf.direction, mtf.confirmation):
-            for ev in snap.events[-4:]:
-                events.append(ev.as_dict())
+        for snap in (mtf.confirmation, mtf.direction):
+            bos = [e for e in snap.events if e.event_type == "BOS"]
+            choch = [e for e in snap.events if e.event_type == "CHoCH"]
+            for ev in list(bos[-1:]) + list(choch[-1:]):
+                row = ev.as_dict()
+                row["tf"] = (
+                    mtf.confirmation_timeframe
+                    if snap is mtf.confirmation
+                    else mtf.direction_timeframe
+                )
+                events.append(row)
+        # Prefer confirmation TF markers first; cap total structure marks
+        events = events[:4]
         reg_times: list[int] = []
         for c in confirmation[regression.start_index : regression.end_index + 1]:
             t = int(c.get("open_time") or 0)

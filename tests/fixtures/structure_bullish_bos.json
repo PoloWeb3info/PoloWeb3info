@@ -1,6 +1,6 @@
 {
   "pivot_n": 2,
-  "description": "HL then HH with close-based bullish BOS; wick-only spike at index 14 ignored in close mode",
+  "description": "HL then HH; wick-only spike ignored in close mode; later close BOS once per swing",
   "candles": [
     {"open_time": 1, "open": 10.0, "high": 10.2, "low": 9.8, "close": 10.0, "volume": 1},
     {"open_time": 2, "open": 9.9, "high": 10.3, "low": 9.7, "close": 9.9, "volume": 1},
@@ -13,17 +13,21 @@
     {"open_time": 9, "open": 9.7, "high": 10.6, "low": 9.5, "close": 9.7, "volume": 1},
     {"open_time": 10, "open": 9.8, "high": 10.0, "low": 9.6, "close": 9.8, "volume": 1},
     {"open_time": 11, "open": 10.0, "high": 10.2, "low": 9.7, "close": 10.0, "volume": 1},
-    {"open_time": 12, "open": 11.8, "high": 12.0, "low": 10.0, "close": 11.8, "volume": 1},
+    {"open_time": 12, "open": 11.5, "high": 12.0, "low": 10.5, "close": 11.8, "volume": 1},
     {"open_time": 13, "open": 11.4, "high": 11.9, "low": 11.3, "close": 11.4, "volume": 1},
     {"open_time": 14, "open": 11.2, "high": 11.6, "low": 11.1, "close": 11.2, "volume": 1},
-    {"open_time": 15, "open": 11.3, "high": 13.5, "low": 11.0, "close": 11.3, "volume": 1},
-    {"open_time": 16, "open": 11.2, "high": 11.5, "low": 11.0, "close": 11.2, "volume": 1},
-    {"open_time": 17, "open": 11.0, "high": 11.4, "low": 10.9, "close": 11.0, "volume": 1}
+    {"open_time": 15, "open": 11.3, "high": 12.7, "low": 11.0, "close": 11.5, "volume": 1},
+    {"open_time": 16, "open": 11.4, "high": 11.8, "low": 11.2, "close": 11.4, "volume": 1},
+    {"open_time": 17, "open": 11.3, "high": 11.7, "low": 11.1, "close": 11.3, "volume": 1},
+    {"open_time": 18, "open": 12.5, "high": 12.9, "low": 12.4, "close": 12.8, "volume": 1},
+    {"open_time": 19, "open": 12.6, "high": 12.8, "low": 12.5, "close": 12.6, "volume": 1},
+    {"open_time": 20, "open": 12.5, "high": 12.7, "low": 12.4, "close": 12.5, "volume": 1}
   ],
   "expect": {
     "has_hl": true,
     "has_hh": true,
     "has_bullish_bos": true,
-    "wick_bar_index": 14
+    "wick_bar_index": 14,
+    "close_bos_bar_index": 17
   }
 }

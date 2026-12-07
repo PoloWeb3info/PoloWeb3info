@@ -6,7 +6,8 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from futures_ai_bot.analysis.regression import RegressionTrend
-from futures_ai_bot.structure.types import MTFStructureSummary, StructureEvent
+from futures_ai_bot.config.settings import FuturesSettings, load_settings
+from futures_ai_bot.structure.types import MTFStructureSummary, StructureEvent, StructureSnapshot
 
 Bias = Literal["bullish", "bearish"]
 
@@ -27,41 +28,79 @@ class TripleAlign:
         return asdict(self)
 
 
-def _latest_event(
-    mtf: MTFStructureSummary, event_type: str
+def _ref_index(snap: StructureSnapshot) -> int:
+    vals = [0]
+    vals.extend(int(s.index) for s in snap.swings)
+    vals.extend(int(e.index) for e in snap.events)
+    return max(vals)
+
+
+def _pick_event(
+    mtf: MTFStructureSummary,
+    event_type: str,
+    *,
+    max_age_bars: int,
+    prefer_direction: str | None = None,
 ) -> tuple[StructureEvent | None, str | None]:
-    """Prefer confirmation TF event, else direction TF (most recent by open_time)."""
-    cands: list[tuple[StructureEvent, str]] = []
+    """Prefer fresh confirmation-TF event; drop stale / opposite noise."""
+    conf_ref = _ref_index(mtf.confirmation)
+    dir_ref = _ref_index(mtf.direction)
+    cands: list[tuple[StructureEvent, str, int]] = []
     for ev in mtf.confirmation.events:
-        if ev.event_type == event_type:
-            cands.append((ev, mtf.confirmation_timeframe))
+        if ev.event_type != event_type:
+            continue
+        age = conf_ref - int(ev.index)
+        if age > int(max_age_bars):
+            continue
+        cands.append((ev, mtf.confirmation_timeframe, int(ev.open_time)))
     for ev in mtf.direction.events:
-        if ev.event_type == event_type:
-            cands.append((ev, mtf.direction_timeframe))
+        if ev.event_type != event_type:
+            continue
+        age = dir_ref - int(ev.index)
+        if age > int(max_age_bars):
+            continue
+        cands.append((ev, mtf.direction_timeframe, int(ev.open_time)))
     if not cands:
         return None, None
-    cands.sort(key=lambda x: int(x[0].open_time))
-    ev, tf = cands[-1]
+    if prefer_direction in {"bullish", "bearish"}:
+        matched = [c for c in cands if c[0].direction == prefer_direction]
+        if matched:
+            cands = matched
+    # Confirmation TF first among equal times, then newest
+    cands.sort(
+        key=lambda x: (
+            x[2],
+            1 if x[1] == mtf.confirmation_timeframe else 0,
+        )
+    )
+    ev, tf, _ = cands[-1]
     return ev, tf
 
 
 def align_bos_choch_regression(
     mtf: MTFStructureSummary,
     regression: RegressionTrend | None,
+    *,
+    settings: FuturesSettings | None = None,
 ) -> TripleAlign:
     """Require recent BOS, recent CHoCH, and regression bias all same direction.
 
     Also expects MTF 15m/30m already agreed (caller still enforces that gate).
     """
-    bos_ev, bos_tf = _latest_event(mtf, "BOS")
-    choch_ev, choch_tf = _latest_event(mtf, "CHoCH")
+    settings = settings or load_settings()
+    max_age = int(settings.structure_bos_max_age_bars)
+    prefer = mtf.bias if mtf.bias in {"bullish", "bearish"} else None
+    bos_ev, bos_tf = _pick_event(mtf, "BOS", max_age_bars=max_age, prefer_direction=prefer)
+    choch_ev, choch_tf = _pick_event(mtf, "CHoCH", max_age_bars=max_age, prefer_direction=prefer)
     rejects: list[str] = []
     notes: list[str] = []
 
     if bos_ev is None:
         rejects.append("missing_bos")
+        notes.append("bos_stale_or_missing")
     if choch_ev is None:
         rejects.append("missing_choch")
+        notes.append("choch_stale_or_missing")
     if regression is None:
         rejects.append("missing_regression")
     elif regression.channel_signal is None and regression.bias not in {"bullish", "bearish"}:

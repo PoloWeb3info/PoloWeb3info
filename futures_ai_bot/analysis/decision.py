@@ -116,7 +116,7 @@ def decide_trade(
 
     triple: TripleAlign | None = None
     if bool(settings.require_triple_align):
-        triple = align_bos_choch_regression(mtf, regression)
+        triple = align_bos_choch_regression(mtf, regression, settings=settings)
         if not triple.ok:
             reason = "triple_not_aligned"
             if "missing_bos" in triple.rejects:

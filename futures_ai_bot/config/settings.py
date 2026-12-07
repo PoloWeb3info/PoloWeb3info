@@ -64,6 +64,10 @@ class FuturesSettings:
     # Timeframes (structure bias / confirm)
     direction_timeframe: str = "30m"
     confirmation_timeframe: str = "15m"
+    # Wider pivots + min break cut micro/false BOS spam
+    structure_pivot_n: int = 5
+    structure_min_break_pct: float = 0.0008
+    structure_bos_max_age_bars: int = 24
 
     # BOS + CHoCH + Regression Trend (all same direction for entry)
     require_triple_align: bool = True
@@ -199,6 +203,9 @@ def load_settings() -> FuturesSettings:
         signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
         direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "30m").strip(),
         confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
+        structure_pivot_n=max(2, _env_int("STRUCTURE_PIVOT_N", 5)),
+        structure_min_break_pct=max(0.0, _env_float("STRUCTURE_MIN_BREAK_PCT", 0.0008)),
+        structure_bos_max_age_bars=max(3, _env_int("STRUCTURE_BOS_MAX_AGE_BARS", 24)),
         require_triple_align=_env_bool("REQUIRE_TRIPLE_ALIGN", True),
         regression_lookback=_env_int("REGRESSION_LOOKBACK", 40),
         regression_upper_deviation=_env_float("REGRESSION_UPPER_DEV", 2.0),

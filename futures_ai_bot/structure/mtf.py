@@ -14,12 +14,19 @@ def summarize_mtf_structure(
     direction_candles: list[dict[str, Any]] | list[Any],
     confirmation_candles: list[dict[str, Any]] | list[Any],
     settings: FuturesSettings | None = None,
-    pivot_n: int = 3,
+    pivot_n: int | None = None,
     break_mode: BreakMode = "close",
+    min_break_pct: float | None = None,
 ) -> MTFStructureSummary:
     settings = settings or load_settings()
-    direction = analyze_structure(direction_candles, pivot_n=pivot_n, break_mode=break_mode)
-    confirmation = analyze_structure(confirmation_candles, pivot_n=pivot_n, break_mode=break_mode)
+    n = int(pivot_n if pivot_n is not None else settings.structure_pivot_n)
+    mb = float(min_break_pct if min_break_pct is not None else settings.structure_min_break_pct)
+    direction = analyze_structure(
+        direction_candles, pivot_n=n, break_mode=break_mode, min_break_pct=mb
+    )
+    confirmation = analyze_structure(
+        confirmation_candles, pivot_n=n, break_mode=break_mode, min_break_pct=mb
+    )
 
     d = direction.character
     c = confirmation.character
@@ -59,8 +66,9 @@ def summarize_from_mtf_pack(
     pack: dict[str, Any],
     *,
     settings: FuturesSettings | None = None,
-    pivot_n: int = 3,
+    pivot_n: int | None = None,
     break_mode: BreakMode = "close",
+    min_break_pct: float | None = None,
 ) -> MTFStructureSummary:
     """Accept the dict returned by ``fetch_mtf_klines``."""
     return summarize_mtf_structure(
@@ -69,4 +77,5 @@ def summarize_from_mtf_pack(
         settings=settings,
         pivot_n=pivot_n,
         break_mode=break_mode,
+        min_break_pct=min_break_pct,
     )
