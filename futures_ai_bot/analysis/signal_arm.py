@@ -1,0 +1,137 @@
+"""4h Reg arm window: hold candidate side until 30m+2h Stoch confirm or timeout."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+from futures_ai_bot.analysis.regression import RegressionTrend
+
+Side = Literal["BUY", "SELL"]
+
+
+@dataclass
+class ArmedRegSignal:
+    symbol: str
+    side: Side
+    signal_id: str
+    armed_at: float
+    channel_hit: str | None = None
+    hit_time: int | None = None
+
+    def age_sec(self, now: float) -> float:
+        return max(0.0, float(now) - float(self.armed_at))
+
+    def remaining_sec(self, now: float, window_sec: float) -> float:
+        return max(0.0, float(window_sec) - self.age_sec(now))
+
+    def expired(self, now: float, window_sec: float) -> bool:
+        return self.age_sec(now) > float(window_sec)
+
+    def as_dict(self, *, now: float | None = None, window_sec: float = 900.0) -> dict[str, Any]:
+        out = asdict(self)
+        if now is not None:
+            out["age_sec"] = round(self.age_sec(now), 1)
+            out["remaining_sec"] = round(self.remaining_sec(now, window_sec), 1)
+            out["expired"] = self.expired(now, window_sec)
+        return out
+
+
+def regression_signal_id(regression: RegressionTrend) -> str | None:
+    """Stable id for the newest 4h channel break (side + hit + bar time)."""
+    side = regression.channel_signal
+    if side not in {"BUY", "SELL"}:
+        return None
+    hit = regression.channel_hit or "channel"
+    hit_time: int | None = None
+    for row in reversed(regression.recent_hits or ()):
+        if str(row.get("signal") or "") == side:
+            raw = row.get("time")
+            if raw is not None:
+                t = int(raw)
+                if t > 10_000_000_000:
+                    t = t // 1000
+                hit_time = t
+            break
+    return f"{side}:{hit}:{hit_time if hit_time is not None else 'na'}"
+
+
+def sync_armed_signal(
+    *,
+    symbol: str,
+    regression: RegressionTrend,
+    now: float,
+    window_sec: float,
+    current: ArmedRegSignal | None,
+    discarded_ids: set[str],
+) -> tuple[ArmedRegSignal | None, set[str], str]:
+    """
+    Arm on fresh 4h Reg break; keep until confirm window expires.
+    Returns (armed, updated_discarded_ids, event) where event is
+    none|armed|kept|rearmed|expired|blocked_discarded.
+    """
+    discarded = set(discarded_ids)
+    side_4h = regression.channel_signal if regression.channel_signal in {"BUY", "SELL"} else None
+    new_id = regression_signal_id(regression) if side_4h else None
+
+    if current is not None and current.expired(now, window_sec):
+        discarded.add(current.signal_id)
+        current = None
+        event = "expired"
+        # Fall through — may re-arm only on a different signal_id
+    else:
+        event = "none"
+
+    if current is not None:
+        if side_4h and new_id and (side_4h != current.side or new_id != current.signal_id):
+            # Opposite or newer break replaces the waiting arm
+            current = ArmedRegSignal(
+                symbol=symbol,
+                side=side_4h,  # type: ignore[arg-type]
+                signal_id=new_id,
+                armed_at=now,
+                channel_hit=regression.channel_hit,
+                hit_time=_hit_time(regression, side_4h),
+            )
+            discarded.discard(new_id)
+            return current, discarded, "rearmed"
+        return current, discarded, "kept" if event == "none" else event
+
+    if side_4h and new_id:
+        if new_id in discarded:
+            return None, discarded, "blocked_discarded"
+        armed = ArmedRegSignal(
+            symbol=symbol,
+            side=side_4h,  # type: ignore[arg-type]
+            signal_id=new_id,
+            armed_at=now,
+            channel_hit=regression.channel_hit,
+            hit_time=_hit_time(regression, side_4h),
+        )
+        return armed, discarded, "armed"
+
+    return None, discarded, event
+
+
+def _hit_time(regression: RegressionTrend, side: str) -> int | None:
+    for row in reversed(regression.recent_hits or ()):
+        if str(row.get("signal") or "") == side:
+            raw = row.get("time")
+            if raw is None:
+                return None
+            t = int(raw)
+            if t > 10_000_000_000:
+                t = t // 1000
+            return t
+    return None
+
+
+def clear_armed_after_place(
+    *,
+    armed: ArmedRegSignal | None,
+    discarded_ids: set[str],
+) -> tuple[None, set[str]]:
+    discarded = set(discarded_ids)
+    if armed is not None:
+        discarded.add(armed.signal_id)
+    return None, discarded

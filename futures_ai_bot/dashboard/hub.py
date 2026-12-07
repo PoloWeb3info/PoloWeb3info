@@ -76,6 +76,9 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
+    # 4h Reg arm window per symbol (wait for 30m + 2h Stoch confirm ≤15m)
+    _armed_signals: dict[str, Any] = field(default_factory=dict)
+    _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -365,6 +368,7 @@ class BotHub:
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
+        from futures_ai_bot.analysis.signal_arm import sync_armed_signal
         from futures_ai_bot.analysis.stochastic import summarize_stochastic
         from futures_ai_bot.config import load_settings
 
@@ -372,6 +376,7 @@ class BotHub:
         tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
         tf_reg_confirm = settings.regression_confirm_timeframe or "30m"
         tf_stoch = settings.stochastic_timeframe or settings.htf_2h_timeframe or "2h"
+        confirm_window = float(settings.regression_confirm_window_sec)
         rows_4h, rows_30m, rows_2h = await asyncio.gather(
             asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_reg_confirm, limit=120),
@@ -406,6 +411,23 @@ class BotHub:
         last_vol = float(candles_4h[-1].get("volume") or 0.0)
         ratio = (last_vol / avg) if avg > 0 else 0.0
         soft = SoftContext(volume_ratio=ratio)
+
+        now_ts = time.time()
+        discarded = set(self._discarded_signal_ids.get(sym) or set())
+        armed, discarded, arm_event = sync_armed_signal(
+            symbol=sym,
+            regression=regression,
+            now=now_ts,
+            window_sec=confirm_window,
+            current=self._armed_signals.get(sym),
+            discarded_ids=discarded,
+        )
+        self._discarded_signal_ids[sym] = discarded
+        if armed is None:
+            self._armed_signals.pop(sym, None)
+        else:
+            self._armed_signals[sym] = armed
+
         decision = decide_trade(
             None,
             settings=settings,
@@ -415,6 +437,8 @@ class BotHub:
             regression_confirm=regression_30m,
             htf=None,
             stochastic=stoch,
+            armed_side=armed.side if armed else None,
+            armed_age_sec=armed.age_sec(now_ts) if armed else None,
         )
         def _reg_line_times(candles: list[dict], reg: Any, *, default_step: int) -> list[int]:
             times: list[int] = []
@@ -444,9 +468,18 @@ class BotHub:
         stoch_txt = f"2h Stoch {stoch.move}"
         if stoch.k is not None:
             stoch_txt += f" K={stoch.k:.1f}"
+        armed_dict = (
+            armed.as_dict(now=now_ts, window_sec=confirm_window) if armed is not None else None
+        )
+        remain = int(armed_dict["remaining_sec"]) if armed_dict else 0
+        arm_txt = (
+            f"armed {armed.side} {remain}s left ({arm_event})"
+            if armed is not None
+            else f"no 4h arm ({arm_event})"
+        )
         if decision.ok:
             why_place = (
-                f"{decision.side} — {hit_txt} + {hit_30_txt} + {stoch_txt}; "
+                f"{decision.side} — {arm_txt}; {hit_txt} + {hit_30_txt} + {stoch_txt}; "
                 f"score {decision.score:.1f}; r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
@@ -454,7 +487,7 @@ class BotHub:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{hit_txt}; {hit_30_txt}; {stoch_txt}; {count_txt}; "
+                f"{arm_txt}; {hit_txt}; {hit_30_txt}; {stoch_txt}; {count_txt}; "
                 f"score={decision.score:.1f}"
             )
         return {
@@ -463,7 +496,10 @@ class BotHub:
             "status": "ok",
             "bias": regression.bias,
             "mtf_agreed": decision.ok,
-            "mtf_reason": "regression_mtf_stoch",
+            "mtf_reason": "regression_arm_confirm",
+            "armed": armed_dict,
+            "arm_event": arm_event,
+            "confirm_window_sec": int(confirm_window),
             "signal_timeframes": [tf_reg, tf_reg_confirm, tf_stoch],
             "structure_tf": None,
             "regression_tf": tf_reg,
@@ -930,6 +966,16 @@ class BotHub:
             if placed_ok:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
+                # Consume armed 4h signal so the same break cannot re-fire immediately
+                from futures_ai_bot.analysis.signal_arm import clear_armed_after_place
+
+                armed = self._armed_signals.get(sym)
+                _, discarded = clear_armed_after_place(
+                    armed=armed,
+                    discarded_ids=set(self._discarded_signal_ids.get(sym) or set()),
+                )
+                self._armed_signals.pop(sym, None)
+                self._discarded_signal_ids[sym] = discarded
             else:
                 # Brief backoff so we do not hammer Binance on hard rejects.
                 self._last_trade_ts_by_symbol[sym] = now - 60

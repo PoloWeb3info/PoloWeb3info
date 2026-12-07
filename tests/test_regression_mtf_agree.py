@@ -1,4 +1,4 @@
-"""4h + 30m Regression must agree; 2h Stochastic confirms before place."""
+"""4h Reg arms → 15m window → 30m Reg + 2h Stoch confirm."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from futures_ai_bot.analysis.decision import decide_trade
 from futures_ai_bot.analysis.regression import compute_regression_trend
 from futures_ai_bot.analysis.scoring import SoftContext
+from futures_ai_bot.analysis.signal_arm import clear_armed_after_place, sync_armed_signal
 from futures_ai_bot.analysis.stochastic import summarize_stochastic
 from futures_ai_bot.config.settings import FuturesSettings
 
@@ -58,6 +59,7 @@ def _settings(**kwargs) -> FuturesSettings:
         require_triple_align=False,
         require_stochastic_confirm=True,
         require_regression_mtf_agree=True,
+        regression_confirm_window_sec=900,
     )
     base.update(kwargs)
     return replace(FuturesSettings(), **base)
@@ -87,62 +89,114 @@ def _stoch_candles(*, rising: bool, n: int = 80) -> list[dict]:
     return rows
 
 
-def test_missing_30m_rejects() -> None:
-    reg = _channel_buy_reg()
-    assert reg.channel_signal == "BUY"
-    decision = decide_trade(
-        None,
-        settings=_settings(),
-        soft=SoftContext(rsi=55),
-        regression=reg,
-        regression_confirm=None,
-        stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+def test_sync_arms_on_4h_break() -> None:
+    buy = _channel_buy_reg()
+    assert buy.channel_signal == "BUY"
+    armed, discarded, event = sync_armed_signal(
+        symbol="BTCUSDT",
+        regression=buy,
+        now=1_000.0,
+        window_sec=900,
+        current=None,
+        discarded_ids=set(),
     )
-    assert decision.ok is False
-    assert decision.reason == "reg_tf_not_ready"
-    assert "missing_reg_confirm_tf" in decision.rejects
+    assert event == "armed"
+    assert armed is not None and armed.side == "BUY"
+    assert discarded == set()
 
 
-def test_4h_30m_disagree_rejects() -> None:
+def test_wait_for_30m_while_armed() -> None:
     buy = _channel_buy_reg()
     sell = _channel_sell_reg()
-    assert buy.channel_signal == "BUY"
-    assert sell.channel_signal == "SELL"
     decision = decide_trade(
         None,
         settings=_settings(),
         soft=SoftContext(rsi=55),
         regression=buy,
-        regression_confirm=sell,
+        regression_confirm=sell,  # wrong side → wait, do not place
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+        armed_side="BUY",
+        armed_age_sec=10.0,
     )
     assert decision.ok is False
-    assert decision.reason == "reg_tf_not_aligned"
+    assert decision.reason == "waiting_30m_confirm"
 
 
-def test_4h_30m_agree_plus_stoch_places() -> None:
+def test_arm_plus_30m_plus_stoch_places() -> None:
     buy = _channel_buy_reg()
-    assert buy.channel_signal == "BUY"
-    soft = SoftContext(rsi=55, ema_trend="bullish")
     ok = decide_trade(
         None,
         settings=_settings(),
-        soft=soft,
+        soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
         regression_confirm=buy,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+        armed_side="BUY",
+        armed_age_sec=5.0,
     )
     assert ok.ok is True
     assert ok.side == "BUY"
-    assert ok.reason == "reg_mtf_stoch_confirmed"
+    assert ok.reason == "reg_arm_confirmed"
 
-    no_stoch = decide_trade(
+
+def test_timeout_discards_arm() -> None:
+    buy = _channel_buy_reg()
+    armed, discarded, event = sync_armed_signal(
+        symbol="BTCUSDT",
+        regression=buy,
+        now=1_000.0,
+        window_sec=900,
+        current=None,
+        discarded_ids=set(),
+    )
+    assert armed is not None
+    expired, discarded2, event2 = sync_armed_signal(
+        symbol="BTCUSDT",
+        regression=buy,
+        now=1_000.0 + 901.0,
+        window_sec=900,
+        current=armed,
+        discarded_ids=discarded,
+    )
+    assert event2 in {"expired", "blocked_discarded"}
+    assert expired is None
+    assert armed.signal_id in discarded2
+
+    decision = decide_trade(
         None,
         settings=_settings(),
-        soft=soft,
+        soft=SoftContext(rsi=55),
         regression=buy,
         regression_confirm=buy,
-        stochastic=summarize_stochastic(_stoch_candles(rising=False)),
+        stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+        armed_side=None,
+        armed_age_sec=None,
     )
-    assert no_stoch.ok is False
-    assert no_stoch.reason == "stoch_not_confirming"
+    assert decision.ok is False
+    assert decision.reason == "signal_discarded"
+
+
+def test_place_consumes_arm_id() -> None:
+    buy = _channel_buy_reg()
+    armed, discarded, _ = sync_armed_signal(
+        symbol="ETHUSDT",
+        regression=buy,
+        now=50.0,
+        window_sec=900,
+        current=None,
+        discarded_ids=set(),
+    )
+    assert armed is not None
+    cleared, discarded2 = clear_armed_after_place(armed=armed, discarded_ids=discarded)
+    assert cleared is None
+    assert armed.signal_id in discarded2
+    blocked, _, event = sync_armed_signal(
+        symbol="ETHUSDT",
+        regression=buy,
+        now=60.0,
+        window_sec=900,
+        current=None,
+        discarded_ids=discarded2,
+    )
+    assert blocked is None
+    assert event == "blocked_discarded"
