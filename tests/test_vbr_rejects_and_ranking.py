@@ -19,7 +19,8 @@ def test_rejects_absolute_chase() -> None:
     assert out["details"].get("late_pump_kind") == "absolute_chase"
 
 
-def test_rejects_soft_cap_without_volume_structure() -> None:
+def test_rejects_soft_cap_without_volume_structure(monkeypatch) -> None:
+    monkeypatch.setenv("VBR_STRATEGY_C_OPTIONAL", "0")
     out = evaluate_entry_rejects(
         volume_ratio=1.2,
         change_24h_pct=15.0,
@@ -29,6 +30,19 @@ def test_rejects_soft_cap_without_volume_structure() -> None:
     )
     assert out["rejected"] is True
     assert "late_pump" in out["reasons"]
+
+
+def test_soft_cap_allowed_when_c_structure_optional(monkeypatch) -> None:
+    monkeypatch.setenv("VBR_STRATEGY_C_OPTIONAL", "1")
+    out = evaluate_entry_rejects(
+        volume_ratio=1.2,
+        change_24h_pct=15.0,
+        spread_bps=5.0,
+        retest_ok=False,
+        extension_atr=8.0,
+    )
+    assert out["rejected"] is False
+    assert out["details"].get("structure_optional") is True
 
 
 def test_allows_structured_early_pump_above_soft_cap() -> None:

@@ -742,7 +742,22 @@ def evaluate_strategy_c(
     except Exception:  # noqa: BLE001
         rejects = {"rejected": False, "reasons": []}
 
-    valid = all(c.passed for c in checks) and not bool(rejects.get("rejected"))
+    structure_optional = _vbr_c_structure_optional()
+    if structure_optional:
+        # Annotate soft structure checks so journals show optional=on.
+        for i, c in enumerate(checks):
+            if c.id in _C_OPTIONAL_STRUCTURE_IDS:
+                checks[i] = ConditionCheck(
+                    c.id,
+                    c.passed,
+                    f"{c.detail} optional=on",
+                )
+        required = [c for c in checks if c.id not in _C_OPTIONAL_STRUCTURE_IDS]
+        # Absolute chase still hard-fails even when structure is optional.
+        chase_hard = chg24 > chase_chg
+        valid = all(c.passed for c in required) and not bool(rejects.get("rejected")) and not chase_hard
+    else:
+        valid = all(c.passed for c in checks) and not bool(rejects.get("rejected"))
     hint = 100.0 * sum(1 for c in checks if c.passed) / max(len(checks), 1)
     return StrategyEval(
         strategy_id="strategy_c_volume_breakout_retest",
@@ -750,7 +765,9 @@ def evaluate_strategy_c(
         valid=valid and bool(cfg.get("enabled", True)),
         score_hint=hint,
         conditions=checks,
-        reasons=[c.id for c in checks if c.passed] + ([f"reject:{r}" for r in (rejects.get("reasons") or [])]),
+        reasons=[c.id for c in checks if c.passed]
+        + ([f"reject:{r}" for r in (rejects.get("reasons") or [])])
+        + (["structure_optional"] if structure_optional else []),
     )
 
 
@@ -827,6 +844,29 @@ def _vbr_strict_mode() -> bool:
         "yes",
         "on",
     }
+
+
+def _vbr_c_structure_optional() -> bool:
+    """When on, ATR extension + retest are soft (recorded) — not hard C validity gates.
+
+    User: Strategy C optional so high pipeline scores can still produce a C winner / setup.
+    Absolute chase (> max_chase_change_24h) remains a hard reject.
+    """
+    return (os.getenv("VBR_STRATEGY_C_OPTIONAL") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+# Soft structure ids — optional under VBR_STRATEGY_C_OPTIONAL (default on).
+_C_OPTIONAL_STRUCTURE_IDS = frozenset(
+    {
+        "breakout_not_excessively_extended",
+        "retest_confirms_support",
+    }
+)
 
 
 def evaluate_all_strategies(

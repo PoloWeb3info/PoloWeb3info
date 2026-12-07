@@ -450,8 +450,16 @@ def evaluate_mandatory_buy_conditions(
         and (vol_ratio >= 2.0 or bool(vals.get("volume_breakout")))
         and not bool(reg.get("near_upper"))
     )
+    # Strategy C winner (including optional-structure soft C) counts as regression setup
+    # so §9.2 regression_valid tracks primary_strategy_setup instead of double-blocking.
+    winner_id = str((winner or {}).get("strategy_id") or "")
+    vbr_c_setup = bool(
+        winner_id == "strategy_c_volume_breakout_retest"
+        and class_buy
+        and not bool(reg.get("near_upper"))
+    )
     # VBR strict: classification alone / soft factor_buy is not enough — need a channel setup
-    # OR a documented volume-breakout hold.
+    # OR a documented volume-breakout hold OR Strategy C winner setup.
     import os as _os
 
     vbr_strict = (_os.getenv("VBR_STRICT_STRATEGY") or "1").strip().lower() in {
@@ -467,17 +475,25 @@ def evaluate_mandatory_buy_conditions(
         "on",
     }
     if require_setup:
-        has_reg_buy_signal = bool(setup_hit or factor_setup or struct_buy or vbr_break_hold)
+        has_reg_buy_signal = bool(
+            setup_hit or factor_setup or struct_buy or vbr_break_hold or vbr_c_setup
+        )
     else:
         has_reg_buy_signal = bool(
-            setup_hit or factor_setup or factor_class_only or struct_buy or vbr_break_hold
+            setup_hit
+            or factor_setup
+            or factor_class_only
+            or struct_buy
+            or vbr_break_hold
+            or vbr_c_setup
         )
     if cfg.require_regression_trend_signal:
         reg_ok = data_ok and has_reg_buy_signal
         reg_detail = (
             f"ready={reg_ready} reason={reg_reason or 'ok'} class={cls} "
             f"buy_codes={buy_codes} setup={setup_hit} factor_setup={factor_setup} "
-            f"near_lower={near_lower} require_setup={int(require_setup)} signal_ok={has_reg_buy_signal}"
+            f"near_lower={near_lower} vbr_c_setup={vbr_c_setup} "
+            f"require_setup={int(require_setup)} signal_ok={has_reg_buy_signal}"
         )
     else:
         reg_ok = data_ok

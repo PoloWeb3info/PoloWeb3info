@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from spot_ta_bot.modules.volume_breakout_top100.config import load_vbr_config
+
+
+def _structure_optional() -> bool:
+    return (os.getenv("VBR_STRATEGY_C_OPTIONAL") or "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def evaluate_entry_rejects(
@@ -24,6 +34,7 @@ def evaluate_entry_rejects(
     Late-pump is split:
     - absolute chase (> max_chase_change_24h_pct) → hard reject
     - above soft entry cap without strong volume / with ATR extension → reject
+      (skipped when VBR_STRATEGY_C_OPTIONAL — structure soft)
     - structured VBR (volume surge + retest + not extended) may pass up to chase cap
     """
     cfg = load_vbr_config()
@@ -36,6 +47,7 @@ def evaluate_entry_rejects(
     soft_cap = float(cfg.max_entry_change_24h_pct)
     chase_cap = float(getattr(cfg, "max_chase_change_24h_pct", 22.0) or 22.0)
     max_ext = 2.5
+    optional = _structure_optional()
 
     # Hard volume floor disabled when min_volume_ratio ≤ 0 (default).
     if min_vol > 0 and vol < min_vol:
@@ -47,16 +59,22 @@ def evaluate_entry_rejects(
         late = True
         details["late_pump_kind"] = "absolute_chase"
     elif chg > soft_cap:
-        retest = bool(retest_ok) if retest_ok is not None else False
-        ext = float(extension_atr) if extension_atr is not None else None
-        extended = ext is not None and ext > max_ext
-        # Structure / extension gates only — volume surge no longer required.
-        if extended or (retest_ok is False):
-            late = True
-            details["late_pump_kind"] = "soft_cap_without_structure"
-        else:
-            details["late_pump_kind"] = "structured_pump_allowed"
+        if optional:
+            # Strategy C structure optional: soft-cap pumps are not late_pump rejects.
+            details["late_pump_kind"] = "soft_cap_structure_optional"
             details["structured_pump"] = True
+            details["structure_optional"] = True
+        else:
+            retest = bool(retest_ok) if retest_ok is not None else False
+            ext = float(extension_atr) if extension_atr is not None else None
+            extended = ext is not None and ext > max_ext
+            # Structure / extension gates only — volume surge no longer required.
+            if extended or (retest_ok is False):
+                late = True
+                details["late_pump_kind"] = "soft_cap_without_structure"
+            else:
+                details["late_pump_kind"] = "structured_pump_allowed"
+                details["structured_pump"] = True
     if late:
         reasons.append("late_pump")
         details["change_24h_pct"] = change_24h_pct
