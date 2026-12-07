@@ -95,15 +95,20 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
 
 .controls {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 12px;
+  padding: 10px;
 }
-.ctrl { display: grid; gap: 6px; }
-.ctrl label { font-size: 0.75rem; color: var(--muted); }
+.controls-compact input,
+.controls-compact select,
+.controls-compact button {
+  padding: 8px 10px;
+}
+.ctrl { display: grid; gap: 4px; }
+.ctrl label { font-size: 0.72rem; color: var(--muted); }
 .row-btns { display: flex; gap: 8px; }
 .row-btns button { flex: 1; }
 .auto-only-note {
@@ -125,18 +130,34 @@ button.pair-chip:hover { border-color: var(--accent); }
   grid-template-columns: 1.5fr 1fr 1fr;
   gap: 12px;
 }
-@media (max-width: 1100px) {
-  .grid { grid-template-columns: 1fr 1fr; }
+.trade-grid {
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  align-items: start;
 }
-@media (max-width: 760px) {
-  .grid { grid-template-columns: 1fr; }
+.trade-grid .chart-panel {
+  grid-column: 1;
+  grid-row: 1 / span 4;
+  position: sticky;
+  top: 8px;
+}
+.trade-grid .signal-board { grid-column: 2; }
+.trade-grid .panel:not(.chart-panel):not(.signal-board) { grid-column: 2; }
+@media (max-width: 1100px) {
+  .grid, .trade-grid { grid-template-columns: 1fr; }
+  .trade-grid .chart-panel,
+  .trade-grid .signal-board,
+  .trade-grid .panel:not(.chart-panel):not(.signal-board) {
+    grid-column: 1;
+    grid-row: auto;
+    position: static;
+  }
 }
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 12px;
-  min-height: 180px;
+  min-height: 140px;
 }
 .chart-panel { grid-column: 1 / -1; }
 .panel-head {
@@ -190,15 +211,38 @@ button.pair-chip:hover { border-color: var(--accent); }
   color: var(--text);
   border: 1px solid var(--accent);
 }
+.chart-switch { display: grid; gap: 8px; margin-bottom: 8px; }
+.pair-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pair-tabs button {
+  padding: 8px 14px;
+  font-weight: 650;
+  font-size: 0.85rem;
+  background: #0c1117;
+}
+.pair-tabs button.active {
+  background: var(--accent);
+  color: #041018;
+  border-color: transparent;
+}
 .tv-chart {
   width: 100%;
-  height: min(520px, 62vh);
-  min-height: 360px;
+  height: min(640px, 68vh);
+  min-height: 420px;
   background: #0c1117;
   border-radius: 10px;
   border: 1px solid var(--line);
   overflow: hidden;
 }
+.size-hint {
+  margin: 0 2px 8px;
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+.size-hint b { color: var(--text); font-weight: 650; }
 .settings-panel { max-width: 820px; }
 .settings-grid {
   display: grid;
@@ -317,13 +361,6 @@ button.pair-chip:hover { border-color: var(--accent); }
 .signal-board .subhead { margin-top: 12px; }
 .signal-board .subhead h3 { margin: 0; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
 
-.size-hint {
-  margin-top: 6px;
-  font-size: 0.75rem;
-  line-height: 1.35;
-  max-width: 280px;
-}
-.size-hint b { color: var(--text); font-weight: 650; }
 .size-line {
   display: flex;
   flex-wrap: wrap;

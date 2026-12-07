@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=9" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -42,100 +42,83 @@
     </header>
 
     <section id="trade-view">
-      <section class="controls">
+      <section class="controls controls-compact">
         <div class="ctrl">
-          <label>Start / Stop</label>
+          <label>Auto</label>
           <button id="btn-start" type="button" class="primary">Start</button>
         </div>
         <div class="ctrl">
-          <label>Kill switch</label>
+          <label>Kill</label>
           <button id="btn-kill" type="button" class="danger">Arm kill</button>
         </div>
         <div class="ctrl">
-          <label>Margin / trade (USDT)</label>
-          <input id="amount" type="number" min="0.5" step="0.5" value="5" />
-          <div id="size-hint" class="size-hint muted">Size = margin × leverage (exchange min may raise it)</div>
+          <label>Margin USDT</label>
+          <input id="amount" type="number" min="0.5" step="0.5" value="5" title="Margin per trade" />
         </div>
         <div class="ctrl">
-          <label>Margin mode</label>
+          <label>Mode</label>
           <select id="margin-type">
             <option value="CROSSED">Cross</option>
             <option value="ISOLATED">Isolated</option>
           </select>
         </div>
         <div class="ctrl">
-          <label>Leverage</label>
+          <label>Lev</label>
           <input id="leverage" type="number" min="1" max="20" step="1" value="10" />
         </div>
         <div class="ctrl">
-          <label>Chart pair</label>
-          <select id="symbol">
-            <option value="BTCUSDT" selected>BTCUSDT</option>
-            <option value="ETHUSDT">ETHUSDT</option>
-            <option value="SOLUSDT">SOLUSDT</option>
-            <option value="BNBUSDT">BNBUSDT</option>
-          </select>
-          <div class="auto-only-note muted">Always analyzing all 4 pairs · auto trade</div>
-        </div>
-        <div class="ctrl">
-          <label>Chart TF</label>
-          <select id="interval">
-            <option>1m</option><option>5m</option>
-            <option selected>15m</option><option>30m</option>
-            <option>1h</option><option>4h</option><option>1d</option>
-          </select>
-        </div>
-        <div class="ctrl">
-          <label>Chart source</label>
-          <select id="chart-source">
-            <option value="live" selected>Live Binance</option>
-            <option value="demo">Demo</option>
-          </select>
-        </div>
-        <div class="ctrl">
-          <label>SL %</label>
+          <label>SL%</label>
           <input id="sl-pct" type="number" min="0.1" step="0.1" value="1" />
         </div>
         <div class="ctrl">
-          <label>TP %</label>
+          <label>TP%</label>
           <input id="tp-pct" type="number" min="0.1" step="0.1" value="1.5" />
         </div>
         <div class="ctrl">
           <label>Trigger</label>
           <select id="trigger-type">
-            <option value="MARK_PRICE" selected>Mark price</option>
-            <option value="LAST_PRICE">Last price</option>
+            <option value="MARK_PRICE" selected>Mark</option>
+            <option value="LAST_PRICE">Last</option>
           </select>
         </div>
         <div class="ctrl">
-          <label>Mode</label>
+          <label>Trade</label>
           <select id="trade-mode">
             <option value="paper">Paper</option>
             <option value="live" selected>Live</option>
           </select>
         </div>
         <div class="ctrl">
+          <label>Source</label>
+          <select id="chart-source">
+            <option value="live" selected>Live</option>
+            <option value="demo">Demo</option>
+          </select>
+        </div>
+        <div class="ctrl">
           <label>Save</label>
           <button id="btn-apply" type="button">Apply</button>
         </div>
-        <div class="ctrl">
-          <label>Orders</label>
-          <div class="auto-only-note muted">Signal only — no manual Long/Short. Press <b>Start</b> for auto entry.</div>
-        </div>
+        <input id="symbol" type="hidden" value="BTCUSDT" />
+        <input id="interval" type="hidden" value="15m" />
       </section>
+      <div id="size-hint" class="size-hint muted">Size = margin × leverage (exchange min may raise it)</div>
 
-      <main class="grid">
+      <main class="grid trade-grid">
         <section class="panel chart-panel">
           <div class="panel-head">
-            <h2>TradingView-style live chart</h2>
+            <h2 id="chart-title">Chart · BTCUSDT</h2>
             <span class="muted" id="chart-meta">analysis · entry · SL · TP</span>
           </div>
-          <div class="tv-toolbar">
-            <div class="tf-wrap">
-              <div id="tf-bar" class="tf-bar"></div>
-              <button id="btn-follow-live" type="button" class="follow-live" hidden>Follow live</button>
+          <div class="chart-switch">
+            <div id="pair-tabs" class="pair-tabs" aria-label="Chart pairs"></div>
+            <div class="tv-toolbar">
+              <div class="tf-wrap">
+                <div id="tf-bar" class="tf-bar"></div>
+                <button id="btn-follow-live" type="button" class="follow-live" hidden>Follow live</button>
+              </div>
+              <span class="muted" id="tv-legend">—</span>
             </div>
-            <span class="muted" id="tv-legend">—</span>
           </div>
           <div id="tv-chart" class="tv-chart"></div>
           <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
@@ -213,6 +196,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js"></script>
+  <script src="/static/dashboard.js?v=9"></script>
 </body>
 </html>

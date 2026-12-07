@@ -121,7 +121,7 @@ def create_app() -> FastAPI:
             max_age=SESSIONS.ttl_sec,
             path="/",
         )
-        return {"ok": True, "auth": True}
+        return {"ok": True, "auth": True, "token": token}
 
     @app.post("/api/logout")
     async def logout(request: Request, response: Response) -> dict[str, Any]:
@@ -130,8 +130,22 @@ def create_app() -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/session")
-    async def session(request: Request) -> dict[str, Any]:
-        return {"ok": True, "authenticated": _authed(request)}
+    async def session(request: Request, response: Response) -> dict[str, Any]:
+        authed = _authed(request)
+        out: dict[str, Any] = {"ok": True, "authenticated": authed}
+        if authed:
+            # Mint WS token (cookie alone is flaky on some WebSocket clients)
+            token = SESSIONS.create()
+            response.set_cookie(
+                COOKIE,
+                token,
+                httponly=True,
+                samesite="lax",
+                max_age=SESSIONS.ttl_sec,
+                path="/",
+            )
+            out["token"] = token
+        return out
 
     @app.get("/api/state")
     async def state(request: Request) -> dict[str, Any]:

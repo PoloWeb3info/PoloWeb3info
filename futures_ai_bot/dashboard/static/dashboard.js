@@ -16,7 +16,10 @@
   let chartBootstrapped = false;
   let lastChartInterval = null;
   let lastChartSymbol = null;
+  let wsRetryTimer = null;
+  let pingTimer = null;
   const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
+  const PAIR_OPTIONS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -142,8 +145,9 @@
   function renderPairStrip() {
     const el = $("pair-strip");
     if (!el) return;
-    const pairs = (state?.controls?.watchlist || ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]);
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
+    const focus = state?.controls?.symbol || $("symbol")?.value || "BTCUSDT";
     el.innerHTML = pairs
       .map((sym) => {
         const a = analyses[sym] || {};
@@ -157,15 +161,52 @@
       })
       .join("");
     el.querySelectorAll("button[data-pair]").forEach((btn) => {
-      btn.onclick = async () => {
-        const symbol = btn.getAttribute("data-pair");
-        const st = await api("/api/controls", {
-          method: "POST",
-          body: JSON.stringify({ symbol, chart_source: "live" }),
-        });
-        applyControls(st.controls);
-      };
+      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
     });
+    renderPairTabs(focus);
+  }
+
+  function renderPairTabs(active) {
+    const el = $("pair-tabs");
+    if (!el) return;
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
+    const cur = active || $("symbol")?.value || "BTCUSDT";
+    el.innerHTML = pairs
+      .map(
+        (sym) =>
+          `<button type="button" data-pair="${sym}" class="${sym === cur ? "active" : ""}">${sym.replace("USDT", "")}</button>`
+      )
+      .join("");
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+    });
+  }
+
+  async function switchChartPair(symbol) {
+    if (!symbol) return;
+    $("symbol").value = symbol;
+    userPinnedView = false;
+    chartBootstrapped = false;
+    updateFollowBtn();
+    const title = $("chart-title");
+    if (title) title.textContent = `Chart · ${symbol}`;
+    renderPairTabs(symbol);
+    try {
+      const st = await api("/api/controls", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol,
+          interval: $("interval").value || "15m",
+          chart_source: $("chart-source").value || "live",
+        }),
+      });
+      applyControls(st.controls);
+      if (st.analyses) state.analyses = st.analyses;
+      const snap = await api("/api/state");
+      ingest(snap);
+    } catch (err) {
+      console.warn("switchChartPair", err);
+    }
   }
 
   function renderBotStatus() {
@@ -387,6 +428,9 @@
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value = c.mode || "paper";
     $("mode-pill").textContent = c.mode || "paper";
+    const title = $("chart-title");
+    if (title) title.textContent = `Chart · ${c.symbol || "BTCUSDT"}`;
+    renderPairTabs(c.symbol || "BTCUSDT");
     renderBotStatus();
     const kill = !!c.kill_switch;
     $("kill-pill").hidden = !kill;
@@ -760,14 +804,20 @@
     bar.querySelectorAll("button[data-tf]").forEach((btn) => {
       btn.onclick = async () => {
         const interval = btn.getAttribute("data-tf");
+        $("interval").value = interval;
         userPinnedView = false;
         chartBootstrapped = false;
         updateFollowBtn();
         const st = await api("/api/controls", {
           method: "POST",
-          body: JSON.stringify({ interval, chart_source: "live" }),
+          body: JSON.stringify({
+            interval,
+            symbol: $("symbol").value,
+            chart_source: $("chart-source").value || "live",
+          }),
         });
         applyControls(st.controls);
+        ingest(await api("/api/state"));
       };
     });
   }
@@ -848,8 +898,24 @@
   }
 
   function connectWs() {
+    if (wsRetryTimer) {
+      clearTimeout(wsRetryTimer);
+      wsRetryTimer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    try {
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    } catch (_) {}
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    const token = sessionStorage.getItem("fab_token") || "";
+    const q = token ? `?token=${encodeURIComponent(token)}` : "";
+    ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
     const pill = $("conn");
     ws.onopen = () => {
       pill.textContent = "WS live";
@@ -860,14 +926,14 @@
       pill.textContent = "WS offline";
       pill.classList.add("off");
       pill.classList.remove("on");
-      setTimeout(connectWs, 1500);
+      wsRetryTimer = setTimeout(connectWs, 2000);
     };
     ws.onmessage = (ev) => {
       try {
         ingest(JSON.parse(ev.data));
       } catch (_) {}
     };
-    setInterval(() => {
+    pingTimer = setInterval(() => {
       if (ws && ws.readyState === 1) ws.send("ping");
     }, 15000);
   }
@@ -884,10 +950,21 @@
     e.preventDefault();
     $("login-error").hidden = true;
     try {
-      await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+      const login = await api("/api/login", {
+        method: "POST",
+        body: JSON.stringify({ password: $("password").value }),
+      });
+      if (login.token) sessionStorage.setItem("fab_token", login.token);
       showApp(true);
       connectWs();
       ingest(await api("/api/state"));
+      ensureTvChart();
+      requestAnimationFrame(() => {
+        if (tvChart) {
+          const el = $("tv-chart");
+          tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 520 });
+        }
+      });
     } catch (err) {
       $("login-error").hidden = false;
       $("login-error").textContent = String(err.message || err);
@@ -1000,9 +1077,14 @@
   api("/api/session")
     .then((s) => {
       if (s.authenticated) {
+        if (s.token) sessionStorage.setItem("fab_token", s.token);
         showApp(true);
         connectWs();
-        return api("/api/state").then(ingest);
+        return api("/api/state").then((st) => {
+          ingest(st);
+          ensureTvChart();
+          renderPairTabs(st?.controls?.symbol || "BTCUSDT");
+        });
       }
       showApp(false);
     })
