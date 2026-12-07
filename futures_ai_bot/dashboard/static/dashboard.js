@@ -684,7 +684,7 @@
       color: "#e6c07b",
       lineWidth: 2,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg base",
     });
@@ -693,7 +693,7 @@
       lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Dashed,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg up",
     });
@@ -702,7 +702,7 @@
       lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Dashed,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg down",
     });
@@ -711,7 +711,7 @@
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "30m Reg base",
     });
@@ -720,7 +720,7 @@
       lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Dotted,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "30m Reg up",
     });
@@ -729,7 +729,7 @@
       lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Dotted,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "30m Reg down",
     });
@@ -1122,12 +1122,23 @@
           })
           .filter(Boolean)
           .sort((a, b) => a.time - b.time);
-      if (regBaseSeries) regBaseSeries.setData(toLine(regLines.base));
-      if (regUpSeries) regUpSeries.setData(toLine(regLines.up));
-      if (regDownSeries) regDownSeries.setData(toLine(regLines.down));
-      if (reg30BaseSeries) reg30BaseSeries.setData(toLine(regLines30.base));
-      if (reg30UpSeries) reg30UpSeries.setData(toLine(regLines30.up));
-      if (reg30DownSeries) reg30DownSeries.setData(toLine(regLines30.down));
+      const setRegNamed = (series, pts, label) => {
+        if (!series) return;
+        const data = toLine(pts);
+        series.setData(data);
+        const last = data.length ? data[data.length - 1].value : null;
+        const px = last != null ? fmtNum(last, 2) : "—";
+        series.applyOptions({
+          title: `${label} ${px}`,
+          lastValueVisible: last != null,
+        });
+      };
+      setRegNamed(regBaseSeries, regLines.base, "4h Reg base");
+      setRegNamed(regUpSeries, regLines.up, "4h Reg up");
+      setRegNamed(regDownSeries, regLines.down, "4h Reg down");
+      setRegNamed(reg30BaseSeries, regLines30.base, "30m Reg base");
+      setRegNamed(reg30UpSeries, regLines30.up, "30m Reg up");
+      setRegNamed(reg30DownSeries, regLines30.down, "30m Reg down");
       lastRegSig = regSig;
     }
 
