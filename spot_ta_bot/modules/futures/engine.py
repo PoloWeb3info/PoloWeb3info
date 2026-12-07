@@ -9,6 +9,7 @@ from typing import Any
 from spot_ta_bot.market_data.binance_futures_public import BinanceFuturesPublicClient
 from spot_ta_bot.modules.futures import client as fclient
 from spot_ta_bot.modules.futures.config import FuturesConfig, load_futures_config, market_type_is_futures
+from spot_ta_bot.modules.futures.signals import evaluate_futures_signal
 from spot_ta_bot.modules.futures.universe import fetch_top100_usdtm_symbols
 
 
@@ -140,6 +141,8 @@ def open_futures_position(
     mark_price: float | None = None,
     cfg: FuturesConfig | None = None,
     dry_run: bool = False,
+    direction: dict[str, Any] | None = None,
+    confirmation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Place market entry + protective STOP/TP on USDT-M (Top-100 + score floor).
 
@@ -153,22 +156,38 @@ def open_futures_position(
     gate = futures_live_gate(cfg)
     force_dry = dry_run or not bool(gate.get("allowed"))
 
-    if float(signal_score) < float(cfg.min_signal_score):
+    direction_block = direction if isinstance(direction, dict) else {"bias": direction_bias}
+    confirmation_block = confirmation if isinstance(confirmation, dict) else {"bias": confirmation_bias}
+    if "bias" not in direction_block:
+        direction_block = {**direction_block, "bias": direction_bias}
+    if "bias" not in confirmation_block:
+        confirmation_block = {**confirmation_block, "bias": confirmation_bias}
+
+    sig = evaluate_futures_signal(
+        direction=direction_block,
+        confirmation=confirmation_block,
+        signal_score=float(signal_score),
+        min_score=float(cfg.min_signal_score),
+        allow_long=bool(cfg.allow_long),
+        allow_short=bool(cfg.allow_short),
+    )
+    if not sig.get("ok"):
         return {
             "ok": False,
             "executed": False,
-            "reason": f"score_below_floor:{cfg.min_signal_score}",
+            "reason": sig.get("reason"),
+            "signal": sig,
             "gate": gate,
         }
-
-    side = decide_side(direction_bias=direction_bias, confirmation_bias=confirmation_bias, cfg=cfg)
-    if not side:
+    side = str(sig.get("side") or "")
+    if side not in {"BUY", "SELL"}:
         return {
             "ok": False,
             "executed": False,
             "reason": "tf_not_aligned",
             "direction": direction_bias,
             "confirmation": confirmation_bias,
+            "signal": sig,
             "gate": gate,
         }
 
@@ -248,6 +267,7 @@ def open_futures_position(
         "confirmation_tf": cfg.confirmation_timeframe,
         "signal_score": signal_score,
         "futures_live_enabled": bool(cfg.futures_live_enabled),
+        "signal": sig,
     }
 
     if force_dry:

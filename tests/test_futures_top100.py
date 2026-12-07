@@ -103,13 +103,32 @@ def test_decide_side_requires_dual_tf_agree() -> None:
     assert decide_side(direction_bias="neutral", confirmation_bias="bullish", cfg=cfg) is None
 
 
-def test_spot_submit_blocked_in_futures_mode(monkeypatch) -> None:
+def test_spot_live_removed(monkeypatch) -> None:
     monkeypatch.setenv("MARKET_TYPE", "futures")
     from spot_ta_bot.modules.execution.engine import ExecutionEngine
 
     eng = ExecutionEngine(starting_capital_usdt=100.0, trading_mode="live")
-    # Force live path checks without exchange — futures gate runs first.
     monkeypatch.setattr(eng, "_live_enabled", lambda: True)
     out = eng.submit_pending_entry(symbol="BTC/USDT", qty=0.001, limit_price=100000.0)
     assert out.get("ok") is False
-    assert out.get("reason") == "spot_live_disabled_futures_mode"
+    assert out.get("reason") == "spot_live_removed_use_futures"
+
+
+def test_futures_signal_rsi_volume_filters() -> None:
+    from spot_ta_bot.modules.futures.signals import evaluate_futures_signal
+
+    ok = evaluate_futures_signal(
+        direction={"bias": "bullish", "rsi": 55, "ema_trend": "bullish", "volume_ratio": 1.8},
+        confirmation={"bias": "bullish", "rsi": 52, "ema_trend": "bullish", "volume_ratio": 1.8},
+        signal_score=85,
+    )
+    assert ok["ok"] is True
+    assert ok["side"] == "BUY"
+
+    bad = evaluate_futures_signal(
+        direction={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
+        confirmation={"bias": "bullish", "rsi": 82, "ema_trend": "bullish", "volume_ratio": 1.8},
+        signal_score=85,
+    )
+    assert bad["ok"] is False
+    assert bad["reason"] == "futures_signal_filters"

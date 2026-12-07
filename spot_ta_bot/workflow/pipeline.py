@@ -681,7 +681,7 @@ class SystemWorkflow:
             mandatory_all_passed=mandatory.get("all_passed"),
             executable_buy_candidate=scored.get("executable_buy_candidate"),
             centralized=True,
-            spot_only_no_short=True,
+            spot_only_no_short=False,  # futures-only: long and short allowed
         )
 
         # §11 Step 2 — Signal Creation (BUY candidate assembly; never an order)
@@ -1170,6 +1170,9 @@ class SystemWorkflow:
 
         # 11) Paper Trading / Authorized Execution — ONLY via Order Management Engine
         # Prefer §11 Step 5 plan: limit/post-only pending; marketable/market only if planned
+        from spot_ta_bot.modules.futures.config import market_type_is_futures as _mt_fut
+
+        _futures_mode = _mt_fut()
         if ctrl.kill_switch_active:
             exec_result = {
                 "engine": "order_engine",
@@ -1185,7 +1188,8 @@ class SystemWorkflow:
                 "reason": "trading_paused",
                 "gate": "pause",
             }
-        elif requested_mode == "live" and not sec.live_orders_allowed:
+        elif requested_mode == "live" and not sec.live_orders_allowed and not _futures_mode:
+            # Spot live stays gated. Futures uses FUTURES_LIVE_ENABLED inside open_futures_position.
             exec_result = {
                 "engine": "order_engine",
                 "executed": False,
@@ -1265,6 +1269,8 @@ class SystemWorkflow:
                             confirmation_bias=str(confirmation.get("bias") or ""),
                             signal_score=float(scored.get("score") or 0),
                             mark_price=float(order_plan.limit_price or price or 0) or None,
+                            direction=direction if isinstance(direction, dict) else None,
+                            confirmation=confirmation if isinstance(confirmation, dict) else None,
                         )
                         fut_executed = bool(fut.get("executed"))
                         exec_result = {
@@ -1325,6 +1331,8 @@ class SystemWorkflow:
                     confirmation_bias=str(confirmation.get("bias") or ""),
                     signal_score=float(scored.get("score") or 0),
                     mark_price=float(order_plan.limit_price or price or 0) or None,
+                    direction=direction if isinstance(direction, dict) else None,
+                    confirmation=confirmation if isinstance(confirmation, dict) else None,
                 )
                 fut_executed = bool(fut.get("executed"))
                 exec_result = {

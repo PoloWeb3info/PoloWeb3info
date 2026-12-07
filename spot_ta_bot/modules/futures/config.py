@@ -92,7 +92,7 @@ def load_futures_config() -> FuturesConfig:
     cfg.allow_long = (os.getenv("FUTURES_ALLOW_LONG") or "1").strip().lower() in {"1", "true", "yes", "on"}
     cfg.stop_loss_pct = float(os.getenv("STOP_LOSS_PCT") or cfg.stop_loss_pct)
     cfg.take_profit_pct = float(os.getenv("TAKE_PROFIT_PCT") or cfg.take_profit_pct)
-    cfg.block_spot_live_orders = market_type_is_futures()
+    cfg.block_spot_live_orders = True  # spot live removed entirely
     cfg.futures_live_enabled = (os.getenv("FUTURES_LIVE_ENABLED") or "0").strip().lower() in {
         "1",
         "true",
