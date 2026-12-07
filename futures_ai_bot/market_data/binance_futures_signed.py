@@ -144,3 +144,30 @@ class BinanceFuturesSignedClient:
         if not isinstance(data, list):
             raise RuntimeError("positionRisk_invalid_payload")
         return [row for row in data if isinstance(row, dict)]
+
+    def account(self) -> dict[str, Any]:
+        data = self._call("GET", "/fapi/v2/account", {})
+        if not isinstance(data, dict):
+            raise RuntimeError("account_invalid_payload")
+        return data
+
+    def open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if symbol:
+            params["symbol"] = normalize_fapi_symbol(symbol)
+        data = self._call("GET", "/fapi/v1/openOrders", params)
+        if not isinstance(data, list):
+            raise RuntimeError("openOrders_invalid_payload")
+        return [row for row in data if isinstance(row, dict)]
+
+    def ping_signed(self) -> dict[str, Any]:
+        """Read-only credential check (account snapshot, no orders)."""
+        acct = self.account()
+        return {
+            "ok": True,
+            "can_trade": bool(acct.get("canTrade")),
+            "can_deposit": bool(acct.get("canDeposit")),
+            "can_withdraw": bool(acct.get("canWithdraw")),
+            "total_wallet_balance": acct.get("totalWalletBalance"),
+            "available_balance": acct.get("availableBalance"),
+        }

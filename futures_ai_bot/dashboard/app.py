@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -18,6 +18,12 @@ from futures_ai_bot.dashboard.auth import (
     session_cookie_name,
 )
 from futures_ai_bot.dashboard.hub import HUB
+from futures_ai_bot.dashboard.secrets_store import (
+    api_key_status,
+    clear_api_credentials,
+    load_api_credentials,
+    save_api_credentials,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SESSIONS = SessionStore()
@@ -35,10 +41,21 @@ class ControlsBody(BaseModel):
     margin_type: str | None = None
     symbol: str | None = None
     mode: str | None = None
+    interval: str | None = None
+    stop_loss_pct: float | None = None
+    take_profit_pct: float | None = None
+    chart_source: str | None = None
+    kill_switch: bool | None = None
+    trigger_type: str | None = None
+
+
+class ApiKeysBody(BaseModel):
+    api_key: str = Field(default="")
+    api_secret: str = Field(default="")
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Futures AI Dashboard", version="0.8.0")
+    app = FastAPI(title="Futures AI Dashboard", version="0.8.1")
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -46,11 +63,22 @@ def create_app() -> FastAPI:
     def _authed(request: Request) -> bool:
         return SESSIONS.valid(request.cookies.get(COOKIE))
 
+    def _require_auth(request: Request) -> None:
+        if not _authed(request):
+            raise HTTPException(status_code=401, detail="unauthorized")
+
     @app.on_event("startup")
     async def _startup() -> None:
         HUB.seed_candles()
+        try:
+            await HUB.refresh_klines()
+            await HUB.refresh_market()
+        except Exception:
+            pass
         await HUB.ensure_demo_loop()
-        await HUB.log_activity("Dashboard started (paper demo realtime). Deploy still locked.")
+        await HUB.log_activity(
+            "Dashboard started. Public chart live; API keys optional; live trading gated.",
+        )
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:
@@ -58,7 +86,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
-        return {"ok": True, "service": "futures-ai-dashboard", "deploy": False}
+        return {"ok": True, "service": "futures-ai-dashboard", "deploy": False, "version": "0.8.1"}
 
     @app.post("/api/login")
     async def login(body: LoginBody, response: Response) -> dict[str, Any]:
@@ -71,13 +99,14 @@ def create_app() -> FastAPI:
             httponly=True,
             samesite="lax",
             max_age=SESSIONS.ttl_sec,
+            path="/",
         )
         return {"ok": True, "auth": True}
 
     @app.post("/api/logout")
     async def logout(request: Request, response: Response) -> dict[str, Any]:
         SESSIONS.revoke(request.cookies.get(COOKIE))
-        response.delete_cookie(COOKIE)
+        response.delete_cookie(COOKIE, path="/")
         return {"ok": True}
 
     @app.get("/api/session")
@@ -86,18 +115,14 @@ def create_app() -> FastAPI:
 
     @app.get("/api/state")
     async def state(request: Request) -> dict[str, Any]:
-        if not _authed(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        _require_auth(request)
         return HUB.snapshot()
 
     @app.post("/api/controls")
     async def controls(body: ControlsBody, request: Request) -> dict[str, Any]:
-        if not _authed(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        _require_auth(request)
         patch = {k: v for k, v in body.model_dump().items() if v is not None}
         if patch.get("mode") == "live":
-            # Live stays gated — dashboard will not silently enable live orders.
-            # Keep control visible but force paper unless env arming is complete.
             from futures_ai_bot.config import load_settings
 
             settings = load_settings()
@@ -114,26 +139,95 @@ def create_app() -> FastAPI:
                 "Trading STARTED" if ctrl.trading_enabled else "Trading STOPPED",
                 level="trade",
             )
+        if "symbol" in patch or "interval" in patch or "chart_source" in patch:
+            await HUB.refresh_klines()
+            await HUB.refresh_market()
         return {"ok": True, "controls": ctrl.as_dict()}
+
+    @app.get("/api/settings/api-keys")
+    async def get_api_keys(request: Request) -> dict[str, Any]:
+        _require_auth(request)
+        return {"ok": True, **api_key_status().as_dict()}
+
+    @app.post("/api/settings/api-keys")
+    async def post_api_keys(body: ApiKeysBody, request: Request) -> dict[str, Any]:
+        _require_auth(request)
+        try:
+            status = save_api_credentials(body.api_key, body.api_secret)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await HUB.log_activity(
+            f"API keys saved ({status.api_key_hint}). Withdrawals must stay OFF.",
+            level="warn",
+        )
+        await HUB.refresh_account_readonly()
+        return {"ok": True, **status.as_dict()}
+
+    @app.delete("/api/settings/api-keys")
+    async def delete_api_keys(request: Request) -> dict[str, Any]:
+        _require_auth(request)
+        status = clear_api_credentials()
+        HUB.account_summary = {"configured": False}
+        HUB.exchange_positions = []
+        HUB.open_orders = []
+        await HUB.log_activity("API keys cleared from local secrets store", level="warn")
+        return {"ok": True, **status.as_dict()}
+
+    @app.post("/api/settings/api-keys/test")
+    async def test_api_keys(request: Request) -> dict[str, Any]:
+        _require_auth(request)
+        key, secret = load_api_credentials()
+        if not key or not secret:
+            raise HTTPException(status_code=400, detail="api_keys_not_configured")
+        from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+
+        client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
+        try:
+            import asyncio
+
+            result = await asyncio.to_thread(client.ping_signed)
+        except Exception as exc:  # noqa: BLE001
+            await HUB.log_activity(f"API key test failed: {exc}", level="error")
+            raise HTTPException(status_code=400, detail=f"test_failed: {exc}") from exc
+        await HUB.refresh_account_readonly()
+        warn = []
+        if result.get("can_withdraw"):
+            warn.append("canWithdraw=true — disable withdrawals on Binance API key")
+        await HUB.log_activity(
+            "API key test OK" + (f" ({'; '.join(warn)})" if warn else ""),
+            level="warn" if warn else "info",
+        )
+        # Never return balances with full account dump of secrets — balances OK
+        return {
+            "ok": True,
+            "can_trade": result.get("can_trade"),
+            "can_withdraw": result.get("can_withdraw"),
+            "wallet_balance": result.get("total_wallet_balance"),
+            "available_balance": result.get("available_balance"),
+            "warnings": warn,
+            "api_key_hint": api_key_status().api_key_hint,
+        }
 
     @app.post("/api/manual-trade")
     async def manual_trade(request: Request) -> dict[str, Any]:
-        if not _authed(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        _require_auth(request)
         body = await request.json()
         side = str(body.get("side") or "BUY").upper()
         if side not in {"BUY", "SELL"}:
             raise HTTPException(status_code=400, detail="invalid_side")
         if not HUB.controls.trading_enabled:
             raise HTTPException(status_code=400, detail="trading_not_started")
-        trade = await HUB.place_paper_trade(side=side, score=float(body.get("score") or 80), structure="manual")
+        if HUB.controls.kill_switch:
+            raise HTTPException(status_code=400, detail="kill_switch_on")
+        trade = await HUB.place_paper_trade(
+            side=side, score=float(body.get("score") or 80), structure="manual"
+        )
         return {"ok": True, "trade": trade}
 
     @app.websocket("/ws")
     async def ws_endpoint(websocket: WebSocket) -> None:
         token = websocket.cookies.get(COOKIE)
         if not SESSIONS.valid(token):
-            # Also allow ?token= for tools; primary is cookie
             q = websocket.query_params.get("token")
             if not SESSIONS.valid(q):
                 await websocket.close(code=4401)
@@ -143,7 +237,6 @@ def create_app() -> FastAPI:
         try:
             await websocket.send_json(HUB.snapshot())
             while True:
-                # Keepalive / ignore client pings
                 await websocket.receive_text()
         except WebSocketDisconnect:
             pass
@@ -161,7 +254,6 @@ def main() -> None:
 
     host = os.getenv("DASHBOARD_HOST") or "0.0.0.0"
     port = int(os.getenv("DASHBOARD_PORT") or os.getenv("ADMIN_PORT") or 8080)
-    # Touch password loader so misconfig is obvious in logs without printing secret
     _ = load_dashboard_password()
     uvicorn.run("futures_ai_bot.dashboard.app:app", host=host, port=port, reload=False)
 

@@ -1,13 +1,21 @@
-"""In-process bot hub: controls, signals, trades, chart, activity + WS fanout."""
+"""In-process bot hub: controls, market, signals, trades, chart, activity + WS."""
 
 from __future__ import annotations
 
 import asyncio
+import math
+import random
 import time
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any, Deque
+
+from futures_ai_bot.dashboard.secrets_store import api_key_status, load_api_credentials
+from futures_ai_bot.market_data.binance_futures_public import (
+    BinanceFuturesPublicClient,
+    parse_kline_rows,
+)
 
 
 @dataclass
@@ -18,6 +26,12 @@ class DashboardControls:
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
     symbol: str = "BTCUSDT"
     mode: str = "paper"  # paper | live(blocked unless armed)
+    interval: str = "15m"
+    stop_loss_pct: float = 1.0
+    take_profit_pct: float = 1.5
+    chart_source: str = "live"  # live public fapi | demo
+    kill_switch: bool = False
+    trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -30,11 +44,19 @@ class BotHub:
     activities: Deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=200))
     open_trades: list[dict[str, Any]] = field(default_factory=list)
     closed_trades: Deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
+    open_orders: list[dict[str, Any]] = field(default_factory=list)
+    exchange_positions: list[dict[str, Any]] = field(default_factory=list)
     candles: list[dict[str, Any]] = field(default_factory=list)
+    market: dict[str, Any] = field(default_factory=dict)
+    account_summary: dict[str, Any] = field(default_factory=dict)
     last_price: float = 50_000.0
+    mark_price: float = 50_000.0
     subscribers: set[Any] = field(default_factory=set)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tick_task: asyncio.Task | None = None
+    _public: BinanceFuturesPublicClient = field(default_factory=BinanceFuturesPublicClient)
+    _last_kline_fetch: float = 0.0
+    _last_account_fetch: float = 0.0
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -42,16 +64,29 @@ class BotHub:
             "ts": time.time(),
             "controls": self.controls.as_dict(),
             "last_price": self.last_price,
+            "mark_price": self.mark_price,
+            "market": dict(self.market),
+            "account": dict(self.account_summary),
+            "api_keys": api_key_status().as_dict(),
             "signals": list(self.signals)[-30:],
             "activities": list(self.activities)[-50:],
             "open_trades": list(self.open_trades),
             "closed_trades": list(self.closed_trades)[-30:],
+            "open_orders": list(self.open_orders)[-50:],
+            "exchange_positions": list(self.exchange_positions),
             "chart": {
                 "symbol": self.controls.symbol,
-                "candles": self.candles[-120:],
+                "interval": self.controls.interval,
+                "source": self.controls.chart_source,
+                "candles": self.candles[-180:],
                 "markers": self._markers(),
             },
-            "honesty": "No profitability promise. Paper-first; live stays gated.",
+            "safety": {
+                "kill_switch": self.controls.kill_switch,
+                "live_default_off": True,
+                "withdrawals_must_stay_off": True,
+                "honesty": "No profitability promise. Paper-first; live stays gated.",
+            },
         }
 
     def _markers(self) -> list[dict[str, Any]]:
@@ -110,14 +145,17 @@ class BotHub:
         await self.broadcast({"type": "signal", "signal": signal})
         await self.log_activity(
             f"Signal {signal.get('side')} {signal.get('symbol')} score={signal.get('score')} @ {signal.get('reason')}",
-            extra=signal,
+            extra={k: v for k, v in signal.items() if k != "extra"},
         )
 
     async def update_controls(self, patch: dict[str, Any]) -> DashboardControls:
         async with self._lock:
             c = self.controls
             if "trading_enabled" in patch:
-                c.trading_enabled = bool(patch["trading_enabled"])
+                if c.kill_switch and bool(patch["trading_enabled"]):
+                    await self.log_activity("Start blocked — kill switch ON", level="warn")
+                else:
+                    c.trading_enabled = bool(patch["trading_enabled"])
             if "margin_per_trade_usdt" in patch:
                 c.margin_per_trade_usdt = max(0.5, float(patch["margin_per_trade_usdt"]))
             if "leverage" in patch:
@@ -132,6 +170,34 @@ class BotHub:
                 c.symbol = str(patch["symbol"]).replace("/", "").upper()
             if "mode" in patch and patch["mode"] in {"paper", "live"}:
                 c.mode = patch["mode"]
+            if "interval" in patch and patch["interval"] in {
+                "1m",
+                "3m",
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "4h",
+                "1d",
+            }:
+                c.interval = str(patch["interval"])
+                self._last_kline_fetch = 0.0
+            if "stop_loss_pct" in patch:
+                c.stop_loss_pct = max(0.1, min(20.0, float(patch["stop_loss_pct"])))
+            if "take_profit_pct" in patch:
+                c.take_profit_pct = max(0.1, min(50.0, float(patch["take_profit_pct"])))
+            if "chart_source" in patch and patch["chart_source"] in {"live", "demo"}:
+                c.chart_source = patch["chart_source"]
+                self._last_kline_fetch = 0.0
+            if "kill_switch" in patch:
+                c.kill_switch = bool(patch["kill_switch"])
+                if c.kill_switch:
+                    c.trading_enabled = False
+            if "trigger_type" in patch and str(patch["trigger_type"]).upper() in {
+                "MARK_PRICE",
+                "LAST_PRICE",
+            }:
+                c.trigger_type = str(patch["trigger_type"]).upper()
         await self.log_activity(f"Controls updated: {self.controls.as_dict()}")
         await self.broadcast({"type": "controls", "controls": self.controls.as_dict()})
         return self.controls
@@ -152,64 +218,221 @@ class BotHub:
             price = c
         self.candles = candles
         self.last_price = price
+        self.mark_price = price
 
     async def ensure_demo_loop(self) -> None:
         if self._tick_task and not self._tick_task.done():
             return
         if not self.candles:
             self.seed_candles()
-        self._tick_task = asyncio.create_task(self._demo_loop())
+        self._tick_task = asyncio.create_task(self._loop())
 
-    async def _demo_loop(self) -> None:
-        """Realtime paper demo movement + optional auto signal/trade when Start is on."""
-        import math
-        import random
+    async def refresh_market(self) -> None:
+        sym = self.controls.symbol
+        try:
+            ticker = await asyncio.to_thread(self._public.ticker_24hr, sym)
+            prem = await asyncio.to_thread(self._public.premium_index, sym)
+            if isinstance(ticker, dict):
+                last = float(ticker.get("lastPrice") or self.last_price)
+                self.last_price = last
+                self.market = {
+                    "symbol": sym,
+                    "last": last,
+                    "mark": float(prem.get("markPrice") or last) if isinstance(prem, dict) else last,
+                    "index": float(prem.get("indexPrice") or last) if isinstance(prem, dict) else last,
+                    "change_pct_24h": float(ticker.get("priceChangePercent") or 0),
+                    "high_24h": float(ticker.get("highPrice") or 0),
+                    "low_24h": float(ticker.get("lowPrice") or 0),
+                    "volume_24h": float(ticker.get("volume") or 0),
+                    "quote_volume_24h": float(ticker.get("quoteVolume") or 0),
+                    "funding_rate": float(prem.get("lastFundingRate") or 0) if isinstance(prem, dict) else 0,
+                    "next_funding_time": int(prem.get("nextFundingTime") or 0) if isinstance(prem, dict) else 0,
+                }
+                self.mark_price = float(self.market["mark"])
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"market_refresh_error: {exc}", level="warn")
 
+    async def refresh_klines(self) -> None:
+        if self.controls.chart_source != "live":
+            return
+        try:
+            rows = await asyncio.to_thread(
+                self._public.klines,
+                self.controls.symbol,
+                self.controls.interval,
+                limit=120,
+            )
+            parsed = parse_kline_rows(rows)
+            candles = [
+                {
+                    "time": int(c["open_time"] // 1000),
+                    "open": c["open"],
+                    "high": c["high"],
+                    "low": c["low"],
+                    "close": c["close"],
+                    "volume": c["volume"],
+                }
+                for c in parsed
+            ]
+            if candles:
+                self.candles = candles
+                self.last_price = float(candles[-1]["close"])
+                self._last_kline_fetch = time.time()
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
+
+    async def refresh_account_readonly(self) -> None:
+        key, secret = load_api_credentials()
+        if not key or not secret:
+            self.account_summary = {"configured": False}
+            self.exchange_positions = []
+            self.open_orders = []
+            return
+        try:
+            from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+
+            client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
+            ping = await asyncio.to_thread(client.ping_signed)
+            positions = await asyncio.to_thread(client.position_risk, self.controls.symbol)
+            orders = await asyncio.to_thread(client.open_orders, self.controls.symbol)
+            algos = await asyncio.to_thread(client.open_algo_orders, self.controls.symbol)
+            open_pos = []
+            for p in positions:
+                amt = float(p.get("positionAmt") or 0)
+                if abs(amt) < 1e-12:
+                    continue
+                open_pos.append(
+                    {
+                        "symbol": p.get("symbol"),
+                        "side": "BUY" if amt > 0 else "SELL",
+                        "size": abs(amt),
+                        "entry_price": float(p.get("entryPrice") or 0),
+                        "mark_price": float(p.get("markPrice") or 0),
+                        "unrealized_pnl": float(p.get("unRealizedProfit") or 0),
+                        "leverage": p.get("leverage"),
+                        "margin_type": p.get("marginType"),
+                        "liquidation_price": float(p.get("liquidationPrice") or 0),
+                    }
+                )
+            self.exchange_positions = open_pos
+            self.open_orders = [
+                {
+                    "order_id": o.get("orderId"),
+                    "symbol": o.get("symbol"),
+                    "side": o.get("side"),
+                    "type": o.get("type"),
+                    "price": o.get("price"),
+                    "orig_qty": o.get("origQty"),
+                    "status": o.get("status"),
+                }
+                for o in orders
+            ] + [
+                {
+                    "order_id": a.get("algoId") or a.get("clientAlgoId"),
+                    "symbol": a.get("symbol"),
+                    "side": a.get("side"),
+                    "type": a.get("orderType") or a.get("type"),
+                    "price": a.get("triggerPrice"),
+                    "orig_qty": a.get("quantity"),
+                    "status": a.get("algoStatus") or "ALGO",
+                    "kind": "algo",
+                }
+                for a in algos
+            ]
+            self.account_summary = {
+                "configured": True,
+                "can_trade": ping.get("can_trade"),
+                "can_withdraw": ping.get("can_withdraw"),
+                "wallet_balance": ping.get("total_wallet_balance"),
+                "available_balance": ping.get("available_balance"),
+                "withdraw_warning": bool(ping.get("can_withdraw")),
+            }
+            self._last_account_fetch = time.time()
+            if ping.get("can_withdraw"):
+                await self.log_activity(
+                    "WARNING: API key can withdraw — disable withdrawals on Binance",
+                    level="warn",
+                )
+        except Exception as exc:  # noqa: BLE001
+            self.account_summary = {"configured": True, "error": str(exc)[:160]}
+            await self.log_activity(f"account_refresh_error: {exc}", level="warn")
+
+    async def _loop(self) -> None:
         while True:
             try:
                 await asyncio.sleep(1.0)
-                # Price walk
-                shock = random.uniform(-0.0007, 0.0007)
-                self.last_price = max(1.0, self.last_price * (1.0 + shock))
-                now = int(time.time())
-                if self.candles and now - int(self.candles[-1]["time"]) >= 60:
-                    o = float(self.candles[-1]["close"])
-                    c = self.last_price
-                    self.candles.append(
-                        {
-                            "time": now,
-                            "open": o,
-                            "high": max(o, c),
-                            "low": min(o, c),
-                            "close": c,
-                            "volume": 1.0,
-                        }
-                    )
-                    if len(self.candles) > 200:
-                        self.candles = self.candles[-200:]
+                now = time.time()
+                if self.controls.chart_source == "live":
+                    if now - self._last_kline_fetch > 12:
+                        await self.refresh_klines()
+                        await self.refresh_market()
                 else:
-                    # update forming candle
-                    if self.candles:
+                    # demo walk
+                    shock = random.uniform(-0.0007, 0.0007)
+                    self.last_price = max(1.0, self.last_price * (1.0 + shock))
+                    self.mark_price = self.last_price
+                    ts = int(time.time())
+                    if self.candles and ts - int(self.candles[-1]["time"]) >= 60:
+                        o = float(self.candles[-1]["close"])
+                        c = self.last_price
+                        self.candles.append(
+                            {
+                                "time": ts,
+                                "open": o,
+                                "high": max(o, c),
+                                "low": min(o, c),
+                                "close": c,
+                                "volume": 1.0,
+                            }
+                        )
+                        if len(self.candles) > 200:
+                            self.candles = self.candles[-200:]
+                    elif self.candles:
                         bar = dict(self.candles[-1])
                         bar["close"] = self.last_price
                         bar["high"] = max(float(bar["high"]), self.last_price)
                         bar["low"] = min(float(bar["low"]), self.last_price)
                         self.candles[-1] = bar
+                    self.market = {
+                        "symbol": self.controls.symbol,
+                        "last": self.last_price,
+                        "mark": self.mark_price,
+                        "index": self.mark_price,
+                        "change_pct_24h": 0,
+                        "high_24h": 0,
+                        "low_24h": 0,
+                        "volume_24h": 0,
+                        "quote_volume_24h": 0,
+                        "funding_rate": 0,
+                        "next_funding_time": 0,
+                        "demo": True,
+                    }
+
+                if now - self._last_account_fetch > 20:
+                    await self.refresh_account_readonly()
 
                 await self.broadcast(
                     {
                         "type": "price",
                         "symbol": self.controls.symbol,
                         "price": self.last_price,
+                        "mark_price": self.mark_price,
+                        "market": self.market,
                         "ts": time.time(),
                         "chart": {
-                            "candles": self.candles[-120:],
+                            "candles": self.candles[-180:],
                             "markers": self._markers(),
+                            "interval": self.controls.interval,
+                            "source": self.controls.chart_source,
                         },
+                        "account": self.account_summary,
+                        "exchange_positions": self.exchange_positions,
+                        "open_orders": self.open_orders,
                     }
                 )
 
-                # Manage open trades vs SL/TP
+                # Manage paper open trades vs SL/TP using mark or last
+                ref = self.mark_price if self.controls.trigger_type == "MARK_PRICE" else self.last_price
                 still_open: list[dict[str, Any]] = []
                 for t in self.open_trades:
                     side = t.get("side")
@@ -217,18 +440,18 @@ class BotHub:
                     tp = float(t.get("tp") or 0)
                     hit = None
                     if side == "BUY":
-                        if sl and self.last_price <= sl:
+                        if sl and ref <= sl:
                             hit = "sl"
-                        elif tp and self.last_price >= tp:
+                        elif tp and ref >= tp:
                             hit = "tp"
                     else:
-                        if sl and self.last_price >= sl:
+                        if sl and ref >= sl:
                             hit = "sl"
-                        elif tp and self.last_price <= tp:
+                        elif tp and ref <= tp:
                             hit = "tp"
                     if hit:
                         closed = dict(t)
-                        closed["exit_price"] = self.last_price
+                        closed["exit_price"] = ref
                         closed["exit_reason"] = hit
                         closed["closed_at"] = time.time()
                         self.closed_trades.append(closed)
@@ -242,27 +465,31 @@ class BotHub:
                         still_open.append(t)
                 self.open_trades = still_open
 
-                # When Start Trade is on, occasionally emit a demo signal and place paper trade
-                if self.controls.trading_enabled and len(self.open_trades) < 3:
-                    if random.random() < 0.08:
-                        side = "BUY" if math.sin(time.time() / 17) > 0 else "SELL"
-                        score = round(80 + random.random() * 15, 1)
-                        sig = {
-                            "symbol": self.controls.symbol,
-                            "side": side,
-                            "score": score,
-                            "reason": "structure_score_ok",
-                            "structure": "bos_cont" if side == "BUY" else "choch_shift",
-                            "tf": "15m",
-                            "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        }
-                        await self.push_signal(sig)
-                        if score >= 80:
-                            await self.place_paper_trade(side=side, score=score, structure=sig["structure"])
+                if (
+                    self.controls.trading_enabled
+                    and not self.controls.kill_switch
+                    and self.controls.mode == "paper"
+                    and len(self.open_trades) < 3
+                    and random.random() < 0.05
+                ):
+                    side = "BUY" if math.sin(time.time() / 17) > 0 else "SELL"
+                    score = round(80 + random.random() * 15, 1)
+                    sig = {
+                        "symbol": self.controls.symbol,
+                        "side": side,
+                        "score": score,
+                        "reason": "structure_score_ok",
+                        "structure": "bos_cont" if side == "BUY" else "choch_shift",
+                        "tf": self.controls.interval,
+                        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                    await self.push_signal(sig)
+                    if score >= 80:
+                        await self.place_paper_trade(side=side, score=score, structure=sig["structure"])
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                await self.log_activity(f"demo_loop_error: {exc}", level="error")
+                await self.log_activity(f"loop_error: {exc}", level="error")
 
     async def place_paper_trade(
         self,
@@ -271,13 +498,15 @@ class BotHub:
         score: float,
         structure: str = "unknown",
     ) -> dict[str, Any]:
+        if self.controls.kill_switch:
+            raise PermissionError("kill_switch_on")
         px = float(self.last_price)
         lev = int(self.controls.leverage)
         margin = float(self.controls.margin_per_trade_usdt)
         notional = margin * lev
         qty = notional / px if px > 0 else 0.0
-        sl_pct = 1.0
-        tp_pct = 1.5
+        sl_pct = float(self.controls.stop_loss_pct)
+        tp_pct = float(self.controls.take_profit_pct)
         if side == "BUY":
             sl = px * (1 - sl_pct / 100)
             tp = px * (1 + tp_pct / 100)
@@ -303,9 +532,11 @@ class BotHub:
             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         self.open_trades.append(trade)
-        await self.broadcast({"type": "trade", "event": "opened", "trade": trade, "chart_markers": self._markers()})
+        await self.broadcast(
+            {"type": "trade", "event": "opened", "trade": trade, "chart_markers": self._markers()}
+        )
         await self.log_activity(
-            f"Trade placed {side} {trade['symbol']} @ {px:.2f} SL={sl:.2f} TP={tp:.2f} "
+            f"Trade placed {side} {trade['symbol']} @ {px:.4f} SL={sl:.4f} TP={tp:.4f} "
             f"({self.controls.margin_type} {lev}x ${margin})",
             level="trade",
             extra=trade,

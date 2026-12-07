@@ -32,65 +32,115 @@
 
   function fmtTime(ts) {
     if (!ts) return "—";
-    const d = new Date((ts < 2e10 ? ts * 1000 : ts));
+    const d = new Date(ts < 2e10 ? ts * 1000 : ts);
     return d.toLocaleString();
   }
 
+  function fmtNum(n, d = 2) {
+    const x = Number(n);
+    if (!Number.isFinite(x)) return "—";
+    return x.toLocaleString(undefined, { maximumFractionDigits: d });
+  }
+
+  function fundingEta(ms) {
+    if (!ms) return "—";
+    const left = Math.max(0, ms - Date.now());
+    const s = Math.floor(left / 1000);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+
+  function renderTicker(m, account) {
+    m = m || {};
+    $("t-last").textContent = fmtNum(m.last ?? state?.last_price, 4);
+    $("t-mark").textContent = fmtNum(m.mark ?? state?.mark_price, 4);
+    const chg = Number(m.change_pct_24h);
+    const el = $("t-chg");
+    el.textContent = Number.isFinite(chg) ? `${chg.toFixed(2)}%` : "—";
+    el.className = chg >= 0 ? "buy" : "sell";
+    const fr = Number(m.funding_rate);
+    $("t-fund").textContent = Number.isFinite(fr) ? `${(fr * 100).toFixed(4)}%` : "—";
+    $("t-fund-eta").textContent = fundingEta(m.next_funding_time);
+    const w = account?.available_balance ?? account?.wallet_balance;
+    $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
+  }
+
   function renderSignals(rows) {
-    const el = $("signals");
-    el.innerHTML = (rows || [])
-      .slice()
-      .reverse()
-      .map(
-        (s) => `<div class="item">
+    $("signals").innerHTML =
+      (rows || [])
+        .slice()
+        .reverse()
+        .map(
+          (s) => `<div class="item">
         <div class="row"><strong class="${(s.side || "").toLowerCase()}">${s.side || "?"} ${s.symbol || ""}</strong><span>score ${s.score ?? "—"}</span></div>
         <div class="muted">${s.when || fmtTime(s.ts)} · ${s.reason || ""} · ${s.structure || ""} · ${s.tf || ""}</div>
       </div>`
-      )
-      .join("") || `<div class="muted">No signals yet</div>`;
+        )
+        .join("") || `<div class="muted">No signals yet</div>`;
   }
 
   function renderOpens(rows) {
-    const el = $("opens");
-    el.innerHTML = (rows || [])
-      .map(
-        (t) => `<div class="item">
+    $("opens").innerHTML =
+      (rows || [])
+        .map(
+          (t) => `<div class="item">
         <div class="row"><strong class="${(t.side || "").toLowerCase()}">${t.side} ${t.symbol}</strong><span>${t.margin_type || ""} ${t.leverage || ""}x</span></div>
-        <div>Entry ${Number(t.entry_price).toFixed(2)} · SL ${Number(t.sl).toFixed(2)} · TP ${Number(t.tp).toFixed(2)}</div>
+        <div>Entry ${fmtNum(t.entry_price, 4)} · SL ${fmtNum(t.sl, 4)} · TP ${fmtNum(t.tp, 4)}</div>
         <div class="muted">${t.when || fmtTime(t.opened_at)} · margin $${t.margin_usdt} · score ${t.score}</div>
       </div>`
-      )
-      .join("") || `<div class="muted">No open trades</div>`;
+        )
+        .join("") || `<div class="muted">No paper positions</div>`;
+  }
+
+  function renderExPos(rows) {
+    $("ex-pos").innerHTML =
+      (rows || [])
+        .map(
+          (t) => `<div class="item">
+        <div class="row"><strong class="${(t.side || "").toLowerCase()}">${t.side} ${t.symbol}</strong><span>${t.margin_type || ""} ${t.leverage || ""}x</span></div>
+        <div>Size ${fmtNum(t.size, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
+        <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)}</div>
+      </div>`
+        )
+        .join("") || `<div class="muted">No exchange positions (needs API key)</div>`;
+  }
+
+  function renderOrders(rows) {
+    $("orders").innerHTML =
+      (rows || [])
+        .map(
+          (o) => `<div class="item">
+        <div class="row"><strong>${o.side || "?"} ${o.symbol || ""}</strong><span>${o.type || ""} ${o.kind || ""}</span></div>
+        <div class="muted">px ${o.price ?? "—"} · qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
+      </div>`
+        )
+        .join("") || `<div class="muted">No open orders</div>`;
   }
 
   function renderActivity(acts, closed) {
-    const el = $("activity");
     const items = [];
-    (closed || [])
-      .slice()
-      .reverse()
-      .forEach((t) => {
-        items.push({
-          ts: t.closed_at,
-          html: `<div class="item"><div class="row"><strong>Closed ${t.side} ${t.symbol}</strong><span>${t.exit_reason}</span></div>
-            <div class="muted">exit ${Number(t.exit_price).toFixed(2)} · ${fmtTime(t.closed_at)}</div></div>`,
-        });
+    (closed || []).slice().reverse().forEach((t) => {
+      items.push({
+        ts: t.closed_at,
+        html: `<div class="item"><div class="row"><strong>Closed ${t.side} ${t.symbol}</strong><span>${t.exit_reason}</span></div>
+          <div class="muted">exit ${fmtNum(t.exit_price, 4)} · ${fmtTime(t.closed_at)}</div></div>`,
       });
-    (acts || [])
-      .slice()
-      .reverse()
-      .forEach((a) => {
-        items.push({
-          ts: a.ts,
-          html: `<div class="item"><div class="row"><strong>${a.level || "info"}</strong><span>${fmtTime(a.ts)}</span></div>
-            <div>${a.text || ""}</div></div>`,
-        });
+    });
+    (acts || []).slice().reverse().forEach((a) => {
+      items.push({
+        ts: a.ts,
+        html: `<div class="item"><div class="row"><strong>${a.level || "info"}</strong><span>${fmtTime(a.ts)}</span></div>
+          <div>${a.text || ""}</div></div>`,
       });
+    });
     items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
-    el.innerHTML = items
-      .slice(0, 40)
-      .map((i) => i.html)
-      .join("") || `<div class="muted">No activity</div>`;
+    $("activity").innerHTML =
+      items
+        .slice(0, 40)
+        .map((i) => i.html)
+        .join("") || `<div class="muted">No activity</div>`;
   }
 
   function applyControls(c) {
@@ -99,7 +149,17 @@
     $("leverage").value = c.leverage;
     $("margin-type").value = c.margin_type === "ISOLATED" ? "ISOLATED" : "CROSSED";
     $("symbol").value = c.symbol || "BTCUSDT";
+    $("interval").value = c.interval || "15m";
+    $("chart-source").value = c.chart_source || "live";
+    $("sl-pct").value = c.stop_loss_pct ?? 1;
+    $("tp-pct").value = c.take_profit_pct ?? 1.5;
+    $("trigger-type").value = c.trigger_type || "MARK_PRICE";
+    $("trade-mode").value = c.mode || "paper";
     $("mode-pill").textContent = c.mode || "paper";
+    const kill = !!c.kill_switch;
+    $("kill-pill").hidden = !kill;
+    if (kill) $("kill-pill").classList.add("kill");
+    $("btn-kill").textContent = kill ? "Clear kill" : "Arm kill";
     const btn = $("btn-start");
     if (c.trading_enabled) {
       btn.textContent = "Stop";
@@ -112,12 +172,19 @@
     }
   }
 
+  function renderApiStatus(api) {
+    if (!api) return;
+    $("api-status").textContent = api.configured
+      ? `configured · ${api.api_key_hint}`
+      : "not configured";
+  }
+
   function drawChart(chart) {
     const canvas = $("chart");
     const ctx = canvas.getContext("2d");
     const dpr = window.devicePixelRatio || 1;
     const cssW = canvas.clientWidth || 900;
-    const cssH = 360;
+    const cssH = 380;
     canvas.width = Math.floor(cssW * dpr);
     canvas.height = Math.floor(cssH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -127,6 +194,7 @@
 
     const candles = (chart && chart.candles) || [];
     const markers = (chart && chart.markers) || [];
+    $("chart-meta").textContent = `${chart?.source || "—"} · ${chart?.interval || ""} · SL/TP marks`;
     if (!candles.length) {
       ctx.fillStyle = "#8b9bb0";
       ctx.fillText("Waiting for candles…", 16, 24);
@@ -147,7 +215,6 @@
     const xStep = w / Math.max(candles.length - 1, 1);
     const y = (p) => pad + ((max - p) / (max - min)) * h;
 
-    // grid
     ctx.strokeStyle = "#2a3542";
     ctx.lineWidth = 1;
     for (let i = 0; i < 4; i++) {
@@ -172,7 +239,6 @@
       ctx.fillRect(x - Math.max(xStep * 0.25, 1), bodyTop, Math.max(xStep * 0.5, 2), Math.max(bodyBot - bodyTop, 1));
     });
 
-    // markers + SL/TP lines for open entries
     markers.forEach((m) => {
       if (!m.price) return;
       const t0 = candles[0].time;
@@ -223,16 +289,32 @@
     if (msg.type === "state") {
       state = msg;
       applyControls(msg.controls);
-      $("last-price").textContent = `${msg.controls?.symbol || ""} ${Number(msg.last_price).toFixed(2)}`;
+      renderApiStatus(msg.api_keys);
+      renderTicker(msg.market, msg.account);
       renderSignals(msg.signals);
       renderOpens(msg.open_trades);
+      renderExPos(msg.exchange_positions);
+      renderOrders(msg.open_orders);
       renderActivity(msg.activities, msg.closed_trades);
       drawChart(msg.chart);
       return;
     }
     if (msg.type === "price") {
-      $("last-price").textContent = `${msg.symbol || ""} ${Number(msg.price).toFixed(2)}`;
-      if (msg.chart) drawChart(msg.chart);
+      if (!state) state = {};
+      state.last_price = msg.price;
+      state.mark_price = msg.mark_price;
+      state.market = msg.market;
+      state.account = msg.account || state.account;
+      state.exchange_positions = msg.exchange_positions || state.exchange_positions;
+      state.open_orders = msg.open_orders || state.open_orders;
+      renderTicker(msg.market, state.account);
+      if (msg.exchange_positions) renderExPos(msg.exchange_positions);
+      if (msg.open_orders) renderOrders(msg.open_orders);
+      if (msg.chart) {
+        if (state.chart) msg.chart.markers = msg.chart.markers || state.chart.markers;
+        state.chart = { ...(state.chart || {}), ...msg.chart };
+        drawChart(state.chart);
+      }
       return;
     }
     if (msg.type === "controls") {
@@ -284,10 +366,17 @@
         ingest(JSON.parse(ev.data));
       } catch (_) {}
     };
-    // keepalive
     setInterval(() => {
       if (ws && ws.readyState === 1) ws.send("ping");
     }, 15000);
+  }
+
+  function showTab(which) {
+    const trade = which === "trade";
+    $("trade-view").hidden = !trade;
+    $("settings-view").hidden = trade;
+    $("btn-tab-trade").classList.toggle("active-tab", trade);
+    $("btn-tab-settings").classList.toggle("active-tab", !trade);
   }
 
   $("login-form").addEventListener("submit", async (e) => {
@@ -297,11 +386,10 @@
       await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
       showApp(true);
       connectWs();
-      const st = await api("/api/state");
-      ingest(st);
+      ingest(await api("/api/state"));
     } catch (err) {
       $("login-error").hidden = false;
-      $("login-error").textContent = String(err);
+      $("login-error").textContent = String(err.message || err);
     }
   });
 
@@ -313,11 +401,23 @@
     showApp(false);
   });
 
+  $("btn-tab-trade").addEventListener("click", () => showTab("trade"));
+  $("btn-tab-settings").addEventListener("click", () => showTab("settings"));
+
   $("btn-start").addEventListener("click", async () => {
     const enabled = $("btn-start").textContent === "Start";
     const st = await api("/api/controls", {
       method: "POST",
       body: JSON.stringify({ trading_enabled: enabled }),
+    });
+    applyControls(st.controls);
+  });
+
+  $("btn-kill").addEventListener("click", async () => {
+    const arm = $("btn-kill").textContent === "Arm kill";
+    const st = await api("/api/controls", {
+      method: "POST",
+      body: JSON.stringify({ kill_switch: arm, trading_enabled: arm ? false : undefined }),
     });
     applyControls(st.controls);
   });
@@ -330,12 +430,57 @@
         leverage: Number($("leverage").value),
         margin_type: $("margin-type").value,
         symbol: $("symbol").value,
+        interval: $("interval").value,
+        chart_source: $("chart-source").value,
+        stop_loss_pct: Number($("sl-pct").value),
+        take_profit_pct: Number($("tp-pct").value),
+        trigger_type: $("trigger-type").value,
+        mode: $("trade-mode").value,
       }),
     });
     applyControls(st.controls);
   });
 
-  // bootstrap session
+  async function manual(side) {
+    await api("/api/manual-trade", { method: "POST", body: JSON.stringify({ side }) });
+  }
+  $("btn-long").addEventListener("click", () => manual("BUY"));
+  $("btn-short").addEventListener("click", () => manual("SELL"));
+
+  $("btn-save-keys").addEventListener("click", async () => {
+    $("api-msg").textContent = "Saving…";
+    try {
+      const res = await api("/api/settings/api-keys", {
+        method: "POST",
+        body: JSON.stringify({ api_key: $("api-key").value, api_secret: $("api-secret").value }),
+      });
+      $("api-secret").value = "";
+      $("api-key").value = "";
+      renderApiStatus(res);
+      $("api-msg").textContent = `Saved ${res.api_key_hint}. Keep Withdrawals OFF.`;
+    } catch (err) {
+      $("api-msg").textContent = String(err.message || err);
+    }
+  });
+
+  $("btn-test-keys").addEventListener("click", async () => {
+    $("api-msg").textContent = "Testing…";
+    try {
+      const res = await api("/api/settings/api-keys/test", { method: "POST", body: "{}" });
+      const warn = (res.warnings || []).join("; ");
+      $("api-msg").textContent = `OK · wallet ${res.wallet_balance} · avail ${res.available_balance}${warn ? " · " + warn : ""}`;
+    } catch (err) {
+      $("api-msg").textContent = String(err.message || err);
+    }
+  });
+
+  $("btn-clear-keys").addEventListener("click", async () => {
+    if (!confirm("Clear stored API keys from this server?")) return;
+    const res = await api("/api/settings/api-keys", { method: "DELETE" });
+    renderApiStatus(res);
+    $("api-msg").textContent = "Keys cleared";
+  });
+
   api("/api/session")
     .then((s) => {
       if (s.authenticated) {
