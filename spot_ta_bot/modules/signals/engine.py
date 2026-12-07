@@ -129,9 +129,11 @@ class SignalEngine:
         self.min_confirmations = max(2, int(min_confirmations))
         if max_spread_bps is None:
             try:
-                max_spread_bps = float(os.getenv("MAX_SPREAD_BPS") or 40.0)
+                max_spread_bps = float(
+                    os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or 50.0
+                )
             except ValueError:
-                max_spread_bps = 40.0
+                max_spread_bps = 50.0
         self.max_spread_bps = float(max_spread_bps)
         if min_liquidity_quote is None:
             try:

@@ -118,6 +118,10 @@ services:
       VBR_MAX_SCAN_CHANGE_24H: "${VBR_MAX_SCAN_CHANGE_24H:-28}"
       VBR_MAX_ENTRY_CHANGE_24H: "${VBR_MAX_ENTRY_CHANGE_24H:-12}"
       VBR_MAX_CHASE_CHANGE_24H: "${VBR_MAX_CHASE_CHANGE_24H:-22}"
+      # Alt pumps often ~45 bps; absurd hard reject stays higher in Strategy C.
+      MAX_SPREAD_BPS: "${MAX_SPREAD_BPS:-50}"
+      VBR_MAX_SPREAD_BPS: "${VBR_MAX_SPREAD_BPS:-50}"
+      VBR_ABSURD_SPREAD_BPS: "${VBR_ABSURD_SPREAD_BPS:-100}"
       # Regression Trend professional defaults (quality bullish + real channel setups)
       REG_PROFESSIONAL_UPGRADE: "${REG_PROFESSIONAL_UPGRADE:-1}"
       REG_MIN_SLOPE_NORM: "${REG_MIN_SLOPE_NORM:-2.0}"

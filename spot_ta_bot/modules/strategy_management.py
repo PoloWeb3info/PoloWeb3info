@@ -119,14 +119,15 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
     elif strategy_id == "strategy_c_volume_breakout_retest":
         # Primary upgrade-path strategy — user VBR rules (15m break, vol>20avg, retest, 5m).
         common["enabled"] = True
-        common["min_signal_score"] = 85
+        common["min_signal_score"] = 80  # match SIGNAL_QUALIFIED_MIN trade floor
         common["indicator_parameters"] = {
             "min_volume_ratio": 1.5,  # match indicator breakout (≥1.5× MA20)
             "volume_ma_bars": 20,
             "max_extension_atr": 2.5,
             "retest_lookback_bars": 12,
             "max_soft_retest_pct": 0.008,  # 0.8% — soft near-level only with structure
-            "max_spread_bps": 25.0,
+            # Alts often 40–50 bps; absurd hard reject stays higher in rejects/engine.
+            "max_spread_bps": float(os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or 50.0),
             "max_entry_change_24h_pct": 12.0,  # soft late flag; structured pumps may pass
             "max_chase_change_24h_pct": 22.0,  # absolute parabolic hard reject
         }
@@ -306,6 +307,48 @@ def _vals(analysis: AnalysisSnapshot) -> dict[str, Any]:
 
 def _cfg_ind(analysis: AnalysisSnapshot) -> dict[str, Any]:
     return ((analysis.indicators or {}).get("config") or {})
+
+
+def _resolve_volume_ratio(
+    *,
+    vals: dict[str, Any],
+    market: MarketSnapshot,
+) -> tuple[float, bool, str]:
+    """Prefer strongest of candle / market / scanner volume — last-bar alone misses pumps."""
+    vol = float(vals.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+    breakout = bool(vals.get("volume_breakout"))
+    source = "candle"
+    try:
+        from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+        sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+        for row in (load_results() or {}).get("rows") or []:
+            if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) != sym_raw:
+                continue
+            scan_vol = float(row.get("volume_ratio") or 0)
+            if scan_vol > vol:
+                vol = scan_vol
+                source = "scanner"
+            breakout = breakout or bool(row.get("volume_breakout"))
+            break
+    except Exception:  # noqa: BLE001
+        pass
+    if not breakout and vol >= 1.5:
+        breakout = True
+    return vol, breakout, source
+
+
+def _vbr_max_spread_bps(params: dict[str, Any] | None = None) -> float:
+    params = params or {}
+    if params.get("max_spread_bps") is not None:
+        try:
+            return float(params.get("max_spread_bps"))
+        except (TypeError, ValueError):
+            pass
+    try:
+        return float(os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or 50.0)
+    except ValueError:
+        return 50.0
 
 
 def _expected_net_ok(
@@ -516,14 +559,16 @@ def evaluate_strategy_c(
         )
     )
 
-    vol_ratio = float(v.get("volume_ratio") or (market.volume or {}).get("ratio") or 0)
+    vol_ratio, volume_breakout, vol_source = _resolve_volume_ratio(vals=v, market=market)
     min_vol = float(params.get("min_volume_ratio", 1.5))
-    vol_ok = vol_ratio >= min_vol or bool(v.get("volume_breakout"))
+    vol_ok = vol_ratio >= min_vol or volume_breakout
+    vol_surge = vol_ok  # ≥1.5× or breakout flag
     checks.append(
         ConditionCheck(
             "volume_exceeds_average",
             vol_ok,
-            f"vol_ratio={vol_ratio} min={min_vol} ma_bars={params.get('volume_ma_bars', 20)}",
+            f"vol_ratio={vol_ratio:.4f} min={min_vol} source={vol_source} "
+            f"ma_bars={params.get('volume_ma_bars', 20)}",
         )
     )
 
@@ -536,6 +581,18 @@ def evaluate_strategy_c(
         or tick.get("change_24h_pct")
         or 0
     )
+    # Prefer scanner 24h when candle path left it at 0.
+    if chg24 == 0:
+        try:
+            from spot_ta_bot.modules.market_scanner import load_results, normalize_symbol
+
+            sym_raw = normalize_symbol(str(getattr(market, "symbol", "") or ""))
+            for row in (load_results() or {}).get("rows") or []:
+                if normalize_symbol(str(row.get("symbol_raw") or row.get("symbol") or "")) == sym_raw:
+                    chg24 = float(row.get("change_24h_pct") or 0)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
     soft_chg = float(params.get("max_entry_change_24h_pct", 12.0))
     chase_chg = float(params.get("max_chase_change_24h_pct", 22.0))
     extension_atr = None
@@ -548,13 +605,13 @@ def evaluate_strategy_c(
     # Absolute chase is always extended; soft 12% is handled by structured rejects below.
     if chg24 > chase_chg:
         ext_ok = False
-    # Strong volume pumps: allow slight ATR overshoot (still under chase cap).
+    # Volume pumps: allow ATR overshoot up to 1.5× max while under chase cap.
     if (
         not ext_ok
         and extension_atr is not None
         and chg24 <= chase_chg
-        and (vol_ratio >= (min_vol + 0.5) or bool(v.get("volume_breakout")))
-        and extension_atr <= (max_ext * 1.25)
+        and vol_surge
+        and extension_atr <= (max_ext * 1.5 + 1e-6)
     ):
         ext_ok = True
     checks.append(
@@ -581,15 +638,21 @@ def evaluate_strategy_c(
         if near and structure_break and vol_hold:
             retest = True
             retest_kind = "soft_near_retest"
-    # Break-and-hold: real volume pumps often don't pull back — holding above breakout
-    # with surge volume + not ATR-extended is a valid VBR continuation (avoids missing MINA-class pumps).
+    # Break-and-hold: surge volume (≥1.5×) holding above breakout under chase —
+    # classic retest often never prints on vertical pumps (TOWNS/MINA-class).
+    hold_ext_ok = ext_ok or (
+        extension_atr is not None
+        and chg24 <= chase_chg
+        and vol_surge
+        and extension_atr <= (max_ext * 1.5 + 1e-6)
+    )
     if (
         not retest
         and resistance > 0
         and close >= resistance
         and above
-        and ext_ok
-        and (vol_ratio >= (min_vol + 0.5) or bool(v.get("volume_breakout")))
+        and hold_ext_ok
+        and vol_surge
         and chg24 <= chase_chg
     ):
         retest = True
@@ -619,8 +682,10 @@ def evaluate_strategy_c(
     )
 
     spread_bps = float((market.order_book or {}).get("spread_bps") or 0)
-    max_spread = float(params.get("max_spread_bps", 25.0))
-    spread_ok = spread_bps <= 0 or spread_bps <= max_spread
+    max_spread = _vbr_max_spread_bps(params)
+    # Absurd spreads still hard-fail even if env is raised.
+    absurd_spread = float(os.getenv("VBR_ABSURD_SPREAD_BPS") or 100.0)
+    spread_ok = spread_bps <= 0 or (spread_bps <= max_spread and spread_bps < absurd_spread)
     # ENP gate: reuse fee-adjusted expected reward when equity provided
     rr = cfg.get("risk_reward") or {}
     net_ok, net_detail = _expected_net_ok(

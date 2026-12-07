@@ -36,7 +36,7 @@ class VolumeBreakoutTop100Config:
     min_route_score: float = 80.0
     volume_ma_bars: int = 20
     min_volume_ratio: float = 1.5  # ≥ indicator breakout (1.5× MA20)
-    max_spread_bps: float = 25.0
+    max_spread_bps: float = 50.0  # alt pumps often 40–50 bps; absurd reject separate
     # Scan visibility vs entry chase: real pumps often print 12–25% 24h before retest.
     max_scan_change_24h_pct: float = 28.0  # keep visible in rank/route
     max_entry_change_24h_pct: float = 12.0  # soft late flag without volume/structure
@@ -89,6 +89,9 @@ def load_vbr_config() -> VolumeBreakoutTop100Config:
     )
     base.min_strong_signal_score = float(os.getenv("VBR_STRONG_SIGNAL_MIN") or base.min_strong_signal_score)
     base.min_volume_ratio = float(os.getenv("VBR_MIN_VOLUME_RATIO") or base.min_volume_ratio)
+    base.max_spread_bps = float(
+        os.getenv("VBR_MAX_SPREAD_BPS") or os.getenv("MAX_SPREAD_BPS") or base.max_spread_bps
+    )
     base.max_scan_change_24h_pct = float(os.getenv("VBR_MAX_SCAN_CHANGE_24H") or base.max_scan_change_24h_pct)
     base.max_entry_change_24h_pct = float(
         os.getenv("VBR_MAX_ENTRY_CHANGE_24H") or os.getenv("VBR_MAX_CHANGE_24H") or base.max_entry_change_24h_pct
@@ -166,13 +169,17 @@ def apply_upgrade_path_defaults(*, activate: bool = True) -> dict[str, Any]:
     for sid, row in strategies.items():
         if sid == cfg.primary_strategy_id:
             row["enabled"] = True
-            row["min_signal_score"] = float(cfg.min_strong_signal_score)
+            # Trade floor ≥80 (strong 85 remains preference in ranking, not a hard place gate).
+            row["min_signal_score"] = max(80.0, float(cfg.min_route_score))
             row["indicator_parameters"] = {
                 **(row.get("indicator_parameters") or {}),
                 "min_volume_ratio": float(cfg.min_volume_ratio),
                 "volume_ma_bars": int(cfg.volume_ma_bars),
                 "max_extension_atr": 2.5,
                 "retest_lookback_bars": 12,
+                "max_spread_bps": float(cfg.max_spread_bps),
+                "max_entry_change_24h_pct": float(cfg.max_entry_change_24h_pct),
+                "max_chase_change_24h_pct": float(cfg.max_chase_change_24h_pct),
             }
             row["risk_reward"] = {
                 **(row.get("risk_reward") or {}),
