@@ -1,1 +1,36 @@
-# PoloWeb3info
+# Futures AI Bot (Binance USDT-M)
+
+Professional **USDT-M Futures** trading bot rebuild — paper-first, structure + gated AI scoring.
+
+## Honesty
+
+**No profitability promise.** Evaluate fee-net **expectancy**, **profit factor**, and **drawdown** — not win rate alone. Wallet equity is not trading PnL when deposits/withdrawals occurred.
+
+## Locked defaults (Step 1)
+
+| Setting | Value |
+|---|---|
+| Market | Binance USDT-M Futures only |
+| Universe | Top 100 (wired in Step 2) |
+| Margin | Cross |
+| Direction | Long + short |
+| Size | ~$3 margin × 10x (~$30 notional) |
+| Signal floor | Score ≥ 80 |
+| Mode | Paper (live blocked until explicit unlock) |
+
+## Status
+
+- **Step 1 (this branch):** package skeleton, locked config, sizing, security/arming stubs, tests
+- **Not started here:** market data, structure engine, scoring, live, droplet deploy
+- Droplet `188.166.180.145` stays undeployed until a later explicit step
+
+## Quick check
+
+```bash
+python -m futures_ai_bot.app
+python -m pytest -q
+```
+
+## Roadmap
+
+Project store: `docs/futures-ai-trading-roadmap.md` (user-facing plan). Repo PRD slice: `docs/prd/01-skeleton.md`.

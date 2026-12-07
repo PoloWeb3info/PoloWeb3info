@@ -1,0 +1,204 @@
+"""Step 1 locked settings — USDT-M Futures only, paper by default.
+
+Roadmap: docs/futures-ai-trading-roadmap.md (Project store).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return float(raw)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return int(raw)
+
+
+@dataclass(frozen=True)
+class FuturesSettings:
+    """Conservative small-account Futures defaults. Not a profit guarantee."""
+
+    project_name: str = "Professional Binance USDT-M Futures AI Bot"
+    exchange: str = "binance"
+    market_type: str = "futures"  # locked: futures only
+    trading_mode: str = "paper"  # paper|simulation|backtest|live(blocked until unlock)
+
+    # Universe
+    quote_asset: str = "USDT"
+    universe_size: int = 100
+    min_quote_volume_24h: float = 1_000_000.0
+
+    # Sizing — $3 margin × 10x ≈ $30 notional
+    margin_per_trade_usdt: float = 3.0
+    default_leverage: int = 10
+    max_leverage: int = 10
+    max_position_notional_usdt: float = 30.0
+    margin_type: str = "CROSSED"
+    position_mode: str = "ONE_WAY"
+    max_simultaneous_positions: int = 3
+
+    # Direction + signal floor
+    allow_long: bool = True
+    allow_short: bool = True
+    min_signal_score: float = 80.0
+    preferred_strong_score: float = 85.0
+    signal_max_age_sec: int = 60
+
+    # Timeframes (structure bias / confirm)
+    direction_timeframe: str = "30m"
+    confirmation_timeframe: str = "15m"
+
+    # Optional soft confirms (hard only when require_* True)
+    require_volume_spike: bool = False
+    min_volume_ratio: float = 1.5
+
+    # Capital protection stubs (wired fully in Step 5)
+    risk_per_trade_pct: float = 0.25
+    max_daily_loss_pct: float = 1.0
+    max_weekly_loss_pct: float = 2.5
+    max_drawdown_pct: float = 5.0
+    max_consecutive_losses: int = 3
+
+    # Arming — live requires explicit unlock after paper gates
+    futures_live_enabled: bool = False
+    paper_limits_validated_for_live: bool = False
+    block_spot_orders: bool = True
+    allow_withdraw: bool = False
+
+    honesty_note: str = (
+        "No profitability promise. Design for fee-net expectancy, profit factor, "
+        "and drawdown — not win rate alone. Wallet equity ≠ trading PnL when deposits exist."
+    )
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def notional_usdt(self) -> float:
+        """Margin × leverage, capped by max_position_notional_usdt."""
+        raw = float(self.margin_per_trade_usdt) * float(self.default_leverage)
+        return min(raw, float(self.max_position_notional_usdt))
+
+    def live_armed(self) -> bool:
+        """True only when live mode + explicit futures live flag + paper validated."""
+        return (
+            self.trading_mode == "live"
+            and self.futures_live_enabled
+            and self.paper_limits_validated_for_live
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["notional_usdt"] = self.notional_usdt()
+        d["live_armed"] = self.live_armed()
+        d["section"] = "futures_ai_step1"
+        return d
+
+    def validate(self) -> None:
+        mt = self.market_type.strip().lower()
+        if mt not in {"futures", "usdtm", "perp", "perpetual", "fapi"}:
+            raise ValueError(
+                "Futures-only bot: market_type must be futures "
+                f"(got {self.market_type!r}; spot live is rejected)"
+            )
+        if self.exchange.strip().lower() != "binance":
+            raise ValueError("exchange must be binance")
+        if self.trading_mode not in {"paper", "simulation", "backtest", "live"}:
+            raise ValueError("trading_mode must be paper|simulation|backtest|live")
+        if self.margin_type.upper() != "CROSSED":
+            raise ValueError("margin_type locked to CROSSED for Step 1 rebuild")
+        if self.default_leverage < 1 or self.default_leverage > self.max_leverage:
+            raise ValueError("default_leverage out of bounds")
+        if self.max_leverage > 10:
+            raise ValueError("max_leverage hard cap is 10x for this rebuild")
+        if self.margin_per_trade_usdt <= 0:
+            raise ValueError("margin_per_trade_usdt must be positive")
+        if self.max_position_notional_usdt <= 0:
+            raise ValueError("max_position_notional_usdt must be positive")
+        if self.min_signal_score < 80.0:
+            raise ValueError("min_signal_score must be >= 80")
+        if self.universe_size < 1 or self.universe_size > 100:
+            raise ValueError("universe_size must be 1..100")
+        if not self.block_spot_orders:
+            raise ValueError("block_spot_orders must remain True (spot live removed)")
+        if self.allow_withdraw:
+            raise ValueError("allow_withdraw must remain False")
+        if self.trading_mode == "live" and not self.futures_live_enabled:
+            raise ValueError("live trading_mode requires FUTURES_LIVE_ENABLED=1")
+        if self.trading_mode == "live" and not self.paper_limits_validated_for_live:
+            raise ValueError("live requires PAPER_LIMITS_VALIDATED_FOR_LIVE=1 after paper gates")
+        if self.live_armed() and self.trading_mode != "live":
+            raise ValueError("internal arming inconsistency")
+
+
+def load_settings() -> FuturesSettings:
+    """Load settings from env with locked Futures defaults."""
+    market_type = (os.getenv("MARKET_TYPE") or os.getenv("TRADE_MARKET") or "futures").strip().lower()
+    mode = (os.getenv("TRADING_MODE") or os.getenv("MODE") or "paper").strip().lower()
+    if mode in {"sim", "simulation"}:
+        mode = "simulation"
+    elif mode in {"live", "real"}:
+        mode = "live"
+    elif mode == "backtest":
+        mode = "backtest"
+    else:
+        mode = "paper"
+
+    margin = _env_float("FUTURES_MARGIN_PER_TRADE_USDT", 3.0)
+    leverage = max(1, min(10, _env_int("FUTURES_LEVERAGE", 10)))
+    max_lev = max(leverage, min(10, _env_int("FUTURES_MAX_LEVERAGE", 10)))
+    leverage = min(leverage, max_lev)
+
+    explicit_notional = (os.getenv("FUTURES_MAX_POSITION_USDT") or "").strip()
+    if explicit_notional:
+        notional = float(explicit_notional)
+    else:
+        notional = float(margin) * float(leverage)
+
+    margin_type = (os.getenv("FUTURES_MARGIN_TYPE") or "CROSSED").strip().upper()
+    settings = FuturesSettings(
+        market_type=market_type,
+        trading_mode=mode,
+        universe_size=min(100, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 100))),
+        min_quote_volume_24h=_env_float("FUTURES_MIN_QUOTE_VOLUME_24H", 1_000_000.0),
+        margin_per_trade_usdt=margin,
+        default_leverage=leverage,
+        max_leverage=max_lev,
+        max_position_notional_usdt=notional,
+        margin_type=margin_type if margin_type in {"CROSSED", "ISOLATED"} else "CROSSED",
+        max_simultaneous_positions=_env_int("FUTURES_MAX_POSITIONS", 3),
+        allow_long=_env_bool("FUTURES_ALLOW_LONG", True),
+        allow_short=_env_bool("FUTURES_ALLOW_SHORT", True),
+        min_signal_score=max(80.0, _env_float("SIGNAL_QUALIFIED_MIN", 80.0)),
+        preferred_strong_score=_env_float("SIGNAL_STRONG_MIN", 85.0),
+        signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
+        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "30m").strip(),
+        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
+        require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
+        min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
+        risk_per_trade_pct=_env_float("RISK_PER_TRADE_PCT", 0.25),
+        max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 1.0),
+        max_weekly_loss_pct=_env_float("MAX_WEEKLY_LOSS_PCT", 2.5),
+        max_drawdown_pct=_env_float("MAX_DRAWDOWN_PCT", 5.0),
+        max_consecutive_losses=_env_int("MAX_CONSECUTIVE_LOSSES", 3),
+        futures_live_enabled=_env_bool("FUTURES_LIVE_ENABLED", False),
+        paper_limits_validated_for_live=_env_bool("PAPER_LIMITS_VALIDATED_FOR_LIVE", False),
+        block_spot_orders=True,
+        allow_withdraw=False,
+    )
+    settings.validate()
+    return settings
