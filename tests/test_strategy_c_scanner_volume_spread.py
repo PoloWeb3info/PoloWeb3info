@@ -65,7 +65,7 @@ def _cfg() -> dict:
     return {
         "enabled": True,
         "indicator_parameters": {
-            "min_volume_ratio": 1.5,
+            "min_volume_ratio": 0.0,
             "max_entry_change_24h_pct": 12.0,
             "max_chase_change_24h_pct": 22.0,
             "max_extension_atr": 2.5,

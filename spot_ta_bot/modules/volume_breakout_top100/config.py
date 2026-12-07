@@ -35,7 +35,8 @@ class VolumeBreakoutTop100Config:
     min_strong_signal_score: float = 85.0
     min_route_score: float = 80.0
     volume_ma_bars: int = 20
-    min_volume_ratio: float = 1.5  # ≥ indicator breakout (1.5× MA20)
+    # 0 = disabled hard volume gate (user: 1.5× blocked good pairs / favored dead volume).
+    min_volume_ratio: float = 0.0
     max_spread_bps: float = 50.0  # alt pumps often 40–50 bps; absurd reject separate
     # Scan visibility vs entry chase: real pumps often print 12–25% 24h before retest.
     max_scan_change_24h_pct: float = 28.0  # keep visible in rank/route

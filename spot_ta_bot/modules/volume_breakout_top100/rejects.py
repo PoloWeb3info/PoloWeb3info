@@ -37,7 +37,8 @@ def evaluate_entry_rejects(
     chase_cap = float(getattr(cfg, "max_chase_change_24h_pct", 22.0) or 22.0)
     max_ext = 2.5
 
-    if vol < min_vol:
+    # Hard volume floor disabled when min_volume_ratio ≤ 0 (default).
+    if min_vol > 0 and vol < min_vol:
         reasons.append("no_volume")
         details["volume_ratio"] = volume_ratio
 
@@ -46,12 +47,11 @@ def evaluate_entry_rejects(
         late = True
         details["late_pump_kind"] = "absolute_chase"
     elif chg > soft_cap:
-        strong_vol = vol >= (min_vol + 0.5)
         retest = bool(retest_ok) if retest_ok is not None else False
         ext = float(extension_atr) if extension_atr is not None else None
         extended = ext is not None and ext > max_ext
-        # Allow early real pumps only with volume surge and not ATR-extended.
-        if extended or not strong_vol or (retest_ok is False):
+        # Structure / extension gates only — volume surge no longer required.
+        if extended or (retest_ok is False):
             late = True
             details["late_pump_kind"] = "soft_cap_without_structure"
         else:

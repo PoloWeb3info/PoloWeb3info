@@ -121,7 +121,7 @@ def _default_strategy(strategy_id: str) -> dict[str, Any]:
         common["enabled"] = True
         common["min_signal_score"] = 80  # match SIGNAL_QUALIFIED_MIN trade floor
         common["indicator_parameters"] = {
-            "min_volume_ratio": 1.5,  # match indicator breakout (≥1.5× MA20)
+            "min_volume_ratio": 0.0,  # hard ≥1.5× gate disabled (user request)
             "volume_ma_bars": 20,
             "max_extension_atr": 2.5,
             "retest_lookback_bars": 12,
@@ -560,15 +560,15 @@ def evaluate_strategy_c(
     )
 
     vol_ratio, volume_breakout, vol_source = _resolve_volume_ratio(vals=v, market=market)
-    min_vol = float(params.get("min_volume_ratio", 1.5))
-    vol_ok = vol_ratio >= min_vol or volume_breakout
-    vol_surge = vol_ok  # ≥1.5× or breakout flag
+    min_vol = float(params.get("min_volume_ratio", 0.0))
+    # Hard volume floor optional — default 0 disables gate (still recorded for journals).
+    vol_ok = True if min_vol <= 0 else (vol_ratio >= min_vol or volume_breakout)
     checks.append(
         ConditionCheck(
             "volume_exceeds_average",
             vol_ok,
             f"vol_ratio={vol_ratio:.4f} min={min_vol} source={vol_source} "
-            f"ma_bars={params.get('volume_ma_bars', 20)}",
+            f"gate={'off' if min_vol <= 0 else 'on'} ma_bars={params.get('volume_ma_bars', 20)}",
         )
     )
 
@@ -605,12 +605,11 @@ def evaluate_strategy_c(
     # Absolute chase is always extended; soft 12% is handled by structured rejects below.
     if chg24 > chase_chg:
         ext_ok = False
-    # Volume pumps: allow ATR overshoot up to 1.5× max while under chase cap.
+    # Early pumps: allow ATR overshoot up to 1.5× max while under chase cap.
     if (
         not ext_ok
         and extension_atr is not None
         and chg24 <= chase_chg
-        and vol_surge
         and extension_atr <= (max_ext * 1.5 + 1e-6)
     ):
         ext_ok = True
@@ -634,16 +633,13 @@ def evaluate_strategy_c(
         soft_pct = float(params.get("max_soft_retest_pct", 0.008))
         near = abs(close - resistance) / max(resistance, 1e-9) <= soft_pct
         structure_break = bool(bos_up or breakout_code or struct_break)
-        vol_hold = vol_ratio >= max(1.0, min_vol * 0.75)
-        if near and structure_break and vol_hold:
+        if near and structure_break:
             retest = True
             retest_kind = "soft_near_retest"
-    # Break-and-hold: surge volume (≥1.5×) holding above breakout under chase —
-    # classic retest often never prints on vertical pumps (TOWNS/MINA-class).
+    # Break-and-hold: close holding above breakout under chase (no ≥1.5× volume hard gate).
     hold_ext_ok = ext_ok or (
         extension_atr is not None
         and chg24 <= chase_chg
-        and vol_surge
         and extension_atr <= (max_ext * 1.5 + 1e-6)
     )
     if (
@@ -652,7 +648,6 @@ def evaluate_strategy_c(
         and close >= resistance
         and above
         and hold_ext_ok
-        and vol_surge
         and chg24 <= chase_chg
     ):
         retest = True

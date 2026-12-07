@@ -95,7 +95,7 @@ def test_strategy_d_cannot_win_when_vbr_strict(monkeypatch) -> None:
             "strategy_c_volume_breakout_retest": {
                 "enabled": True,
                 "indicator_parameters": {
-                    "min_volume_ratio": 1.5,
+                    "min_volume_ratio": 0.0,
                     "max_entry_change_24h_pct": 12.0,
                     "max_chase_change_24h_pct": 22.0,
                     "max_extension_atr": 3.0,
@@ -135,11 +135,11 @@ def test_strategy_c_break_and_hold_on_volume_pump(monkeypatch) -> None:
     cfg = {
         "enabled": True,
         "indicator_parameters": {
-            "min_volume_ratio": 1.5,
+            "min_volume_ratio": 0.0,
             "max_entry_change_24h_pct": 12.0,
             "max_chase_change_24h_pct": 22.0,
             "max_extension_atr": 3.0,
-            "max_spread_bps": 25.0,
+            "max_spread_bps": 50.0,
         },
         "risk_reward": {"stop_loss_pct": 1.0, "tp1_rr": 1.5, "take_profit_pct": 1.5},
         "_equity_usdt": 300,

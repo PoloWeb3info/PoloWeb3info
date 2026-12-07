@@ -17,18 +17,16 @@ def score_breakout_readiness(row: dict[str, Any]) -> float:
     vol_ratio = float(row.get("volume_ratio") or 0)
     if vol_ratio <= 0:
         vol_ratio = float(((row.get("indicators") or {}).get("values") or {}).get("volume_ratio") or 0)
-    # Volume is the primary VBR edge — reward real surges hard.
+    # Soft preference for volume (bonus only) — no hard ≥1.5× gate / no dead-volume reject.
     vol_term = 0.0
-    if vol_ratio >= float(cfg.min_volume_ratio) + 1.0:  # ≥2.5×
-        vol_term = 24.0
-    elif vol_ratio >= float(cfg.min_volume_ratio) + 0.5:  # ≥2.0×
+    if vol_ratio >= 2.5:
         vol_term = 18.0
-    elif vol_ratio >= float(cfg.min_volume_ratio):  # ≥1.5×
+    elif vol_ratio >= 2.0:
         vol_term = 12.0
+    elif vol_ratio >= 1.5:
+        vol_term = 8.0
     elif vol_ratio >= 1.2:
-        vol_term = 3.0
-    else:
-        vol_term = -6.0  # no surge → deprioritize grinders / dead volume
+        vol_term = 4.0
     chg = float(row.get("change_24h_pct") or 0)
     soft_cap = float(cfg.max_entry_change_24h_pct)
     chase_cap = float(getattr(cfg, "max_chase_change_24h_pct", 22.0) or 22.0)
@@ -36,10 +34,10 @@ def score_breakout_readiness(row: dict[str, Any]) -> float:
     if chg >= chase_cap:
         pump_pen = -25.0
     elif chg >= soft_cap + 4.0:
-        # Early real pumps with volume get a smaller penalty
-        pump_pen = -4.0 if vol_ratio >= float(cfg.min_volume_ratio) + 0.5 else -12.0
+        # Still under absolute chase — mild haircut only (keep early pumps findable).
+        pump_pen = -3.0
     elif chg >= soft_cap:
-        pump_pen = 2.0 if vol_ratio >= float(cfg.min_volume_ratio) else -6.0
+        pump_pen = 4.0
     elif 2.0 <= chg < soft_cap:
         pump_pen = min(8.0, chg * 0.55)
     elif chg < -5.0:

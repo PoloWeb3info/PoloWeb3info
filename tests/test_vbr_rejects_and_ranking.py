@@ -44,14 +44,15 @@ def test_allows_structured_early_pump_above_soft_cap() -> None:
     assert out["details"].get("structured_pump") is True
 
 
-def test_rejects_no_volume() -> None:
+def test_no_volume_gate_disabled_by_default() -> None:
+    """Hard ≥1.5× volume reject is off (min_volume_ratio default 0)."""
     out = evaluate_entry_rejects(
         volume_ratio=0.8,
         change_24h_pct=4.0,
         spread_bps=5.0,
+        retest_ok=True,
     )
-    assert out["rejected"] is True
-    assert "no_volume" in out["reasons"]
+    assert "no_volume" not in out["reasons"]
 
 
 def test_rejects_weak_btc() -> None:
