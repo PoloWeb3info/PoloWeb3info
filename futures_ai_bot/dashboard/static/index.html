@@ -83,9 +83,10 @@
         </div>
         <div class="ctrl">
           <label>Trade</label>
-          <select id="trade-mode">
+          <select id="trade-mode" title="Public Lead = Binance Copy Trading lead portfolio">
             <option value="paper">Paper</option>
-            <option value="live" selected>Live</option>
+            <option value="live">Live Futures</option>
+            <option value="public_lead" selected>Public Lead</option>
           </select>
         </div>
         <div class="ctrl">
@@ -172,7 +173,9 @@
         </div>
         <p class="muted secure-note">
           Stored only on this server (chmod 600). Secret is write-only and never shown again.
-          Create key with <b>Futures</b> enabled, <b>Withdrawals OFF</b>, IP whitelist on.
+          For <b>Public Lead</b>: Futures → Copy Trading → My Lead → API → Create Copy Trading API
+          (portfolio key). Enable Futures, <b>Withdrawals OFF</b>, IP whitelist on.
+          Regular Futures keys place on the main Futures wallet, not the lead portfolio.
         </p>
         <div class="settings-grid">
           <label>API Key
@@ -191,7 +194,8 @@
         <hr class="sep" />
         <h3>Safety</h3>
         <ul class="muted checklist">
-          <li>Live is armed on server — press Start to allow entries</li>
+          <li>Public Lead / Live need server arming — then press Start</li>
+          <li>Public Lead uses Lead portfolio API key (copiers follow that book)</li>
           <li>Keep Binance Withdrawals OFF on the API key</li>
           <li>Kill switch forces Stop and blocks new entries</li>
           <li>No profitability promise</li>
@@ -200,10 +204,10 @@
     </section>
 
     <footer class="foot muted">
-      USDT-M Futures · secure API store · live chart from Binance public fapi · paper-first
+      USDT-M Futures · Public Lead / Live · secure API store · paper-first
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=22"></script>
+  <script src="/static/dashboard.js?v=23"></script>
 </body>
 </html>

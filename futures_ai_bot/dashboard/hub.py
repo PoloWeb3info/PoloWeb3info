@@ -28,7 +28,7 @@ class DashboardControls:
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
     symbol: str = "BTCUSDT"  # chart focus symbol
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
-    mode: str = "live"  # paper | live (server arming still required)
+    mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "4h"
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
@@ -235,7 +235,7 @@ class BotHub:
                         cleaned.append(sym)
                 if cleaned:
                     c.watchlist = cleaned
-            if "mode" in patch and patch["mode"] in {"paper", "live"}:
+            if "mode" in patch and patch["mode"] in {"paper", "live", "public_lead"}:
                 c.mode = patch["mode"]
             if "interval" in patch and patch["interval"] in {
                 "1m",
@@ -585,7 +585,11 @@ class BotHub:
             kept: list[dict[str, Any]] = []
             for t in self.open_trades:
                 t_sym = str(t.get("symbol") or "").upper()
-                if str(t.get("mode") or "") == "live" and t_sym and t_sym not in live_open_syms:
+                if (
+                    str(t.get("mode") or "") in {"live", "public_lead"}
+                    and t_sym
+                    and t_sym not in live_open_syms
+                ):
                     closed = dict(t)
                     closed["exit_price"] = float(
                         (self.analyses.get(t_sym) or {}).get("mark")
@@ -773,7 +777,7 @@ class BotHub:
         """Auto place when 4h Regression signal matches on any watchlist pair."""
         if not self.controls.trading_enabled or self.controls.kill_switch:
             return
-        if self.controls.mode not in {"paper", "live"}:
+        if self.controls.mode not in {"paper", "live", "public_lead"}:
             return
         now = time.time()
         for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
@@ -817,7 +821,7 @@ class BotHub:
                     await self.close_symbol_position(
                         symbol=sym, reason=f"signal_flip_to_{side}", exit_side=existing
                     )
-            if self.controls.mode == "live":
+            if self.controls.mode in {"live", "public_lead"}:
                 await self.place_live_trade(
                     side=side,
                     score=score,
@@ -826,6 +830,7 @@ class BotHub:
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
+                    execution_mode=self.controls.mode,
                 )
             else:
                 await self.place_paper_trade(
@@ -873,7 +878,7 @@ class BotHub:
         for row in closed_paper:
             await self.broadcast({"type": "trade", "event": "closed", "trade": row})
 
-        if self.controls.mode != "live":
+        if self.controls.mode not in {"live", "public_lead"}:
             await self.log_activity(f"PAPER flip-close {sym} ({reason})", level="trade")
             return {"ok": True, "mode": "paper", "closed": closed_paper}
 
@@ -1003,25 +1008,48 @@ class BotHub:
         why: str = "",
         symbol: str | None = None,
         mark: float | None = None,
+        execution_mode: str | None = None,
     ) -> dict[str, Any]:
-        """Arming-gated live entry with algo SL/TP via LiveBroker."""
+        """Arming-gated live / Public Lead entry with algo SL/TP via LiveBroker."""
         if self.controls.kill_switch:
             raise PermissionError("kill_switch_on")
         from futures_ai_bot.config import load_settings
+        from futures_ai_bot.execution.lead_trading import assert_public_lead_ready
         from futures_ai_bot.execution.live import LiveBroker
         from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
         from futures_ai_bot.risk.state import AccountRiskState
 
+        exec_mode = str(execution_mode or self.controls.mode or "live")
+        is_lead = exec_mode == "public_lead"
+        label = "PUBLIC LEAD" if is_lead else "LIVE"
         sym = str(symbol or self.controls.symbol).upper()
         settings = load_settings()
         if not settings.live_armed():
-            await self.log_activity("Live trade blocked — server not live-armed", level="warn")
+            await self.log_activity(f"{label} trade blocked — server not live-armed", level="warn")
             return {"ok": False, "reason": "live_not_armed"}
 
         key, secret = load_api_credentials()
         if not key or not secret:
-            await self.log_activity("Live trade blocked — API keys missing", level="error")
+            await self.log_activity(f"{label} trade blocked — API keys missing", level="error")
             return {"ok": False, "reason": "missing_credentials"}
+
+        if is_lead:
+            try:
+                lead_info = await asyncio.to_thread(
+                    lambda: assert_public_lead_ready(
+                        api_key=key, api_secret=secret, symbol=sym, require_whitelist=True
+                    )
+                )
+                await self.log_activity(
+                    f"Public Lead ready — {sym} whitelist_ok size={lead_info.get('whitelist_size')}",
+                    level="info",
+                )
+            except PermissionError as exc:
+                await self.log_activity(f"PUBLIC LEAD blocked: {exc}", level="error")
+                return {"ok": False, "reason": "public_lead_not_ready", "rejects": [str(exc)]}
+            except Exception as exc:  # noqa: BLE001
+                await self.log_activity(f"PUBLIC LEAD status check failed: {exc}", level="error")
+                return {"ok": False, "reason": "public_lead_check_failed", "rejects": [str(exc)[:200]]}
 
         # Sync risk state from last account snapshot
         bal = float(self.account_summary.get("available_balance") or self.account_summary.get("wallet_balance") or 0)
@@ -1059,7 +1087,7 @@ class BotHub:
         qty = await asyncio.to_thread(self._rounded_qty, sym, use_mark, settings)
         if qty <= 0:
             await self.log_activity(
-                f"LIVE entry blocked — qty below exchange filters for {sym} "
+                f"{label} entry blocked — qty below exchange filters for {sym} "
                 f"(need ~min notional; try higher margin or lower-priced symbol)",
                 level="error",
             )
@@ -1077,7 +1105,7 @@ class BotHub:
         )
         if not result.get("ok"):
             await self.log_activity(
-                f"LIVE entry failed: {result.get('reason')} {result.get('rejects')}",
+                f"{label} entry failed: {result.get('reason')} {result.get('rejects')}",
                 level="error",
                 extra={k: v for k, v in result.items() if k not in {"entry", "sl", "tp", "open_algo_orders"}},
             )
@@ -1092,15 +1120,16 @@ class BotHub:
         else:
             sl = use_mark * (1 + sl_pct / 100)
             tp = use_mark * (1 - tp_pct / 100) if use_fixed_tp else None
-        why_text = why or f"LIVE {side} · {reason} · {structure}"
+        why_text = why or f"{label} {side} · {reason} · {structure}"
         lev = int(self.controls.leverage)
         requested_margin = float(self.controls.margin_per_trade_usdt)
         requested_notional = requested_margin * float(lev)
         actual_notional = float(qty) * float(use_mark)
         actual_margin = actual_notional / float(lev) if lev else actual_notional
         exit_mode = "fixed_tp" if use_fixed_tp else "opposite_signal"
+        trade_mode = "public_lead" if is_lead else "live"
         trade = {
-            "position_id": f"live-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
+            "position_id": f"{trade_mode}-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
             "symbol": sym,
             "side": side,
             "entry_price": use_mark,
@@ -1121,7 +1150,7 @@ class BotHub:
             "reason": reason,
             "why": why_text,
             "opened_at": time.time(),
-            "mode": "live",
+            "mode": trade_mode,
             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
             "live_result": {
                 "reason": result.get("reason"),
@@ -1137,7 +1166,7 @@ class BotHub:
         )
         tp_txt = f"TP={tp:.4f}" if tp else "TP=hold-until-flip"
         await self.log_activity(
-            f"LIVE trade placed {side} {trade['symbol']} qty={qty} "
+            f"{label} trade placed {side} {trade['symbol']} qty={qty} "
             f"size=${actual_notional:.2f} margin≈${actual_margin:.2f} @ {use_mark:.4f} "
             f"SL={sl:.4f} {tp_txt}{bump_note} WHY: {why_text}",
             level="trade",

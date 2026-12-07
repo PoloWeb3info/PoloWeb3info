@@ -132,8 +132,10 @@
       signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
       side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
       volume_ratio_below: { icon: "░", cls: "skip", text: "Volume too weak — skip" },
-      live_not_armed: { icon: "🔒", cls: "skip", text: "Live lock still ON" },
+      live_not_armed: { icon: "🔒", cls: "skip", text: "Live / Public Lead lock still ON" },
       missing_credentials: { icon: "🔑", cls: "skip", text: "API key missing" },
+      public_lead_not_ready: { icon: "L", cls: "skip", text: "Public Lead key/status not ready" },
+      public_lead_check_failed: { icon: "L", cls: "skip", text: "Public Lead status check failed" },
       qty_below_exchange_filters: { icon: "▭", cls: "skip", text: "Size too small for this symbol" },
       protection_failed_flattened: { icon: "⚠", cls: "skip", text: "SL/TP failed — position flattened" },
       live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL (hold until flip)" },
@@ -269,9 +271,10 @@
     const c = state?.controls || {};
     const a = state?.account || {};
     const d = state?.analysis?.decision || {};
-    const live = c.mode === "live";
+    const live = c.mode === "live" || c.mode === "public_lead";
     const started = !!c.trading_enabled;
-    const armedHint = live ? "Live mode" : "Paper mode";
+    const armedHint =
+      c.mode === "public_lead" ? "Public Lead" : c.mode === "live" ? "Live Futures" : "Paper mode";
     const startHint = started ? "AUTO ON" : "AUTO OFF";
     const sigHint = d.ok
       ? `Signal ${d.side || ""} score ${fmtNum(d.score, 0)}`
@@ -1368,7 +1371,8 @@
   updateSizeHint();
 
   $("btn-apply").addEventListener("click", async () => {
-    const wantedLive = $("trade-mode").value === "live";
+    const wantedLive =
+      $("trade-mode").value === "live" || $("trade-mode").value === "public_lead";
     const st = await api("/api/controls", {
       method: "POST",
       body: JSON.stringify({
@@ -1387,7 +1391,7 @@
     applyControls(st.controls);
     if (wantedLive && st.live_block) {
       alert(
-        (st.live_block.message || "Live mode blocked") +
+        (st.live_block.message || "Live / Public Lead blocked") +
           "\n\nNeed:\n- " +
           (st.live_block.need || []).join("\n- ") +
           "\n\nReasons: " +

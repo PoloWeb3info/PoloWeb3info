@@ -84,16 +84,17 @@ def create_app() -> FastAPI:
         HUB.controls.watchlist = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
         HUB.controls.trading_enabled = True
         if settings.live_armed():
-            HUB.controls.mode = "live"
+            HUB.controls.mode = "public_lead"
             await HUB.log_activity(
-                "AUTO ON · LIVE — watching BTC/ETH/SOL/BNB. "
-                "4h Regression trend → place; hold until opposite signal (no fixed TP).",
+                "AUTO ON · PUBLIC LEAD — watching BTC/ETH/SOL/BNB. "
+                "4h Reg + 2h Stoch → place on Lead portfolio; hold until opposite signal. "
+                "Use Copy Trading Lead API key (My Lead → API).",
                 level="warn",
             )
         else:
             HUB.controls.mode = "paper"
             await HUB.log_activity(
-                "AUTO ON · PAPER — watching BTC/ETH/SOL/BNB (live not armed).",
+                "AUTO ON · PAPER — watching BTC/ETH/SOL/BNB (Public Lead / live not armed).",
             )
         try:
             await HUB.refresh_watchlist_analysis()
@@ -158,14 +159,16 @@ def create_app() -> FastAPI:
         _require_auth(request)
         patch = {k: v for k, v in body.model_dump().items() if v is not None}
         live_block = None
-        if patch.get("mode") == "live":
+        if patch.get("mode") in {"live", "public_lead"}:
             from futures_ai_bot.admin.live_arming import live_arming_status
             from futures_ai_bot.config import load_settings
 
             settings = load_settings()
             arming = live_arming_status(settings)
+            wanted = patch.get("mode")
             if not settings.live_armed():
                 patch["mode"] = "paper"
+                label = "Public Lead" if wanted == "public_lead" else "Live"
                 live_block = {
                     "blocked": True,
                     "reasons": list(arming.get("reasons") or ["live_not_armed"]),
@@ -173,11 +176,23 @@ def create_app() -> FastAPI:
                         "TRADING_MODE=live",
                         "FUTURES_LIVE_ENABLED=1",
                         "PAPER_LIMITS_VALIDATED_FOR_LIVE=1",
+                        *(
+                            [
+                                "Save Copy Trading Lead API key (Futures → Copy Trading → My Lead → API)"
+                            ]
+                            if wanted == "public_lead"
+                            else []
+                        ),
                     ],
                     "message": (
-                        "Live mode locked for safety. Server still paper-armed. "
+                        f"{label} mode locked for safety. Server still paper-armed. "
                         "Need TRADING_MODE=live + FUTURES_LIVE_ENABLED=1 + "
                         "PAPER_LIMITS_VALIDATED_FOR_LIVE=1, then restart dashboard."
+                        + (
+                            " For Public Lead, use the Lead portfolio API key (not regular Futures)."
+                            if wanted == "public_lead"
+                            else ""
+                        )
                     ),
                 }
                 await HUB.log_activity(live_block["message"], level="warn")
