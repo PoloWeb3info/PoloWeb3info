@@ -1249,59 +1249,120 @@ class SystemWorkflow:
                         "blindly_resubmitted": False,
                     }
                 else:
-                    # Prefer sized qty/USDT from §11.4 when risk size differs
-                    qty = float(order_plan.quantity or 0)
-                    if qty <= 0 and order_plan.limit_price:
-                        qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price)
-                    pending = self.backend.orders.execution.submit_pending_entry(
-                        symbol=symbol,
-                        qty=qty,
-                        limit_price=float(order_plan.limit_price or price or 0),
-                        style=order_plan.style,
-                        post_only=bool(order_plan.post_only) and order_plan.style != "marketable_limit",
-                        entry_timeout_sec=float(order_plan.entry_timeout_sec),
-                        meta={
-                            "intent_id": intent.intent_id,
+                    from spot_ta_bot.modules.futures.config import market_type_is_futures
+
+                    if market_type_is_futures():
+                        from spot_ta_bot.modules.futures.engine import open_futures_position
+
+                        mtf_block = scored.get("mtf") or {}
+                        direction = (mtf or {}).get("direction") or mtf_block.get("direction") or {}
+                        confirmation = (
+                            (mtf or {}).get("confirmation") or mtf_block.get("confirmation") or {}
+                        )
+                        fut = open_futures_position(
+                            symbol=symbol,
+                            direction_bias=str(direction.get("bias") or ""),
+                            confirmation_bias=str(confirmation.get("bias") or ""),
+                            signal_score=float(scored.get("score") or 0),
+                            mark_price=float(order_plan.limit_price or price or 0) or None,
+                        )
+                        exec_result = {
+                            "engine": "futures_usdtm",
+                            "gate": "futures_order_placement",
                             "approval_id": approval.approval_id,
-                            "signal_generated_at": _fresh.get("signal_generated_at"),
-                            "signal_age_sec": _fresh.get("age_sec"),
-                        },
-                    )
-                    exec_result = {
-                        "engine": "order_engine",
-                        "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
-                        "approval_id": approval.approval_id,
-                        "intent_id": intent.intent_id,
-                        "chase_price": False,
-                        **pending,
-                    }
-                    trade_placement.order_placed = bool(pending.get("ok"))
-                    if pending.get("executed"):
-                        trade_placement.order_placed = True
+                            "intent_id": intent.intent_id,
+                            "chase_price": False,
+                            "executed": bool(fut.get("ok")),
+                            "ok": bool(fut.get("ok")),
+                            **fut,
+                        }
+                        trade_placement.order_placed = bool(fut.get("ok"))
+                    else:
+                        # Prefer sized qty/USDT from §11.4 when risk size differs
+                        qty = float(order_plan.quantity or 0)
+                        if qty <= 0 and order_plan.limit_price:
+                            qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price)
+                        pending = self.backend.orders.execution.submit_pending_entry(
+                            symbol=symbol,
+                            qty=qty,
+                            limit_price=float(order_plan.limit_price or price or 0),
+                            style=order_plan.style,
+                            post_only=bool(order_plan.post_only) and order_plan.style != "marketable_limit",
+                            entry_timeout_sec=float(order_plan.entry_timeout_sec),
+                            meta={
+                                "intent_id": intent.intent_id,
+                                "approval_id": approval.approval_id,
+                                "signal_generated_at": _fresh.get("signal_generated_at"),
+                                "signal_age_sec": _fresh.get("age_sec"),
+                            },
+                        )
+                        exec_result = {
+                            "engine": "order_engine",
+                            "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
+                            "approval_id": approval.approval_id,
+                            "intent_id": intent.intent_id,
+                            "chase_price": False,
+                            **pending,
+                        }
+                        trade_placement.order_placed = bool(pending.get("ok"))
+                        if pending.get("executed"):
+                            trade_placement.order_placed = True
         elif order_plan.style == "market" and order_plan.ok and approval.allow and intent is not None:
-            # Live market still uses a marketable limit at the planned price (Binance Spot).
-            qty = float(order_plan.quantity or 0)
-            if qty <= 0 and (order_plan.limit_price or price):
-                qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price or price)
-            pending = self.backend.orders.execution.submit_pending_entry(
-                symbol=symbol,
-                qty=qty,
-                limit_price=float(order_plan.limit_price or price or 0),
-                style="marketable_limit",
-                post_only=False,
-                entry_timeout_sec=float(order_plan.entry_timeout_sec or 60.0),
-                meta={"intent_id": intent.intent_id, "approval_id": approval.approval_id, "from_market_style": True},
-            )
-            exec_result = {
-                "engine": "order_engine",
-                "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
-                "approval_id": approval.approval_id,
-                "intent_id": intent.intent_id,
-                "style": "marketable_limit",
-                "chase_price": False,
-                **pending,
-            }
-            trade_placement.order_placed = bool(pending.get("ok"))
+            from spot_ta_bot.modules.futures.config import market_type_is_futures
+
+            if market_type_is_futures():
+                from spot_ta_bot.modules.futures.engine import open_futures_position
+
+                mtf_block = scored.get("mtf") or {}
+                direction = (mtf or {}).get("direction") or mtf_block.get("direction") or {}
+                confirmation = (mtf or {}).get("confirmation") or mtf_block.get("confirmation") or {}
+                fut = open_futures_position(
+                    symbol=symbol,
+                    direction_bias=str(direction.get("bias") or ""),
+                    confirmation_bias=str(confirmation.get("bias") or ""),
+                    signal_score=float(scored.get("score") or 0),
+                    mark_price=float(order_plan.limit_price or price or 0) or None,
+                )
+                exec_result = {
+                    "engine": "futures_usdtm",
+                    "gate": "futures_order_placement",
+                    "approval_id": approval.approval_id,
+                    "intent_id": intent.intent_id,
+                    "style": "futures_market",
+                    "chase_price": False,
+                    "executed": bool(fut.get("ok")),
+                    "ok": bool(fut.get("ok")),
+                    **fut,
+                }
+                trade_placement.order_placed = bool(fut.get("ok"))
+            else:
+                # Live market still uses a marketable limit at the planned price (Binance Spot).
+                qty = float(order_plan.quantity or 0)
+                if qty <= 0 and (order_plan.limit_price or price):
+                    qty = float(risk.position_size_usdt or 0) / float(order_plan.limit_price or price)
+                pending = self.backend.orders.execution.submit_pending_entry(
+                    symbol=symbol,
+                    qty=qty,
+                    limit_price=float(order_plan.limit_price or price or 0),
+                    style="marketable_limit",
+                    post_only=False,
+                    entry_timeout_sec=float(order_plan.entry_timeout_sec or 60.0),
+                    meta={
+                        "intent_id": intent.intent_id,
+                        "approval_id": approval.approval_id,
+                        "from_market_style": True,
+                    },
+                )
+                exec_result = {
+                    "engine": "order_engine",
+                    "gate": "order_placement_pending" if pending.get("pending") else "pending_entry_fill",
+                    "approval_id": approval.approval_id,
+                    "intent_id": intent.intent_id,
+                    "style": "marketable_limit",
+                    "chase_price": False,
+                    **pending,
+                }
+                trade_placement.order_placed = bool(pending.get("ok"))
         elif order_plan.style == "hold_no_chase":
             exec_result = {
                 "engine": "order_engine",

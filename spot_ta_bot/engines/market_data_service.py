@@ -1,10 +1,14 @@
-"""Binance Market Data Service (Backend Engine B.1)."""
+"""Binance Market Data Service (Backend Engine B.1).
+
+Uses Spot or USDT-M Futures public client based on MARKET_TYPE.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from spot_ta_bot.market_data.binance_public import BinancePublicClient, ApiMonitor
+from spot_ta_bot.market_data.adapter import build_market_client
+from spot_ta_bot.market_data.binance_public import ApiMonitor, BinancePublicClient
 
 
 class BinanceMarketDataService:
@@ -12,7 +16,7 @@ class BinanceMarketDataService:
     engine_id = "market_data_service"
 
     def __init__(self, client: BinancePublicClient | None = None) -> None:
-        self.client = client or BinancePublicClient()
+        self.client = client or build_market_client()
 
     @property
     def monitor(self) -> ApiMonitor:

@@ -287,7 +287,7 @@ def _ticker_route_score(*, change_pct: float, quote_volume: float, max_quote_vol
 
 
 def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str, Any]:
-    """Sync watchlist to Top-N Binance spot USDT pairs by 24h quote volume (0 = unlimited)."""
+    """Sync watchlist to Top-N USDT pairs by 24h quote volume (Spot or Futures)."""
     cfg = load_config()
     if not cfg.universe_sync_enabled:
         return {
@@ -296,7 +296,32 @@ def sync_liquid_universe(client: BinancePublicClient | None = None) -> dict[str,
             "reason": "universe_sync_disabled",
             "watchlist": list(cfg.watchlist),
         }
-    client = client or BinancePublicClient()
+    # Futures mode: Top-100 USDT-M perps only.
+    try:
+        from spot_ta_bot.modules.futures.config import market_type_is_futures
+        from spot_ta_bot.modules.futures.universe import fetch_top100_usdtm_symbols
+
+        if market_type_is_futures():
+            rows = fetch_top100_usdtm_symbols()
+            cfg.watchlist = [str(r["symbol"]) for r in rows] or list(DEFAULT_WATCHLIST)
+            save_config(cfg)
+            return {
+                "ok": True,
+                "skipped": False,
+                "unlimited": False,
+                "mode": "futures_top100_usdtm",
+                "watchlist": list(cfg.watchlist),
+                "universe_size": len(cfg.watchlist),
+                "min_universe_quote_volume": cfg.min_universe_quote_volume,
+                "max_universe_pairs": cfg.max_universe_pairs,
+                "market_type": "futures",
+            }
+    except Exception:  # noqa: BLE001
+        pass
+
+    from spot_ta_bot.market_data.adapter import build_market_client
+
+    client = client or build_market_client()
     tickers = client.fetch_all_usdt_tickers_24h()
     # Prefer Top 100 path helper when ranking_mode is volume_breakout_top100.
     if str(cfg.ranking_mode or "") == "volume_breakout_top100" and int(cfg.max_universe_pairs) > 0:
