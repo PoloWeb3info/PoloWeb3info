@@ -69,6 +69,10 @@ class FuturesSettings:
     require_volume_spike: bool = False
     min_volume_ratio: float = 1.5
 
+    # Protective exits (paper/live)
+    stop_loss_pct: float = 1.0
+    take_profit_pct: float = 1.5
+
     # Capital protection stubs (wired fully in Step 5)
     risk_per_trade_pct: float = 0.25
     max_daily_loss_pct: float = 1.0
@@ -190,6 +194,8 @@ def load_settings() -> FuturesSettings:
         confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
+        stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),
+        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
         risk_per_trade_pct=_env_float("RISK_PER_TRADE_PCT", 0.25),
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 1.0),
         max_weekly_loss_pct=_env_float("MAX_WEEKLY_LOSS_PCT", 2.5),
