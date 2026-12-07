@@ -61,7 +61,7 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # AI signal: Regression trend ONLY (default 4h). BOS/CHoCH not used for entries.
+    # AI signal: 4h Regression + 2h Stochastic confirmation. BOS/CHoCH unused.
     direction_timeframe: str = "4h"
     confirmation_timeframe: str = "4h"
     mid_timeframe: str = "4h"
@@ -77,12 +77,19 @@ class FuturesSettings:
     structure_min_break_pct: float = 0.0008
     structure_bos_max_age_bars: int = 24
 
-    # Triple (BOS+CHoCH+Reg) off — regression-only entries
+    # Triple (BOS+CHoCH+Reg) off — Reg + Stoch entries
     require_triple_align: bool = False
     regression_lookback: int = 40
     regression_upper_deviation: float = 2.0
     regression_lower_deviation: float = 2.0
     regression_min_pearson_abs: float = 0.25
+
+    # Stochastic confirmation on dedicated 2h TF (chart Stoch is display-only)
+    require_stochastic_confirm: bool = True
+    stochastic_timeframe: str = "2h"
+    stoch_k_length: int = 10
+    stoch_k_smooth: int = 4
+    stoch_d_smooth: int = 4
 
     # Optional soft confirms (hard only when require_* True)
     require_volume_spike: bool = False
@@ -230,6 +237,11 @@ def load_settings() -> FuturesSettings:
         regression_upper_deviation=_env_float("REGRESSION_UPPER_DEV", 2.0),
         regression_lower_deviation=_env_float("REGRESSION_LOWER_DEV", 2.0),
         regression_min_pearson_abs=_env_float("REGRESSION_MIN_PEARSON", 0.25),
+        require_stochastic_confirm=_env_bool("REQUIRE_STOCHASTIC_CONFIRM", True),
+        stochastic_timeframe=(os.getenv("STOCHASTIC_TIMEFRAME") or "2h").strip(),
+        stoch_k_length=max(1, _env_int("STOCH_K_LENGTH", 10)),
+        stoch_k_smooth=max(1, _env_int("STOCH_K_SMOOTH", 4)),
+        stoch_d_smooth=max(1, _env_int("STOCH_D_SMOOTH", 4)),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),

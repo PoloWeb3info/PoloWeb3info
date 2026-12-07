@@ -3,16 +3,19 @@
 from futures_ai_bot.analysis.decision import TradeDecision, decide_trade
 from futures_ai_bot.analysis.regression import RegressionTrend, compute_regression_trend
 from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
+from futures_ai_bot.analysis.stochastic import StochasticSignal, summarize_stochastic
 from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
 
 __all__ = [
     "RegressionTrend",
     "ScoreBreakdown",
     "SoftContext",
+    "StochasticSignal",
     "TradeDecision",
     "TripleAlign",
     "align_bos_choch_regression",
     "compute_regression_trend",
     "decide_trade",
     "score_structure_side",
+    "summarize_stochastic",
 ]

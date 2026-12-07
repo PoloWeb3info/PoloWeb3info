@@ -121,7 +121,10 @@ def test_end_to_end_structure_score_risk_paper() -> None:
     decision = decide_trade(
         mtf,
         settings=FuturesSettings(
-            require_htf_align=False, require_structure_align=False, require_triple_align=False
+            require_htf_align=False,
+            require_structure_align=False,
+            require_triple_align=False,
+            require_stochastic_confirm=False,
         ),
         soft=SoftContext(rsi=55, ema_trend="bullish", volume_ratio=1.6),
         regression=compute_regression_trend(rows, lookback=40, min_pearson_abs=0.1, hit_lookback=5),

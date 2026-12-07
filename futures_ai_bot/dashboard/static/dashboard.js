@@ -109,6 +109,7 @@
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
       regression_signal_ok: { icon: "R", cls: "ok", text: "4h Regression signal — trade allowed" },
+      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch agree — trade allowed" },
       bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "Legacy triple align (disabled)" },
       mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "Structure clear (optional)" },
       tf_not_aligned: { icon: "≠", cls: "wait", text: "Structure unclear — wait" },
@@ -116,11 +117,14 @@
       confirmation_unclear: { icon: "?", cls: "wait", text: "Confirmation unclear — wait" },
       direction_unclear: { icon: "?", cls: "wait", text: "Direction unclear — wait" },
       triple_not_aligned: { icon: "↯", cls: "wait", text: "Triple not aligned (disabled path)" },
-      missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Regression only" },
-      missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Regression only" },
+      missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Reg + Stoch" },
+      missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Reg + Stoch" },
       regression_not_ready: { icon: "R", cls: "wait", text: "4h Regression not ready" },
       regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting 4h Reg up/down/base hit" },
-      regression_only: { icon: "R", cls: "ok", text: "Regression-only mode" },
+      regression_only: { icon: "R", cls: "ok", text: "Regression path" },
+      regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch path" },
+      stoch_not_ready: { icon: "S", cls: "wait", text: "2h Stochastic not ready — wait" },
+      stoch_not_confirming: { icon: "S", cls: "wait", text: "2h Stoch against Regression — wait" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
       htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
       htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
@@ -297,6 +301,7 @@
     const place = !!d.ok;
     const tri = a.triple || d.triple || {};
     const reg = a.regression || {};
+    const st = a.stochastic || d.stochastic || {};
     const ch = a.reg_channel || {};
     const counts = ch.counts || reg.signal_counts || {};
     const hit = ch.hit || reg.channel_hit;
@@ -304,6 +309,8 @@
     const hitLabel = hit
       ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
       : "no hit";
+    const stochMove = st.move || "—";
+    const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
@@ -316,6 +323,8 @@
         <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
         <span class="meta-pill"><span class="reason-ico">4h</span>${a.regression_tf || "4h"}</span>
+        <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
+        <span class="meta-pill"><span class="reason-ico">2h</span>${a.stochastic_tf || st.timeframe || "2h"} K ${stochK}</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">↕</span>Hit ${hitLabel}</span>
@@ -326,11 +335,11 @@
         <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h"]).join(" + ")}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "2h"]).join(" + ")}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_only")} ${place ? reasonChip(d.reason || "regression_signal_ok") : ""}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_stoch")} ${place ? reasonChip(d.reason || "reg_stoch_confirmed") : ""}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);

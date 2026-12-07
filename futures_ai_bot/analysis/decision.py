@@ -12,6 +12,7 @@ from futures_ai_bot.analysis.scoring import (
     score_regression_side,
     score_structure_side,
 )
+from futures_ai_bot.analysis.stochastic import StochasticSignal
 from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
 from futures_ai_bot.config.settings import FuturesSettings, load_settings
 from futures_ai_bot.structure.htf import HTFBias
@@ -33,8 +34,9 @@ class TradeDecision:
     mtf_reason: str = ""
     triple: dict[str, Any] = field(default_factory=dict)
     htf: dict[str, Any] = field(default_factory=dict)
+    stochastic: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "Deterministic 4h Regression trend only — not a profitability promise."
+        "Deterministic 4h Regression + 2h Stochastic confirm — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -52,6 +54,7 @@ def _reject(
     side: Side | None = None,
     triple: dict[str, Any] | None = None,
     htf: dict[str, Any] | None = None,
+    stochastic: dict[str, Any] | None = None,
 ) -> TradeDecision:
     return TradeDecision(
         ok=False,
@@ -65,6 +68,7 @@ def _reject(
         mtf_reason=mtf_reason,
         triple=triple or {},
         htf=htf or {},
+        stochastic=stochastic or {},
     )
 
 
@@ -76,12 +80,14 @@ def decide_trade(
     signal_age_sec: float | None = None,
     regression: RegressionTrend | None = None,
     htf: HTFBias | None = None,
+    stochastic: StochasticSignal | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL from 4h Regression by default (BOS/CHoCH optional/off)."""
+    """Return BUY/SELL when 4h Regression and 2h Stochastic agree (default)."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
-    mtf_reason = mtf.reason if mtf is not None else "regression_only"
+    stoch_dict = stochastic.as_dict() if stochastic else {}
+    mtf_reason = mtf.reason if mtf is not None else "regression_stoch"
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
@@ -89,6 +95,7 @@ def decide_trade(
             rejects=["signal_stale"],
             mtf_reason=mtf_reason,
             htf=htf_dict,
+            stochastic=stoch_dict,
         )
 
     # --- Optional structure / BOS/CHoCH gates (off by default) ---
@@ -99,6 +106,7 @@ def decide_trade(
                 rejects=["missing_mtf"],
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         if mtf.reason == "tf_not_aligned" or (
             mtf.direction.character in {"bullish", "bearish"}
@@ -110,6 +118,7 @@ def decide_trade(
                 rejects=["tf_not_aligned"],
                 mtf_reason=mtf.reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         if mtf.bias not in {"bullish", "bearish"} or mtf.reason == "no_clear_structure":
             return _reject(
@@ -117,6 +126,7 @@ def decide_trade(
                 rejects=["no_clear_structure"],
                 mtf_reason=mtf.reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         if not mtf.agreed:
             return _reject(
@@ -124,6 +134,7 @@ def decide_trade(
                 rejects=["tf_not_aligned", mtf.reason],
                 mtf_reason=mtf.reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
 
     if bool(settings.require_htf_align):
@@ -134,6 +145,7 @@ def decide_trade(
                 soft_notes=htf.notes if htf else (),
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         if (
             mtf is not None
@@ -146,6 +158,7 @@ def decide_trade(
                 soft_notes=htf.notes,
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
 
     triple: TripleAlign | None = None
@@ -156,6 +169,7 @@ def decide_trade(
                 rejects=["missing_mtf"],
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         triple = align_bos_choch_regression(mtf, regression, settings=settings)
         if not triple.ok:
@@ -175,6 +189,7 @@ def decide_trade(
                 mtf_reason=mtf_reason,
                 triple=triple.as_dict(),
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
 
     # --- Side from Regression (primary path) ---
@@ -186,6 +201,7 @@ def decide_trade(
                 rejects=["missing_regression"],
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         if regression.channel_signal in {"BUY", "SELL"}:
             side = regression.channel_signal  # type: ignore[assignment]
@@ -205,6 +221,7 @@ def decide_trade(
                 soft_notes=tuple(regression.notes),
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
     else:
         if mtf is None or mtf.bias not in {"bullish", "bearish"}:
@@ -213,16 +230,49 @@ def decide_trade(
                 rejects=["no_clear_structure"],
                 mtf_reason=mtf_reason,
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
         side = "BUY" if mtf.bias == "bullish" else "SELL"
 
     assert side is not None
+
+    # --- Stochastic confirmation (2h): Reg Down + Stoch down = SELL; Reg Up + Stoch up = BUY ---
+    if bool(settings.require_stochastic_confirm):
+        if stochastic is None or not stochastic.ok or stochastic.move not in {"up", "down"}:
+            return _reject(
+                reason="stoch_not_ready",
+                rejects=["stoch_not_ready"]
+                + (list(stochastic.notes) if stochastic else ["missing_stochastic"]),
+                side=side,
+                mtf_reason=mtf_reason,
+                triple=triple.as_dict() if triple else {},
+                htf=htf_dict,
+                stochastic=stoch_dict,
+            )
+        want_move = "up" if side == "BUY" else "down"
+        if stochastic.move != want_move:
+            return _reject(
+                reason="stoch_not_confirming",
+                rejects=[
+                    "stoch_not_confirming",
+                    f"reg={side}",
+                    f"stoch_move={stochastic.move}",
+                ],
+                soft_notes=tuple(stochastic.notes),
+                side=side,
+                mtf_reason=mtf_reason,
+                triple=triple.as_dict() if triple else {},
+                htf=htf_dict,
+                stochastic=stoch_dict,
+            )
+
     if side == "BUY" and not settings.allow_long:
         return _reject(
             reason="side_disabled",
             rejects=["side_disabled_long"],
             side=side,
             htf=htf_dict,
+            stochastic=stoch_dict,
         )
     if side == "SELL" and not settings.allow_short:
         return _reject(
@@ -230,6 +280,7 @@ def decide_trade(
             rejects=["side_disabled_short"],
             side=side,
             htf=htf_dict,
+            stochastic=stoch_dict,
         )
 
     if settings.require_volume_spike:
@@ -241,6 +292,7 @@ def decide_trade(
                 mtf_reason=mtf_reason,
                 triple=triple.as_dict() if triple else {},
                 htf=htf_dict,
+                stochastic=stoch_dict,
             )
 
     if not bool(settings.require_structure_align) and not bool(settings.require_triple_align):
@@ -250,7 +302,10 @@ def decide_trade(
             min_volume_ratio=settings.min_volume_ratio,
             regression=regression,
         )
-        ok_reason = "regression_signal_ok"
+        if bool(settings.require_stochastic_confirm):
+            ok_reason = "reg_stoch_confirmed"
+        else:
+            ok_reason = "regression_signal_ok"
     else:
         assert mtf is not None
         breakdown = score_structure_side(
@@ -267,17 +322,24 @@ def decide_trade(
         )
 
     score = float(breakdown.total)
+    soft_notes = list(breakdown.notes)
+    if stochastic is not None and stochastic.ok:
+        soft_notes.append(f"stoch_{stochastic.move}")
+        if stochastic.k is not None:
+            soft_notes.append(f"stoch_k={stochastic.k:.1f}")
+
     if score < float(settings.min_signal_score):
         return _reject(
             reason="score_below_floor",
             rejects=[f"score_below_floor:{settings.min_signal_score}"],
             score=score,
-            soft_notes=breakdown.notes,
+            soft_notes=tuple(soft_notes),
             breakdown=dict(breakdown.parts),
             mtf_reason=mtf_reason,
             side=side,
             triple=triple.as_dict() if triple else {},
             htf=htf_dict,
+            stochastic=stoch_dict,
         )
 
     tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
@@ -288,7 +350,7 @@ def decide_trade(
         tier=tier,
         reason=ok_reason,
         rejects=(),
-        soft_notes=breakdown.notes,
+        soft_notes=tuple(dict.fromkeys(soft_notes)),
         breakdown=dict(breakdown.parts),
         mtf_reason=mtf_reason,
         triple=triple.as_dict() if triple else (
@@ -303,4 +365,5 @@ def decide_trade(
             else {}
         ),
         htf=htf_dict,
+        stochastic=stoch_dict,
     )

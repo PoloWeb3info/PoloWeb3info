@@ -350,16 +350,22 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """Regression trend only (4h) — no BOS/CHoCH entry signals."""
+        """4h Regression + 2h Stochastic confirmation — no BOS/CHoCH entries."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
+        from futures_ai_bot.analysis.stochastic import summarize_stochastic
         from futures_ai_bot.config import load_settings
 
         settings = load_settings()
         tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
-        rows_4h = await asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120)
+        tf_stoch = settings.stochastic_timeframe or settings.htf_2h_timeframe or "2h"
+        rows_4h, rows_2h = await asyncio.gather(
+            asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
+            asyncio.to_thread(self._public.klines, sym, tf_stoch, limit=120),
+        )
         candles_4h = parse_kline_rows(rows_4h)
+        candles_2h = parse_kline_rows(rows_2h)
         if len(candles_4h) < 20:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
@@ -370,6 +376,14 @@ class BotHub:
             lower_deviation=float(settings.regression_lower_deviation),
             min_pearson_abs=float(settings.regression_min_pearson_abs),
             extend_lines=True,
+        )
+        stoch = summarize_stochastic(
+            candles_2h,
+            timeframe=tf_stoch,
+            k_length=int(settings.stoch_k_length),
+            k_smooth=int(settings.stoch_k_smooth),
+            d_smooth=int(settings.stoch_d_smooth),
+            wait_for_close=True,
         )
 
         vols = [c["volume"] for c in candles_4h[-21:-1] if c.get("volume")]
@@ -384,6 +398,7 @@ class BotHub:
             signal_age_sec=0.0,
             regression=regression,
             htf=None,
+            stochastic=stoch,
         )
         reg_times: list[int] = []
         for c in candles_4h[regression.start_index : regression.end_index + 1]:
@@ -401,9 +416,12 @@ class BotHub:
         ch_sig = regression.channel_signal
         hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel hit"
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
+        stoch_txt = f"2h Stoch {stoch.move}"
+        if stoch.k is not None:
+            stoch_txt += f" K={stoch.k:.1f}"
         if decision.ok:
             why_place = (
-                f"{decision.side} — 4h Regression only ({hit_txt}); "
+                f"{decision.side} — 4h Reg ({hit_txt}) + {stoch_txt}; "
                 f"score {decision.score:.1f}; r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
@@ -411,7 +429,8 @@ class BotHub:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"Reg={regression.bias} ({hit_txt}); {count_txt}; score={decision.score:.1f}"
+                f"Reg={regression.bias} ({hit_txt}); {stoch_txt}; {count_txt}; "
+                f"score={decision.score:.1f}"
             )
         return {
             "ts": time.time(),
@@ -419,14 +438,15 @@ class BotHub:
             "status": "ok",
             "bias": regression.bias,
             "mtf_agreed": decision.ok,
-            "mtf_reason": "regression_only",
-            "signal_timeframes": [tf_reg],
+            "mtf_reason": "regression_stoch",
+            "signal_timeframes": [tf_reg, tf_stoch],
             "structure_tf": None,
             "regression_tf": tf_reg,
+            "stochastic_tf": tf_stoch,
             "direction_tf": tf_reg,
-            "confirmation_tf": tf_reg,
+            "confirmation_tf": tf_stoch,
             "direction_character": regression.bias,
-            "confirmation_character": regression.bias,
+            "confirmation_character": stoch.move,
             "htf": {},
             "tf_4h_character": regression.bias,
             "last_event": None,
@@ -444,6 +464,7 @@ class BotHub:
                 "last_lower": regression.last_lower,
                 "timeframe": tf_reg,
             },
+            "stochastic": stoch.as_dict(),
             "triple": triple,
             "decision": decision.as_dict(),
             "why_place": why_place,

@@ -44,11 +44,12 @@ def _bull_reg():
 
 
 def _unit_settings(**kwargs) -> FuturesSettings:
-    """Default live path: regression-only (no BOS/CHoCH)."""
+    """Unit path: regression-only unless a test opts into Stoch confirm."""
     base = dict(
         require_htf_align=False,
         require_structure_align=False,
         require_triple_align=False,
+        require_stochastic_confirm=False,
     )
     base.update(kwargs)
     return replace(FuturesSettings(), **base)

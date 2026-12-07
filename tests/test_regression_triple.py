@@ -142,7 +142,10 @@ def test_no_channel_hit_falls_back_to_slope_bias() -> None:
 
 def test_decide_trade_requires_regression_object() -> None:
     settings = FuturesSettings(
-        require_htf_align=False, require_structure_align=False, require_triple_align=False
+        require_htf_align=False,
+        require_structure_align=False,
+        require_triple_align=False,
+        require_stochastic_confirm=False,
     )
     missing = decide_trade(None, settings=settings, regression=None)
     assert missing.ok is False
@@ -156,7 +159,10 @@ def test_decide_trade_places_on_channel_buy_with_structure() -> None:
     rows[-1] = last
     reg = compute_regression_trend(rows, lookback=40, min_pearson_abs=0.05, hit_lookback=5)
     settings = FuturesSettings(
-        require_htf_align=False, require_structure_align=False, require_triple_align=False
+        require_htf_align=False,
+        require_structure_align=False,
+        require_triple_align=False,
+        require_stochastic_confirm=False,
     )
     if reg.channel_signal == "BUY" or reg.bias == "bullish":
         ok = decide_trade(None, settings=settings, soft=SoftContext(rsi=55), regression=reg)
