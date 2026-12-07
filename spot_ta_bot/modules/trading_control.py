@@ -59,8 +59,13 @@ def control_state() -> dict[str, Any]:
     from spot_ta_bot.security import security_state
 
     sec = security_state()
+    import os as _os
+
+    market_type = (_os.getenv("MARKET_TYPE") or _os.getenv("TRADE_MARKET") or "futures").strip().lower()
     return {
         "controls": ctrl.as_dict(),
+        "market_type": market_type,
+        "futures_mode": market_type in {"futures", "usdtm", "perp", "perpetual", "fapi"},
         "execution_mode": mode,
         "pending_orders_open": pending,
         "open_position": open_pos,

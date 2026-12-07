@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
+
 ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "dashboard", "title": "Dashboard", "path": "/api/admin/dashboard/"},
     {"id": "trading_control", "title": "Trading Control Center", "path": "/api/admin/trading-control/"},
+    {"id": "futures_execution", "title": "Futures Execution", "path": "/api/admin/futures-execution/"},
     {"id": "exchange_api", "title": "Exchange API Management", "path": "/api/admin/exchange-api/"},
     {"id": "market_scanner", "title": "Market Scanner", "path": "/api/admin/market-scanner/"},
     {
@@ -42,3 +45,20 @@ ADMIN_MODULES: tuple[dict[str, str], ...] = (
     {"id": "logs", "title": "System Logs", "path": "/api/admin/logs/"},
     {"id": "security", "title": "Security Settings", "path": "/api/admin/security/"},
 )
+
+
+def _is_futures_mode() -> bool:
+    raw = (os.getenv("MARKET_TYPE") or os.getenv("TRADE_MARKET") or "futures").strip().lower()
+    return raw in {"futures", "usdtm", "perp", "perpetual", "fapi"}
+
+
+def get_admin_modules() -> tuple[dict[str, str], ...]:
+    """Return visible admin modules for current market mode.
+
+    Futures-first deploys hide spot/paper-oriented workflow pages that confuse
+    operators about where live entries are actually placed.
+    """
+    if not _is_futures_mode():
+        return ADMIN_MODULES
+    hidden = {"paper_trading", "trade_placement"}
+    return tuple(m for m in ADMIN_MODULES if str(m.get("id")) not in hidden)

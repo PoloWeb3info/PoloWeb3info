@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from spot_ta_bot.admin.deps import PASSWORD, SESSION_COOKIE, STATUS_PATH, require_admin
-from spot_ta_bot.admin.modules import ADMIN_MODULES
+from spot_ta_bot.admin.modules import get_admin_modules
 from spot_ta_bot.admin.ws_hub import (
     ADMIN_WS_ENABLED,
     ADMIN_WS_PATH,
@@ -32,6 +32,7 @@ from spot_ta_bot.admin.modules import (
     database,
     database_structure,
     exchange_api,
+    futures_execution,
     indicators,
     logs,
     market_scanner,
@@ -187,6 +188,7 @@ for mod in (
     dashboard,
     trading_control,
     exchange_api,
+    futures_execution,
     market_scanner,
     volume_breakout_top100,
     chart_analysis,
@@ -228,7 +230,8 @@ for mod in (
 
 @app.get("/api/admin/modules")
 async def list_modules(_: None = Depends(require_admin)) -> dict[str, Any]:
-    return {"ok": True, "count": len(ADMIN_MODULES), "modules": list(ADMIN_MODULES)}
+    mods = get_admin_modules()
+    return {"ok": True, "count": len(mods), "modules": list(mods)}
 
 
 @app.get("/api/health")
@@ -278,7 +281,7 @@ async def health() -> dict[str, Any]:
         if fut_wallet
         else None,
         "api_ok": (st.get("api_monitor") or {}).get("ok"),
-        "admin_modules": len(ADMIN_MODULES),
+        "admin_modules": len(get_admin_modules()),
         "backend_engines": len(BACKEND_ENGINES),
         "balance_source": st.get("balance_source")
         or (st.get("account_overview") or {}).get("balance_source")
@@ -297,9 +300,10 @@ async def status(_: None = Depends(require_admin)) -> dict[str, Any]:
 
 @app.get("/", response_class=HTMLResponse)
 async def home() -> str:
+    mods = get_admin_modules()
     nav = "".join(
         f'<button type="button" data-path="{m["path"]}" data-id="{m["id"]}">{m["title"]}</button>'
-        for m in ADMIN_MODULES
+        for m in mods
     )
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -1095,6 +1099,11 @@ const CONTROLS = [
   {{action:'emergency_kill_switch', title:'Emergency Kill Switch', detail:'Disable entries + safety policy', danger:true}},
   {{action:'clear_kill_switch', title:'Clear Kill Switch', detail:'Re-arm after review'}},
 ];
+const FUTURES_HIDDEN_ACTIONS = new Set([
+  'enable_paper_trading',
+  'disable_paper_trading',
+  'close_simulated_positions',
+]);
 let active = '/api/admin/dashboard/';
 // Polling off by default — live updates come from WebSocket push.
 let autoOn = !!(ADMIN_LIVE && ADMIN_LIVE.auto_refresh_default);
@@ -2785,6 +2794,8 @@ document.getElementById('ex-actions').addEventListener('click', (e) => {{
 function renderControls(j) {{
   const c = (j.controls || {{}});
   const gate = j.live_gate || {{}};
+  const mt = String(j.market_type || '').toLowerCase();
+  const isFutures = ['futures','usdtm','perp','perpetual','fapi'].includes(mt);
   const liveAllowed = !!gate.live_orders_allowed;
   const flags = [
     ['scanner', c.scanner_enabled],
@@ -2861,7 +2872,8 @@ function renderControls(j) {{
       locked: !liveAllowed,
     }},
   ];
-  document.getElementById('ctrl-toggles').innerHTML = toggles.map(t => `
+  const visibleToggles = isFutures ? toggles.filter(t => t.id !== 'paper') : toggles;
+  document.getElementById('ctrl-toggles').innerHTML = visibleToggles.map(t => `
     <div class="sw-card ${{t.locked ? 'locked' : ''}}">
       <div>
         <div class="sw-title">${{t.title}}</div>
@@ -2874,7 +2886,10 @@ function renderControls(j) {{
       </label>
     </div>`).join('');
 
-  document.getElementById('ctrl-grid').innerHTML = CONTROLS.map(b =>
+  const visibleControls = isFutures
+    ? CONTROLS.filter(b => !['enable_paper_trading','disable_paper_trading','close_simulated_positions'].includes(b.action))
+    : CONTROLS;
+  document.getElementById('ctrl-grid').innerHTML = visibleControls.map(b =>
     `<button type="button" class="ctrl-btn ${{b.danger ? 'danger' : (b.warn ? 'warn' : '')}}" data-action="${{b.action}}"><span class="t">${{b.title}}</span><span class="d">${{b.detail}}</span></button>`
   ).join('');
 }}
