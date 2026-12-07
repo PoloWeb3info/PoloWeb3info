@@ -804,10 +804,12 @@
       state.market = msg.market;
       state.account = msg.account || state.account;
       state.analysis = msg.analysis || state.analysis;
+      if (msg.analyses) state.analyses = msg.analyses;
       state.exchange_positions = msg.exchange_positions || state.exchange_positions;
       state.open_orders = msg.open_orders || state.open_orders;
       renderTicker(msg.market, state.account);
       if (msg.analysis) renderAnalysis(msg.analysis);
+      if (msg.analyses) renderPairStrip();
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.chart) {
