@@ -123,17 +123,30 @@ def create_app() -> FastAPI:
     async def controls(body: ControlsBody, request: Request) -> dict[str, Any]:
         _require_auth(request)
         patch = {k: v for k, v in body.model_dump().items() if v is not None}
+        live_block = None
         if patch.get("mode") == "live":
+            from futures_ai_bot.admin.live_arming import live_arming_status
             from futures_ai_bot.config import load_settings
 
             settings = load_settings()
+            arming = live_arming_status(settings)
             if not settings.live_armed():
                 patch["mode"] = "paper"
-                await HUB.log_activity(
-                    "Live mode requested but not armed — staying paper. "
-                    "Need trading_mode=live + FUTURES_LIVE_ENABLED + PAPER_LIMITS_VALIDATED_FOR_LIVE.",
-                    level="warn",
-                )
+                live_block = {
+                    "blocked": True,
+                    "reasons": list(arming.get("reasons") or ["live_not_armed"]),
+                    "need": [
+                        "TRADING_MODE=live",
+                        "FUTURES_LIVE_ENABLED=1",
+                        "PAPER_LIMITS_VALIDATED_FOR_LIVE=1",
+                    ],
+                    "message": (
+                        "Live mode locked for safety. Server still paper-armed. "
+                        "Need TRADING_MODE=live + FUTURES_LIVE_ENABLED=1 + "
+                        "PAPER_LIMITS_VALIDATED_FOR_LIVE=1, then restart dashboard."
+                    ),
+                }
+                await HUB.log_activity(live_block["message"], level="warn")
         ctrl = await HUB.update_controls(patch)
         if "trading_enabled" in patch:
             await HUB.log_activity(
@@ -143,7 +156,10 @@ def create_app() -> FastAPI:
         if "symbol" in patch or "interval" in patch or "chart_source" in patch:
             await HUB.refresh_klines()
             await HUB.refresh_market()
-        return {"ok": True, "controls": ctrl.as_dict()}
+        out = {"ok": True, "controls": ctrl.as_dict()}
+        if live_block:
+            out["live_block"] = live_block
+        return out
 
     @app.get("/api/settings/api-keys")
     async def get_api_keys(request: Request) -> dict[str, Any]:

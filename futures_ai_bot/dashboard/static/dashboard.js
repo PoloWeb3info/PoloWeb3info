@@ -680,6 +680,7 @@
   });
 
   $("btn-apply").addEventListener("click", async () => {
+    const wantedLive = $("trade-mode").value === "live";
     const st = await api("/api/controls", {
       method: "POST",
       body: JSON.stringify({
@@ -696,6 +697,15 @@
       }),
     });
     applyControls(st.controls);
+    if (wantedLive && st.live_block) {
+      alert(
+        (st.live_block.message || "Live mode blocked") +
+          "\n\nNeed:\n- " +
+          (st.live_block.need || []).join("\n- ") +
+          "\n\nReasons: " +
+          (st.live_block.reasons || []).join(", ")
+      );
+    }
   });
 
   async function manual(side) {
