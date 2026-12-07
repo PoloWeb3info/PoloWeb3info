@@ -242,6 +242,7 @@ button.pair-chip:hover { border-color: var(--accent); }
 .chart-legend .sw.choch-long { background: #22d3ee; border-radius: 50%; }
 .chart-legend .sw.choch-short { background: #c084fc; border-radius: 50%; }
 .chart-legend .sw.reg { background: #e6c07b; }
+.chart-legend .sw.reg30 { background: #61afef; }
 .chart-legend .sw.stoch-k { background: #2962ff; }
 .chart-legend .sw.stoch-d { background: #ff6d00; }
 .chart-legend .sw.sl { background: #f07178; height: 3px; width: 12px; }

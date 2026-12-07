@@ -10,6 +10,9 @@
   let regBaseSeries = null;
   let regUpSeries = null;
   let regDownSeries = null;
+  let reg30BaseSeries = null;
+  let reg30UpSeries = null;
+  let reg30DownSeries = null;
   let stochKSeries = null;
   let stochDSeries = null;
   let priceLines = [];
@@ -264,6 +267,9 @@
     if (regBaseSeries) regBaseSeries.setData([]);
     if (regUpSeries) regUpSeries.setData([]);
     if (regDownSeries) regDownSeries.setData([]);
+    if (reg30BaseSeries) reg30BaseSeries.setData([]);
+    if (reg30UpSeries) reg30UpSeries.setData([]);
+    if (reg30DownSeries) reg30DownSeries.setData([]);
     if (stochKSeries) stochKSeries.setData([]);
     if (stochDSeries) stochDSeries.setData([]);
     const title = $("chart-title");
@@ -669,7 +675,7 @@
       priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
-      title: "Reg base",
+      title: "4h Reg base",
     });
     regUpSeries = tvChart.addLineSeries({
       color: "#3ecf8e",
@@ -678,7 +684,7 @@
       priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
-      title: "Reg up",
+      title: "4h Reg up",
     });
     regDownSeries = tvChart.addLineSeries({
       color: "#f07178",
@@ -687,7 +693,34 @@
       priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
-      title: "Reg down",
+      title: "4h Reg down",
+    });
+    // 30m Reg confirm channel (thinner / cooler colors)
+    reg30BaseSeries = tvChart.addLineSeries({
+      color: "#61afef",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      title: "30m Reg base",
+    });
+    reg30UpSeries = tvChart.addLineSeries({
+      color: "#56b6c2",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      title: "30m Reg up",
+    });
+    reg30DownSeries = tvChart.addLineSeries({
+      color: "#c678dd",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      title: "30m Reg down",
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
     const stochScaleOpts = {
@@ -1062,10 +1095,12 @@
         : state?.analyses?.[focus]?.mark || state?.mark_price;
     syncMarkLine(markPx);
 
-    // Regression: only when analysis channel changes
+    // Regression: 4h + 30m channels — redraw when either changes
     const regLines = state?.analysis?.regression_lines || {};
+    const regLines30 = state?.analysis?.regression_lines_30m || {};
     const reg = state?.analysis?.regression;
-    const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}`;
+    const reg30 = state?.analysis?.regression_30m;
+    const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${reg30?.pearson_r}:${reg30?.last_base}:${(regLines30.base || []).length}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const toLine = (pts) =>
         (pts || [])
@@ -1079,6 +1114,9 @@
       if (regBaseSeries) regBaseSeries.setData(toLine(regLines.base));
       if (regUpSeries) regUpSeries.setData(toLine(regLines.up));
       if (regDownSeries) regDownSeries.setData(toLine(regLines.down));
+      if (reg30BaseSeries) reg30BaseSeries.setData(toLine(regLines30.base));
+      if (reg30UpSeries) reg30UpSeries.setData(toLine(regLines30.up));
+      if (reg30DownSeries) reg30DownSeries.setData(toLine(regLines30.down));
       lastRegSig = regSig;
     }
 

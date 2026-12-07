@@ -416,15 +416,20 @@ class BotHub:
             htf=None,
             stochastic=stoch,
         )
-        reg_times: list[int] = []
-        for c in candles_4h[regression.start_index : regression.end_index + 1]:
-            t = int(c.get("open_time") or 0)
-            if t > 2_000_000_000_000:
-                t = t // 1000
-            reg_times.append(t)
-        if regression.extend_lines and reg_times:
-            step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 14_400
-            reg_times = [reg_times[0], reg_times[-1] + step * 8]
+        def _reg_line_times(candles: list[dict], reg: Any, *, default_step: int) -> list[int]:
+            times: list[int] = []
+            for c in candles[reg.start_index : reg.end_index + 1]:
+                t = int(c.get("open_time") or 0)
+                if t > 2_000_000_000_000:
+                    t = t // 1000
+                times.append(t)
+            if reg.extend_lines and times:
+                step = max(1, times[-1] - times[-2]) if len(times) >= 2 else default_step
+                times = [times[0], times[-1] + step * 8]
+            return times
+
+        reg_times = _reg_line_times(candles_4h, regression, default_step=14_400)
+        reg_times_30m = _reg_line_times(candles_30m, regression_30m, default_step=1_800)
         triple = decision.triple or {}
         mark = float(candles_4h[-1].get("close") or 0)
         counts = dict(regression.signal_counts or {})
@@ -479,6 +484,7 @@ class BotHub:
                 "30m": regression_30m.as_dict(),
             },
             "regression_lines": regression.chart_lines(times=reg_times),
+            "regression_lines_30m": regression_30m.chart_lines(times=reg_times_30m),
             "reg_channel": {
                 "hit": hit,
                 "signal": ch_sig,
