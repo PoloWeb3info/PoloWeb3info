@@ -137,23 +137,17 @@
           <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
         </section>
 
-        <section class="panel">
-          <div class="panel-head"><h2>Live analysis</h2><span class="muted">MTF structure + score</span></div>
+        <section class="panel signal-board">
+          <div class="panel-head"><h2>Signal board</h2><span class="muted">easy view</span></div>
+          <div id="bot-status" class="status-strip">Checking…</div>
           <div id="analysis" class="list"></div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><h2>Why trade / reject</h2><span class="muted">side panel reason</span></div>
           <div id="why" class="list"></div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><h2>Signals</h2><span class="muted">when / score / why</span></div>
+          <div class="panel-head subhead"><h3>Recent signals</h3></div>
           <div id="signals" class="list"></div>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Paper positions</h2><span class="muted">entry · SL · TP · why</span></div>
+          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL · TP · why</span></div>
           <div id="opens" class="list"></div>
         </section>
 
@@ -201,8 +195,8 @@
         <hr class="sep" />
         <h3>Safety</h3>
         <ul class="muted checklist">
-          <li>Live trading stays gated until FUTURES_LIVE_ENABLED + paper validation</li>
-          <li>Dashboard never requests withdraw permission</li>
+          <li>Live is armed on server — press Start to allow entries</li>
+          <li>Keep Binance Withdrawals OFF on the API key</li>
           <li>Kill switch forces Stop and blocks new entries</li>
           <li>No profitability promise</li>
         </ul>

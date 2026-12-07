@@ -199,12 +199,91 @@ button.active-tab { border-color: var(--accent); color: var(--accent); }
 .foot { font-size: 0.78rem; }
 .why-banner {
   margin-top: 8px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #121820;
-  font-size: 0.86rem;
-  line-height: 1.4;
+  font-size: 0.9rem;
+  line-height: 1.45;
 }
 .why-banner.ok { color: var(--good); border-color: #2f6b4f; }
 .why-banner.no { color: var(--warn); }
+
+.status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #121820;
+  font-size: 0.78rem;
+}
+.status-chip .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.status-chip.on .dot { background: var(--good); }
+.status-chip.warn .dot { background: var(--warn); }
+.status-chip.off .dot { background: var(--bad); }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.badge-long { background: rgba(62,207,142,0.15); color: var(--good); }
+.badge-short { background: rgba(240,113,120,0.15); color: var(--bad); }
+.badge-wait { background: rgba(230,192,123,0.15); color: var(--warn); }
+.badge-ok { background: rgba(61,156,253,0.15); color: var(--accent); }
+.badge-score {
+  background: #0c1117;
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.icon-tri {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+}
+.icon-tri.up { border-bottom: 8px solid var(--good); }
+.icon-tri.down { border-top: 8px solid var(--bad); }
+
+.signal-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: #121820;
+  display: grid;
+  gap: 6px;
+}
+.signal-card .top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.signal-card .reason-line {
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+.signal-board .subhead { margin-top: 12px; }
+.signal-board .subhead h3 { margin: 0; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
