@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from futures_ai_bot.analysis import SoftContext, decide_trade, score_structure_side
+from futures_ai_bot.analysis import SoftContext, compute_regression_trend, decide_trade, score_structure_side
 from futures_ai_bot.config.settings import FuturesSettings
 from futures_ai_bot.structure import summarize_mtf_structure
 
@@ -17,14 +17,22 @@ def _load(name: str) -> dict:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
+def _bull_rows():
+    return _load("structure_bullish_bos.json")["candles"]
+
+
 def _bull_mtf():
-    rows = _load("structure_bullish_bos.json")["candles"]
+    rows = _bull_rows()
     return summarize_mtf_structure(
         direction_candles=rows,
         confirmation_candles=rows,
         pivot_n=2,
         break_mode="close",
     )
+
+
+def _bull_reg():
+    return compute_regression_trend(_bull_rows(), lookback=40, min_pearson_abs=0.1)
 
 
 def _conflict_mtf():
@@ -45,12 +53,17 @@ def test_aligned_bullish_clears_score_floor() -> None:
     scored = score_structure_side(side="BUY", mtf=mtf)
     assert scored.total >= 80.0, scored.as_dict()
 
-    decision = decide_trade(mtf, settings=FuturesSettings(), soft=SoftContext(rsi=55, ema_trend="bullish"))
+    decision = decide_trade(
+        mtf,
+        settings=FuturesSettings(),
+        soft=SoftContext(rsi=55, ema_trend="bullish"),
+        regression=_bull_reg(),
+    )
     assert decision.ok is True
     assert decision.side == "BUY"
     assert decision.score >= 80.0
     assert decision.tier in {"eligible", "strong"}
-    assert decision.reason == "structure_score_ok"
+    assert decision.reason == "bos_choch_regression_aligned"
 
 
 def test_tf_conflict_hard_reject() -> None:
@@ -68,7 +81,7 @@ def test_score_below_floor_reject() -> None:
 
     settings = replace(FuturesSettings(), min_signal_score=100.01, preferred_strong_score=100.01)
     settings.validate()
-    decision = decide_trade(mtf, settings=settings, soft=SoftContext())
+    decision = decide_trade(mtf, settings=settings, soft=SoftContext(), regression=_bull_reg())
     assert decision.ok is False
     assert decision.reason == "score_below_floor"
     assert any(r.startswith("score_below_floor") for r in decision.rejects)
@@ -77,14 +90,14 @@ def test_score_below_floor_reject() -> None:
 def test_side_disabled_reject() -> None:
     mtf = _bull_mtf()
     settings = replace(FuturesSettings(), allow_long=False, allow_short=True)
-    decision = decide_trade(mtf, settings=settings)
+    decision = decide_trade(mtf, settings=settings, regression=_bull_reg())
     assert decision.ok is False
     assert decision.reason == "side_disabled"
 
 
 def test_signal_stale_reject() -> None:
     mtf = _bull_mtf()
-    decision = decide_trade(mtf, settings=FuturesSettings(), signal_age_sec=61)
+    decision = decide_trade(mtf, settings=FuturesSettings(), signal_age_sec=61, regression=_bull_reg())
     assert decision.ok is False
     assert decision.reason == "signal_stale"
 
@@ -92,17 +105,24 @@ def test_signal_stale_reject() -> None:
 def test_require_volume_spike_hard_gate() -> None:
     mtf = _bull_mtf()
     settings = replace(FuturesSettings(), require_volume_spike=True, min_volume_ratio=1.5)
-    decision = decide_trade(mtf, settings=settings, soft=SoftContext(volume_ratio=1.1))
+    decision = decide_trade(
+        mtf, settings=settings, soft=SoftContext(volume_ratio=1.1), regression=_bull_reg()
+    )
     assert decision.ok is False
     assert decision.reason == "volume_ratio_below"
 
-    ok = decide_trade(mtf, settings=settings, soft=SoftContext(volume_ratio=1.6, rsi=50, ema_trend="bullish"))
+    ok = decide_trade(
+        mtf,
+        settings=settings,
+        soft=SoftContext(volume_ratio=1.6, rsi=50, ema_trend="bullish"),
+        regression=_bull_reg(),
+    )
     assert ok.ok is True
 
 
 def test_no_llm_markers_in_decision_payload() -> None:
     mtf = _bull_mtf()
-    decision = decide_trade(mtf, settings=FuturesSettings())
+    decision = decide_trade(mtf, settings=FuturesSettings(), regression=_bull_reg())
     blob = json.dumps(decision.as_dict()).lower()
     assert "llm" not in blob
     assert "openai" not in blob

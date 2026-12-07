@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from futures_ai_bot.analysis.regression import RegressionTrend
 from futures_ai_bot.structure.types import MTFStructureSummary, StructureSnapshot
 
 Side = Literal["BUY", "SELL"]
@@ -62,6 +63,8 @@ def score_structure_side(
     mtf: MTFStructureSummary,
     soft: SoftContext | None = None,
     min_volume_ratio: float = 1.5,
+    regression: RegressionTrend | None = None,
+    triple_ok: bool = False,
 ) -> ScoreBreakdown:
     """Score a proposed BUY/SELL from MTF structure + optional soft context."""
     soft = soft or SoftContext()
@@ -71,7 +74,7 @@ def score_structure_side(
 
     # --- Structure (primary) ---
     if mtf.agreed and mtf.bias == want:
-        parts["mtf_aligned"] = 35.0
+        parts["mtf_aligned"] = 30.0
     elif mtf.bias == want and not mtf.agreed:
         parts["bias_only"] = 18.0
         notes.append(mtf.reason)
@@ -79,21 +82,35 @@ def score_structure_side(
         parts["mtf_aligned"] = 0.0
         notes.append(mtf.reason or "structure_not_supporting_side")
 
-    parts["direction_structure"] = _tf_points(mtf.direction, want, 30.0, notes)
-    parts["confirmation_structure"] = _tf_points(mtf.confirmation, want, 20.0, notes)
+    parts["direction_structure"] = _tf_points(mtf.direction, want, 22.0, notes)
+    parts["confirmation_structure"] = _tf_points(mtf.confirmation, want, 16.0, notes)
+
+    # BOS + CHoCH + Regression confluence
+    if triple_ok and mtf.bias == want:
+        parts["triple_align"] = 18.0
+        notes.append("bos_choch_regression_aligned")
+    elif regression is not None and regression.bias == want:
+        parts["triple_align"] = 6.0
+        notes.append("regression_only")
+    else:
+        parts["triple_align"] = 0.0
+        if regression is not None and regression.bias not in {want, "neutral"}:
+            notes.append("regression_against_side")
 
     # Quality bonus: clean aligned BOS path should clear the 80 floor without softs.
     quality = 0.0
     if mtf.agreed and mtf.bias == want:
         if mtf.direction.character == want and mtf.confirmation.character == want:
-            quality += 5.0
+            quality += 4.0
         d_event = mtf.direction.last_event
         c_event = mtf.confirmation.last_event
         if d_event and d_event.event_type == "BOS" and d_event.direction == want:
-            quality += 12.0
-        if c_event and c_event.event_type == "BOS" and c_event.direction == want:
             quality += 8.0
+        if c_event and c_event.event_type == "BOS" and c_event.direction == want:
+            quality += 6.0
         elif c_event and c_event.event_type == "CHoCH" and c_event.direction == want:
+            quality += 3.0
+        if regression is not None and abs(float(regression.pearson_r)) >= 0.5:
             quality += 3.0
     parts["quality_bonus"] = quality
 

@@ -323,8 +323,9 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def refresh_analysis(self) -> None:
-        """Live MTF structure + deterministic score decision (why trade / why not)."""
+        """Live MTF structure + BOS/CHoCH/Regression triple gate (why trade / why not)."""
         from futures_ai_bot.analysis.decision import decide_trade
+        from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
         from futures_ai_bot.config import load_settings
         from futures_ai_bot.structure.mtf import summarize_mtf_structure
@@ -353,30 +354,61 @@ class BotHub:
                 confirmation_candles=confirmation,
                 settings=settings,
             )
+            # Regression Trend on confirmation TF (15m) — TradingView-style channel
+            regression = compute_regression_trend(
+                confirmation,
+                lookback=int(settings.regression_lookback),
+                upper_deviation=float(settings.regression_upper_deviation),
+                lower_deviation=float(settings.regression_lower_deviation),
+                min_pearson_abs=float(settings.regression_min_pearson_abs),
+                extend_lines=True,
+            )
             # Soft volume context from confirmation TF
             vols = [c["volume"] for c in confirmation[-21:-1] if c.get("volume")]
             avg = sum(vols) / len(vols) if vols else 0.0
             last_vol = float(confirmation[-1].get("volume") or 0.0)
             ratio = (last_vol / avg) if avg > 0 else 0.0
             soft = SoftContext(volume_ratio=ratio)
-            decision = decide_trade(mtf, settings=settings, soft=soft, signal_age_sec=0.0)
+            decision = decide_trade(
+                mtf,
+                settings=settings,
+                soft=soft,
+                signal_age_sec=0.0,
+                regression=regression,
+            )
             last_ev = mtf.confirmation.last_event or mtf.direction.last_event
             events = []
             for snap in (mtf.direction, mtf.confirmation):
                 for ev in snap.events[-4:]:
                     events.append(ev.as_dict())
+            # Chart times for regression (seconds for lightweight-charts)
+            reg_times: list[int] = []
+            for c in confirmation[regression.start_index : regression.end_index + 1]:
+                t = int(c.get("open_time") or 0)
+                if t > 2_000_000_000_000:
+                    t = t // 1000
+                elif t > 2_000_000_000:
+                    pass
+                reg_times.append(t)
+            if regression.extend_lines and reg_times:
+                # Extend right by ~same window length in seconds (approx from last step)
+                step = max(1, reg_times[-1] - reg_times[-2]) if len(reg_times) >= 2 else 900
+                reg_times = [reg_times[0], reg_times[-1] + step * 8]
             why_place = None
             why_reject = None
+            triple = decision.triple or {}
             if decision.ok:
                 why_place = (
-                    f"{decision.side} because {decision.reason}; "
-                    f"MTF {mtf.reason}; score {decision.score:.1f}; "
-                    f"structure={getattr(last_ev, 'event_type', None) or mtf.bias}"
+                    f"{decision.side} — BOS+CHoCH+Regression same way; "
+                    f"15m/30m match ({mtf.reason}); score {decision.score:.1f}; "
+                    f"r={regression.pearson_r:.2f}"
                 )
             else:
                 why_reject = (
                     f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                    f"MTF {mtf.reason}; score={decision.score:.1f}"
+                    f"MTF {mtf.reason}; BOS={triple.get('bos_direction')} "
+                    f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')}; "
+                    f"score={decision.score:.1f}"
                 )
             payload = {
                 "ts": time.time(),
@@ -391,6 +423,9 @@ class BotHub:
                 "confirmation_character": mtf.confirmation.character,
                 "last_event": last_ev.as_dict() if last_ev else None,
                 "events": events,
+                "regression": regression.as_dict(),
+                "regression_lines": regression.chart_lines(times=reg_times),
+                "triple": triple,
                 "decision": decision.as_dict(),
                 "why_place": why_place,
                 "why_reject": why_reject,

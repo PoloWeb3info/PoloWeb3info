@@ -65,6 +65,13 @@ class FuturesSettings:
     direction_timeframe: str = "30m"
     confirmation_timeframe: str = "15m"
 
+    # BOS + CHoCH + Regression Trend (all same direction for entry)
+    require_triple_align: bool = True
+    regression_lookback: int = 40
+    regression_upper_deviation: float = 2.0
+    regression_lower_deviation: float = 2.0
+    regression_min_pearson_abs: float = 0.25
+
     # Optional soft confirms (hard only when require_* True)
     require_volume_spike: bool = False
     min_volume_ratio: float = 1.5
@@ -192,6 +199,11 @@ def load_settings() -> FuturesSettings:
         signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
         direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "30m").strip(),
         confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "15m").strip(),
+        require_triple_align=_env_bool("REQUIRE_TRIPLE_ALIGN", True),
+        regression_lookback=_env_int("REGRESSION_LOOKBACK", 40),
+        regression_upper_deviation=_env_float("REGRESSION_UPPER_DEV", 2.0),
+        regression_lower_deviation=_env_float("REGRESSION_LOWER_DEV", 2.0),
+        regression_min_pearson_abs=_env_float("REGRESSION_MIN_PEARSON", 0.25),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),

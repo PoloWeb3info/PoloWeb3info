@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from futures_ai_bot.analysis.regression import RegressionTrend
 from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
+from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
 from futures_ai_bot.config.settings import FuturesSettings, load_settings
 from futures_ai_bot.structure.types import MTFStructureSummary
 
@@ -23,8 +25,9 @@ class TradeDecision:
     soft_notes: tuple[str, ...] = ()
     breakdown: dict[str, float] = field(default_factory=dict)
     mtf_reason: str = ""
+    triple: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "Deterministic structure+score gate only — not a profitability promise."
+        "Deterministic BOS+CHoCH+Regression + 15m/30m gate — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -40,6 +43,7 @@ def _reject(
     breakdown: dict[str, float] | None = None,
     mtf_reason: str = "",
     side: Side | None = None,
+    triple: dict[str, Any] | None = None,
 ) -> TradeDecision:
     return TradeDecision(
         ok=False,
@@ -51,6 +55,7 @@ def _reject(
         soft_notes=soft_notes,
         breakdown=breakdown or {},
         mtf_reason=mtf_reason,
+        triple=triple or {},
     )
 
 
@@ -60,12 +65,14 @@ def decide_trade(
     settings: FuturesSettings | None = None,
     soft: SoftContext | None = None,
     signal_age_sec: float | None = None,
+    regression: RegressionTrend | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL only when structure + score hard gates pass.
+    """Return BUY/SELL only when 15m/30m match AND BOS+CHoCH+Regression agree.
 
     Reject taxonomy (hard):
     - no_clear_structure
     - tf_not_aligned
+    - triple_not_aligned / missing_bos / missing_choch / regression_neutral
     - side_disabled
     - score_below_floor
     - signal_stale
@@ -73,7 +80,6 @@ def decide_trade(
     """
     settings = settings or load_settings()
     soft = soft or SoftContext()
-    rejects: list[str] = []
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
@@ -101,12 +107,31 @@ def decide_trade(
         )
 
     if not mtf.agreed:
-        # Hard gate: require MTF agreement for order eligibility in this rebuild.
+        # Hard gate: 15m + 30m must match before any entry.
         return _reject(
             reason="tf_not_aligned",
             rejects=["tf_not_aligned", mtf.reason],
             mtf_reason=mtf.reason,
         )
+
+    triple: TripleAlign | None = None
+    if bool(settings.require_triple_align):
+        triple = align_bos_choch_regression(mtf, regression)
+        if not triple.ok:
+            reason = "triple_not_aligned"
+            if "missing_bos" in triple.rejects:
+                reason = "missing_bos"
+            elif "missing_choch" in triple.rejects:
+                reason = "missing_choch"
+            elif "regression_neutral" in triple.rejects or "missing_regression" in triple.rejects:
+                reason = "regression_not_ready"
+            return _reject(
+                reason=reason,
+                rejects=list(triple.rejects) or ["triple_not_aligned"],
+                soft_notes=triple.notes,
+                mtf_reason=mtf.reason,
+                triple=triple.as_dict(),
+            )
 
     side: Side = "BUY" if mtf.bias == "bullish" else "SELL"
     if side == "BUY" and not settings.allow_long:
@@ -121,6 +146,7 @@ def decide_trade(
                 rejects=[f"volume_ratio_below:{settings.min_volume_ratio}"],
                 side=side,
                 mtf_reason=mtf.reason,
+                triple=triple.as_dict() if triple else {},
             )
 
     breakdown: ScoreBreakdown = score_structure_side(
@@ -128,6 +154,8 @@ def decide_trade(
         mtf=mtf,
         soft=soft,
         min_volume_ratio=settings.min_volume_ratio,
+        regression=regression,
+        triple_ok=bool(triple.ok) if triple else False,
     )
     score = float(breakdown.total)
     if score < float(settings.min_signal_score):
@@ -139,6 +167,7 @@ def decide_trade(
             breakdown=dict(breakdown.parts),
             mtf_reason=mtf.reason,
             side=side,
+            triple=triple.as_dict() if triple else {},
         )
 
     tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
@@ -147,9 +176,10 @@ def decide_trade(
         side=side,
         score=score,
         tier=tier,
-        reason="structure_score_ok",
+        reason="bos_choch_regression_aligned" if settings.require_triple_align else "structure_score_ok",
         rejects=(),
         soft_notes=breakdown.notes,
         breakdown=dict(breakdown.parts),
         mtf_reason=mtf.reason,
+        triple=triple.as_dict() if triple else {},
     )

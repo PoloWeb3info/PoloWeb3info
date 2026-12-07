@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from futures_ai_bot.analysis import SoftContext, decide_trade
+from futures_ai_bot.analysis import SoftContext, compute_regression_trend, decide_trade
 from futures_ai_bot.config.settings import FuturesSettings
 from futures_ai_bot.execution import PaperBroker
 from futures_ai_bot.journal import TradeJournal, compute_metrics
@@ -15,8 +15,12 @@ from futures_ai_bot.structure import summarize_mtf_structure
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def _bull_rows():
+    return json.loads((FIXTURES / "structure_bullish_bos.json").read_text(encoding="utf-8"))["candles"]
+
+
 def _bull_mtf():
-    rows = json.loads((FIXTURES / "structure_bullish_bos.json").read_text(encoding="utf-8"))["candles"]
+    rows = _bull_rows()
     return summarize_mtf_structure(
         direction_candles=rows,
         confirmation_candles=rows,
@@ -106,6 +110,7 @@ def test_end_to_end_structure_score_risk_paper() -> None:
         mtf,
         settings=FuturesSettings(),
         soft=SoftContext(rsi=55, ema_trend="bullish", volume_ratio=1.6),
+        regression=compute_regression_trend(_bull_rows(), lookback=40, min_pearson_abs=0.1),
     )
     assert decision.ok is True
     assert decision.side == "BUY"

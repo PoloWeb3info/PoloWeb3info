@@ -7,6 +7,9 @@
   let tvChart = null;
   let candleSeries = null;
   let volumeSeries = null;
+  let regBaseSeries = null;
+  let regUpSeries = null;
+  let regDownSeries = null;
   let priceLines = [];
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
@@ -91,11 +94,16 @@
   function reasonMeta(code) {
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
+      bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "BOS + CHoCH + Regression same direction" },
       mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "30m & 15m same direction" },
-      tf_not_aligned: { icon: "≠", cls: "wait", text: "Timeframes disagree — wait" },
+      tf_not_aligned: { icon: "≠", cls: "wait", text: "15m/30m disagree — wait" },
       no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear market structure — wait" },
       confirmation_unclear: { icon: "?", cls: "wait", text: "15m confirmation unclear — wait" },
       direction_unclear: { icon: "?", cls: "wait", text: "30m direction unclear — wait" },
+      triple_not_aligned: { icon: "↯", cls: "wait", text: "BOS / CHoCH / Regression not same way" },
+      missing_bos: { icon: "B", cls: "wait", text: "Waiting for BOS" },
+      missing_choch: { icon: "C", cls: "wait", text: "Waiting for CHoCH" },
+      regression_not_ready: { icon: "R", cls: "wait", text: "Regression trend not ready" },
       score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
       signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
       side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
@@ -165,7 +173,8 @@
     }
     const d = a.decision || {};
     const place = !!d.ok;
-    const mtf = reasonMeta(a.mtf_reason);
+    const tri = a.triple || d.triple || {};
+    const reg = a.regression || {};
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
@@ -175,13 +184,18 @@
         <span class="muted">${fmtTime(a.ts)}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">↗</span>Bias ${a.bias || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">B</span>BOS ${tri.bos_direction || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">C</span>CHoCH ${tri.choch_direction || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
+      </div>
+      <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">30</span>${a.direction_character || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">15</span>${a.confirmation_character || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "no_clear_structure")}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "no_clear_structure")} ${place ? reasonChip("bos_choch_regression_aligned") : ""}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -398,6 +412,32 @@
       borderDownColor: "#f07178",
       wickUpColor: "#3ecf8e",
       wickDownColor: "#f07178",
+    });
+    regBaseSeries = tvChart.addLineSeries({
+      color: "#e6c07b",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      title: "Reg base",
+    });
+    regUpSeries = tvChart.addLineSeries({
+      color: "#3ecf8e",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      title: "Reg up",
+    });
+    regDownSeries = tvChart.addLineSeries({
+      color: "#f07178",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      title: "Reg down",
     });
     volumeSeries = tvChart.addHistogramSeries({
       priceFormat: { type: "volume" },
@@ -633,6 +673,34 @@
           lineStyle: LightweightCharts.LineStyle.Dashed,
           axisLabelVisible: true,
           title: state.analysis.last_event.event_type || "STRUCT",
+        })
+      );
+    }
+
+    // Regression Trend channel (base / upper / lower)
+    const regLines = state?.analysis?.regression_lines || {};
+    const toLine = (pts) =>
+      (pts || [])
+        .map((p) => {
+          const time = toTvTime(p.time);
+          if (time == null || !Number.isFinite(Number(p.value))) return null;
+          return { time, value: Number(p.value) };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.time - b.time);
+    if (regBaseSeries) regBaseSeries.setData(toLine(regLines.base));
+    if (regUpSeries) regUpSeries.setData(toLine(regLines.up));
+    if (regDownSeries) regDownSeries.setData(toLine(regLines.down));
+    const reg = state?.analysis?.regression;
+    if (reg && Number.isFinite(Number(reg.last_base))) {
+      priceLines.push(
+        candleSeries.createPriceLine({
+          price: Number(reg.last_base),
+          color: "#e6c07b",
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.SparseDotted,
+          axisLabelVisible: true,
+          title: `REG r=${fmtNum(reg.pearson_r, 2)}`,
         })
       );
     }
