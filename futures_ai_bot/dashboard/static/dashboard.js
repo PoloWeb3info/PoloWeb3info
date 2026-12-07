@@ -203,6 +203,149 @@
     return `<span class="badge badge-wait"><span class="icon-pause"></span> WAIT</span>`;
   }
 
+  function gateBucketMeta(code) {
+    const map = {
+      place_ready: { label: "Place ready", mean: "সব confirm মিলেছে — place হতে পারে", cls: "ok" },
+      waiting_30m_confirm: {
+        label: "waiting_30m_confirm",
+        mean: "4h arm আছে, 30m same side এখনো নেই",
+        cls: "wait",
+      },
+      stoch_not_confirming: {
+        label: "stoch_not_confirming",
+        mean: "4h(+30m) আছে, 2h Stoch opposite",
+        cls: "wait",
+      },
+      stoch_not_ready: {
+        label: "stoch_not_ready",
+        mean: "2h Stochastic ready না",
+        cls: "wait",
+      },
+      score_below_floor: {
+        label: "score_below_floor",
+        mean: "প্রায় ready, score 80-এর নিচে",
+        cls: "skip",
+      },
+      regression_no_channel_hit: {
+        label: "regression_no_channel_hit",
+        mean: "4h Reg break নেই → arm হয় না",
+        cls: "mute",
+      },
+      signal_discarded: {
+        label: "signal_discarded",
+        mean: "ওই 4h signal আগেই use/expire",
+        cls: "skip",
+      },
+      warming: { label: "warming", mean: "candle কম / analysis চলছে", cls: "mute" },
+      error: { label: "error", mean: "analysis error", cls: "bad" },
+    };
+    return (
+      map[code] || {
+        label: code || "other",
+        mean: humanReason(code),
+        cls: "wait",
+      }
+    );
+  }
+
+  function shortPair(sym) {
+    return String(sym || "").replace(/USDT$/i, "");
+  }
+
+  function renderGateMeter() {
+    const el = $("gate-meter");
+    if (!el) return;
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
+    const analyses = state?.analyses || {};
+    const buckets = new Map();
+
+    const push = (code, sym, extra) => {
+      if (!buckets.has(code)) buckets.set(code, []);
+      buckets.get(code).push({ sym, extra: extra || "" });
+    };
+
+    pairs.forEach((sym) => {
+      const a = analyses[sym];
+      if (!a || !Object.keys(a).length) {
+        push("warming", sym, "");
+        return;
+      }
+      if (a.status === "error") {
+        push("error", sym, a.why || "");
+        return;
+      }
+      if (a.status === "warming") {
+        push("warming", sym, a.why || "");
+        return;
+      }
+      const d = a.decision || {};
+      if (d.ok) {
+        push("place_ready", sym, d.side || "");
+        return;
+      }
+      const reason = d.reason || "unknown";
+      const armed = a.armed || {};
+      const extra = [
+        armed.side ? `arm ${armed.side}` : "",
+        d.side && !armed.side ? d.side : "",
+        d.score != null && reason === "score_below_floor" ? `score ${fmtNum(d.score, 0)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      push(reason, sym, extra);
+    });
+
+    const order = [
+      "place_ready",
+      "waiting_30m_confirm",
+      "stoch_not_confirming",
+      "stoch_not_ready",
+      "score_below_floor",
+      "signal_discarded",
+      "regression_no_channel_hit",
+      "warming",
+      "error",
+    ];
+    const codes = [
+      ...order.filter((c) => buckets.has(c)),
+      ...[...buckets.keys()].filter((c) => !order.includes(c)).sort(),
+    ];
+
+    if (!codes.length) {
+      el.innerHTML = `<div class="muted">No watchlist analysis yet</div>`;
+      return;
+    }
+
+    el.innerHTML = `<table class="gate-table">
+      <thead><tr><th>অবস্থা</th><th>কয়টা</th><th>মানে + pending pairs</th></tr></thead>
+      <tbody>
+        ${codes
+          .map((code) => {
+            const meta = gateBucketMeta(code);
+            const rows = buckets.get(code) || [];
+            const chips = rows
+              .map((r) => {
+                const tip = r.extra ? ` title="${r.extra}"` : "";
+                return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${
+                  r.extra ? `<span class="gate-extra">${r.extra}</span>` : ""
+                }</button>`;
+              })
+              .join("");
+            return `<tr class="gate-row ${meta.cls}">
+              <td><code>${meta.label}</code></td>
+              <td class="gate-count">${rows.length}</td>
+              <td><div class="gate-mean">${meta.mean}</div><div class="gate-pairs">${chips || "—"}</div></td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>`;
+
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+    });
+  }
+
   function renderPairStrip() {
     const el = $("pair-strip");
     if (!el) return;
@@ -225,6 +368,7 @@
       btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
     });
     renderPairTabs(focus);
+    renderGateMeter();
   }
 
   function renderPairTabs(active) {
@@ -1194,6 +1338,7 @@
       renderApiStatus(msg.api_keys);
       renderTicker(msg.market, msg.account);
       renderAnalysis(msg.analysis);
+      renderPairStrip();
       renderSignals(msg.signals);
       renderOpens(msg.open_trades);
       renderExPos(msg.exchange_positions);

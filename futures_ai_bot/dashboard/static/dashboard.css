@@ -332,6 +332,76 @@ button.pair-chip:hover { border-color: var(--accent); }
 .status-chip.warn .dot { background: var(--warn); }
 .status-chip.off .dot { background: var(--bad); }
 
+.gate-meter {
+  margin: 0 0 12px;
+  overflow: auto;
+  max-height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0c1117;
+}
+.gate-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.gate-table th,
+.gate-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+.gate-table th {
+  position: sticky;
+  top: 0;
+  background: #121820;
+  color: var(--muted);
+  font-weight: 650;
+  z-index: 1;
+}
+.gate-table code {
+  font-size: 0.72rem;
+  color: var(--text);
+}
+.gate-count {
+  font-weight: 700;
+  white-space: nowrap;
+  width: 3.5rem;
+}
+.gate-mean {
+  color: var(--muted);
+  margin-bottom: 6px;
+  line-height: 1.35;
+}
+.gate-pairs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gate-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #121820;
+  color: var(--text);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.gate-pair:hover { border-color: var(--accent); color: var(--accent); }
+.gate-extra {
+  color: var(--muted);
+  font-weight: 500;
+}
+.gate-row.ok .gate-count { color: var(--good); }
+.gate-row.wait .gate-count { color: var(--warn); }
+.gate-row.skip .gate-count { color: var(--warn); }
+.gate-row.bad .gate-count { color: var(--bad); }
+.gate-row.mute .gate-count { color: var(--muted); }
+
 .badge {
   display: inline-flex;
   align-items: center;
