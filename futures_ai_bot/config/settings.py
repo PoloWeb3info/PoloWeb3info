@@ -61,16 +61,18 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # AI signal: 4h Regression + 2h Stochastic confirmation. BOS/CHoCH unused.
+    # AI signal: 4h+30m Regression agree + 2h Stochastic confirm. BOS/CHoCH unused.
     direction_timeframe: str = "4h"
     confirmation_timeframe: str = "4h"
     mid_timeframe: str = "4h"
     regression_timeframe: str = "4h"
+    regression_confirm_timeframe: str = "30m"
     htf_1h_timeframe: str = "1h"
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = False
-    require_regression_mtf_agree: bool = False
+    # 4h Reg break + 30m Reg break must be the same side
+    require_regression_mtf_agree: bool = True
     # Structure / BOS / CHoCH off the live signal path
     require_structure_align: bool = False
     structure_pivot_n: int = 5
@@ -223,11 +225,12 @@ def load_settings() -> FuturesSettings:
         confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "4h").strip(),
         mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or "4h").strip(),
         regression_timeframe=(os.getenv("REGRESSION_TIMEFRAME") or "4h").strip(),
+        regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "30m").strip(),
         htf_1h_timeframe=(os.getenv("MTF_1H_TIMEFRAME") or "1h").strip(),
         htf_2h_timeframe=(os.getenv("MTF_2H_TIMEFRAME") or "2h").strip(),
         htf_4h_timeframe=(os.getenv("MTF_4H_TIMEFRAME") or "4h").strip(),
         require_htf_align=_env_bool("REQUIRE_HTF_ALIGN", False),
-        require_regression_mtf_agree=_env_bool("REQUIRE_REGRESSION_MTF_AGREE", False),
+        require_regression_mtf_agree=_env_bool("REQUIRE_REGRESSION_MTF_AGREE", True),
         require_structure_align=_env_bool("REQUIRE_STRUCTURE_ALIGN", False),
         structure_pivot_n=max(2, _env_int("STRUCTURE_PIVOT_N", 5)),
         structure_min_break_pct=max(0.0, _env_float("STRUCTURE_MIN_BREAK_PCT", 0.0008)),

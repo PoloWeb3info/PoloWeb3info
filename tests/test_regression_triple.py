@@ -222,6 +222,7 @@ def test_decide_trade_requires_regression_object() -> None:
         require_structure_align=False,
         require_triple_align=False,
         require_stochastic_confirm=False,
+        require_regression_mtf_agree=False,
     )
     missing = decide_trade(None, settings=settings, regression=None)
     assert missing.ok is False
@@ -246,6 +247,7 @@ def test_decide_trade_places_on_channel_buy_with_structure() -> None:
         require_structure_align=False,
         require_triple_align=False,
         require_stochastic_confirm=False,
+        require_regression_mtf_agree=False,
     )
     if reg.channel_signal == "BUY" or reg.bias == "bullish":
         ok = decide_trade(None, settings=settings, soft=SoftContext(rsi=55), regression=reg)

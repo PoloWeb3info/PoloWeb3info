@@ -42,6 +42,7 @@ def _settings(**kwargs) -> FuturesSettings:
         require_structure_align=False,
         require_triple_align=False,
         require_stochastic_confirm=True,
+        require_regression_mtf_agree=False,
     )
     base.update(kwargs)
     return replace(FuturesSettings(), **base)

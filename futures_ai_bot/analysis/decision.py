@@ -79,15 +79,16 @@ def decide_trade(
     soft: SoftContext | None = None,
     signal_age_sec: float | None = None,
     regression: RegressionTrend | None = None,
+    regression_confirm: RegressionTrend | None = None,
     htf: HTFBias | None = None,
     stochastic: StochasticSignal | None = None,
 ) -> TradeDecision:
-    """Return BUY/SELL when 4h Regression and 2h Stochastic agree (default)."""
+    """Return BUY/SELL when 4h+30m Reg breaks agree and 2h Stoch confirms."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
     stoch_dict = stochastic.as_dict() if stochastic else {}
-    mtf_reason = mtf.reason if mtf is not None else "regression_stoch"
+    mtf_reason = mtf.reason if mtf is not None else "regression_mtf_stoch"
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
@@ -203,7 +204,57 @@ def decide_trade(
                 htf=htf_dict,
                 stochastic=stoch_dict,
             )
-        if regression.channel_signal in {"BUY", "SELL"}:
+        # 4h + 30m must both have the same channel break side
+        if bool(settings.require_regression_mtf_agree):
+            side_4h = regression.channel_signal if regression.channel_signal in {"BUY", "SELL"} else None
+            if side_4h is None:
+                return _reject(
+                    reason="regression_no_channel_hit",
+                    rejects=["reg_4h_no_break", "no_recent_channel_hit"],
+                    soft_notes=tuple(regression.notes),
+                    mtf_reason=mtf_reason,
+                    htf=htf_dict,
+                    stochastic=stoch_dict,
+                )
+            if regression_confirm is None:
+                return _reject(
+                    reason="reg_tf_not_ready",
+                    rejects=["missing_reg_confirm_tf"],
+                    side=side_4h,  # type: ignore[arg-type]
+                    mtf_reason=mtf_reason,
+                    htf=htf_dict,
+                    stochastic=stoch_dict,
+                )
+            side_30m = (
+                regression_confirm.channel_signal
+                if regression_confirm.channel_signal in {"BUY", "SELL"}
+                else None
+            )
+            if side_30m is None:
+                return _reject(
+                    reason="reg_tf_not_ready",
+                    rejects=["reg_30m_no_break"],
+                    soft_notes=tuple(regression_confirm.notes),
+                    side=side_4h,  # type: ignore[arg-type]
+                    mtf_reason=mtf_reason,
+                    htf=htf_dict,
+                    stochastic=stoch_dict,
+                )
+            if side_4h != side_30m:
+                return _reject(
+                    reason="reg_tf_not_aligned",
+                    rejects=[
+                        "reg_tf_not_aligned",
+                        f"reg_4h={side_4h}",
+                        f"reg_30m={side_30m}",
+                    ],
+                    side=side_4h,  # type: ignore[arg-type]
+                    mtf_reason=mtf_reason,
+                    htf=htf_dict,
+                    stochastic=stoch_dict,
+                )
+            side = side_4h  # type: ignore[assignment]
+        elif regression.channel_signal in {"BUY", "SELL"}:
             side = regression.channel_signal  # type: ignore[assignment]
         elif regression.bias == "bullish":
             side = "BUY"
@@ -302,8 +353,12 @@ def decide_trade(
             min_volume_ratio=settings.min_volume_ratio,
             regression=regression,
         )
-        if bool(settings.require_stochastic_confirm):
+        if bool(settings.require_regression_mtf_agree) and bool(settings.require_stochastic_confirm):
+            ok_reason = "reg_mtf_stoch_confirmed"
+        elif bool(settings.require_stochastic_confirm):
             ok_reason = "reg_stoch_confirmed"
+        elif bool(settings.require_regression_mtf_agree):
+            ok_reason = "reg_mtf_confirmed"
         else:
             ok_reason = "regression_signal_ok"
     else:

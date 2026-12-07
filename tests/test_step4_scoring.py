@@ -49,12 +49,13 @@ def _bull_reg():
 
 
 def _unit_settings(**kwargs) -> FuturesSettings:
-    """Unit path: regression-only unless a test opts into Stoch confirm."""
+    """Unit path: single-TF regression unless a test opts into MTF/Stoch."""
     base = dict(
         require_htf_align=False,
         require_structure_align=False,
         require_triple_align=False,
         require_stochastic_confirm=False,
+        require_regression_mtf_agree=False,
     )
     base.update(kwargs)
     return replace(FuturesSettings(), **base)
