@@ -36,7 +36,7 @@ class TradeDecision:
     htf: dict[str, Any] = field(default_factory=dict)
     stochastic: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "4h Reg arms → 30m Reg + 2h Stoch confirm within window — not a profitability promise."
+        "4h Reg arms → 1h Reg + 2h Stoch confirm — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -85,7 +85,7 @@ def decide_trade(
     armed_side: Side | None = None,
     armed_age_sec: float | None = None,
 ) -> TradeDecision:
-    """BUY/SELL when armed 4h Reg is confirmed by 30m Reg + 2h Stoch in window."""
+    """BUY/SELL when armed 4h Reg is confirmed by 1h Reg + 2h Stoch."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
@@ -207,7 +207,7 @@ def decide_trade(
                 htf=htf_dict,
                 stochastic=stoch_dict,
             )
-        # 4h Reg arms a side; 30m Reg confirms later inside the window (not always-on)
+        # 4h Reg arms a side; confirm-TF Reg (default 1h) confirms later (not always-on)
         if bool(settings.require_regression_mtf_agree):
             side_4h = (
                 regression.channel_signal if regression.channel_signal in {"BUY", "SELL"} else None
@@ -248,38 +248,40 @@ def decide_trade(
                     stochastic=stoch_dict,
                 )
             side = armed_side
+            confirm_tf = (settings.regression_confirm_timeframe or "1h").strip() or "1h"
 
             if regression_confirm is None:
                 return _reject(
-                    reason="waiting_30m_confirm",
-                    rejects=["missing_reg_confirm_tf", "waiting_confirm"],
+                    reason="waiting_reg_confirm",
+                    rejects=["missing_reg_confirm_tf", "waiting_confirm", f"confirm_tf={confirm_tf}"],
                     side=side,
                     mtf_reason=mtf_reason,
                     htf=htf_dict,
                     stochastic=stoch_dict,
                 )
-            side_30m = (
+            side_confirm = (
                 regression_confirm.channel_signal
                 if regression_confirm.channel_signal in {"BUY", "SELL"}
                 else None
             )
-            if side_30m is None:
+            if side_confirm is None:
                 return _reject(
-                    reason="waiting_30m_confirm",
-                    rejects=["reg_30m_no_break", "waiting_confirm"],
+                    reason="waiting_reg_confirm",
+                    rejects=["reg_confirm_no_break", "waiting_confirm", f"confirm_tf={confirm_tf}"],
                     soft_notes=tuple(regression_confirm.notes),
                     side=side,
                     mtf_reason=mtf_reason,
                     htf=htf_dict,
                     stochastic=stoch_dict,
                 )
-            if side_30m != side:
+            if side_confirm != side:
                 return _reject(
-                    reason="waiting_30m_confirm",
+                    reason="waiting_reg_confirm",
                     rejects=[
-                        "reg_30m_not_same_side",
+                        "reg_confirm_not_same_side",
                         f"armed={side}",
-                        f"reg_30m={side_30m}",
+                        f"reg_confirm={side_confirm}",
+                        f"confirm_tf={confirm_tf}",
                         "waiting_confirm",
                     ],
                     side=side,
@@ -391,7 +393,7 @@ def decide_trade(
         elif bool(settings.require_stochastic_confirm):
             ok_reason = "reg_stoch_confirmed"
         elif bool(settings.require_regression_mtf_agree):
-            ok_reason = "reg_arm_30m_confirmed"
+            ok_reason = "reg_arm_confirm_ok"
         else:
             ok_reason = "regression_signal_ok"
     else:

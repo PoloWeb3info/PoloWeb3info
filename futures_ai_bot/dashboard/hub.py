@@ -78,7 +78,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 4h Reg arm per symbol (wait for 30m + 2h Stoch confirm; no time limit)
+    # 4h Reg arm per symbol (wait for 1h Reg + 2h Stoch confirm; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
     _last_watchlist_refresh: float = 0.0
@@ -367,7 +367,7 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """4h+30m Regression agree + 2h Stochastic confirm — no BOS/CHoCH entries."""
+        """4h Reg arm + 1h Reg confirm + 2h Stoch — no BOS/CHoCH entries."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
@@ -377,18 +377,27 @@ class BotHub:
 
         settings = load_settings()
         tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
-        tf_reg_confirm = settings.regression_confirm_timeframe or "30m"
+        tf_reg_confirm = settings.regression_confirm_timeframe or "1h"
         tf_stoch = settings.stochastic_timeframe or settings.htf_2h_timeframe or "2h"
         confirm_window = float(settings.regression_confirm_window_sec)
-        rows_4h, rows_30m, rows_2h = await asyncio.gather(
+        confirm_step = {
+            "1m": 60,
+            "5m": 300,
+            "15m": 900,
+            "30m": 1_800,
+            "1h": 3_600,
+            "2h": 7_200,
+            "4h": 14_400,
+        }.get(tf_reg_confirm, 3_600)
+        rows_4h, rows_confirm, rows_2h = await asyncio.gather(
             asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_reg_confirm, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_stoch, limit=120),
         )
         candles_4h = parse_kline_rows(rows_4h)
-        candles_30m = parse_kline_rows(rows_30m)
+        candles_confirm = parse_kline_rows(rows_confirm)
         candles_2h = parse_kline_rows(rows_2h)
-        if len(candles_4h) < 20 or len(candles_30m) < 20:
+        if len(candles_4h) < 20 or len(candles_confirm) < 20:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
         reg_kwargs = dict(
@@ -399,7 +408,7 @@ class BotHub:
             extend_lines=True,
         )
         regression = compute_regression_trend(candles_4h, **reg_kwargs)
-        regression_30m = compute_regression_trend(candles_30m, **reg_kwargs)
+        regression_confirm = compute_regression_trend(candles_confirm, **reg_kwargs)
         stoch = summarize_stochastic(
             candles_2h,
             timeframe=tf_stoch,
@@ -437,7 +446,7 @@ class BotHub:
             soft=soft,
             signal_age_sec=0.0,
             regression=regression,
-            regression_confirm=regression_30m,
+            regression_confirm=regression_confirm,
             htf=None,
             stochastic=stoch,
             armed_side=armed.side if armed else None,
@@ -457,16 +466,21 @@ class BotHub:
             return times
 
         reg_times = _reg_line_times(candles_4h, regression, default_step=14_400)
-        reg_times_30m = _reg_line_times(candles_30m, regression_30m, default_step=1_800)
+        reg_times_confirm = _reg_line_times(
+            candles_confirm, regression_confirm, default_step=confirm_step
+        )
+        confirm_lines = regression_confirm.chart_lines(times=reg_times_confirm)
         triple = decision.triple or {}
         mark = float(candles_4h[-1].get("close") or 0)
         counts = dict(regression.signal_counts or {})
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
-        hit_30 = regression_30m.channel_hit
-        ch_30 = regression_30m.channel_signal
+        hit_c = regression_confirm.channel_hit
+        ch_c = regression_confirm.channel_signal
         hit_txt = f"4h {hit}→{ch_sig}" if hit and ch_sig else "4h no break"
-        hit_30_txt = f"30m {hit_30}→{ch_30}" if hit_30 and ch_30 else "30m no break"
+        hit_c_txt = (
+            f"{tf_reg_confirm} {hit_c}→{ch_c}" if hit_c and ch_c else f"{tf_reg_confirm} no break"
+        )
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
         stoch_txt = f"2h Stoch {stoch.move}"
         if stoch.k is not None:
@@ -480,7 +494,7 @@ class BotHub:
         )
         if decision.ok:
             why_place = (
-                f"{decision.side} — {arm_txt}; {hit_txt} + {hit_30_txt} + {stoch_txt}; "
+                f"{decision.side} — {arm_txt}; {hit_txt} + {hit_c_txt} + {stoch_txt}; "
                 f"score {decision.score:.1f}; r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
@@ -488,7 +502,7 @@ class BotHub:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{arm_txt}; {hit_txt}; {hit_30_txt}; {stoch_txt}; {count_txt}; "
+                f"{arm_txt}; {hit_txt}; {hit_c_txt}; {stoch_txt}; {count_txt}; "
                 f"score={decision.score:.1f}"
             )
         return {
@@ -512,17 +526,20 @@ class BotHub:
             "confirmation_character": stoch.move,
             "htf": {},
             "tf_4h_character": regression.bias,
-            "tf_30m_character": regression_30m.bias,
+            "tf_confirm_character": regression_confirm.bias,
             "last_event": None,
             "events": [],
             "regression": regression.as_dict(),
-            "regression_30m": regression_30m.as_dict(),
+            "regression_confirm": regression_confirm.as_dict(),
+            # Legacy aliases used by older UI payloads
+            "regression_30m": regression_confirm.as_dict(),
             "regression_by_tf": {
                 "4h": regression.as_dict(),
-                "30m": regression_30m.as_dict(),
+                tf_reg_confirm: regression_confirm.as_dict(),
             },
             "regression_lines": regression.chart_lines(times=reg_times),
-            "regression_lines_30m": regression_30m.chart_lines(times=reg_times_30m),
+            "regression_lines_confirm": confirm_lines,
+            "regression_lines_30m": confirm_lines,
             "reg_channel": {
                 "hit": hit,
                 "signal": ch_sig,
@@ -533,8 +550,8 @@ class BotHub:
                 "last_lower": regression.last_lower,
                 "timeframe": tf_reg,
                 "confirm_tf": tf_reg_confirm,
-                "confirm_hit": hit_30,
-                "confirm_signal": ch_30,
+                "confirm_hit": hit_c,
+                "confirm_signal": ch_c,
             },
             "stochastic": stoch.as_dict(),
             "triple": triple,

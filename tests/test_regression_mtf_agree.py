@@ -1,4 +1,4 @@
-"""4h Reg arms → wait (no time limit) for 30m Reg + 2h Stoch confirm."""
+"""4h Reg arms → wait (no time limit) for 1h Reg + 2h Stoch confirm."""
 
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ def test_sync_arms_on_4h_break() -> None:
     assert discarded == set()
 
 
-def test_wait_for_30m_while_armed() -> None:
+def test_wait_for_1h_while_armed() -> None:
     buy = _channel_buy_reg()
     sell = _channel_sell_reg()
     decision = decide_trade(
@@ -118,10 +118,10 @@ def test_wait_for_30m_while_armed() -> None:
         armed_age_sec=10.0,
     )
     assert decision.ok is False
-    assert decision.reason == "waiting_30m_confirm"
+    assert decision.reason == "waiting_reg_confirm"
 
 
-def test_arm_plus_30m_plus_stoch_places() -> None:
+def test_arm_plus_1h_plus_stoch_places() -> None:
     buy = _channel_buy_reg()
     ok = decide_trade(
         None,

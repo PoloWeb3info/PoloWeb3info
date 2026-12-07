@@ -63,19 +63,19 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # AI signal: 4h+30m Regression agree + 2h Stochastic confirm. BOS/CHoCH unused.
+    # AI signal: 4h Reg arm + 1h Reg confirm + 2h Stoch. BOS/CHoCH unused.
     direction_timeframe: str = "4h"
     confirmation_timeframe: str = "4h"
     mid_timeframe: str = "4h"
     regression_timeframe: str = "4h"
-    regression_confirm_timeframe: str = "30m"
-    # 0 = no confirm time limit (wait until 30m Reg + 2h Stoch match armed 4h)
+    regression_confirm_timeframe: str = "1h"
+    # 0 = no confirm time limit (wait until 1h Reg + 2h Stoch match armed 4h)
     regression_confirm_window_sec: int = 0
     htf_1h_timeframe: str = "1h"
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = False
-    # 4h Reg arms first; 30m Reg must later confirm same side within window
+    # 4h Reg arms first; 1h Reg must later confirm same side
     require_regression_mtf_agree: bool = True
     # Structure / BOS / CHoCH off the live signal path
     require_structure_align: bool = False
@@ -232,7 +232,7 @@ def load_settings() -> FuturesSettings:
         confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "4h").strip(),
         mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or "4h").strip(),
         regression_timeframe=(os.getenv("REGRESSION_TIMEFRAME") or "4h").strip(),
-        regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "30m").strip(),
+        regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "1h").strip(),
         regression_confirm_window_sec=max(
             0, _env_int("REGRESSION_CONFIRM_WINDOW_SEC", 0)
         ),
