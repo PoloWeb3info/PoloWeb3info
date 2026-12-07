@@ -1266,17 +1266,20 @@ class SystemWorkflow:
                             signal_score=float(scored.get("score") or 0),
                             mark_price=float(order_plan.limit_price or price or 0) or None,
                         )
+                        fut_executed = bool(fut.get("executed"))
                         exec_result = {
                             "engine": "futures_usdtm",
                             "gate": "futures_order_placement",
                             "approval_id": approval.approval_id,
                             "intent_id": intent.intent_id,
                             "chase_price": False,
-                            "executed": bool(fut.get("ok")),
+                            "executed": fut_executed,
                             "ok": bool(fut.get("ok")),
+                            "dry_run": bool(fut.get("dry_run")),
                             **fut,
                         }
-                        trade_placement.order_placed = bool(fut.get("ok"))
+                        # Dry/unarmed plans must not mark a live placement.
+                        trade_placement.order_placed = fut_executed
                     else:
                         # Prefer sized qty/USDT from §11.4 when risk size differs
                         qty = float(order_plan.quantity or 0)
@@ -1323,6 +1326,7 @@ class SystemWorkflow:
                     signal_score=float(scored.get("score") or 0),
                     mark_price=float(order_plan.limit_price or price or 0) or None,
                 )
+                fut_executed = bool(fut.get("executed"))
                 exec_result = {
                     "engine": "futures_usdtm",
                     "gate": "futures_order_placement",
@@ -1330,11 +1334,12 @@ class SystemWorkflow:
                     "intent_id": intent.intent_id,
                     "style": "futures_market",
                     "chase_price": False,
-                    "executed": bool(fut.get("ok")),
+                    "executed": fut_executed,
                     "ok": bool(fut.get("ok")),
+                    "dry_run": bool(fut.get("dry_run")),
                     **fut,
                 }
-                trade_placement.order_placed = bool(fut.get("ok"))
+                trade_placement.order_placed = fut_executed
             else:
                 # Live market still uses a marketable limit at the planned price (Binance Spot).
                 qty = float(order_plan.quantity or 0)

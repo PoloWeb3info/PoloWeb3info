@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from spot_ta_bot.modules.futures.config import FuturesConfig, load_futures_config, market_type_is_futures
-from spot_ta_bot.modules.futures.engine import decide_side
+from spot_ta_bot.modules.futures.engine import decide_side, futures_live_gate, open_futures_position
 
 
 def test_market_type_defaults_to_futures(monkeypatch) -> None:
@@ -18,12 +18,76 @@ def test_load_futures_config_low_leverage(monkeypatch) -> None:
     monkeypatch.setenv("FUTURES_MAX_LEVERAGE", "3")
     monkeypatch.setenv("FUTURES_UNIVERSE_SIZE", "100")
     monkeypatch.setenv("FUTURES_MIN_QUOTE_VOLUME_24H", "1000000")
+    monkeypatch.delenv("FUTURES_LIVE_ENABLED", raising=False)
     cfg = load_futures_config()
     assert cfg.default_leverage == 2
     assert cfg.max_leverage == 3
     assert cfg.universe_size == 100
     assert cfg.min_quote_volume_24h == 1_000_000
     assert cfg.block_spot_live_orders is True
+    assert cfg.futures_live_enabled is False
+
+
+def test_futures_live_gate_independent_of_spot_flag(monkeypatch) -> None:
+    monkeypatch.setenv("MARKET_TYPE", "futures")
+    monkeypatch.setenv("FUTURES_ENABLED", "1")
+    monkeypatch.setenv("FUTURES_LIVE_ENABLED", "0")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    gate = futures_live_gate()
+    assert gate["allowed"] is False
+    assert gate["reason"] == "futures_live_disabled"
+
+    monkeypatch.setenv("FUTURES_LIVE_ENABLED", "1")
+    monkeypatch.setenv("LEGAL_REQUIREMENTS_VERIFIED", "1")
+    monkeypatch.setenv("PRD2_ALLOW_LIVE_UNLOCK", "1")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "true")  # must stay off for futures arm
+    monkeypatch.setenv("BINANCE_API_KEY", "k")
+    monkeypatch.setenv("BINANCE_API_SECRET", "s")
+    gate2 = futures_live_gate()
+    assert gate2["allowed"] is False
+    assert gate2["reason"] == "spot_live_flag_still_on"
+
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setattr(
+        "spot_ta_bot.modules.exchange_credentials.credentials_present",
+        lambda: True,
+    )
+    gate3 = futures_live_gate()
+    assert gate3["allowed"] is True
+    assert gate3["reason"] == "authorized"
+
+
+def test_open_futures_dry_when_unarmed(monkeypatch) -> None:
+    monkeypatch.setenv("MARKET_TYPE", "futures")
+    monkeypatch.setenv("FUTURES_LIVE_ENABLED", "0")
+    monkeypatch.setenv("LIVE_TRADING_ENABLED", "false")
+    monkeypatch.setattr(
+        "spot_ta_bot.modules.futures.engine.fetch_top100_usdtm_symbols",
+        lambda cfg=None: [{"symbol": "BTCUSDT", "quote_volume_24h": 1e9}],
+    )
+    monkeypatch.setattr(
+        "spot_ta_bot.modules.futures.client.futures_balance_usdt",
+        lambda: 20.05,
+    )
+    monkeypatch.setattr(
+        "spot_ta_bot.modules.futures.engine._filters_for_symbol",
+        lambda symbol, info=None: {"step": 0.001, "min_qty": 0.001, "tick": 0.1},
+    )
+
+    out = open_futures_position(
+        symbol="BTCUSDT",
+        direction_bias="bullish",
+        confirmation_bias="bullish",
+        signal_score=90,
+        mark_price=25_000,  # qty steps cleanly at default $25 notional
+        dry_run=False,
+    )
+    assert out.get("ok") is True
+    assert out.get("dry_run") is True
+    assert out.get("executed") is False
+    assert out.get("reason") == "futures_live_disabled"
+    assert out.get("plan", {}).get("symbol") == "BTCUSDT"
+    assert out.get("plan", {}).get("available_futures_usdt") == 20.05
 
 
 def test_decide_side_requires_dual_tf_agree() -> None:

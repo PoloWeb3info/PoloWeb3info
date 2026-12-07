@@ -5,6 +5,7 @@ No profitability promise — expectancy must be measured after fees/funding.
 """
 
 from spot_ta_bot.modules.futures.config import FuturesConfig, load_futures_config, market_type_is_futures
+from spot_ta_bot.modules.futures.engine import futures_live_gate, futures_wallet_status, open_futures_position
 from spot_ta_bot.modules.futures.universe import fetch_top100_usdtm_symbols
 
 __all__ = [
@@ -12,4 +13,7 @@ __all__ = [
     "load_futures_config",
     "market_type_is_futures",
     "fetch_top100_usdtm_symbols",
+    "futures_live_gate",
+    "futures_wallet_status",
+    "open_futures_position",
 ]

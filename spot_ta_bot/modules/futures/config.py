@@ -42,9 +42,12 @@ class FuturesConfig:
     # Hard safety
     block_spot_live_orders: bool = True
     require_api_futures_permission: bool = True
+    # Separate from spot LIVE_TRADING_ENABLED — must be explicitly armed.
+    futures_live_enabled: bool = False
     note: str = (
         "USDT-M Top 100 futures path. Low leverage for small equity. "
         "Spot live placement disabled while MARKET_TYPE=futures. "
+        "FUTURES_LIVE_ENABLED must be 1 to place real futures orders. "
         "No profitability promise."
     )
     extra: dict[str, Any] = field(default_factory=dict)
@@ -82,4 +85,10 @@ def load_futures_config() -> FuturesConfig:
     cfg.stop_loss_pct = float(os.getenv("STOP_LOSS_PCT") or cfg.stop_loss_pct)
     cfg.take_profit_pct = float(os.getenv("TAKE_PROFIT_PCT") or cfg.take_profit_pct)
     cfg.block_spot_live_orders = market_type_is_futures()
+    cfg.futures_live_enabled = (os.getenv("FUTURES_LIVE_ENABLED") or "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     return cfg

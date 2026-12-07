@@ -5,6 +5,9 @@ services:
     environment:
       MARKET_TYPE: "${MARKET_TYPE:-futures}"
       FUTURES_ENABLED: "${FUTURES_ENABLED:-1}"
+      # Keep 0 until spot→futures USDT transfer + explicit arm.
+      FUTURES_LIVE_ENABLED: "${FUTURES_LIVE_ENABLED:-0}"
+      LIVE_TRADING_ENABLED: "${LIVE_TRADING_ENABLED:-false}"
       FUTURES_LEVERAGE: "${FUTURES_LEVERAGE:-2}"
       FUTURES_MAX_LEVERAGE: "${FUTURES_MAX_LEVERAGE:-3}"
       FUTURES_MARGIN_TYPE: "${FUTURES_MARGIN_TYPE:-CROSSED}"

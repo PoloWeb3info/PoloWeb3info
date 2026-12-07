@@ -3,13 +3,82 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Any
 
 from spot_ta_bot.market_data.binance_futures_public import BinanceFuturesPublicClient
 from spot_ta_bot.modules.futures import client as fclient
 from spot_ta_bot.modules.futures.config import FuturesConfig, load_futures_config, market_type_is_futures
 from spot_ta_bot.modules.futures.universe import fetch_top100_usdtm_symbols
-from spot_ta_bot.security import security_state
+
+
+def _bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def futures_live_gate(cfg: FuturesConfig | None = None) -> dict[str, Any]:
+    """Arm check for USDT-M live orders — independent of spot LIVE_TRADING_ENABLED.
+
+    Spot LIVE_TRADING_ENABLED stays false so spot cannot re-enter. Futures live
+    requires FUTURES_LIVE_ENABLED plus legal/stage/credential gates.
+    """
+    cfg = cfg or load_futures_config()
+    if not market_type_is_futures() or not cfg.enabled:
+        return {"allowed": False, "reason": "futures_mode_disabled"}
+    if not bool(cfg.futures_live_enabled):
+        return {
+            "allowed": False,
+            "reason": "futures_live_disabled",
+            "hint": "Keep FUTURES_LIVE_ENABLED=0 until spot→futures USDT transfer + explicit arm",
+        }
+    if not _bool_env("LEGAL_REQUIREMENTS_VERIFIED", False):
+        return {"allowed": False, "reason": "legal_requirements_not_verified"}
+    if not _bool_env("PRD2_ALLOW_LIVE_UNLOCK", False):
+        return {"allowed": False, "reason": "prd2_live_stage_locked"}
+    # Spot flag must remain off during futures migration.
+    if _bool_env("LIVE_TRADING_ENABLED", False):
+        return {
+            "allowed": False,
+            "reason": "spot_live_flag_still_on",
+            "hint": "Set LIVE_TRADING_ENABLED=false; futures uses FUTURES_LIVE_ENABLED only",
+        }
+    try:
+        from spot_ta_bot.modules.exchange_credentials import credentials_present
+
+        if not credentials_present() and not (
+            (os.getenv("BINANCE_API_KEY") or "").strip() and (os.getenv("BINANCE_API_SECRET") or "").strip()
+        ):
+            return {"allowed": False, "reason": "api_keys_missing"}
+    except Exception:  # noqa: BLE001
+        if not ((os.getenv("BINANCE_API_KEY") or "").strip() and (os.getenv("BINANCE_API_SECRET") or "").strip()):
+            return {"allowed": False, "reason": "api_keys_missing"}
+    return {"allowed": True, "reason": "authorized"}
+
+
+def futures_wallet_status() -> dict[str, Any]:
+    """Read-only fapi wallet snapshot + transfer hint (no transfers performed)."""
+    cfg = load_futures_config()
+    out: dict[str, Any] = {
+        "ok": True,
+        "market_type": "futures" if market_type_is_futures() else "spot",
+        "futures_live_enabled": bool(cfg.futures_live_enabled),
+        "spot_live_trading_enabled": _bool_env("LIVE_TRADING_ENABLED", False),
+        "gate": futures_live_gate(cfg),
+        "max_position_usdt": cfg.max_position_usdt,
+        "default_leverage": cfg.default_leverage,
+        "transfer_hint": "Transfer USDT spot→futures (Binance wallet) before sizing; wallets are separate",
+    }
+    try:
+        avail = float(fclient.futures_balance_usdt())
+        out["futures_usdt_available"] = avail
+        out["approx_max_notional_usdt"] = round(avail * float(cfg.default_leverage) * 0.85, 4)
+    except Exception as exc:  # noqa: BLE001
+        out["ok"] = False
+        out["futures_balance_error"] = str(exc)[:300]
+    return out
 
 
 def _filters_for_symbol(symbol: str, info: dict[str, Any] | None = None) -> dict[str, float]:
@@ -69,44 +138,87 @@ def open_futures_position(
     cfg: FuturesConfig | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Place market entry + protective STOP/TP on USDT-M (Top-100 + score floor)."""
+    """Place market entry + protective STOP/TP on USDT-M (Top-100 + score floor).
+
+    When FUTURES_LIVE_ENABLED is off, returns a dry plan (ok=True, executed=False).
+    Never places real orders unless futures_live_gate allows.
+    """
     cfg = cfg or load_futures_config()
     if not market_type_is_futures() or not cfg.enabled:
-        return {"ok": False, "reason": "futures_mode_disabled"}
-    sec = security_state()
-    if not getattr(sec, "live_orders_allowed", False) and not dry_run:
-        return {"ok": False, "reason": "live_orders_not_allowed", "security": getattr(sec, "reason", None)}
+        return {"ok": False, "executed": False, "reason": "futures_mode_disabled"}
+
+    gate = futures_live_gate(cfg)
+    force_dry = dry_run or not bool(gate.get("allowed"))
 
     if float(signal_score) < float(cfg.min_signal_score):
-        return {"ok": False, "reason": f"score_below_floor:{cfg.min_signal_score}"}
+        return {
+            "ok": False,
+            "executed": False,
+            "reason": f"score_below_floor:{cfg.min_signal_score}",
+            "gate": gate,
+        }
 
     side = decide_side(direction_bias=direction_bias, confirmation_bias=confirmation_bias, cfg=cfg)
     if not side:
         return {
             "ok": False,
+            "executed": False,
             "reason": "tf_not_aligned",
             "direction": direction_bias,
             "confirmation": confirmation_bias,
+            "gate": gate,
         }
 
     universe = fetch_top100_usdtm_symbols(cfg=cfg)
     allowed = {r["symbol"] for r in universe}
     sym = symbol.replace("/", "").upper()
     if sym not in allowed:
-        return {"ok": False, "reason": "not_in_top100_universe", "symbol": sym}
+        return {"ok": False, "executed": False, "reason": "not_in_top100_universe", "symbol": sym, "gate": gate}
 
     pub = BinanceFuturesPublicClient()
     if mark_price is None or mark_price <= 0:
         tickers = {t.get("symbol"): t for t in pub.ticker_24hr()}
         mark_price = float((tickers.get(sym) or {}).get("lastPrice") or 0)
     if mark_price <= 0:
-        return {"ok": False, "reason": "mark_price_unavailable"}
+        return {"ok": False, "executed": False, "reason": "mark_price_unavailable", "gate": gate}
 
     filt = _filters_for_symbol(sym)
     notional = float(cfg.max_position_usdt)
+    # Margin required ≈ notional / leverage; leave 15% buffer for fees/funding.
+    avail = None
+    try:
+        avail = float(fclient.futures_balance_usdt())
+    except Exception as exc:  # noqa: BLE001
+        if not force_dry:
+            return {
+                "ok": False,
+                "executed": False,
+                "reason": f"futures_balance_error:{exc}",
+                "gate": gate,
+            }
+    if avail is not None:
+        max_notional = max(0.0, avail * float(cfg.default_leverage) * 0.85)
+        if max_notional < 5 and not force_dry:
+            return {
+                "ok": False,
+                "executed": False,
+                "reason": "insufficient_futures_usdt",
+                "available_usdt": avail,
+                "hint": "Transfer USDT from spot wallet to futures wallet",
+                "gate": gate,
+            }
+        if max_notional >= 5:
+            notional = min(notional, max_notional)
     qty = _round_step(notional / mark_price, filt["step"])
     if qty < filt["min_qty"]:
-        return {"ok": False, "reason": "qty_below_min", "qty": qty, "min_qty": filt["min_qty"]}
+        return {
+            "ok": False,
+            "executed": False,
+            "reason": "qty_below_min",
+            "qty": qty,
+            "min_qty": filt["min_qty"],
+            "gate": gate,
+        }
 
     plan = {
         "symbol": sym,
@@ -115,15 +227,24 @@ def open_futures_position(
         "notional_usdt": round(qty * mark_price, 4),
         "leverage": cfg.default_leverage,
         "mark_price": mark_price,
+        "available_futures_usdt": avail,
         "stop_loss_pct": cfg.stop_loss_pct,
         "take_profit_pct": cfg.take_profit_pct,
         "direction_tf": cfg.direction_timeframe,
         "confirmation_tf": cfg.confirmation_timeframe,
         "signal_score": signal_score,
+        "futures_live_enabled": bool(cfg.futures_live_enabled),
     }
 
-    if dry_run:
-        return {"ok": True, "dry_run": True, "plan": plan}
+    if force_dry:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "executed": False,
+            "plan": plan,
+            "gate": gate,
+            "reason": None if gate.get("allowed") else gate.get("reason"),
+        }
 
     prep = fclient.prepare_symbol(sym, cfg)
     entry = fclient.place_market_order(symbol=sym, side=side, quantity=qty)
@@ -142,7 +263,10 @@ def open_futures_position(
 
     return {
         "ok": True,
+        "executed": True,
+        "dry_run": False,
         "plan": plan,
+        "gate": gate,
         "prepare": prep,
         "entry": entry,
         "stop_loss": sl_order,
