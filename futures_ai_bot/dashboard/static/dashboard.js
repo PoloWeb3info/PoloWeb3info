@@ -1077,7 +1077,21 @@
     }
   }
 
-  function connectWs() {
+  let wsFailCount = 0;
+
+  async function refreshWsToken() {
+    try {
+      const s = await api("/api/session");
+      if (s && s.authenticated && s.token) {
+        sessionStorage.setItem("fab_token", s.token);
+        return s.token;
+      }
+    } catch (_) {}
+    sessionStorage.removeItem("fab_token");
+    return "";
+  }
+
+  async function connectWs() {
     if (wsRetryTimer) {
       clearTimeout(wsRetryTimer);
       wsRetryTimer = null;
@@ -1092,21 +1106,40 @@
         ws.close();
       }
     } catch (_) {}
+
+    // After restart, refresh durable cookie/token before reconnect (stops 403 loops)
+    let token = sessionStorage.getItem("fab_token") || "";
+    if (wsFailCount > 0 || !token) {
+      token = await refreshWsToken();
+    }
+    if (!token) {
+      const pill = $("conn");
+      pill.textContent = "WS offline";
+      pill.classList.add("off");
+      pill.classList.remove("on");
+      showApp(false);
+      return;
+    }
+
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const token = sessionStorage.getItem("fab_token") || "";
-    const q = token ? `?token=${encodeURIComponent(token)}` : "";
+    const q = `?token=${encodeURIComponent(token)}`;
     ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
     const pill = $("conn");
     ws.onopen = () => {
+      wsFailCount = 0;
       pill.textContent = "WS live";
       pill.classList.add("on");
       pill.classList.remove("off");
     };
     ws.onclose = () => {
+      wsFailCount += 1;
       pill.textContent = "WS offline";
       pill.classList.add("off");
       pill.classList.remove("on");
-      wsRetryTimer = setTimeout(connectWs, 2000);
+      const delay = Math.min(10000, 800 * Math.pow(1.6, Math.min(wsFailCount, 6)));
+      wsRetryTimer = setTimeout(() => {
+        connectWs();
+      }, delay);
     };
     ws.onmessage = (ev) => {
       try {
@@ -1155,7 +1188,18 @@
     try {
       await api("/api/logout", { method: "POST", body: "{}" });
     } catch (_) {}
-    if (ws) ws.close();
+    sessionStorage.removeItem("fab_token");
+    wsFailCount = 0;
+    if (wsRetryTimer) {
+      clearTimeout(wsRetryTimer);
+      wsRetryTimer = null;
+    }
+    try {
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    } catch (_) {}
     showApp(false);
   });
 
@@ -1254,6 +1298,16 @@
     $("api-msg").textContent = "Keys cleared";
   });
 
+  // Never keep password in the address bar
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.has("password") || u.searchParams.has("totp")) {
+      u.searchParams.delete("password");
+      u.searchParams.delete("totp");
+      history.replaceState({}, "", u.pathname + (u.search || "") + u.hash);
+    }
+  } catch (_) {}
+
   api("/api/session")
     .then((s) => {
       if (s.authenticated) {
@@ -1266,6 +1320,7 @@
           renderPairTabs(st?.controls?.symbol || "BTCUSDT");
         });
       }
+      sessionStorage.removeItem("fab_token");
       showApp(false);
     })
     .catch(() => showApp(false));

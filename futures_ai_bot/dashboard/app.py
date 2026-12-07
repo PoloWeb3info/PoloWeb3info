@@ -131,20 +131,21 @@ def create_app() -> FastAPI:
 
     @app.get("/api/session")
     async def session(request: Request, response: Response) -> dict[str, Any]:
-        authed = _authed(request)
+        cookie = request.cookies.get(COOKIE)
+        authed = SESSIONS.valid(cookie)
         out: dict[str, Any] = {"ok": True, "authenticated": authed}
-        if authed:
-            # Mint WS token (cookie alone is flaky on some WebSocket clients)
-            token = SESSIONS.create()
+        if authed and cookie:
+            # Reuse durable signed cookie as WS token (survives process restart)
+            out["token"] = cookie
+            # Refresh cookie expiry without rotating the token (avoids WS race)
             response.set_cookie(
                 COOKIE,
-                token,
+                cookie,
                 httponly=True,
                 samesite="lax",
                 max_age=SESSIONS.ttl_sec,
                 path="/",
             )
-            out["token"] = token
         return out
 
     @app.get("/api/state")
@@ -270,12 +271,13 @@ def create_app() -> FastAPI:
 
     @app.websocket("/ws")
     async def ws_endpoint(websocket: WebSocket) -> None:
-        token = websocket.cookies.get(COOKIE)
-        if not SESSIONS.valid(token):
-            q = websocket.query_params.get("token")
-            if not SESSIONS.valid(q):
-                await websocket.close(code=4401)
-                return
+        cookie = websocket.cookies.get(COOKIE)
+        query = websocket.query_params.get("token")
+        token = cookie if SESSIONS.valid(cookie) else (query if SESSIONS.valid(query) else None)
+        if not token:
+            # Reject before accept → client should refresh session / re-login
+            await websocket.close(code=4401)
+            return
         await websocket.accept()
         HUB.subscribers.add(websocket)
         try:
