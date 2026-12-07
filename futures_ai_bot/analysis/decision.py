@@ -123,6 +123,8 @@ def decide_trade(
                 reason = "missing_bos"
             elif "missing_choch" in triple.rejects:
                 reason = "missing_choch"
+            elif "regression_no_channel_hit" in triple.rejects:
+                reason = "regression_no_channel_hit"
             elif "regression_neutral" in triple.rejects or "missing_regression" in triple.rejects:
                 reason = "regression_not_ready"
             return _reject(

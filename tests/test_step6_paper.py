@@ -106,11 +106,17 @@ def test_sl_and_tp_triggers_close_and_journal_metrics(tmp_path: Path) -> None:
 
 def test_end_to_end_structure_score_risk_paper() -> None:
     mtf = _bull_mtf()
+    rows = [dict(c) for c in _bull_rows()]
+    last = dict(rows[-1])
+    px = float(last.get("close") or 0.0) or 1.0
+    last["low"] = px - abs(px) * 0.35
+    last["close"] = px - abs(px) * 0.02
+    rows[-1] = last
     decision = decide_trade(
         mtf,
         settings=FuturesSettings(),
         soft=SoftContext(rsi=55, ema_trend="bullish", volume_ratio=1.6),
-        regression=compute_regression_trend(_bull_rows(), lookback=40, min_pearson_abs=0.1),
+        regression=compute_regression_trend(rows, lookback=40, min_pearson_abs=0.1, hit_lookback=5),
     )
     assert decision.ok is True
     assert decision.side == "BUY"

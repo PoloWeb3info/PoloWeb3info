@@ -32,7 +32,14 @@ def _bull_mtf():
 
 
 def _bull_reg():
-    return compute_regression_trend(_bull_rows(), lookback=40, min_pearson_abs=0.1)
+    """Bullish structure fixture + Reg-down hit so channel signal is BUY."""
+    rows = [dict(c) for c in _bull_rows()]
+    last = dict(rows[-1])
+    px = float(last.get("close") or 0.0) or 1.0
+    last["low"] = px - abs(px) * 0.35
+    last["close"] = px - abs(px) * 0.02
+    rows[-1] = last
+    return compute_regression_trend(rows, lookback=40, min_pearson_abs=0.1, hit_lookback=5)
 
 
 def _conflict_mtf():

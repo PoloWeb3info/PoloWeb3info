@@ -85,10 +85,16 @@ def score_structure_side(
     parts["direction_structure"] = _tf_points(mtf.direction, want, 22.0, notes)
     parts["confirmation_structure"] = _tf_points(mtf.confirmation, want, 16.0, notes)
 
-    # BOS + CHoCH + Regression confluence
+    # BOS + CHoCH + Regression confluence (channel-hit aware)
+    want_side = "BUY" if want == "bullish" else "SELL"
     if triple_ok and mtf.bias == want:
         parts["triple_align"] = 18.0
         notes.append("bos_choch_regression_aligned")
+        if regression is not None and regression.channel_hit:
+            notes.append(f"channel_hit:{regression.channel_hit}")
+    elif regression is not None and regression.channel_signal == want_side:
+        parts["triple_align"] = 10.0
+        notes.append(f"regression_channel_{regression.channel_hit or 'hit'}")
     elif regression is not None and regression.bias == want:
         parts["triple_align"] = 6.0
         notes.append("regression_only")
@@ -112,6 +118,16 @@ def score_structure_side(
             quality += 3.0
         if regression is not None and abs(float(regression.pearson_r)) >= 0.5:
             quality += 3.0
+        if regression is not None and regression.channel_signal == want_side:
+            quality += 4.0
+            counts = regression.signal_counts or {}
+            # Extra nudge when window has clear channel signal majority
+            buy_n = int(counts.get("buy", 0))
+            sell_n = int(counts.get("sell", 0))
+            if want_side == "BUY" and buy_n > sell_n:
+                quality += 2.0
+            elif want_side == "SELL" and sell_n > buy_n:
+                quality += 2.0
     parts["quality_bonus"] = quality
 
     # --- Soft confirms (secondary) ---

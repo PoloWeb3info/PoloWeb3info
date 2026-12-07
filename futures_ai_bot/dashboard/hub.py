@@ -417,11 +417,16 @@ class BotHub:
             reg_times = [reg_times[0], reg_times[-1] + step * 8]
         triple = decision.triple or {}
         mark = float(confirmation[-1].get("close") or 0)
+        counts = regression.signal_counts or {}
+        hit = regression.channel_hit
+        ch_sig = regression.channel_signal
+        hit_txt = f"{hit}→{ch_sig}" if hit and ch_sig else "no channel hit"
+        count_txt = f"Reg signals Buy {counts.get('buy', 0)} / Sell {counts.get('sell', 0)}"
         if decision.ok:
             why_place = (
-                f"{decision.side} — BOS+CHoCH+Regression same way; "
+                f"{decision.side} — BOS+CHoCH+Reg channel ({hit_txt}); "
                 f"15m/30m match ({mtf.reason}); score {decision.score:.1f}; "
-                f"r={regression.pearson_r:.2f}"
+                f"r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
         else:
@@ -429,8 +434,8 @@ class BotHub:
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
                 f"MTF {mtf.reason}; BOS={triple.get('bos_direction')} "
-                f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')}; "
-                f"score={decision.score:.1f}"
+                f"CHoCH={triple.get('choch_direction')} Reg={triple.get('regression_bias')} "
+                f"({hit_txt}); {count_txt}; score={decision.score:.1f}"
             )
         return {
             "ts": time.time(),
@@ -447,6 +452,15 @@ class BotHub:
             "events": events,
             "regression": regression.as_dict(),
             "regression_lines": regression.chart_lines(times=reg_times),
+            "reg_channel": {
+                "hit": hit,
+                "signal": ch_sig,
+                "counts": counts,
+                "slope_bias": regression.slope_bias,
+                "last_base": regression.last_base,
+                "last_upper": regression.last_upper,
+                "last_lower": regression.last_lower,
+            },
             "triple": triple,
             "decision": decision.as_dict(),
             "why_place": why_place,

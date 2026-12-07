@@ -1,13 +1,27 @@
-"""TradingView-style Regression Trend channel (linear fit + std-dev bands)."""
+"""TradingView-style Regression Trend channel (linear fit + std-dev bands).
+
+Channel hit signals (user rules):
+- Reg down hit  → BUY
+- Reg up hit    → SELL (down)
+- Reg base hit + breakout  → BUY
+- Reg base hit + breakdown → SELL
+"""
 
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
 Bias = Literal["bullish", "bearish", "neutral"]
 Source = Literal["close", "hl2", "ohlc4"]
+ChannelHit = Literal[
+    "reg_down",
+    "reg_up",
+    "reg_base_breakout",
+    "reg_base_breakdown",
+]
+ChannelSide = Literal["BUY", "SELL"]
 
 
 @dataclass(frozen=True)
@@ -40,6 +54,12 @@ class RegressionTrend:
     last_price: float
     extend_lines: bool = True
     notes: tuple[str, ...] = ()
+    # Channel-hit upgrade
+    slope_bias: Bias = "neutral"
+    channel_hit: ChannelHit | None = None
+    channel_signal: ChannelSide | None = None
+    signal_counts: dict[str, int] = field(default_factory=dict)
+    recent_hits: tuple[dict[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -70,6 +90,17 @@ class RegressionTrend:
         return out
 
 
+def _empty_counts() -> dict[str, int]:
+    return {
+        "buy": 0,
+        "sell": 0,
+        "reg_down": 0,
+        "reg_up": 0,
+        "reg_base_breakout": 0,
+        "reg_base_breakdown": 0,
+    }
+
+
 def _source_price(row: Any, source: Source) -> float:
     if isinstance(row, dict):
         o = float(row.get("open") or row.get("o") or 0.0)
@@ -88,12 +119,79 @@ def _source_price(row: Any, source: Source) -> float:
     return c
 
 
+def _ohlc(row: Any) -> tuple[float, float, float, float]:
+    if isinstance(row, dict):
+        o = float(row.get("open") or row.get("o") or 0.0)
+        h = float(row.get("high") or row.get("h") or 0.0)
+        l = float(row.get("low") or row.get("l") or 0.0)
+        c = float(row.get("close") or row.get("c") or 0.0)
+    else:
+        o = float(getattr(row, "open", 0.0))
+        h = float(getattr(row, "high", 0.0))
+        l = float(getattr(row, "low", 0.0))
+        c = float(getattr(row, "close", 0.0))
+    return o, h, l, c
+
+
 def _open_time(row: Any) -> int | None:
     if isinstance(row, dict):
         v = row.get("open_time") or row.get("time")
     else:
         v = getattr(row, "open_time", None)
     return int(v) if v is not None else None
+
+
+def _band_at(intercept: float, slope: float, x: float, std: float, *, upper_dev: float, lower_dev: float) -> tuple[float, float, float]:
+    base = intercept + slope * x
+    return base, base + upper_dev * std, base - lower_dev * std
+
+
+def _classify_bar_hit(
+    *,
+    high: float,
+    low: float,
+    close: float,
+    prev_close: float | None,
+    base: float,
+    upper: float,
+    lower: float,
+    use_upper: bool,
+    use_lower: bool,
+    touch_eps: float,
+) -> tuple[ChannelHit | None, ChannelSide | None]:
+    """Map one bar to channel hit + side using user rules.
+
+    Priority: extreme bands first, then base breakout/breakdown.
+    """
+    # Reg up hit → Down/SELL
+    if use_upper and high >= upper - touch_eps:
+        return "reg_up", "SELL"
+    # Reg down hit → BUY
+    if use_lower and low <= lower + touch_eps:
+        return "reg_down", "BUY"
+
+    # Reg base hit: candle spans base and closes through with meaningful distance
+    spans_base = low <= base + touch_eps and high >= base - touch_eps
+    if not spans_base:
+        return None, None
+
+    band_half = max(abs(upper - base), abs(base - lower), touch_eps)
+    min_break = max(touch_eps, band_half * 0.12)
+    crossed_up = (
+        prev_close is not None
+        and prev_close <= base + touch_eps
+        and close >= base + min_break
+    )
+    crossed_dn = (
+        prev_close is not None
+        and prev_close >= base - touch_eps
+        and close <= base - min_break
+    )
+    if crossed_up:
+        return "reg_base_breakout", "BUY"
+    if crossed_dn:
+        return "reg_base_breakdown", "SELL"
+    return None, None
 
 
 def compute_regression_trend(
@@ -107,9 +205,12 @@ def compute_regression_trend(
     source: Source = "close",
     min_pearson_abs: float = 0.25,
     extend_lines: bool = True,
+    hit_lookback: int = 3,
+    touch_pct: float = 0.0005,
 ) -> RegressionTrend:
-    """Fit y = a + b*x on the last ``lookback`` bars (TradingView Regression Trend)."""
+    """Fit y = a + b*x on the last ``lookback`` bars + channel-hit signals."""
     rows = list(candles)
+    empty = _empty_counts()
     if len(rows) < 5:
         return RegressionTrend(
             bias="neutral",
@@ -138,6 +239,11 @@ def compute_regression_trend(
             last_price=0.0,
             extend_lines=extend_lines,
             notes=("insufficient_bars",),
+            slope_bias="neutral",
+            channel_hit=None,
+            channel_signal=None,
+            signal_counts=empty,
+            recent_hits=(),
         )
 
     n_win = min(int(lookback), len(rows))
@@ -160,34 +266,106 @@ def compute_regression_trend(
     fitted = [intercept + slope * x for x in xs]
     resid = [y - f for y, f in zip(ys, fitted)]
     std = math.sqrt(sum(r * r for r in resid) / n) if n > 0 else 0.0
+    # Floor channel width so near-perfect fits still have tradeable bands
+    eff_std = max(float(std), abs(float(mean_y)) * 0.002, 1e-8)
 
     base0 = intercept
     base1 = intercept + slope * (n_win - 1)
-    up0 = base0 + float(upper_deviation) * std
-    up1 = base1 + float(upper_deviation) * std
-    dn0 = base0 - float(lower_deviation) * std
-    dn1 = base1 - float(lower_deviation) * std
+    up0 = base0 + float(upper_deviation) * eff_std
+    up1 = base1 + float(upper_deviation) * eff_std
+    dn0 = base0 - float(lower_deviation) * eff_std
+    dn1 = base1 - float(lower_deviation) * eff_std
 
     last_price = ys[-1]
     notes: list[str] = []
     if abs(pearson) < float(min_pearson_abs):
-        bias: Bias = "neutral"
+        slope_bias: Bias = "neutral"
         notes.append("pearson_too_weak")
     elif slope > 0 and last_price >= base1:
-        bias = "bullish"
+        slope_bias = "bullish"
     elif slope < 0 and last_price <= base1:
-        bias = "bearish"
+        slope_bias = "bearish"
     elif slope > 0:
-        bias = "bullish"
+        slope_bias = "bullish"
         notes.append("price_below_rising_base")
     elif slope < 0:
-        bias = "bearish"
+        slope_bias = "bearish"
         notes.append("price_above_falling_base")
     else:
-        bias = "neutral"
+        slope_bias = "neutral"
         notes.append("flat_slope")
 
-    # Extreme band touch note (mean-reversion context; not a flip by itself)
+    # --- Channel hit scan across window ---
+    counts = _empty_counts()
+    hits: list[dict[str, Any]] = []
+    prev_close: float | None = None
+    for i, row in enumerate(window):
+        _o, high, low, close = _ohlc(row)
+        base_i, up_i, dn_i = _band_at(
+            intercept,
+            slope,
+            float(i),
+            eff_std,
+            upper_dev=float(upper_deviation),
+            lower_dev=float(lower_deviation),
+        )
+        touch_eps = max(abs(base_i) * float(touch_pct), eff_std * 0.05, 1e-9)
+        hit, side = _classify_bar_hit(
+            high=high,
+            low=low,
+            close=close,
+            prev_close=prev_close,
+            base=base_i,
+            upper=up_i,
+            lower=dn_i,
+            use_upper=use_upper,
+            use_lower=use_lower,
+            touch_eps=touch_eps,
+        )
+        if hit and side:
+            counts[hit] = int(counts.get(hit, 0)) + 1
+            if side == "BUY":
+                counts["buy"] += 1
+            else:
+                counts["sell"] += 1
+            hits.append(
+                {
+                    "index": start_i + i,
+                    "time": _open_time(row),
+                    "hit": hit,
+                    "signal": side,
+                    "base": round(base_i, 8),
+                    "upper": round(up_i, 8),
+                    "lower": round(dn_i, 8),
+                    "close": round(close, 8),
+                }
+            )
+        prev_close = close
+
+    # Active signal = newest hit within hit_lookback bars (else none → neutral)
+    active_hit: ChannelHit | None = None
+    active_side: ChannelSide | None = None
+    recent_n = max(1, int(hit_lookback))
+    cutoff_i = start_i + max(0, n_win - recent_n)
+    for h in reversed(hits):
+        if int(h["index"]) >= cutoff_i:
+            active_hit = h["hit"]  # type: ignore[assignment]
+            active_side = h["signal"]  # type: ignore[assignment]
+            break
+
+    if active_side == "BUY":
+        bias: Bias = "bullish"
+        notes.append(f"channel_hit:{active_hit}")
+    elif active_side == "SELL":
+        bias = "bearish"
+        notes.append(f"channel_hit:{active_hit}")
+    else:
+        # No fresh band/base hit — fall back to slope bias so MTF+BOS+CHoCH can still align
+        notes.append("no_recent_channel_hit")
+        bias = slope_bias
+        if slope_bias != "neutral":
+            notes.append(f"slope_bias_fallback:{slope_bias}")
+
     if use_upper and last_price >= up1:
         notes.append("at_upper_band")
     if use_lower and last_price <= dn1:
@@ -220,4 +398,9 @@ def compute_regression_trend(
         last_price=float(last_price),
         extend_lines=extend_lines,
         notes=tuple(dict.fromkeys(notes)),
+        slope_bias=slope_bias,
+        channel_hit=active_hit,
+        channel_signal=active_side,
+        signal_counts=counts,
+        recent_hits=tuple(hits[-12:]),
     )

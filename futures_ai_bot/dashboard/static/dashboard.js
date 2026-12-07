@@ -111,6 +111,7 @@
       missing_bos: { icon: "B", cls: "wait", text: "Waiting for BOS" },
       missing_choch: { icon: "C", cls: "wait", text: "Waiting for CHoCH" },
       regression_not_ready: { icon: "R", cls: "wait", text: "Regression trend not ready" },
+      regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting Reg up/down/base hit" },
       score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
       signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
       side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
@@ -280,6 +281,13 @@
     const place = !!d.ok;
     const tri = a.triple || d.triple || {};
     const reg = a.regression || {};
+    const ch = a.reg_channel || {};
+    const counts = ch.counts || reg.signal_counts || {};
+    const hit = ch.hit || reg.channel_hit;
+    const chSig = ch.signal || reg.channel_signal;
+    const hitLabel = hit
+      ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
+      : "no hit";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
@@ -293,6 +301,14 @@
         <span class="meta-pill"><span class="reason-ico">C</span>CHoCH ${tri.choch_direction || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">↕</span>Hit ${hitLabel}</span>
+        <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${counts.buy ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${counts.sell ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">↑</span>Up ${counts.reg_up ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">30</span>${a.direction_character || "—"}</span>

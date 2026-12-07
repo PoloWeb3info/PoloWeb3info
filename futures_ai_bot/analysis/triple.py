@@ -64,6 +64,11 @@ def align_bos_choch_regression(
         rejects.append("missing_choch")
     if regression is None:
         rejects.append("missing_regression")
+    elif regression.channel_signal is None and regression.bias not in {"bullish", "bearish"}:
+        rejects.append("regression_neutral")
+        if "no_recent_channel_hit" in (regression.notes or ()):
+            rejects.append("regression_no_channel_hit")
+        notes.extend(list(regression.notes))
     elif regression.bias not in {"bullish", "bearish"}:
         rejects.append("regression_neutral")
         notes.extend(list(regression.notes))
@@ -115,6 +120,9 @@ def align_bos_choch_regression(
             notes=(f"mtf_bias={mtf.bias}", f"triple={bias}"),
         )
 
+    hit = regression.channel_hit or "slope"
+    side = regression.channel_signal or ("BUY" if bias == "bullish" else "SELL")
+    counts = regression.signal_counts or {}
     return TripleAlign(
         ok=True,
         bias=bias,
@@ -127,6 +135,10 @@ def align_bos_choch_regression(
         notes=(
             f"bos@{bos_tf}",
             f"choch@{choch_tf}",
+            f"reg_hit={hit}",
+            f"reg_signal={side}",
+            f"reg_buy={counts.get('buy', 0)}",
+            f"reg_sell={counts.get('sell', 0)}",
             f"pearson={regression.pearson_r:.3f}",
         ),
     )
