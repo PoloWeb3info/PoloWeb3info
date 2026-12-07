@@ -12,7 +12,16 @@
       ...opts,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(data.detail || res.statusText || "request_failed");
+    if (!res.ok) {
+      const detail = data.detail;
+      const msg =
+        typeof detail === "string"
+          ? detail
+          : Array.isArray(detail)
+            ? detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+            : res.statusText || "request_failed";
+      throw new Error(msg === "invalid_password" ? "Wrong password" : msg);
+    }
     return data;
   }
 
