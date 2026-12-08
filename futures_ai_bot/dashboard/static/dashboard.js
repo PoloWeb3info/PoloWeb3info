@@ -836,6 +836,8 @@
       width: el.clientWidth,
       height: el.clientHeight || 480,
     });
+    // All pairs: force 6 decimal places on the right price axis / last-value tags
+    const PRICE_6DP = { type: "price", precision: 6, minMove: 0.000001 };
     candleSeries = tvChart.addCandlestickSeries({
       upColor: "#3ecf8e",
       downColor: "#f07178",
@@ -843,6 +845,7 @@
       borderDownColor: "#f07178",
       wickUpColor: "#3ecf8e",
       wickDownColor: "#f07178",
+      priceFormat: PRICE_6DP,
     });
     regBaseSeries = tvChart.addLineSeries({
       color: "#e6c07b",
@@ -851,6 +854,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg base",
+      priceFormat: PRICE_6DP,
     });
     regUpSeries = tvChart.addLineSeries({
       color: "#3ecf8e",
@@ -860,6 +864,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg up",
+      priceFormat: PRICE_6DP,
     });
     regDownSeries = tvChart.addLineSeries({
       color: "#f07178",
@@ -869,6 +874,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg down",
+      priceFormat: PRICE_6DP,
     });
     // Confirm-TF Reg channel (default 1h; thinner / cooler colors)
     reg30BaseSeries = tvChart.addLineSeries({
@@ -878,6 +884,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "1h Reg base",
+      priceFormat: PRICE_6DP,
     });
     reg30UpSeries = tvChart.addLineSeries({
       color: "#56b6c2",
@@ -887,6 +894,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "1h Reg up",
+      priceFormat: PRICE_6DP,
     });
     reg30DownSeries = tvChart.addLineSeries({
       color: "#c678dd",
@@ -896,6 +904,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "1h Reg down",
+      priceFormat: PRICE_6DP,
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
     const stochScaleOpts = {
@@ -956,7 +965,7 @@
       let extra = "";
       if (k && k.value != null) extra += `  %K ${fmtNum(k.value, 2)}`;
       if (d && d.value != null) extra += `  %D ${fmtNum(d.value, 2)}`;
-      legend.textContent = `O ${fmtNum(bar.open, 4)}  H ${fmtNum(bar.high, 4)}  L ${fmtNum(bar.low, 4)}  C ${fmtNum(bar.close, 4)}${extra}`;
+      legend.textContent = `O ${fmtNum(bar.open, 6)}  H ${fmtNum(bar.high, 6)}  L ${fmtNum(bar.low, 6)}  C ${fmtNum(bar.close, 6)}${extra}`;
     });
     // If user pans/zooms, lock viewport until they click Follow live / change TF / reload
     tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
@@ -1168,7 +1177,7 @@
     }
 
     if (last) {
-      $("tv-legend").textContent = `${symbol}  O ${fmtNum(last.open, 4)}  H ${fmtNum(last.high, 4)}  L ${fmtNum(last.low, 4)}  C ${fmtNum(last.close, 4)}`;
+      $("tv-legend").textContent = `${symbol}  O ${fmtNum(last.open, 6)}  H ${fmtNum(last.high, 6)}  L ${fmtNum(last.low, 6)}  C ${fmtNum(last.close, 6)}`;
     }
 
     // Markers: BOS/CHoCH icon-only; skip heavy rebuild on light ticks if unchanged
@@ -1293,10 +1302,11 @@
         const data = toLine(pts);
         series.setData(data);
         const last = data.length ? data[data.length - 1].value : null;
-        const px = last != null ? fmtNum(last, 2) : "—";
+        const px = last != null ? fmtNum(last, 6) : "—";
         series.applyOptions({
           title: `${label} ${px}`,
           lastValueVisible: last != null,
+          priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
         });
       };
       setRegNamed(regBaseSeries, regLines.base, "4h Reg base");
