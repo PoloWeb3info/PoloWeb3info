@@ -68,11 +68,11 @@
         </div>
         <div class="ctrl">
           <label>SL%</label>
-          <input id="sl-pct" type="number" min="0.1" step="0.1" value="1" />
+          <input id="sl-pct" type="number" min="0.1" step="0.1" value="0.8" />
         </div>
         <div class="ctrl">
           <label>TP%</label>
-          <input id="tp-pct" type="number" min="0.1" step="0.1" value="1.5" title="Fixed take-profit % (also flips on opposite signal)" />
+          <input id="tp-pct" type="number" min="0.1" step="0.1" value="2" title="Fixed take-profit % (also flips on opposite signal)" />
         </div>
         <div class="ctrl">
           <label>Trigger</label>
@@ -114,7 +114,7 @@
               <span class="leg"><i class="sw stoch-k"></i>Stoch %K</span>
               <span class="leg"><i class="sw stoch-d"></i>%D</span>
               <span class="leg"><i class="sw sl"></i>SL</span>
-              <span class="leg"><i class="sw tp"></i>TP 1.5%</span>
+              <span class="leg"><i class="sw tp"></i>TP 2%</span>
               <span class="leg"><i class="sw entry"></i>Entry</span>
             </div>
             <span class="muted" id="chart-meta">live</span>
@@ -149,7 +149,7 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL · TP 1.5% · flip on reverse</span></div>
+          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL 0.8% · TP 2% · flip on reverse</span></div>
           <div id="opens" class="list"></div>
         </section>
 
@@ -213,6 +213,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=67"></script>
+  <script src="/static/dashboard.js?v=68"></script>
 </body>
 </html>
