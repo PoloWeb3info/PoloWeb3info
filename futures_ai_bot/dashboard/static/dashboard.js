@@ -170,17 +170,22 @@
       signal_already_placed: {
         icon: "1",
         cls: "skip",
-        text: "Already placed on this 4h arm — one place only; wait new signal",
+        text: "Placed on this 4h arm — hard-block ~10m (then strong recheck)",
       },
       signal_discarded: {
         icon: "⊘",
         cls: "skip",
-        text: "Already placed on this 4h arm — one place only; wait new signal",
+        text: "Placed on this 4h arm — hard-block ~10m (then strong recheck)",
+      },
+      waiting_recheck: {
+        icon: "↻",
+        cls: "wait",
+        text: "10m elapsed — same arm waiting full gate strong again",
       },
       one_place_per_signal: {
         icon: "1",
         cls: "skip",
-        text: "One place per signal_id — TP/SL/manual close does not re-arm",
+        text: "Post-place cooldown / soft recheck on same signal_id",
       },
       no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear structure — wait" },
       confirmation_unclear: { icon: "?", cls: "wait", text: "Confirmation unclear — wait" },
@@ -293,17 +298,22 @@
       },
       signal_already_placed: {
         label: "signal_already_placed",
-        mean: "এই 4h arm-এ একবার place হয়েছে — TP/SL/close এও আর place নয়; নতুন signal_id লাগবে",
+        mean: "এই arm-এ place হয়েছে — ~10m hard-block; তারপর strong হলে আবার place হতে পারে",
         cls: "skip",
       },
       signal_discarded: {
         label: "signal_already_placed",
-        mean: "এই 4h arm-এ একবার place হয়েছে — TP/SL/close এও আর place নয়; নতুন signal_id লাগবে",
+        mean: "এই arm-এ place হয়েছে — ~10m hard-block; তারপর strong হলে আবার place হতে পারে",
         cls: "skip",
+      },
+      waiting_recheck: {
+        label: "waiting_recheck",
+        mean: "10m পেরিয়েছে — একই signal_id; 4h+1h+Stoch+cool-down+score আবার strong হওয়ার অপেক্ষা",
+        cls: "wait",
       },
       one_place_per_signal: {
         label: "one_place_per_signal",
-        mean: "One place per signal_id (durable)",
+        mean: "Post-place 10m cooldown + strong recheck (durable placed_at)",
         cls: "skip",
       },
       warming: { label: "warming", mean: "candle কম / analysis চলছে", cls: "mute" },
@@ -395,6 +405,11 @@
       }
       const d = a.decision || {};
       const coolBits = coolDownSummary(a);
+      const consume = a.consume || {};
+      const rem =
+        consume.block_remaining_sec != null && Number(consume.block_remaining_sec) > 0
+          ? `${Math.ceil(Number(consume.block_remaining_sec) / 60)}m left`
+          : "";
       if (d.ok) {
         const side = d.side || "";
         const extra = [side, coolBits || "cool_down_ok"].filter(Boolean).join(" · ");
@@ -410,6 +425,22 @@
       ];
       if (reason === "waiting_cool_down") {
         push(reason, sym, [d.side || armed.side || "", coolBits].filter(Boolean).join(" · "));
+        return;
+      }
+      if (reason === "signal_already_placed" || reason === "signal_discarded") {
+        push(
+          "signal_already_placed",
+          sym,
+          [d.side || "", rem || "in 10m window", coolBits].filter(Boolean).join(" · ")
+        );
+        return;
+      }
+      if (reason === "waiting_recheck") {
+        push(
+          reason,
+          sym,
+          [d.side || armed.side || "", "soft recheck", coolBits || d.reason].filter(Boolean).join(" · ")
+        );
         return;
       }
       const extra = [...base, reason === "waiting_reg_confirm" ? "" : coolBits]
@@ -428,6 +459,7 @@
       "stoch_not_confirming",
       "stoch_not_ready",
       "score_below_floor",
+      "waiting_recheck",
       "signal_already_placed",
       "signal_discarded",
       "one_place_per_signal",

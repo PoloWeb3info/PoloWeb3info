@@ -80,26 +80,26 @@ class BotHub:
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
     # 4h Reg arm per symbol (wait for 1h zone + 30m Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
-    # Consumed signal_ids (one successful place per id) — memory mirror of durable store
-    _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
+    # Durable place ledger: symbol -> signal_id -> placed_at (soft 10m recheck)
+    _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
     _consumed_loaded: bool = False
     _last_watchlist_refresh: float = 0.0
 
     def ensure_consumed_loaded(self) -> None:
-        """Load durable consumed signal_ids once (merge with any in-memory)."""
+        """Load durable consumed ledger once (merge with any in-memory)."""
         if self._consumed_loaded:
             return
         from futures_ai_bot.analysis.consumed_signals import load_consumed_map, merge_consumed
 
         disk = load_consumed_map()
-        self._discarded_signal_ids = merge_consumed(self._discarded_signal_ids, disk)
+        self._consumed_signals = merge_consumed(self._consumed_signals, disk)
         self._consumed_loaded = True
 
     def persist_consumed_signals(self) -> None:
         from futures_ai_bot.analysis.consumed_signals import save_consumed_map
 
         try:
-            save_consumed_map(self._discarded_signal_ids)
+            save_consumed_map(self._consumed_signals)
         except OSError:
             pass
 
@@ -477,19 +477,26 @@ class BotHub:
 
         now_ts = time.time()
         self.ensure_consumed_loaded()
-        discarded = set(self._discarded_signal_ids.get(sym) or set())
-        armed, discarded, arm_event = sync_armed_signal(
+        from futures_ai_bot.analysis.consumed_signals import (
+            block_remaining_sec,
+            hard_blocked_ids,
+            placed_at_for,
+            replace_cooldown_sec,
+            soft_consumed_ids,
+        )
+        from futures_ai_bot.analysis.signal_arm import regression_signal_id
+
+        hard_ids = hard_blocked_ids(self._consumed_signals, symbol=sym, now=now_ts)
+        soft_ids = soft_consumed_ids(self._consumed_signals, symbol=sym, now=now_ts)
+        live_sid = regression_signal_id(regression)
+        armed, _, arm_event = sync_armed_signal(
             symbol=sym,
             regression=regression,
             now=now_ts,
             window_sec=confirm_window,
             current=self._armed_signals.get(sym),
-            discarded_ids=discarded,
+            discarded_ids=hard_ids,
         )
-        prev = set(self._discarded_signal_ids.get(sym) or set())
-        self._discarded_signal_ids[sym] = discarded
-        if discarded != prev:
-            self.persist_consumed_signals()
         if armed is None:
             self._armed_signals.pop(sym, None)
         else:
@@ -508,6 +515,40 @@ class BotHub:
             armed_age_sec=armed.age_sec(now_ts) if armed else None,
             cool_down_candles=candles_confirm,
         )
+        # Soft recheck: cooldown elapsed, same signal_id still live, but full gate not strong
+        consume_meta: dict[str, Any] = {
+            "cooldown_sec": replace_cooldown_sec(),
+            "signal_id": live_sid,
+            "hard_blocked": bool(live_sid and live_sid in hard_ids),
+            "soft_recheck": bool(live_sid and live_sid in soft_ids),
+        }
+        placed_at = placed_at_for(self._consumed_signals, sym, live_sid)
+        if placed_at is not None:
+            consume_meta["placed_at"] = placed_at
+            consume_meta["block_remaining_sec"] = round(
+                block_remaining_sec(placed_at=placed_at, now=now_ts), 1
+            )
+        if (
+            not decision.ok
+            and live_sid
+            and live_sid in soft_ids
+            and decision.reason
+            not in {"signal_already_placed", "signal_discarded", "regression_no_channel_hit"}
+        ):
+            # Same arm past 10m — waiting for full gate to be strong again
+            from dataclasses import replace as dc_replace
+
+            decision = dc_replace(
+                decision,
+                reason="waiting_recheck",
+                rejects=tuple(
+                    dict.fromkeys(
+                        ["waiting_recheck", "soft_consume_recheck", *list(decision.rejects)]
+                    )
+                ),
+            )
+        elif not decision.ok and live_sid and live_sid in hard_ids:
+            consume_meta["gate"] = "signal_already_placed"
         def _reg_line_times(candles: list[dict], reg: Any, *, default_step: int) -> list[int]:
             times: list[int] = []
             for c in candles[reg.start_index : reg.end_index + 1]:
@@ -647,6 +688,7 @@ class BotHub:
             "cool_down": cool,
             "triple": triple,
             "decision": decision.as_dict(),
+            "consume": consume_meta,
             "why_place": why_place,
             "why_reject": why_reject,
             "volume_ratio": round(ratio, 3),
@@ -1127,9 +1169,12 @@ class BotHub:
             if placed_ok:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
-                # One place per signal_id: durable consume so TP/SL/manual close
-                # cannot re-enter the same live 4h arm after hub restart either.
-                from futures_ai_bot.analysis.signal_arm import clear_armed_after_place
+                # Soft one-place: hard-block this signal_id for ~10m, then allow
+                # strong-gate recheck; each place refreshes placed_at.
+                from futures_ai_bot.analysis.consumed_signals import (
+                    record_consumed,
+                    replace_cooldown_sec,
+                )
 
                 self.ensure_consumed_loaded()
                 armed = self._armed_signals.get(sym)
@@ -1138,18 +1183,27 @@ class BotHub:
                     sid = getattr(armed, "signal_id", None)
                 if not sid:
                     sid = (payload.get("armed") or {}).get("signal_id")
-                _, discarded = clear_armed_after_place(
-                    armed=armed,
-                    discarded_ids=set(self._discarded_signal_ids.get(sym) or set()),
-                    signal_id=str(sid) if sid else None,
-                )
+                if not sid:
+                    sid = (payload.get("consume") or {}).get("signal_id")
                 self._armed_signals.pop(sym, None)
-                self._discarded_signal_ids[sym] = discarded
+                self._consumed_signals = record_consumed(
+                    self._consumed_signals,
+                    symbol=sym,
+                    signal_id=str(sid) if sid else None,
+                    placed_at=now,
+                )
                 self.persist_consumed_signals()
+                cool_m = int(replace_cooldown_sec() // 60)
                 await self.log_activity(
-                    f"signal_consumed {sym} id={sid or '?'} — one place only until new 4h arm",
+                    f"signal_consumed {sym} id={sid or '?'} — hard-block {cool_m}m then strong recheck",
                     level="info",
-                    extra={"symbol": sym, "signal_id": sid, "event": "signal_consumed"},
+                    extra={
+                        "symbol": sym,
+                        "signal_id": sid,
+                        "event": "signal_consumed",
+                        "placed_at": now,
+                        "cooldown_sec": replace_cooldown_sec(),
+                    },
                 )
             else:
                 # Brief backoff so we do not hammer Binance on hard rejects.

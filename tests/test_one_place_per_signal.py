@@ -1,16 +1,19 @@
-"""One successful place per 4h signal_id — durable across restart."""
+"""Soft one-place: 10m hard-block, then strong-gate recheck on same signal_id."""
 
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 
 from futures_ai_bot.analysis.consumed_signals import (
+    hard_blocked_ids,
     load_consumed_map,
     merge_consumed,
     record_consumed,
     save_consumed_map,
+    soft_consumed_ids,
 )
 from futures_ai_bot.analysis.decision import decide_trade
 from futures_ai_bot.analysis.regression import compute_regression_trend, zone_confirms_side
@@ -92,23 +95,38 @@ def _stoch_candles(*, rising: bool, n: int = 80) -> list[dict]:
     return rows
 
 
-def test_consumed_map_roundtrip(tmp_path: Path) -> None:
+def test_consumed_map_roundtrip_with_placed_at(tmp_path: Path) -> None:
     path = tmp_path / "consumed_signals.json"
-    m = record_consumed({}, symbol="ESPUSDT", signal_id="BUY:reg_base_breakout:111")
-    m = record_consumed(m, symbol="espusdt", signal_id="BUY:reg_base_breakout:111")
-    m = record_consumed(m, symbol="ZETAUSDT", signal_id="SELL:reg_up:222")
+    now = 1_700_000_000.0
+    m = record_consumed({}, symbol="ESPUSDT", signal_id="BUY:reg_base_breakout:111", placed_at=now)
+    m = record_consumed(m, symbol="ZETAUSDT", signal_id="SELL:reg_up:222", placed_at=now + 1)
     save_consumed_map(m, path=path)
     loaded = load_consumed_map(path=path)
-    assert "ESPUSDT" in loaded
-    assert "BUY:reg_base_breakout:111" in loaded["ESPUSDT"]
+    assert loaded["ESPUSDT"]["BUY:reg_base_breakout:111"] == now
     assert "SELL:reg_up:222" in loaded["ZETAUSDT"]
-    merged = merge_consumed({"BTCUSDT": {"BUY:x:1"}}, loaded)
+    merged = merge_consumed({"BTCUSDT": {"BUY:x:1": now - 10}}, loaded)
     assert "BTCUSDT" in merged and "ESPUSDT" in merged
 
 
-def test_place_blocks_same_id_even_after_clear_arm() -> None:
+def test_legacy_v1_list_migrates(tmp_path: Path) -> None:
+    path = tmp_path / "consumed_signals.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "updated_at": 1_700_000_500.0,
+                "by_symbol": {"APEUSDT": ["SELL:reg_up:1"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_consumed_map(path=path)
+    assert loaded["APEUSDT"]["SELL:reg_up:1"] == 1_700_000_500.0
+
+
+def test_hard_block_then_soft_recheck_allows_arm() -> None:
     buy = _channel_buy_reg()
-    armed, discarded, event = sync_armed_signal(
+    armed, _, event = sync_armed_signal(
         symbol="ESPUSDT",
         regression=buy,
         now=100.0,
@@ -116,36 +134,71 @@ def test_place_blocks_same_id_even_after_clear_arm() -> None:
         discarded_ids=set(),
     )
     assert event == "armed" and armed is not None
-    _, discarded2 = clear_armed_after_place(armed=armed, discarded_ids=discarded)
-    assert armed.signal_id in discarded2
+    sid = armed.signal_id
+    placed = 1_000.0
+    ledger = record_consumed({}, symbol="ESPUSDT", signal_id=sid, placed_at=placed)
 
-    blocked, discarded3, event2 = sync_armed_signal(
+    # Inside 10m → hard blocked
+    hard = hard_blocked_ids(ledger, symbol="ESPUSDT", now=placed + 60, cooldown_sec=600)
+    soft = soft_consumed_ids(ledger, symbol="ESPUSDT", now=placed + 60, cooldown_sec=600)
+    assert sid in hard and sid not in soft
+    blocked, _, ev = sync_armed_signal(
         symbol="ESPUSDT",
         regression=buy,
-        now=200.0,
+        now=placed + 60,
         current=None,
-        discarded_ids=discarded2,
+        discarded_ids=hard,
     )
-    assert blocked is None
-    assert event2 == "blocked_discarded"
-    assert armed.signal_id in discarded3
+    assert blocked is None and ev == "blocked_discarded"
 
-    no = decide_trade(
+    # After 10m → soft; arm allowed again for strong recheck
+    hard2 = hard_blocked_ids(ledger, symbol="ESPUSDT", now=placed + 601, cooldown_sec=600)
+    soft2 = soft_consumed_ids(ledger, symbol="ESPUSDT", now=placed + 601, cooldown_sec=600)
+    assert sid not in hard2 and sid in soft2
+    rearmed, _, ev2 = sync_armed_signal(
+        symbol="ESPUSDT",
+        regression=buy,
+        now=placed + 601,
+        current=None,
+        discarded_ids=hard2,
+    )
+    assert rearmed is not None and rearmed.signal_id == sid and ev2 == "armed"
+
+    ok = decide_trade(
         None,
         settings=_settings(),
         soft=SoftContext(rsi=40, ema_trend="bullish"),
         regression=buy,
         regression_confirm=_zone_confirm(buy, side="BUY"),
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
-        armed_side=None,
-        armed_age_sec=None,
+        armed_side="BUY",
+        armed_age_sec=5.0,
     )
-    assert no.ok is False
-    assert no.reason == "signal_already_placed"
-    assert "one_place_per_signal" in no.rejects
+    assert ok.ok is True
 
 
-def test_rearm_does_not_undiscard_consumed_id() -> None:
+def test_place_consumes_with_new_timestamp(tmp_path: Path) -> None:
+    buy = _channel_buy_reg()
+    armed, discarded, _ = sync_armed_signal(
+        symbol="ETHUSDT",
+        regression=buy,
+        now=10.0,
+        current=None,
+        discarded_ids=set(),
+    )
+    assert armed is not None
+    _, discarded = clear_armed_after_place(armed=armed, discarded_ids=discarded)
+    assert armed.signal_id in discarded
+    t0 = time.time()
+    m = record_consumed({}, symbol="ETHUSDT", signal_id=armed.signal_id, placed_at=t0)
+    m = record_consumed(m, symbol="ETHUSDT", signal_id=armed.signal_id, placed_at=t0 + 50)
+    assert m["ETHUSDT"][armed.signal_id] == t0 + 50
+    path = tmp_path / "c.json"
+    save_consumed_map(m, path=path)
+    assert load_consumed_map(path=path)["ETHUSDT"][armed.signal_id] == t0 + 50
+
+
+def test_rearm_still_blocks_hard_ids() -> None:
     buy = _channel_buy_reg()
     armed, discarded, _ = sync_armed_signal(
         symbol="ETHUSDT",
@@ -156,9 +209,6 @@ def test_rearm_does_not_undiscard_consumed_id() -> None:
     )
     assert armed is not None
     sid = armed.signal_id
-    _, discarded = clear_armed_after_place(armed=armed, discarded_ids=discarded)
-    assert sid in discarded
-
     other = ArmedRegSignal(
         symbol="ETHUSDT",
         side="SELL",
@@ -167,40 +217,12 @@ def test_rearm_does_not_undiscard_consumed_id() -> None:
         channel_hit="reg_up",
         hit_time=999,
     )
-    blocked, discarded2, event = sync_armed_signal(
+    blocked, _, event = sync_armed_signal(
         symbol="ETHUSDT",
         regression=buy,
         now=20.0,
         current=other,
-        discarded_ids=discarded,
-    )
-    assert event == "blocked_discarded"
-    assert blocked is None
-    assert sid in discarded2
-
-
-def test_disk_consumed_blocks_after_simulated_restart(tmp_path: Path) -> None:
-    buy = _channel_buy_reg()
-    armed, discarded, _ = sync_armed_signal(
-        symbol="ZETAUSDT",
-        regression=buy,
-        now=1.0,
-        current=None,
-        discarded_ids=set(),
-    )
-    assert armed is not None
-    _, discarded = clear_armed_after_place(armed=armed, discarded_ids=discarded)
-    path = tmp_path / "consumed_signals.json"
-    save_consumed_map({"ZETAUSDT": discarded}, path=path)
-
-    # Fresh memory after hub restart — only disk
-    loaded = load_consumed_map(path=path)
-    blocked, _, event = sync_armed_signal(
-        symbol="ZETAUSDT",
-        regression=buy,
-        now=999.0,
-        current=None,
-        discarded_ids=set(loaded.get("ZETAUSDT") or ()),
+        discarded_ids={sid},
     )
     assert event == "blocked_discarded"
     assert blocked is None
