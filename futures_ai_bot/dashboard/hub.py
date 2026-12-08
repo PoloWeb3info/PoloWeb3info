@@ -220,6 +220,59 @@ class BotHub:
             },
         }
 
+    @staticmethod
+    def _break_time_from_signal_id(signal_id: Any) -> float | None:
+        """Parse ``BUY:vbr_break:<unix>`` → break candle open time."""
+        sid = str(signal_id or "").strip()
+        if ":vbr_break:" not in sid:
+            return None
+        try:
+            return float(sid.rsplit(":", 1)[-1])
+        except ValueError:
+            return None
+
+    def _entry_marker_time(self, trade: dict[str, Any], analysis: dict[str, Any]) -> float | None:
+        """Pin ENTRY arrow to the break candle — never a late restart/sync clock."""
+        for key in ("signal_time", "break_time", "confirm_time"):
+            raw = trade.get(key)
+            if raw is not None:
+                try:
+                    t = float(raw)
+                    if t > 0:
+                        return t
+                except (TypeError, ValueError):
+                    pass
+        sid = trade.get("signal_id") or (trade.get("consume") or {}).get("signal_id")
+        parsed = self._break_time_from_signal_id(sid)
+        if parsed:
+            return parsed
+        vbr = (analysis or {}).get("vbr") or {}
+        for key in ("confirm_time", "break_time"):
+            raw = vbr.get(key)
+            if raw is not None:
+                try:
+                    t = float(raw)
+                    if t > 0:
+                        return t
+                except (TypeError, ValueError):
+                    pass
+        # Consumed ledger: newest sid for this symbol
+        self.ensure_consumed_loaded()
+        sym = str(trade.get("symbol") or "").upper()
+        bucket = (self._consumed_signals or {}).get(sym) or {}
+        if bucket:
+            best_sid, best_ts = max(bucket.items(), key=lambda kv: float(kv[1] or 0))
+            parsed = self._break_time_from_signal_id(best_sid)
+            if parsed:
+                return parsed
+            if best_ts and float(best_ts) > 0:
+                return float(best_ts)
+        try:
+            opened = float(trade.get("opened_at") or 0)
+        except (TypeError, ValueError):
+            opened = 0.0
+        return opened if opened > 0 else None
+
     def _markers(self, symbol: str | None = None) -> list[dict[str, Any]]:
         """Chart markers for one pair only (avoids other-pair prices blanking the chart)."""
         sym = str(symbol or self.controls.symbol or "").upper()
@@ -238,7 +291,7 @@ class BotHub:
                 continue
             marks.append(
                 {
-                    "time": t.get("opened_at"),
+                    "time": self._entry_marker_time(t, analysis),
                     "price": t.get("entry_price"),
                     "side": t.get("side"),
                     "kind": "entry",
@@ -1306,6 +1359,7 @@ class BotHub:
                     bucket["sl"] = trig
                 if ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
                     bucket["tp"] = trig
+            self.ensure_consumed_loaded()
             for p in open_pos:
                 s = str(p.get("symbol") or "").upper()
                 if not s or s in known:
@@ -1313,6 +1367,21 @@ class BotHub:
                 sl = float((algo_by_sym.get(s) or {}).get("sl") or 0) or None
                 tp = float((algo_by_sym.get(s) or {}).get("tp") or 0) or None
                 entry = float(p.get("entry_price") or 0)
+                # Recover break/place time so chart ENTRY isn't pinned to "now"
+                bucket = (self._consumed_signals or {}).get(s) or {}
+                sid = None
+                placed_at = None
+                if bucket:
+                    sid, placed_at = max(bucket.items(), key=lambda kv: float(kv[1] or 0))
+                break_t = self._break_time_from_signal_id(sid)
+                analysis = self.analyses.get(s) or {}
+                vbr = analysis.get("vbr") or {}
+                if break_t is None and vbr.get("break_time") is not None:
+                    try:
+                        break_t = float(vbr.get("break_time"))
+                    except (TypeError, ValueError):
+                        break_t = None
+                opened_at = float(break_t or placed_at or time.time())
                 self.open_trades.append(
                     {
                         "position_id": f"sync-{s}-{uuid.uuid4().hex[:6]}",
@@ -1326,7 +1395,10 @@ class BotHub:
                         "trail_status": "OPEN",
                         "trail_strong": False,
                         "exit_mode": "synced_exchange",
-                        "opened_at": time.time(),
+                        "opened_at": opened_at,
+                        "signal_time": break_t or placed_at,
+                        "break_time": break_t,
+                        "signal_id": sid,
                         "mode": "public_lead",
                         "reason": "exchange_sync",
                         "why": "Synced from exchange after restart",
@@ -2295,6 +2367,18 @@ class BotHub:
                 "reconcile": result.get("reconcile"),
             },
         }
+        payload = self.analyses.get(sym) or {}
+        sid = (payload.get("consume") or {}).get("signal_id") or (payload.get("vbr") or {}).get(
+            "signal_id"
+        )
+        break_t = self._break_time_from_signal_id(sid) or (payload.get("vbr") or {}).get(
+            "break_time"
+        )
+        if sid:
+            trade["signal_id"] = sid
+        if break_t:
+            trade["break_time"] = float(break_t)
+            trade["signal_time"] = float(break_t)
         self.open_trades.append(trade)
         await self.broadcast({"type": "trade", "event": "opened", "trade": trade})
         bump_note = (
@@ -2440,6 +2524,18 @@ class BotHub:
             "mode": self.controls.mode,
             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
+        payload = self.analyses.get(sym) or {}
+        sid = (payload.get("consume") or {}).get("signal_id") or (payload.get("vbr") or {}).get(
+            "signal_id"
+        )
+        break_t = self._break_time_from_signal_id(sid) or (payload.get("vbr") or {}).get(
+            "break_time"
+        )
+        if sid:
+            trade["signal_id"] = sid
+        if break_t:
+            trade["break_time"] = float(break_t)
+            trade["signal_time"] = float(break_t)
         self.open_trades.append(trade)
         await self.broadcast(
             {"type": "trade", "event": "opened", "trade": trade, "chart_markers": self._markers()}

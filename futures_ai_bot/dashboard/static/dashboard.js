@@ -2449,7 +2449,8 @@
     if (!light || contextChanged || markerSig !== lastMarkerSig) {
       const tvMarkers = [];
       markers.forEach((m) => {
-        const time = toTvTime(m.time) || (last && last.time);
+        // Never fall back to the latest candle — that paints a false "late signal"
+        const time = toTvTime(m.time);
         if (time == null || !m.price) return;
         const sell = String(m.side || "").toUpperCase() === "SELL" || m.kind === "reject";
         let shape = "circle";
@@ -2835,8 +2836,19 @@
         const focus = chartSymbol();
         const marks = [];
         realPositions(forChartSymbol(state.open_trades)).forEach((t) => {
+          const a = state?.analyses?.[focus] || state?.analysis || {};
+          const v = a.vbr || {};
+          let sidT = null;
+          const sid = String(t.signal_id || "");
+          if (sid.includes(":vbr_break:")) {
+            const n = Number(sid.split(":").pop());
+            if (Number.isFinite(n) && n > 0) sidT = n;
+          }
+          const entryT =
+            Number(t.signal_time || t.break_time || sidT || v.confirm_time || v.break_time || t.opened_at) ||
+            null;
           marks.push({
-            time: t.opened_at,
+            time: entryT,
             price: t.entry_price,
             side: t.side,
             kind: "entry",
