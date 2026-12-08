@@ -84,6 +84,8 @@ class BotHub:
     _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
     _consumed_loaded: bool = False
     _last_watchlist_refresh: float = 0.0
+    _last_trail_manage: float = 0.0
+    _trail_last_amend: dict[str, float] = field(default_factory=dict)
 
     def ensure_consumed_loaded(self) -> None:
         """Load durable consumed ledger once (merge with any in-memory)."""
@@ -129,6 +131,8 @@ class BotHub:
                 "candles": self.candles[-180:],
                 "markers": self._markers(),
             },
+            "position_overlay": self.position_overlay(self.controls.symbol),
+            "session_stats": self.session_trade_stats(),
             "safety": {
                 "kill_switch": self.controls.kill_switch,
                 "live_default_off": True,
@@ -225,6 +229,128 @@ class BotHub:
                 }
             )
         return marks
+
+    def session_trade_stats(self) -> dict[str, Any]:
+        """VIP session averages from closed book + open unrealized."""
+        closed = list(self.closed_trades)[-100:]
+        wins: list[float] = []
+        losses: list[float] = []
+        for t in closed:
+            entry = float(t.get("entry_price") or 0)
+            exit_px = float(t.get("exit_price") or 0)
+            qty = float(t.get("quantity") or 0)
+            side = str(t.get("side") or "").upper()
+            if entry <= 0 or exit_px <= 0 or qty <= 0:
+                continue
+            if side == "BUY":
+                pnl = (exit_px - entry) * qty
+            else:
+                pnl = (entry - exit_px) * qty
+            if pnl >= 0:
+                wins.append(pnl)
+            else:
+                losses.append(pnl)
+        open_upnl = 0.0
+        for p in self.exchange_positions:
+            open_upnl += float(p.get("unrealized_pnl") or 0)
+        for t in self.open_trades:
+            if any(
+                str(p.get("symbol") or "").upper() == str(t.get("symbol") or "").upper()
+                for p in self.exchange_positions
+            ):
+                continue
+            entry = float(t.get("entry_price") or 0)
+            qty = float(t.get("quantity") or 0)
+            side = str(t.get("side") or "").upper()
+            mark = float(
+                (self.analyses.get(str(t.get("symbol") or "").upper()) or {}).get("mark")
+                or self.mark_price
+                or 0
+            )
+            if entry > 0 and qty > 0 and mark > 0:
+                open_upnl += (mark - entry) * qty if side == "BUY" else (entry - mark) * qty
+        n = len(wins) + len(losses)
+        return {
+            "closed_count": n,
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate_pct": round(100.0 * len(wins) / n, 1) if n else None,
+            "avg_win_usdt": round(sum(wins) / len(wins), 4) if wins else None,
+            "avg_loss_usdt": round(sum(losses) / len(losses), 4) if losses else None,
+            "realized_sum_usdt": round(sum(wins) + sum(losses), 4),
+            "open_count": len(self.exchange_positions) or len(self.open_trades),
+            "open_upnl_usdt": round(open_upnl, 4),
+            "honesty": "Fee-net exchange income may differ slightly from this book estimate.",
+        }
+
+    def position_overlay(self, symbol: str | None = None) -> dict[str, Any] | None:
+        """VIP chart HUD payload for the focus pair (entry/SL/TP/PnL/status)."""
+        sym = str(symbol or self.controls.symbol or "").upper()
+        trade = next(
+            (t for t in self.open_trades if str(t.get("symbol") or "").upper() == sym),
+            None,
+        )
+        ex = next(
+            (p for p in self.exchange_positions if str(p.get("symbol") or "").upper() == sym),
+            None,
+        )
+        if not trade and not ex:
+            return None
+        side = str((trade or {}).get("side") or (ex or {}).get("side") or "").upper()
+        entry = float((trade or {}).get("entry_price") or (ex or {}).get("entry_price") or 0)
+        qty = float((trade or {}).get("quantity") or (ex or {}).get("size") or 0)
+        mark = float(
+            (ex or {}).get("mark_price")
+            or (self.analyses.get(sym) or {}).get("mark")
+            or self.mark_price
+            or 0
+        )
+        sl = float((trade or {}).get("sl") or 0) or None
+        tp = (trade or {}).get("tp")
+        tp_f = float(tp) if tp not in (None, "", 0, 0.0) else None
+        # Prefer live algo triggers when present
+        for o in self.open_orders:
+            if str(o.get("symbol") or "").upper() != sym:
+                continue
+            ot = str(o.get("orderType") or o.get("type") or "").upper()
+            trig = float(o.get("triggerPrice") or o.get("stopPrice") or 0)
+            if trig <= 0:
+                continue
+            if ot in {"STOP_MARKET", "STOP"}:
+                sl = trig
+            if ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
+                tp_f = trig
+        upnl = float((ex or {}).get("unrealized_pnl") or 0)
+        if ex is None and entry > 0 and qty > 0 and mark > 0:
+            upnl = (mark - entry) * qty if side == "BUY" else (entry - mark) * qty
+        pnl_pct = None
+        if entry > 0 and mark > 0:
+            pnl_pct = ((mark - entry) / entry * 100.0) if side == "BUY" else ((entry - mark) / entry * 100.0)
+        init_sl = float((trade or {}).get("initial_sl") or sl or 0) or None
+        risk = None
+        r_now = None
+        if init_sl and entry > 0:
+            risk = (entry - init_sl) if side == "BUY" else (init_sl - entry)
+            if risk and risk > 0 and mark > 0:
+                r_now = ((mark - entry) / risk) if side == "BUY" else ((entry - mark) / risk)
+        status = str((trade or {}).get("trail_status") or "OPEN")
+        return {
+            "symbol": sym,
+            "side": side,
+            "entry": entry,
+            "mark": mark,
+            "quantity": qty,
+            "sl": sl,
+            "tp": tp_f,
+            "upnl_usdt": round(upnl, 4),
+            "pnl_pct": round(pnl_pct, 3) if pnl_pct is not None else None,
+            "r_multiple": round(r_now, 3) if r_now is not None else None,
+            "status": status,
+            "exit_mode": (trade or {}).get("exit_mode") or "vbr_structure_exits",
+            "opened_at": (trade or {}).get("opened_at"),
+            "initial_sl": init_sl,
+            "strong": bool((trade or {}).get("trail_strong")),
+        }
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         dead: list[Any] = []
@@ -836,7 +962,9 @@ class BotHub:
                     "symbol": a.get("symbol"),
                     "side": a.get("side"),
                     "type": a.get("orderType") or a.get("type"),
+                    "orderType": a.get("orderType") or a.get("type"),
                     "price": a.get("triggerPrice"),
+                    "triggerPrice": a.get("triggerPrice"),
                     "orig_qty": a.get("quantity"),
                     "status": a.get("algoStatus") or "ALGO",
                     "kind": "algo",
@@ -966,6 +1094,9 @@ class BotHub:
                 if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 15:
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
+                if now - self._last_trail_manage > 20:
+                    await self.maybe_manage_open_trails()
+                    self._last_trail_manage = now
 
                 await self.broadcast(
                     {
@@ -985,6 +1116,9 @@ class BotHub:
                             "interval": self.controls.interval,
                             "source": self.controls.chart_source,
                         },
+                        "position_overlay": self.position_overlay(self.controls.symbol),
+                        "session_stats": self.session_trade_stats(),
+                        "open_trades": list(self.open_trades),
                         "account": self.account_summary,
                         "exchange_positions": self.exchange_positions,
                         "open_orders": self.open_orders,
@@ -1034,6 +1168,197 @@ class BotHub:
                 raise
             except Exception as exc:  # noqa: BLE001
                 await self.log_activity(f"loop_error: {exc}", level="error")
+
+    async def maybe_manage_open_trails(self) -> None:
+        """VIP dynamic exits: BE@1R then ATR/Chandelier trail when strong (amend algos)."""
+        from futures_ai_bot.analysis.trail_exits import plan_trail_exit
+        from futures_ai_bot.config import load_settings
+
+        settings = load_settings()
+        if not bool(getattr(settings, "trail_exits_enabled", True)):
+            return
+        if self.controls.kill_switch:
+            return
+        now = time.time()
+        cool = float(settings.trail_amend_cooldown_sec)
+        for trade in list(self.open_trades):
+            sym = str(trade.get("symbol") or "").upper()
+            side = str(trade.get("side") or "").upper()
+            if side not in {"BUY", "SELL"} or not sym:
+                continue
+            last_am = float(self._trail_last_amend.get(sym) or 0)
+            if now - last_am < cool:
+                continue
+            entry = float(trade.get("entry_price") or 0)
+            sl = float(trade.get("sl") or 0)
+            tp_raw = trade.get("tp")
+            tp = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else None
+            init_sl = float(trade.get("initial_sl") or sl or 0)
+            if entry <= 0 or sl <= 0:
+                continue
+            mark = float(
+                (self.analyses.get(sym) or {}).get("mark")
+                or next(
+                    (
+                        float(p.get("mark_price") or 0)
+                        for p in self.exchange_positions
+                        if str(p.get("symbol") or "").upper() == sym
+                    ),
+                    0,
+                )
+                or self.mark_price
+            )
+            if mark <= 0:
+                continue
+            try:
+                rows = await asyncio.to_thread(
+                    self._public.klines, sym, settings.vbr_structure_timeframe or "15m", limit=80
+                )
+                candles = parse_kline_rows(rows)
+            except Exception:
+                candles = None
+            plan = plan_trail_exit(
+                side=side,  # type: ignore[arg-type]
+                entry=entry,
+                mark=mark,
+                sl=sl,
+                tp=tp,
+                initial_sl=init_sl,
+                candles=candles,
+                opened_at=float(trade.get("opened_at") or 0) or None,
+                be_at_r=float(settings.trail_be_at_r),
+                be_buffer_r=float(settings.trail_be_buffer_r),
+                stretch_atr=float(settings.trail_stretch_atr),
+                atr_mult=float(settings.trail_atr_mult),
+                atr_length=int(settings.smart_sl_atr_length),
+                min_sl_move_pct=float(settings.trail_min_sl_move_pct),
+                extend_tp=bool(settings.trail_extend_tp),
+                rr_tp=float(settings.rr_tp),
+            )
+            trade["trail_status"] = plan.status
+            trade["trail_strong"] = plan.strong
+            trade["trail_r"] = plan.r_multiple_now
+            if not plan.amend_sl and not plan.amend_tp:
+                continue
+            if self.controls.mode not in {"live", "public_lead"}:
+                # Paper: just update local lines
+                if plan.amend_sl and plan.new_sl is not None:
+                    trade["sl"] = plan.new_sl
+                if plan.amend_tp and plan.new_tp is not None:
+                    trade["tp"] = plan.new_tp
+                self._trail_last_amend[sym] = now
+                await self.log_activity(
+                    f"TRAIL paper {sym} {plan.status}: SL→{plan.new_sl} TP→{plan.new_tp} ({plan.reason})",
+                    level="trade",
+                    extra=plan.as_dict(),
+                )
+                continue
+            # Live / Lead: cancel+replace algo triggers
+            ok = await self._amend_live_exits(
+                symbol=sym,
+                side=side,
+                new_sl=plan.new_sl if plan.amend_sl else sl,
+                new_tp=plan.new_tp if plan.amend_tp else tp,
+                amend_sl=plan.amend_sl,
+                amend_tp=plan.amend_tp,
+            )
+            if ok:
+                if plan.amend_sl and plan.new_sl is not None:
+                    trade["sl"] = plan.new_sl
+                if plan.amend_tp and plan.new_tp is not None:
+                    trade["tp"] = plan.new_tp
+                trade["exit_mode"] = f"trail:{plan.reason}"
+                self._trail_last_amend[sym] = now
+                await self.log_activity(
+                    f"TRAIL live {sym} {plan.status}: SL→{trade.get('sl')} TP→{trade.get('tp')} "
+                    f"R={plan.r_multiple_now} ({plan.reason})",
+                    level="trade",
+                    extra=plan.as_dict(),
+                )
+
+    async def _amend_live_exits(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        new_sl: float | None,
+        new_tp: float | None,
+        amend_sl: bool,
+        amend_tp: bool,
+    ) -> bool:
+        from futures_ai_bot.market_data.binance_futures_public import BinanceFuturesPublicClient
+        from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+        from futures_ai_bot.market_data.filters import round_to_step, symbol_filters
+
+        key, secret = load_api_credentials()
+        if not key or not secret:
+            return False
+        client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
+        sym = symbol.upper()
+        close_side = "SELL" if side.upper() == "BUY" else "BUY"
+        try:
+            info = BinanceFuturesPublicClient().exchange_info()
+            tick = float(symbol_filters(info, sym)["tick_size"])
+        except Exception:
+            tick = 0.0001
+        try:
+            algos = await asyncio.to_thread(client.open_algo_orders, sym)
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"trail list_algo {sym}: {exc}", level="warn")
+            return False
+        cancel_ids: list[Any] = []
+        for a in algos:
+            ot = str(a.get("orderType") or "").upper()
+            aid = a.get("algoId")
+            if aid is None:
+                continue
+            if amend_sl and ot in {"STOP_MARKET", "STOP"}:
+                cancel_ids.append(aid)
+            if amend_tp and ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
+                cancel_ids.append(aid)
+        for aid in cancel_ids:
+            try:
+                await asyncio.to_thread(
+                    lambda aid=aid: client.cancel_algo_order(symbol=sym, algo_id=aid)
+                )
+            except Exception as exc:  # noqa: BLE001
+                await self.log_activity(f"trail cancel {sym} {aid}: {exc}", level="warn")
+                return False
+        try:
+            if amend_sl and new_sl is not None:
+                sl_px = round_to_step(float(new_sl), tick, mode="round")
+                await asyncio.to_thread(
+                    lambda: client.place_algo_conditional(
+                        symbol=sym,
+                        side=close_side,
+                        order_type="STOP_MARKET",
+                        trigger_price=float(sl_px),
+                        quantity=None,
+                        close_position=True,
+                        client_algo_id=f"fab-tr-{uuid.uuid4().hex[:10]}-sl",
+                    )
+                )
+            if amend_tp and new_tp is not None:
+                tp_px = round_to_step(float(new_tp), tick, mode="round")
+                await asyncio.to_thread(
+                    lambda: client.place_algo_conditional(
+                        symbol=sym,
+                        side=close_side,
+                        order_type="TAKE_PROFIT_MARKET",
+                        trigger_price=float(tp_px),
+                        quantity=None,
+                        close_position=True,
+                        client_algo_id=f"fab-tr-{uuid.uuid4().hex[:10]}-tp",
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"trail place {sym}: {exc}", level="error")
+            return False
+        try:
+            await self.refresh_account_readonly()
+        except Exception:
+            pass
+        return True
 
     async def maybe_auto_trade_watchlist(self) -> None:
         """Auto place when VBR retest-hold signals on any watchlist pair."""
@@ -1554,6 +1879,9 @@ class BotHub:
             "size_bumped": actual_notional > requested_notional * 1.01,
             "sl": sl,
             "tp": tp,
+            "initial_sl": sl,
+            "trail_status": "OPEN",
+            "trail_strong": False,
             "use_fixed_tp": bool(tp is not None) and not use_smart,
             "use_smart_sl_tp": use_smart,
             "exit_mode": exit_mode,
@@ -1700,6 +2028,9 @@ class BotHub:
             "notional_usdt": notional,
             "sl": sl,
             "tp": tp,
+            "initial_sl": sl,
+            "trail_status": "OPEN",
+            "trail_strong": False,
             "use_fixed_tp": bool(tp is not None) and not use_smart and not use_vbr_exits,
             "use_smart_sl_tp": bool(use_smart or use_vbr_exits),
             "exit_mode": exit_mode,

@@ -16,6 +16,10 @@
   let stochKSeries = null;
   let stochDSeries = null;
   let priceLines = [];
+  let hudEntryLine = null;
+  let hudSlLine = null;
+  let hudTpLine = null;
+  let lastHudSig = "";
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
   let chartBootstrapped = false;
@@ -771,7 +775,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip on"><span class="dot"></span>VBR structure SL/TP · 15m break → retest · max 3</span>
+      <span class="status-chip on"><span class="dot"></span>VBR + VIP HUD · BE@1R · ATR trail · max 3</span>
       <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
@@ -894,13 +898,14 @@
         <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
           <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
         <div class="levels">
-          <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
-          <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
+          <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 6)}</span>
+          <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 6)}</span>
           <span class="lvl tp">${
             t.tp != null
               ? `◎ TP ${fmtNum(t.tp, 6)}${t.r_multiple != null ? ` · ${fmtNum(t.r_multiple, 2)}R` : ""}`
-              : "⇄ Hold until flip"
+              : "⇄ Hold / trail"
           }</span>
+          <span class="meta-pill">${t.trail_status || "OPEN"}${t.trail_strong ? " · STRONG" : ""}</span>
         </div>
         <div class="size-line">
           <span class="meta-pill">Qty ${fmtNum(t.quantity, 6)}</span>
@@ -1436,6 +1441,122 @@
     }
   }
 
+  function renderSessionStats(st) {
+    const s = st || state?.session_stats || {};
+    const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+    set("stat-open", String(s.open_count ?? 0));
+    set("stat-upnl", s.open_upnl_usdt != null ? `$${fmtNum(s.open_upnl_usdt, 2)}` : "$0");
+    set("stat-avg-win", s.avg_win_usdt != null ? `$${fmtNum(s.avg_win_usdt, 2)}` : "—");
+    set("stat-avg-loss", s.avg_loss_usdt != null ? `$${fmtNum(s.avg_loss_usdt, 2)}` : "—");
+    set("stat-wr", s.win_rate_pct != null ? `${fmtNum(s.win_rate_pct, 0)}%` : "—");
+    set("stat-closed", `${s.closed_count ?? 0} closed`);
+  }
+
+  function clearHudLines() {
+    if (!candleSeries) return;
+    [hudEntryLine, hudSlLine, hudTpLine].forEach((line) => {
+      if (!line) return;
+      try { candleSeries.removePriceLine(line); } catch (_) {}
+    });
+    hudEntryLine = hudSlLine = hudTpLine = null;
+    lastHudSig = "";
+  }
+
+  function upsertHudLine(existing, price, color, title) {
+    if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) {
+      if (existing) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+      return null;
+    }
+    const px = Number(price);
+    if (existing) {
+      try {
+        existing.applyOptions({ price: px, title });
+        return existing;
+      } catch (_) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+    }
+    return candleSeries.createPriceLine({
+      price: px,
+      color,
+      lineWidth: title === "ENTRY" ? 2 : 1,
+      lineStyle:
+        title === "ENTRY"
+          ? LightweightCharts.LineStyle.Solid
+          : LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title,
+    });
+  }
+
+  function renderPositionHud(ov) {
+    const box = $("position-hud");
+    if (!box) return;
+    const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    if (!ov || String(ov.symbol || "").toUpperCase() !== focus) {
+      box.hidden = true;
+      clearHudLines();
+      return;
+    }
+    box.hidden = false;
+    const side = String(ov.side || "").toUpperCase();
+    const sideEl = $("hud-side");
+    if (sideEl) {
+      sideEl.textContent = side || "—";
+      sideEl.className = "hud-pill " + (side === "BUY" ? "buy" : side === "SELL" ? "sell" : "");
+    }
+    const st = String(ov.status || "OPEN").toUpperCase();
+    const stEl = $("hud-status");
+    if (stEl) {
+      stEl.textContent = st;
+      stEl.className =
+        "hud-status" + (st.includes("TRAIL") ? " trail" : st.includes("BE") ? " be" : "");
+    }
+    const pnl = Number(ov.upnl_usdt);
+    const pct = ov.pnl_pct;
+    const pnlEl = $("hud-pnl");
+    if (pnlEl) {
+      const sign = pnl >= 0 ? "+" : "";
+      pnlEl.textContent =
+        `PnL ${sign}$${fmtNum(pnl, 2)}` +
+        (pct != null ? ` (${sign}${fmtNum(pct, 2)}%)` : "");
+      pnlEl.className = "hud-pnl " + (pnl >= 0 ? "pos" : "neg");
+    }
+    const rEl = $("hud-r");
+    if (rEl) {
+      rEl.textContent =
+        ov.r_multiple != null
+          ? `R ${fmtNum(ov.r_multiple, 2)}${ov.strong ? " · STRONG" : ""}`
+          : "R —";
+    }
+    const setLvl = (id, label, v) => {
+      const el = $(id);
+      if (!el) return;
+      el.innerHTML = `${label} <b>${v != null ? fmtNum(v, 6) : "—"}</b>`;
+    };
+    setLvl("hud-entry", "Entry", ov.entry);
+    setLvl("hud-sl", "SL", ov.sl);
+    setLvl("hud-tp", "TP", ov.tp);
+    setLvl("hud-mark", "Mark", ov.mark);
+
+    // Live price lines (VIP) — update every tick, independent of marker rebuild
+    if (candleSeries) {
+      const sig = `${ov.entry}:${ov.sl}:${ov.tp}:${st}`;
+      if (sig !== lastHudSig || !hudEntryLine) {
+        hudEntryLine = upsertHudLine(hudEntryLine, ov.entry, "#3d9cfd", "ENTRY");
+        hudSlLine = upsertHudLine(hudSlLine, ov.sl, "#f07178", "SL");
+        hudTpLine = upsertHudLine(hudTpLine, ov.tp, "#3ecf8e", "TP");
+        lastHudSig = sig;
+      } else {
+        hudEntryLine = upsertHudLine(hudEntryLine, ov.entry, "#3d9cfd", "ENTRY");
+        hudSlLine = upsertHudLine(hudSlLine, ov.sl, "#f07178", "SL");
+        hudTpLine = upsertHudLine(hudTpLine, ov.tp, "#3ecf8e", "TP");
+      }
+    }
+  }
+
   function clearPriceLines() {
     if (!candleSeries) return;
     priceLines.forEach((line) => {
@@ -1445,6 +1566,7 @@
     });
     priceLines = [];
     markPriceLine = null;
+    clearHudLines();
   }
 
   function toTvTime(t) {
@@ -1881,6 +2003,8 @@
       if (!keepPair || !chartSym || chartSym === keepPair) {
         drawChart(msg.chart);
       }
+      renderPositionHud(msg.position_overlay);
+      renderSessionStats(msg.session_stats);
       return;
     }
     if (msg.type === "analysis") {
@@ -1916,6 +2040,9 @@
       }
       state.exchange_positions = msg.exchange_positions || state.exchange_positions;
       state.open_orders = msg.open_orders || state.open_orders;
+      if (msg.open_trades) state.open_trades = msg.open_trades;
+      if (msg.position_overlay !== undefined) state.position_overlay = msg.position_overlay;
+      if (msg.session_stats) state.session_stats = msg.session_stats;
       if (!priceSym || !focus || priceSym === focus) {
         renderTicker(msg.market, state.account);
       }
@@ -1923,6 +2050,9 @@
       if (msg.analyses) renderPairStrip();
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
+      if (msg.open_trades) renderOpens(msg.open_trades);
+      renderPositionHud(state.position_overlay);
+      renderSessionStats(state.session_stats);
       if (msg.chart) {
         const focus = focusPairOrLocked();
         const incoming = String(msg.chart.symbol || msg.symbol || "").toUpperCase();

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=26" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=27" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -111,11 +111,10 @@
             <div id="chart-legend" class="chart-legend" title="Analysis colours">
               <span class="leg"><i class="sw reg"></i>Level</span>
               <span class="leg"><i class="sw reg30"></i>Zone</span>
-              <span class="leg"><i class="sw stoch-k"></i>VBR markers</span>
-              <span class="leg"><i class="sw stoch-d"></i>%D</span>
-              <span class="leg"><i class="sw sl"></i>SL</span>
-              <span class="leg"><i class="sw tp"></i>TP 1.5%</span>
+              <span class="leg"><i class="sw stoch-k"></i>VBR</span>
               <span class="leg"><i class="sw entry"></i>Entry</span>
+              <span class="leg"><i class="sw sl"></i>SL</span>
+              <span class="leg"><i class="sw tp"></i>TP</span>
             </div>
             <span class="muted" id="chart-meta">live</span>
           </div>
@@ -129,7 +128,29 @@
               <span class="muted" id="tv-legend">—</span>
             </div>
           </div>
+          <div id="position-hud" class="position-hud" hidden>
+            <div class="hud-main">
+              <span id="hud-side" class="hud-pill">—</span>
+              <span id="hud-status" class="hud-status">OPEN</span>
+              <span id="hud-pnl" class="hud-pnl">PnL —</span>
+              <span id="hud-r" class="hud-meta">R —</span>
+            </div>
+            <div class="hud-levels">
+              <span id="hud-entry">Entry —</span>
+              <span id="hud-sl">SL —</span>
+              <span id="hud-tp">TP —</span>
+              <span id="hud-mark">Mark —</span>
+            </div>
+          </div>
           <div id="tv-chart" class="tv-chart"></div>
+          <div id="session-stats" class="session-stats">
+            <span class="stat"><b id="stat-open">0</b> open</span>
+            <span class="stat"><b id="stat-upnl">$0</b> uPnL</span>
+            <span class="stat"><b id="stat-avg-win">—</b> avg win</span>
+            <span class="stat"><b id="stat-avg-loss">—</b> avg loss</span>
+            <span class="stat"><b id="stat-wr">—</b> win%</span>
+            <span class="stat muted" id="stat-closed">0 closed</span>
+          </div>
           <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
         </section>
 
@@ -149,7 +170,7 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL 0.8% · TP 1.5% · flip on reverse</span></div>
+          <div class="panel-head"><h2>Open trades</h2><span class="muted">structure SL · 1.5R TP · BE@1R · ATR trail when strong</span></div>
           <div id="opens" class="list"></div>
         </section>
 
@@ -213,6 +234,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=71"></script>
+  <script src="/static/dashboard.js?v=72"></script>
 </body>
 </html>

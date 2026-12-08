@@ -78,6 +78,16 @@ class FuturesSettings:
     vbr_require_htf: bool = True
     vbr_structure_exits: bool = True
 
+    # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
+    trail_exits_enabled: bool = True
+    trail_be_at_r: float = 1.0
+    trail_be_buffer_r: float = 0.05
+    trail_stretch_atr: float = 1.25
+    trail_atr_mult: float = 2.75
+    trail_min_sl_move_pct: float = 0.08
+    trail_amend_cooldown_sec: int = 75
+    trail_extend_tp: bool = True
+
     # Legacy Reg knobs (unused when signal_strategy=vbr)
     direction_timeframe: str = "15m"
     confirmation_timeframe: str = "5m"
@@ -286,6 +296,14 @@ def load_settings() -> FuturesSettings:
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", True),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
+        trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
+        trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
+        trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),
+        trail_stretch_atr=max(0.5, _env_float("TRAIL_STRETCH_ATR", 1.25)),
+        trail_atr_mult=max(1.0, _env_float("TRAIL_ATR_MULT", 2.75)),
+        trail_min_sl_move_pct=max(0.01, _env_float("TRAIL_MIN_SL_MOVE_PCT", 0.08)),
+        trail_amend_cooldown_sec=max(30, _env_int("TRAIL_AMEND_COOLDOWN_SEC", 75)),
+        trail_extend_tp=_env_bool("TRAIL_EXTEND_TP", True),
         direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or ("15m" if is_vbr else "1h")).strip(),
         confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or ("5m" if is_vbr else "1h")).strip(),
         mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or ("15m" if is_vbr else "1h")).strip(),

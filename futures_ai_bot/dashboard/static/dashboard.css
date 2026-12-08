@@ -554,3 +554,85 @@ button.pair-chip:hover { border-color: var(--accent); }
 .why-title.no { color: var(--warn); }
 .reject-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .why-banner .banner-ico { margin-right: 6px; font-weight: 800; }
+
+/* VIP position HUD + session stats */
+.position-hud {
+  margin: 8px 0 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #334155;
+  background:
+    linear-gradient(135deg, rgba(61,156,253,0.08), transparent 45%),
+    linear-gradient(180deg, #141b24 0%, #10161e 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+}
+.hud-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.hud-pill {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0c1117;
+  font-size: 0.8rem;
+}
+.hud-pill.buy { color: var(--good); border-color: #2f6b4f; }
+.hud-pill.sell { color: var(--bad); border-color: #7a3a40; }
+.hud-status {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid #2a4a6a;
+  background: #0e1722;
+}
+.hud-status.be { color: var(--warn); border-color: #6a5a2a; }
+.hud-status.trail { color: #9ed0e8; border-color: #3d6f8c; }
+.hud-pnl {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+.hud-pnl.pos { color: var(--good); }
+.hud-pnl.neg { color: var(--bad); }
+.hud-meta {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+.hud-levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.hud-levels span b { color: var(--text); font-weight: 650; }
+.session-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0c1117;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.session-stats .stat b {
+  color: var(--text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
