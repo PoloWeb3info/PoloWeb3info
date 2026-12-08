@@ -1056,13 +1056,18 @@
     // Optimistic focus — reject WS ticks for the prior pair while /api/controls is in flight
     if (!state) state = {};
     state.controls = { ...(state.controls || {}), symbol: sym };
-    if (state.chart && String(state.chart.symbol || "").toUpperCase() !== sym) {
-      state.chart = { symbol: sym, interval: state.controls.interval || "1h", candles: [], markers: [] };
-    }
+    state.chart = {
+      symbol: sym,
+      interval: state.controls.interval || $("interval")?.value || "1h",
+      source: "live",
+      candles: [],
+      markers: [],
+    };
     userPinnedView = false;
     chartBootstrapped = false;
     // Force next drawChart to treat this as a new context (same 4h times ≠ same pair)
     lastChartSymbol = null;
+    lastChartInterval = null;
     lastCandleSig = "";
     lastMarkerSig = "";
     lastRegSig = "";
@@ -1073,36 +1078,59 @@
     const title = $("chart-title");
     if (title) title.textContent = `Chart · ${sym}`;
     renderPairTabs(sym);
+    const body = {
+      symbol: sym,
+      interval: $("interval").value || "1h",
+      chart_source: $("chart-source").value || "live",
+    };
     try {
-      const st = await api("/api/controls", {
-        method: "POST",
-        body: JSON.stringify({
-          symbol: sym,
-          interval: $("interval").value || "1h",
-          chart_source: $("chart-source").value || "live",
-        }),
-      });
+      let st = await api("/api/controls", { method: "POST", body: JSON.stringify(body) });
       // Rapid clicks: a slower prior POST must not re-lock / redraw the old pair
       if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      let chartSym = String(st?.chart?.symbol || st?.controls?.symbol || "").toUpperCase();
+      let candles = st?.chart?.candles;
+      // Server race / empty buffer — one hard retry for THIS pair only
+      if (chartSym !== sym || !Array.isArray(candles) || !candles.length) {
+        st = await api("/api/controls", { method: "POST", body: JSON.stringify(body) });
+        if (gen !== pairSwitchGen || lockedPair !== sym) return;
+        chartSym = String(st?.chart?.symbol || st?.controls?.symbol || "").toUpperCase();
+        candles = st?.chart?.candles;
+      }
+      if (chartSym && chartSym !== sym) {
+        console.warn("switchChartPair: server returned", chartSym, "wanted", sym);
+        return;
+      }
       applyControls(st.controls, { allowSymbol: true });
       if (st.analyses) state.analyses = st.analyses;
-      // Prefer chart from controls response (fresh klines); fall back to full state
-      if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
-        const chartSym = String(st.chart.symbol || "").toUpperCase();
-        if (chartSym && chartSym !== sym) return;
-        if (!state) state = {};
-        state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
+      state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
+      if (Array.isArray(candles) && candles.length) {
         state.chart = { ...st.chart, symbol: sym };
         drawChart(state.chart);
       }
       if (gen !== pairSwitchGen || lockedPair !== sym) return;
       const snap = await api("/api/state");
       if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      // Apply state lists, but never let a drifted focus chart overwrite this pair
+      const keepChart = state.chart;
       ingest(snap);
-      // Re-render lists scoped to this pair only
-      renderOpens(realPositions(forChartSymbol(snap.open_trades)));
-      renderExPos(realPositions(forChartSymbol(snap.exchange_positions)));
-      renderOrders(forChartSymbol(snap.open_orders));
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      state.controls = { ...(state.controls || {}), symbol: sym };
+      $("symbol").value = sym;
+      const snapChartSym = String(snap?.chart?.symbol || "").toUpperCase();
+      if (
+        snapChartSym === sym &&
+        Array.isArray(snap?.chart?.candles) &&
+        snap.chart.candles.length
+      ) {
+        state.chart = { ...snap.chart, symbol: sym };
+        drawChart(state.chart);
+      } else if (keepChart && Array.isArray(keepChart.candles) && keepChart.candles.length) {
+        state.chart = { ...keepChart, symbol: sym };
+        drawChart(state.chart);
+      }
+      renderOpens(realPositions(forChartSymbol(state.open_trades || snap.open_trades)));
+      renderExPos(realPositions(forChartSymbol(state.exchange_positions || snap.exchange_positions)));
+      renderOrders(forChartSymbol(state.open_orders || snap.open_orders));
     } catch (err) {
       if (gen === pairSwitchGen) console.warn("switchChartPair", err);
     }
@@ -2149,6 +2177,13 @@
       chartBootstrapped = false;
       updateFollowBtn();
       clearPriceLines();
+      // Reset price scale so BTC ~47k zone does not stick on a $0.01 pair
+      try {
+        candleSeries.priceScale().applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.05, bottom: 0.3 },
+        });
+      } catch (_) {}
     }
 
     if (!candles.length) return;

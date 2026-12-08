@@ -114,9 +114,14 @@ class BotHub:
     mark_price: float = 50_000.0
     subscribers: set[Any] = field(default_factory=set)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Serialize chart focus (symbol/interval) + kline commit so rapid pair clicks
+    # cannot stamp another pair's OHLC under the selected symbol.
+    _chart_focus_lock: asyncio.Lock | None = None
     _tick_task: asyncio.Task | None = None
     _public: BinanceFuturesPublicClient = field(default_factory=BinanceFuturesPublicClient)
     _last_kline_fetch: float = 0.0
+    _chart_candles_symbol: str = ""
+    _chart_candles_interval: str = ""
     _last_account_fetch: float = 0.0
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
@@ -140,6 +145,29 @@ class BotHub:
         if self._public_call_lock is None:
             self._public_call_lock = asyncio.Lock()
         return self._public_call_lock
+
+    def _get_chart_focus_lock(self) -> asyncio.Lock:
+        if self._chart_focus_lock is None:
+            self._chart_focus_lock = asyncio.Lock()
+        return self._chart_focus_lock
+
+    def chart_snapshot(self, symbol: str | None = None) -> dict[str, Any]:
+        """Chart payload only when candle buffer matches the requested focus pair."""
+        sym = str(symbol or self.controls.symbol or "").upper()
+        interval = str(self.controls.interval or "1h")
+        candles = list(self.candles[-180:])
+        if (
+            str(self._chart_candles_symbol or "").upper() != sym
+            or str(self._chart_candles_interval or "") != interval
+        ):
+            candles = []
+        return {
+            "symbol": sym,
+            "interval": interval,
+            "source": self.controls.chart_source,
+            "candles": candles,
+            "markers": self._markers(sym),
+        }
 
     def ensure_consumed_loaded(self) -> None:
         """Load durable consumed ledger once (merge with any in-memory)."""
@@ -178,13 +206,7 @@ class BotHub:
             "closed_trades": list(self.closed_trades)[-100:],
             "open_orders": list(self.open_orders)[-50:],
             "exchange_positions": list(self.exchange_positions),
-            "chart": {
-                "symbol": self.controls.symbol,
-                "interval": self.controls.interval,
-                "source": self.controls.chart_source,
-                "candles": self.candles[-180:],
-                "markers": self._markers(),
-            },
+            "chart": self.chart_snapshot(self.controls.symbol),
             "position_overlay": self.position_overlay(self.controls.symbol),
             "session_stats": self.session_trade_stats(),
             "safety": {
@@ -496,6 +518,8 @@ class BotHub:
                     # old OHLC under the new symbol (same 4h timestamps).
                     c.symbol = new_sym
                     self.candles = []
+                    self._chart_candles_symbol = ""
+                    self._chart_candles_interval = ""
                     self._last_kline_fetch = 0.0
                 else:
                     c.symbol = new_sym
@@ -522,6 +546,9 @@ class BotHub:
                 "1d",
             }:
                 c.interval = str(patch["interval"])
+                self.candles = []
+                self._chart_candles_symbol = ""
+                self._chart_candles_interval = ""
                 self._last_kline_fetch = 0.0
             if "stop_loss_pct" in patch:
                 c.stop_loss_pct = max(0.1, min(20.0, float(patch["stop_loss_pct"])))
@@ -568,11 +595,14 @@ class BotHub:
             self.seed_candles()
         self._tick_task = asyncio.create_task(self._loop())
 
-    async def refresh_market(self) -> None:
-        sym = self.controls.symbol
+    async def refresh_market(self, symbol: str | None = None) -> None:
+        sym = str(symbol or self.controls.symbol or "").upper()
         try:
             ticker = await asyncio.to_thread(self._public.ticker_24hr, sym)
             prem = await asyncio.to_thread(self._public.premium_index, sym)
+            # Focus may have moved while REST was in flight — do not overwrite
+            if str(self.controls.symbol or "").upper() != sym:
+                return
             if isinstance(ticker, dict):
                 last = float(ticker.get("lastPrice") or self.last_price)
                 self.last_price = last
@@ -593,16 +623,16 @@ class BotHub:
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"market_refresh_error: {exc}", level="warn")
 
-    async def refresh_klines(self) -> None:
+    async def refresh_klines(
+        self, symbol: str | None = None, interval: str | None = None
+    ) -> bool:
+        """Fetch klines for focus pair. Returns False if superseded or failed."""
         if self.controls.chart_source != "live":
-            return
+            return False
+        sym = str(symbol or self.controls.symbol or "").upper()
+        iv = str(interval or self.controls.interval or "1h")
         try:
-            rows = await asyncio.to_thread(
-                self._public.klines,
-                self.controls.symbol,
-                self.controls.interval,
-                limit=120,
-            )
+            rows = await asyncio.to_thread(self._public.klines, sym, iv, limit=120)
             parsed = parse_kline_rows(rows)
             candles = [
                 {
@@ -615,12 +645,44 @@ class BotHub:
                 }
                 for c in parsed
             ]
+            # Another pair click may have won while we waited on Binance
+            if str(self.controls.symbol or "").upper() != sym:
+                return False
+            if str(self.controls.interval or "") != iv:
+                return False
             if candles:
                 self.candles = candles
+                self._chart_candles_symbol = sym
+                self._chart_candles_interval = iv
                 self.last_price = float(candles[-1]["close"])
                 self._last_kline_fetch = time.time()
+                return True
+            return False
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
+            return False
+
+    async def apply_chart_focus(self, patch: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        """Atomically set chart focus and return matching live candles for that pair."""
+        async with self._get_chart_focus_lock():
+            ctrl = await self.update_controls(patch)
+            want_sym = str(ctrl.symbol or "").upper()
+            want_iv = str(ctrl.interval or "1h")
+            ok = await self.refresh_klines(want_sym, want_iv)
+            if str(self.controls.symbol or "").upper() == want_sym:
+                await self.refresh_market(want_sym)
+                try:
+                    await self.refresh_analysis(want_sym)
+                except Exception as exc:  # noqa: BLE001
+                    await self.log_activity(f"chart_focus_analysis_error: {exc}", level="warn")
+            snap = self.chart_snapshot(want_sym)
+            if not ok and not snap.get("candles"):
+                # One retry if focus still ours (transient empty / race)
+                if str(self.controls.symbol or "").upper() == want_sym:
+                    await self.refresh_klines(want_sym, want_iv)
+                    snap = self.chart_snapshot(want_sym)
+            await self.broadcast({"type": "chart", "chart": snap, "symbol": want_sym})
+            return ctrl, snap
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
         """Volume Breakout + Retest (15m structure / 5m confirm / 1h filter)."""
@@ -1411,14 +1473,7 @@ class BotHub:
                         "analysis": self.analysis,
                         "analyses": self.analyses,
                         "ts": time.time(),
-                        "chart": {
-                            # symbol required — clients reject / avoid merging stale pair OHLC
-                            "symbol": self.controls.symbol,
-                            "candles": self.candles[-180:],
-                            "markers": self._markers(self.controls.symbol),
-                            "interval": self.controls.interval,
-                            "source": self.controls.chart_source,
-                        },
+                        "chart": self.chart_snapshot(self.controls.symbol),
                         "position_overlay": self.position_overlay(self.controls.symbol),
                         "session_stats": self.session_trade_stats(),
                         "open_trades": list(self.open_trades),

@@ -197,27 +197,17 @@ def create_app() -> FastAPI:
                     ),
                 }
                 await HUB.log_activity(live_block["message"], level="warn")
-        ctrl = await HUB.update_controls(patch)
+        snap_chart = None
+        if "symbol" in patch or "interval" in patch or "chart_source" in patch:
+            # Atomic focus: prevent concurrent pair clicks from mixing OHLC/symbols
+            ctrl, snap_chart = await HUB.apply_chart_focus(patch)
+        else:
+            ctrl = await HUB.update_controls(patch)
         if "trading_enabled" in patch:
             await HUB.log_activity(
                 "Trading STARTED" if ctrl.trading_enabled else "Trading STOPPED",
                 level="trade",
             )
-        if "symbol" in patch or "interval" in patch or "chart_source" in patch:
-            await HUB.refresh_klines()
-            await HUB.refresh_market()
-            await HUB.refresh_analysis(ctrl.symbol)
-            # Push fresh candles immediately so WS clients don't keep the prior pair
-            snap_chart = {
-                "symbol": HUB.controls.symbol,
-                "interval": HUB.controls.interval,
-                "source": HUB.controls.chart_source,
-                "candles": HUB.candles[-180:],
-                "markers": HUB._markers(HUB.controls.symbol),
-            }
-            await HUB.broadcast({"type": "chart", "chart": snap_chart})
-        else:
-            snap_chart = None
         out = {"ok": True, "controls": ctrl.as_dict(), "analyses": dict(HUB.analyses)}
         if snap_chart is not None:
             out["chart"] = snap_chart
