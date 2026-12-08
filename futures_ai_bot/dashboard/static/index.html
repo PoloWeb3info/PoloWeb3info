@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=27" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=28" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -152,6 +152,40 @@
             <span class="stat muted" id="stat-closed">0 closed</span>
           </div>
           <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
+
+          <div class="trade-history">
+            <div class="panel-head subhead">
+              <h3>Signal · live trade history</h3>
+              <span class="muted">open book + TP/SL closes</span>
+            </div>
+            <div class="history-tabs" role="tablist" aria-label="Trade history">
+              <button type="button" class="ghost history-tab active-tab" data-hist="live" id="hist-tab-live">Live trade <b id="hist-n-live">0</b></button>
+              <button type="button" class="ghost history-tab" data-hist="tp" id="hist-tab-tp">TP hit <b id="hist-n-tp">0</b></button>
+              <button type="button" class="ghost history-tab" data-hist="sl" id="hist-tab-sl">SL hit <b id="hist-n-sl">0</b></button>
+              <button type="button" class="ghost history-tab" data-hist="all" id="hist-tab-all">All trade <b id="hist-n-all">0</b></button>
+            </div>
+            <div class="history-table-wrap">
+              <table class="history-table" id="trade-history-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Symbol</th>
+                    <th>Side</th>
+                    <th>Signal</th>
+                    <th>Entry</th>
+                    <th>SL</th>
+                    <th>TP</th>
+                    <th>Exit</th>
+                    <th>Status</th>
+                    <th>PnL</th>
+                  </tr>
+                </thead>
+                <tbody id="trade-history-body">
+                  <tr><td colspan="10" class="muted">No trades yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <section class="panel signal-board">
@@ -234,6 +268,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=75"></script>
+  <script src="/static/dashboard.js?v=76"></script>
 </body>
 </html>

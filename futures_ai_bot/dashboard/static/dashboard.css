@@ -636,3 +636,71 @@ button.pair-chip:hover { border-color: var(--accent); }
   font-variant-numeric: tabular-nums;
   margin-right: 4px;
 }
+
+/* Signal · live trade history (under chart) */
+.trade-history {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.trade-history .subhead {
+  margin-bottom: 8px;
+}
+.trade-history .subhead h3 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+.history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.history-tab {
+  font-size: 0.78rem;
+  padding: 6px 10px;
+}
+.history-tab b {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.history-table-wrap {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0c1117;
+}
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+}
+.history-table th,
+.history-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.history-table th {
+  position: sticky;
+  top: 0;
+  background: #121820;
+  color: var(--muted);
+  font-weight: 650;
+  z-index: 1;
+}
+.history-table td.muted {
+  color: var(--muted);
+}
+.history-table .pnl-pos { color: #3ecf8e; font-weight: 650; }
+.history-table .pnl-neg { color: #f07178; font-weight: 650; }
+.history-table .sig {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

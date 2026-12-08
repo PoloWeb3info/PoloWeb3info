@@ -121,7 +121,7 @@ class BotHub:
             "signals": list(self.signals)[-30:],
             "activities": list(self.activities)[-50:],
             "open_trades": list(self.open_trades),
-            "closed_trades": list(self.closed_trades)[-30:],
+            "closed_trades": list(self.closed_trades)[-100:],
             "open_orders": list(self.open_orders)[-50:],
             "exchange_positions": list(self.exchange_positions),
             "chart": {
@@ -1686,7 +1686,7 @@ class BotHub:
                         "markers": self._markers(self.controls.symbol),
                     },
                     "open_trades": list(self.open_trades),
-                    "closed_trades": list(self.closed_trades)[-30:],
+                    "closed_trades": list(self.closed_trades)[-100:],
                     "exchange_positions": list(self.exchange_positions),
                     "open_orders": list(self.open_orders),
                 }

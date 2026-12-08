@@ -34,6 +34,7 @@
   let lastMarkerSig = "";
   let lastRegSig = "";
   let lastStochSig = "";
+  let historyTab = "live"; // live | tp | sl | all
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
@@ -1028,6 +1029,125 @@
         .slice(0, 40)
         .map((i) => i.html)
         .join("") || `<div class="muted">No activity</div>`;
+    renderTradeHistory();
+  }
+
+  function exitBucket(reason) {
+    const r = String(reason || "").toLowerCase();
+    if (!r) return "other";
+    if (r === "tp" || r.includes("take_profit") || r.includes("tp_hit") || r.startsWith("tp")) return "tp";
+    if (r === "sl" || r.includes("stop") || r.includes("sl_hit") || r.startsWith("sl")) return "sl";
+    return "other";
+  }
+
+  function tradePnlUsdt(t) {
+    const entry = Number(t.entry_price || 0);
+    const qty = Number(t.quantity || t.size || 0);
+    const side = String(t.side || "").toUpperCase();
+    const exitPx = Number(t.exit_price || 0);
+    const mark = Number(t.mark_price || 0);
+    const px = exitPx > 0 ? exitPx : mark;
+    if (!(entry > 0 && qty > 0 && px > 0)) {
+      if (t.unrealized_pnl != null) return Number(t.unrealized_pnl);
+      return null;
+    }
+    return side === "BUY" ? (px - entry) * qty : (entry - px) * qty;
+  }
+
+  function historySignalLabel(t) {
+    return (
+      t.reason ||
+      t.why ||
+      t.structure_type ||
+      t.exit_mode ||
+      t.trail_status ||
+      "—"
+    );
+  }
+
+  function renderTradeHistory() {
+    const body = $("trade-history-body");
+    if (!body) return;
+    const opens = realPositions(state?.open_trades || state?.exchange_positions || []);
+    // Prefer hub open_trades; fall back to exchange rows shaped as opens
+    let live = realPositions(state?.open_trades || []);
+    if (!live.length && (state?.exchange_positions || []).length) {
+      live = (state.exchange_positions || []).map((p) => ({
+        symbol: p.symbol,
+        side: p.side,
+        entry_price: p.entry_price,
+        quantity: p.size,
+        mark_price: p.mark_price,
+        unrealized_pnl: p.unrealized_pnl,
+        opened_at: null,
+        reason: "exchange",
+        trail_status: "OPEN",
+        mode: "live",
+      }));
+    }
+    const closed = [...(state?.closed_trades || [])];
+    const tpHits = closed.filter((t) => exitBucket(t.exit_reason) === "tp");
+    const slHits = closed.filter((t) => exitBucket(t.exit_reason) === "sl");
+    const allRows = [
+      ...live.map((t) => ({ ...t, _hist: "live" })),
+      ...closed.map((t) => ({ ...t, _hist: exitBucket(t.exit_reason) })),
+    ];
+
+    const setN = (id, n) => {
+      const el = $(id);
+      if (el) el.textContent = String(n);
+    };
+    setN("hist-n-live", live.length);
+    setN("hist-n-tp", tpHits.length);
+    setN("hist-n-sl", slHits.length);
+    setN("hist-n-all", allRows.length);
+
+    document.querySelectorAll(".history-tab").forEach((btn) => {
+      btn.classList.toggle("active-tab", btn.getAttribute("data-hist") === historyTab);
+    });
+
+    let rows = [];
+    if (historyTab === "live") rows = live.map((t) => ({ ...t, _hist: "live" }));
+    else if (historyTab === "tp") rows = tpHits.map((t) => ({ ...t, _hist: "tp" }));
+    else if (historyTab === "sl") rows = slHits.map((t) => ({ ...t, _hist: "sl" }));
+    else rows = allRows;
+
+    rows = rows
+      .slice()
+      .sort(
+        (a, b) =>
+          Number(b.closed_at || b.opened_at || 0) - Number(a.closed_at || a.opened_at || 0)
+      );
+
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="10" class="muted">No trades in this tab</td></tr>`;
+      return;
+    }
+
+    body.innerHTML = rows
+      .map((t) => {
+        const isLive = t._hist === "live" || (!t.exit_reason && !t.closed_at);
+        const status = isLive
+          ? t.trail_status || "OPEN"
+          : String(t.exit_reason || t._hist || "closed").toUpperCase();
+        const pnl = tradePnlUsdt(t);
+        const pnlCls = pnl == null ? "" : pnl >= 0 ? "pnl-pos" : "pnl-neg";
+        const pnlTxt = pnl == null ? "—" : `${pnl >= 0 ? "+" : ""}${fmtNum(pnl, 4)}`;
+        const when = isLive ? t.opened_at || t.when : t.closed_at || t.opened_at;
+        return `<tr>
+          <td>${fmtTime(when)}</td>
+          <td>${t.symbol || "—"}</td>
+          <td>${sideBadge(t.side)}</td>
+          <td class="sig" title="${historySignalLabel(t)}">${historySignalLabel(t)}</td>
+          <td>${fmtNum(t.entry_price, 6)}</td>
+          <td>${t.sl != null ? fmtNum(t.sl, 6) : "—"}</td>
+          <td>${t.tp != null ? fmtNum(t.tp, 6) : "—"}</td>
+          <td>${isLive ? "—" : fmtNum(t.exit_price, 6)}</td>
+          <td>${status}</td>
+          <td class="${pnlCls}">${pnlTxt}</td>
+        </tr>`;
+      })
+      .join("");
   }
 
   function applyControls(c, opts = {}) {
@@ -2058,6 +2178,7 @@
       renderExPos(msg.exchange_positions);
       renderOrders(msg.open_orders);
       renderActivity(msg.activities, msg.closed_trades);
+      renderTradeHistory();
       const chartSym = String(msg.chart?.symbol || "").toUpperCase();
       if (!keepPair || !chartSym || chartSym === keepPair) {
         drawChart(msg.chart);
@@ -2110,6 +2231,7 @@
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.open_trades) renderOpens(msg.open_trades);
+      if (msg.open_trades || msg.exchange_positions) renderTradeHistory();
       renderPositionHud(state.position_overlay);
       renderSessionStats(state.session_stats);
       if (msg.chart) {
@@ -2180,6 +2302,7 @@
       renderExPos(state.exchange_positions);
       renderOrders(state.open_orders);
       renderActivity(state.activities, state.closed_trades);
+      renderTradeHistory();
       return;
     }
     if (msg.type === "trade") {
@@ -2188,11 +2311,12 @@
         state.open_trades = [...(state.open_trades || []), msg.trade];
       } else if (msg.event === "closed") {
         state.open_trades = (state.open_trades || []).filter((t) => t.position_id !== msg.trade.position_id);
-        state.closed_trades = [...(state.closed_trades || []), msg.trade].slice(-30);
+        state.closed_trades = [...(state.closed_trades || []), msg.trade].slice(-100);
       }
       renderOpens(state.open_trades);
       renderExPos(state.exchange_positions);
       renderActivity(state.activities, state.closed_trades);
+      renderTradeHistory();
       if (state.chart) {
         // Rebuild markers client-side for active pair after open/close
         const focus = chartSymbol();
@@ -2350,6 +2474,12 @@
   $("btn-tab-trade").addEventListener("click", () => showTab("trade"));
   $("btn-tab-settings").addEventListener("click", () => showTab("settings"));
   $("btn-follow-live").addEventListener("click", () => unlockFollowLive());
+  document.querySelectorAll(".history-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      historyTab = btn.getAttribute("data-hist") || "live";
+      renderTradeHistory();
+    });
+  });
 
   $("btn-start").addEventListener("click", async () => {
     const enabled = $("btn-start").textContent === "Start";
