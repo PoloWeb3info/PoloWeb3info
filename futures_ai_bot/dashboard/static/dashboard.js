@@ -701,13 +701,78 @@
     return s || "BTC";
   }
 
-  function binanceIconUrl(sym) {
+  function iconBaseCandidates(sym) {
+    const raw = String(sym || "")
+      .toUpperCase()
+      .replace(/[:/]/g, "")
+      .replace(/(USDT|BUSD|USDC|FDUSD|USD)$/i, "");
     const base = baseAssetFromSym(sym);
-    return {
-      primary: `https://cdn.jsdelivr.net/gh/lindomar-oliveira/binance-data-plus/assets/img/${base}.png`,
-      fallback: `https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/${base.toLowerCase()}.svg`,
-      letter: base.slice(0, 1),
-      base,
+    const out = [];
+    const push = (x) => {
+      const v = String(x || "").toUpperCase();
+      if (v && !out.includes(v)) out.push(v);
+    };
+    push(base);
+    push(raw);
+    if (raw.startsWith("1000")) push(raw.slice(4));
+    if (raw.startsWith("1000000")) push(raw.slice(7));
+    // e.g. BEAMX → BEAM
+    if (/X$/.test(base) && base.length > 3) push(base.slice(0, -1));
+    return out;
+  }
+
+  function binanceIconChain(sym) {
+    const bases = iconBaseCandidates(sym);
+    const chain = [];
+    const add = (u) => {
+      if (u && !chain.includes(u)) chain.push(u);
+    };
+    bases.forEach((b) => {
+      // Browser often can load official Binance logos even when server GETs 403
+      add(`https://bin.bnbstatic.com/static/assets/logos/${b}.png`);
+      add(`https://cdn.jsdelivr.net/gh/lindomar-oliveira/binance-data-plus/assets/img/${b}.png`);
+      add(`https://cdn.jsdelivr.net/gh/prasangapokharel/crypto-icons@v1.0.0/binance/${b}.png`);
+      add(`https://assets.coincap.io/assets/icons/${b.toLowerCase()}@2x.png`);
+      add(`https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/${b.toLowerCase()}.svg`);
+      add(
+        `https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/32/color/${b.toLowerCase()}.png`
+      );
+    });
+    return { chain, letter: (bases[0] || "?").slice(0, 1), base: bases[0] || "TOKEN" };
+  }
+
+  function makePairLetterAvatar(letter, base) {
+    const el = document.createElement("span");
+    el.className = "pair-ico-letter";
+    el.textContent = letter || "?";
+    // stable soft hue from symbol
+    let h = 0;
+    const s = String(base || letter || "X");
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+    el.style.background = `linear-gradient(145deg, hsl(${h} 42% 28%), hsl(${(h + 40) % 360} 38% 18%))`;
+    el.title = `${base} (no logo)`;
+    return el;
+  }
+
+  function bindPairIcon(img) {
+    if (!img) return;
+    let chain = [];
+    try {
+      chain = JSON.parse(img.getAttribute("data-chain") || "[]");
+    } catch (_) {
+      chain = [];
+    }
+    let i = 0;
+    const letter = img.getAttribute("data-letter") || "?";
+    const base = img.getAttribute("data-base") || letter;
+    img.onerror = () => {
+      i += 1;
+      if (i < chain.length) {
+        img.src = chain[i];
+        return;
+      }
+      img.onerror = null;
+      img.replaceWith(makePairLetterAvatar(letter, base));
     };
   }
 
@@ -768,15 +833,15 @@
         ]
           .filter(Boolean)
           .join(" ");
-        const ico = binanceIconUrl(sym);
-        const tip = String(hit.note || coolDownSummary(a) || "")
-          .replace(/"/g, "&quot;");
+        const ico = binanceIconChain(sym);
+        const chainJson = JSON.stringify(ico.chain).replace(/"/g, "&quot;");
+        const tip = String(hit.note || coolDownSummary(a) || "").replace(/"/g, "&quot;");
         const sideCls = side === "BUY" ? "buy" : side === "SELL" ? "sell" : "";
+        const first = ico.chain[0] || "";
         return `<button type="button" class="${cls}" data-pair="${sym}" title="${tip}">
           <span class="pair-ico-wrap">
-            <img class="pair-ico" src="${ico.primary}" alt="" loading="lazy" decoding="async"
-              data-fallback="${ico.fallback}" data-letter="${ico.letter}"
-              onerror="if(this.dataset.fallback&&this.src!==this.dataset.fallback){this.src=this.dataset.fallback;return;}this.onerror=null;this.replaceWith(Object.assign(document.createElement('span'),{className:'pair-ico-letter',textContent:this.dataset.letter||'?'}));" />
+            <img class="pair-ico" src="${first}" alt="" loading="lazy" decoding="async"
+              data-chain="${chainJson}" data-letter="${ico.letter}" data-base="${ico.base}" />
           </span>
           <span class="pair-meta">
             <span class="pair-sym">${shortPair(sym)}</span>
@@ -788,6 +853,7 @@
     el.querySelectorAll("button[data-pair]").forEach((btn) => {
       btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
     });
+    el.querySelectorAll("img.pair-ico").forEach((img) => bindPairIcon(img));
     renderPairTabs(focus);
     renderGateMeter();
   }
