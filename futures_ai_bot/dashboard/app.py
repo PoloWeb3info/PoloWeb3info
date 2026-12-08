@@ -70,6 +70,7 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def _startup() -> None:
+        HUB.ensure_consumed_loaded()
         HUB.seed_candles()
         try:
             await HUB.refresh_klines()

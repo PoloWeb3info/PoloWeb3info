@@ -80,8 +80,28 @@ class BotHub:
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
     # 4h Reg arm per symbol (wait for 1h zone + 30m Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
+    # Consumed signal_ids (one successful place per id) — memory mirror of durable store
     _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
+    _consumed_loaded: bool = False
     _last_watchlist_refresh: float = 0.0
+
+    def ensure_consumed_loaded(self) -> None:
+        """Load durable consumed signal_ids once (merge with any in-memory)."""
+        if self._consumed_loaded:
+            return
+        from futures_ai_bot.analysis.consumed_signals import load_consumed_map, merge_consumed
+
+        disk = load_consumed_map()
+        self._discarded_signal_ids = merge_consumed(self._discarded_signal_ids, disk)
+        self._consumed_loaded = True
+
+    def persist_consumed_signals(self) -> None:
+        from futures_ai_bot.analysis.consumed_signals import save_consumed_map
+
+        try:
+            save_consumed_map(self._discarded_signal_ids)
+        except OSError:
+            pass
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -456,6 +476,7 @@ class BotHub:
         soft = SoftContext(volume_ratio=ratio, rsi=rsi_val)
 
         now_ts = time.time()
+        self.ensure_consumed_loaded()
         discarded = set(self._discarded_signal_ids.get(sym) or set())
         armed, discarded, arm_event = sync_armed_signal(
             symbol=sym,
@@ -465,7 +486,10 @@ class BotHub:
             current=self._armed_signals.get(sym),
             discarded_ids=discarded,
         )
+        prev = set(self._discarded_signal_ids.get(sym) or set())
         self._discarded_signal_ids[sym] = discarded
+        if discarded != prev:
+            self.persist_consumed_signals()
         if armed is None:
             self._armed_signals.pop(sym, None)
         else:
@@ -1103,16 +1127,30 @@ class BotHub:
             if placed_ok:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
-                # Consume armed 4h signal so the same break cannot re-fire immediately
+                # One place per signal_id: durable consume so TP/SL/manual close
+                # cannot re-enter the same live 4h arm after hub restart either.
                 from futures_ai_bot.analysis.signal_arm import clear_armed_after_place
 
+                self.ensure_consumed_loaded()
                 armed = self._armed_signals.get(sym)
+                sid = None
+                if armed is not None:
+                    sid = getattr(armed, "signal_id", None)
+                if not sid:
+                    sid = (payload.get("armed") or {}).get("signal_id")
                 _, discarded = clear_armed_after_place(
                     armed=armed,
                     discarded_ids=set(self._discarded_signal_ids.get(sym) or set()),
+                    signal_id=str(sid) if sid else None,
                 )
                 self._armed_signals.pop(sym, None)
                 self._discarded_signal_ids[sym] = discarded
+                self.persist_consumed_signals()
+                await self.log_activity(
+                    f"signal_consumed {sym} id={sid or '?'} — one place only until new 4h arm",
+                    level="info",
+                    extra={"symbol": sym, "signal_id": sid, "event": "signal_consumed"},
+                )
             else:
                 # Brief backoff so we do not hammer Binance on hard rejects.
                 self._last_trade_ts_by_symbol[sym] = now - 60

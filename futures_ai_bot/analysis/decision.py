@@ -232,10 +232,15 @@ def decide_trade(
                         htf=htf_dict,
                         stochastic=stoch_dict,
                     )
-                # Same 4h break already timed out / placed — wait for a new break id
+                # Same 4h arm already placed (or otherwise consumed) — one place only
                 return _reject(
-                    reason="signal_discarded",
-                    rejects=["signal_discarded", "waiting_new_4h_break"],
+                    reason="signal_already_placed",
+                    rejects=[
+                        "signal_already_placed",
+                        "signal_discarded",
+                        "one_place_per_signal",
+                        "waiting_new_4h_break",
+                    ],
                     soft_notes=tuple(regression.notes),
                     side=side_4h,  # type: ignore[arg-type]
                     mtf_reason=mtf_reason,

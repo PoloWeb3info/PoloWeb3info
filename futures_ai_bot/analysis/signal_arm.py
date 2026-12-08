@@ -71,7 +71,17 @@ def sync_armed_signal(
     new_id = regression_signal_id(regression) if side_4h else None
 
     if current is not None:
+        # Same live arm still active — keep (even after position close; place gate
+        # uses discarded/consumed ids so we do not re-arm a spent signal_id).
+        if side_4h and new_id and new_id == current.signal_id and side_4h == current.side:
+            if new_id in discarded:
+                return None, discarded, "blocked_discarded"
+            return current, discarded, "kept"
         if side_4h and new_id and (side_4h != current.side or new_id != current.signal_id):
+            # Never undiscard: a previously placed signal_id stays consumed forever
+            # (until pruned by store cap). New arm only for a fresh id.
+            if new_id in discarded:
+                return None, discarded, "blocked_discarded"
             current = ArmedRegSignal(
                 symbol=symbol,
                 side=side_4h,  # type: ignore[arg-type]
@@ -80,7 +90,6 @@ def sync_armed_signal(
                 channel_hit=regression.channel_hit,
                 hit_time=_hit_time(regression, side_4h),
             )
-            discarded.discard(new_id)
             return current, discarded, "rearmed"
         return current, discarded, "kept"
 
@@ -117,8 +126,11 @@ def clear_armed_after_place(
     *,
     armed: ArmedRegSignal | None,
     discarded_ids: set[str],
+    signal_id: str | None = None,
 ) -> tuple[None, set[str]]:
+    """Mark this arm as consumed after a successful place (one place per signal_id)."""
     discarded = set(discarded_ids)
-    if armed is not None:
-        discarded.add(armed.signal_id)
+    sid = str(signal_id or "").strip() or (armed.signal_id if armed is not None else "")
+    if sid:
+        discarded.add(sid)
     return None, discarded
