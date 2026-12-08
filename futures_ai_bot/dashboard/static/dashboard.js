@@ -237,6 +237,7 @@
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
       regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
       vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 15m break → retest hold" },
+      choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH chart-only — not in place path" },
       vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
       vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
       vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },
@@ -837,7 +838,15 @@
         <span class="meta-pill"><span class="reason-ico">◎</span>TP ${vbr.tp != null ? fmtNum(vbr.tp, 6) : "—"}</span>
         <span class="meta-pill"><span class="reason-ico">R</span>${vbr.r_multiple != null ? fmtNum(vbr.r_multiple, 2) + "R" : "—"}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "vbr_breakout_retest")} ${reasonChip(d.reason || state)}</div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">C</span>CHoCH ${(() => {
+          const ch = a.choch_overlay || {};
+          const act = ch.active;
+          if (!act || act.price == null) return "— chart-only";
+          return `${fmtNum(act.price, 6)} ${act.direction || ""} · chart-only`;
+        })()}</span>
+      </div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "vbr_breakout_retest")} ${reasonChip(d.reason || state)} ${reasonChip("choch_chart_only")}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -1795,6 +1804,12 @@
           color = m.color || color;
           position = m.position || position;
           text = m.text || m.label || "";
+        } else if (m.kind === "choch") {
+          // Chart-only CHoCH — visible label so user can compare vs VBR
+          shape = m.shape || (sell ? "arrowDown" : "arrowUp");
+          color = m.color || (sell ? "#c084fc" : "#22d3ee");
+          position = m.position || position;
+          text = "CHoCH";
         } else if (m.kind === "reject") {
           // skip reject text noise on chart
           return;
@@ -1859,6 +1874,42 @@
             );
           }
         });
+      // Chart-only CHoCH levels (last 2) — does not place trades
+      const chochLevels = [];
+      const seenChoch = new Set();
+      markers
+        .filter((m) => m.kind === "choch" && Number(m.price) > 0)
+        .slice(-2)
+        .forEach((m) => {
+          const px = Number(m.price);
+          const key = px.toFixed(8);
+          if (seenChoch.has(key)) return;
+          seenChoch.add(key);
+          chochLevels.push(m);
+        });
+      const activeChoch = state?.analysis?.choch_overlay?.active;
+      if (activeChoch && Number(activeChoch.price) > 0) {
+        const key = Number(activeChoch.price).toFixed(8);
+        if (!seenChoch.has(key)) {
+          chochLevels.push({
+            price: activeChoch.price,
+            color: String(activeChoch.side || "").toUpperCase() === "SELL" ? "#c084fc" : "#22d3ee",
+          });
+        }
+      }
+      chochLevels.forEach((m) => {
+        const sellCh = String(m.side || "").toUpperCase() === "SELL";
+        priceLines.push(
+          candleSeries.createPriceLine({
+            price: Number(m.price),
+            color: m.color || (sellCh ? "#c084fc" : "#22d3ee"),
+            lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "CHoCH",
+          })
+        );
+      });
       lastMarkerSig = markerSig;
     }
 

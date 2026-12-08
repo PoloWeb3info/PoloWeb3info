@@ -194,16 +194,29 @@ class BotHub:
                     "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        # VBR level / break / retest / entry markers (chart visibility)
+        # VBR + chart-only CHoCH markers (CHoCH never places)
         for vm in list(analysis.get("chart_markers") or []):
+            kind = str(vm.get("kind") or "vbr")
+            side = (
+                vm.get("side")
+                or (analysis.get("vbr") or {}).get("side")
+                or "BUY"
+            )
+            price = (
+                vm.get("price")
+                or vm.get("level")
+                or analysis.get("mark")
+                or analysis.get("last")
+                or self.last_price
+            )
             marks.append(
                 {
                     "time": vm.get("time"),
-                    "price": analysis.get("mark") or analysis.get("last") or self.last_price,
-                    "side": (analysis.get("vbr") or {}).get("side") or "BUY",
-                    "kind": "vbr",
+                    "price": price,
+                    "side": side,
+                    "kind": kind,
                     "symbol": sym,
-                    "label": vm.get("text") or "VBR",
+                    "label": vm.get("text") or ("CHoCH" if kind == "choch" else "VBR"),
                     "shape": vm.get("shape"),
                     "color": vm.get("color"),
                     "position": vm.get("position"),
@@ -542,6 +555,7 @@ class BotHub:
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
         """Volume Breakout + Retest (15m structure / 5m confirm / 1h filter)."""
         from futures_ai_bot.analysis.breakout_retest import compute_breakout_retest
+        from futures_ai_bot.analysis.choch_chart import build_choch_chart_overlay
         from futures_ai_bot.analysis.consumed_signals import (
             block_remaining_sec,
             hard_blocked_ids,
@@ -568,6 +582,14 @@ class BotHub:
         candles_h = parse_kline_rows(rows_h)
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
+
+        # Chart-only CHoCH levels (does NOT affect decide_from_vbr / place)
+        choch_overlay = build_choch_chart_overlay(
+            candles_s,
+            pivot_n=int(settings.structure_pivot_n),
+            min_break_pct=float(settings.structure_min_break_pct),
+            max_events=3,
+        )
 
         vbr = compute_breakout_retest(
             candles_s,
@@ -722,7 +744,9 @@ class BotHub:
                 "break_time": vbr.break_time,
                 "retest_time": vbr.retest_time,
             },
-            "events": [],
+            "events": list(choch_overlay.get("events") or []),
+            "choch_overlay": choch_overlay,
+            "choch_chart_only": True,
             "vbr": vbr.as_dict(),
             "regression": {},
             "regression_confirm": {},
@@ -757,7 +781,7 @@ class BotHub:
             "mark": mark,
             "last": mark,
             "smart_exits": smart_exits,
-            "chart_markers": list(vbr.markers or []),
+            "chart_markers": list(vbr.markers or []) + list(choch_overlay.get("markers") or []),
             "chart_hint_interval": tf_struct,
         }
         return payload
