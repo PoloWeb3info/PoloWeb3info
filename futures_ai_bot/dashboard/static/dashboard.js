@@ -259,6 +259,11 @@
         text: "Strong break + same-side CHoCH — place",
       },
       strong_break_entry: { icon: "VB", cls: "ok", text: "Break entry path (tight SL)" },
+      same_candle_only: {
+        icon: "VB",
+        cls: "ok",
+        text: "Signal only on breakout candle (not next bar)",
+      },
       no_retest: { icon: "VB", cls: "ok", text: "Placed without retest (strong break)" },
       tight_sl: { icon: "SL", cls: "ok", text: "Tight SL beyond break/zone" },
       vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },

@@ -341,7 +341,7 @@ def compute_breakout_retest(
     min_swing_atr: float = 1.0,
     level_mode: str = "extreme",
     allow_break_entry: bool = True,
-    break_entry_max_age_bars: int = 2,
+    break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
     break_sl_atr: float = 0.25,
     rr_tp: float = 1.5,
     atr_length: int = 14,
@@ -391,6 +391,46 @@ def compute_breakout_retest(
         min_swing_atr=min_swing_atr,
         mode=level_mode,
     )
+
+    # Strong-break: only while the *forming* candle is the break candle (same bar).
+    # Next candle after close → no ENTRY from this path (CHoCH gated upstream).
+    if allow_break_entry and len(structure_candles) >= 2:
+        form_i = len(structure_candles) - 1
+        form_buy = _bar_break_at(
+            structure_candles,
+            form_i,
+            side="BUY",
+            level=resistance,
+            atr=atr,
+            vol_mult=vol_mult,
+            min_break_atr=min_break_atr,
+        )
+        form_sell = _bar_break_at(
+            structure_candles,
+            form_i,
+            side="SELL",
+            level=support,
+            atr=atr,
+            vol_mult=vol_mult,
+            min_break_atr=min_break_atr,
+        )
+        forming_hits = [c for c in (form_buy, form_sell) if c is not None]
+        if forming_hits:
+            fb = max(forming_hits, key=lambda x: float(x["volume_ratio"]))
+            htf_ok_f = _htf_allows(fb["side"], htf_candles) if require_htf else True
+            if htf_ok_f:
+                return _strong_break_snapshot(
+                    fb,
+                    structure_candles=structure_candles,
+                    atr=atr,
+                    zone_atr_k=zone_atr_k,
+                    break_sl_atr=break_sl_atr,
+                    rr_tp=rr_tp,
+                    structure_tf=structure_tf,
+                    confirm_tf=confirm_tf,
+                    htf_tf=htf_tf,
+                    htf_ok=True,
+                )
 
     # Scan newest closed bars for a fresh break within max_wait_bars window end
     buy_break = _scan_break(
@@ -654,81 +694,7 @@ def compute_breakout_retest(
             break
 
     if touch_i is None:
-        # Strong-break entry: volume break already ok — place without retest (CHoCH gated upstream)
-        max_break_age = max(0, int(break_entry_max_age_bars))
-        if (
-            allow_break_entry
-            and htf_ok
-            and age <= max_break_age
-            and zone_low is not None
-            and zone_high is not None
-        ):
-            br = closed[break_i]
-            forming = structure_candles[-1] if structure_candles else br
-            mark = float(forming.get("close") or br.get("close") or 0)
-            pad = max(0.05, float(break_sl_atr)) * atr
-            if side == "BUY":
-                sl = min(float(zone_low), float(br.get("low") or zone_low)) - pad
-                risk = mark - sl
-                tp = mark + float(rr_tp) * risk if risk > 0 else None
-            else:
-                sl = max(float(zone_high), float(br.get("high") or zone_high)) + pad
-                risk = sl - mark
-                tp = mark - float(rr_tp) * risk if risk > 0 else None
-            if risk > 0 and tp is not None and mark > 0:
-                entry_markers = list(markers)
-                entry_markers.append(
-                    {
-                        "time": break_t,
-                        "position": "belowBar" if side == "BUY" else "aboveBar",
-                        "color": "#3ecf8e" if side == "BUY" else "#f07178",
-                        "shape": "arrowUp" if side == "BUY" else "arrowDown",
-                        "text": "ENTRY",
-                    }
-                )
-                risk_pct = (risk / mark) * 100.0
-                score = 84.0
-                if vol_r >= 2.0:
-                    score += 4.0
-                if htf_ok:
-                    score += 2.0
-                score = min(96.0, score)
-                return VbrSnapshot(
-                    ok=True,
-                    state="ENTRY_SIGNAL",
-                    side=side,
-                    reason="vbr_strong_break",
-                    rejects=(),
-                    notes=(
-                        "break_ok",
-                        "strong_break_entry",
-                        "no_retest",
-                        f"vol={vol_r:.2f}",
-                        f"age_bars={age}",
-                        "tight_sl",
-                    ),
-                    score=round(score, 1),
-                    signal_id=f"{side}:vbr_break:{break_t}",
-                    level=level,
-                    zone_low=zone_low,
-                    zone_high=zone_high,
-                    break_time=break_t,
-                    break_index=break_i,
-                    break_volume_ratio=round(vol_r, 3),
-                    confirm_time=break_t,
-                    atr=atr,
-                    htf_ok=htf_ok,
-                    late_pump=False,
-                    sl=round(sl, 8),
-                    tp=round(float(tp), 8),
-                    r_multiple=float(rr_tp),
-                    risk_pct=round(risk_pct, 3),
-                    structure_tf=structure_tf,
-                    confirm_tf=confirm_tf,
-                    htf_tf=htf_tf,
-                    chart_lines=lines,
-                    markers=entry_markers,
-                )
+        # Strong-break ENTRY is forming-candle only (handled above). Closed break → wait retest.
         return VbrSnapshot(
             ok=False,
             state="BREAK_WATCH",
@@ -980,6 +946,178 @@ def compute_breakout_retest(
     )
 
 
+def _bar_break_at(
+    candles: list[dict[str, Any]],
+    i: int,
+    *,
+    side: Side,
+    level: dict[str, Any] | None,
+    atr: float,
+    vol_mult: float,
+    min_break_atr: float,
+) -> dict[str, Any] | None:
+    """True volume break on candle ``i`` (fresh vs prior close)."""
+    if not level or i <= 0 or i >= len(candles):
+        return None
+    level_px = float(level["price"])
+    level_i = int(level["index"])
+    if i <= level_i:
+        return None
+    prev_c = float(candles[i - 1].get("close") or 0)
+    if side == "BUY" and prev_c > level_px:
+        return None
+    if side == "SELL" and prev_c < level_px:
+        return None
+    c = float(candles[i].get("close") or 0)
+    if side == "BUY":
+        if c <= level_px or (c - level_px) < min_break_atr * atr:
+            return None
+    else:
+        if c >= level_px or (level_px - c) < min_break_atr * atr:
+            return None
+    vr = _volume_ratio(candles, i, 20)
+    if vr < vol_mult:
+        return None
+    return {
+        "side": side,
+        "level": level,
+        "index": i,
+        "time": _t_sec(candles[i].get("open_time")),
+        "volume_ratio": vr,
+    }
+
+
+def _strong_break_snapshot(
+    br: dict[str, Any],
+    *,
+    structure_candles: list[dict[str, Any]],
+    atr: float,
+    zone_atr_k: float,
+    break_sl_atr: float,
+    rr_tp: float,
+    structure_tf: str,
+    confirm_tf: str,
+    htf_tf: str,
+    htf_ok: bool,
+) -> VbrSnapshot:
+    side: Side = br["side"]  # type: ignore[assignment]
+    level = br["level"]
+    break_i = int(br["index"])
+    break_t = int(br["time"])
+    vol_r = float(br["volume_ratio"])
+    level_px = float(level["price"])
+    zpad = zone_atr_k * atr
+    zone_low = level_px - zpad
+    zone_high = level_px + zpad
+    bar = structure_candles[break_i]
+    mark = float(bar.get("close") or 0)
+    pad = max(0.05, float(break_sl_atr)) * atr
+    if side == "BUY":
+        sl = min(float(zone_low), float(bar.get("low") or zone_low)) - pad
+        risk = mark - sl
+        tp = mark + float(rr_tp) * risk if risk > 0 else None
+    else:
+        sl = max(float(zone_high), float(bar.get("high") or zone_high)) + pad
+        risk = sl - mark
+        tp = mark - float(rr_tp) * risk if risk > 0 else None
+    lines = _chart_level_lines(
+        level=level_px,
+        zone_low=zone_low,
+        zone_high=zone_high,
+        candles=structure_candles,
+        from_index=int(level["index"]),
+    )
+    markers: list[dict[str, Any]] = [
+        {
+            "time": int(level["time"]),
+            "position": "aboveBar" if side == "BUY" else "belowBar",
+            "color": "#e6c07b",
+            "shape": "circle",
+            "text": "LVL",
+        },
+        {
+            "time": break_t,
+            "position": "aboveBar" if side == "BUY" else "belowBar",
+            "color": "#3ecf8e" if side == "BUY" else "#f07178",
+            "shape": "arrowUp" if side == "BUY" else "arrowDown",
+            "text": "BREAK",
+        },
+        {
+            "time": break_t,
+            "position": "belowBar" if side == "BUY" else "aboveBar",
+            "color": "#3ecf8e" if side == "BUY" else "#f07178",
+            "shape": "arrowUp" if side == "BUY" else "arrowDown",
+            "text": "ENTRY",
+        },
+    ]
+    if risk <= 0 or tp is None or mark <= 0:
+        return VbrSnapshot(
+            ok=False,
+            state="BREAK_WATCH",
+            side=side,
+            reason="vbr_waiting_retest",
+            rejects=["invalid_risk_on_break"],
+            notes=("break_ok", "strong_break_skipped", f"vol={vol_r:.2f}"),
+            level=level,
+            zone_low=zone_low,
+            zone_high=zone_high,
+            break_time=break_t,
+            break_index=break_i,
+            break_volume_ratio=round(vol_r, 3),
+            atr=atr,
+            htf_ok=htf_ok,
+            signal_id=f"{side}:vbr_break:{break_t}",
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers[:2],
+        )
+    risk_pct = (risk / mark) * 100.0
+    score = 84.0
+    if vol_r >= 2.0:
+        score += 4.0
+    if htf_ok:
+        score += 2.0
+    return VbrSnapshot(
+        ok=True,
+        state="ENTRY_SIGNAL",
+        side=side,
+        reason="vbr_strong_break",
+        rejects=(),
+        notes=(
+            "break_ok",
+            "strong_break_entry",
+            "same_candle_only",
+            "no_retest",
+            f"vol={vol_r:.2f}",
+            "age_bars=0",
+            "tight_sl",
+        ),
+        score=round(min(96.0, score), 1),
+        signal_id=f"{side}:vbr_break:{break_t}",
+        level=level,
+        zone_low=zone_low,
+        zone_high=zone_high,
+        break_time=break_t,
+        break_index=break_i,
+        break_volume_ratio=round(vol_r, 3),
+        confirm_time=break_t,
+        atr=atr,
+        htf_ok=htf_ok,
+        late_pump=False,
+        sl=round(sl, 8),
+        tp=round(float(tp), 8),
+        r_multiple=float(rr_tp),
+        risk_pct=round(risk_pct, 3),
+        structure_tf=structure_tf,
+        confirm_tf=confirm_tf,
+        htf_tf=htf_tf,
+        chart_lines=lines,
+        markers=markers,
+    )
+
+
 def _scan_break(
     closed: list[dict[str, Any]],
     *,
@@ -992,39 +1130,21 @@ def _scan_break(
 ) -> dict[str, Any] | None:
     if not level:
         return None
-    level_px = float(level["price"])
     level_i = int(level["index"])
     start = max(level_i + 1, len(closed) - max_age_bars - 1)
     found: dict[str, Any] | None = None
     for i in range(start, len(closed)):
-        # Prior bar should not already be clearly beyond (fresh break)
-        if i > 0:
-            prev_c = float(closed[i - 1].get("close") or 0)
-            if side == "BUY" and prev_c > level_px:
-                continue
-            if side == "SELL" and prev_c < level_px:
-                continue
-        c = float(closed[i].get("close") or 0)
-        if side == "BUY":
-            if c <= level_px:
-                continue
-            if (c - level_px) < min_break_atr * atr:
-                continue
-        else:
-            if c >= level_px:
-                continue
-            if (level_px - c) < min_break_atr * atr:
-                continue
-        vr = _volume_ratio(closed, i, 20)
-        if vr < vol_mult:
-            continue
-        found = {
-            "side": side,
-            "level": level,
-            "index": i,
-            "time": _t_sec(closed[i].get("open_time")),
-            "volume_ratio": vr,
-        }
+        hit = _bar_break_at(
+            closed,
+            i,
+            side=side,
+            level=level,
+            atr=atr,
+            vol_mult=vol_mult,
+            min_break_atr=min_break_atr,
+        )
+        if hit is not None:
+            found = hit
     return found
 
 
