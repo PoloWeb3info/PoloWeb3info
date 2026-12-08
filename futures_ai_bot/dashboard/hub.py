@@ -492,9 +492,11 @@ class BotHub:
                 if t > 10_000_000_000:
                     t = t // 1000
                 times.append(t)
+            # At most +1 bar past last candle — long future extensions stretch the
+            # chart time axis (dense left candles, huge gaps / sparse right).
             if reg.extend_lines and times:
                 step = max(1, times[-1] - times[-2]) if len(times) >= 2 else default_step
-                times = [times[0], times[-1] + step * 8]
+                times = [times[0], times[-1] + step]
             return times
 
         reg_times = _reg_line_times(candles_4h, regression, default_step=14_400)

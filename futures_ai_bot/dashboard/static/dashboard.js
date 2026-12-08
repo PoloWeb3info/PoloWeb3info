@@ -1049,11 +1049,29 @@
   }
 
   function fitChartContent() {
-    if (!tvChart) return;
+    if (!tvChart || !candleSeries) return;
     ignoreRangeEvent = true;
     try {
-      tvChart.timeScale().fitContent();
-    } catch (_) {}
+      // Fit TIME to candles only — fitContent() also includes Reg/Stoch overlays
+      // that can extend past the last bar and squash/gap the candle axis.
+      const data =
+        typeof candleSeries.data === "function" ? candleSeries.data() : null;
+      if (data && data.length >= 2) {
+        const from = data[0].time;
+        const to = data[data.length - 1].time;
+        if (from != null && to != null && to > from) {
+          tvChart.timeScale().setVisibleRange({ from, to });
+        } else {
+          tvChart.timeScale().fitContent();
+        }
+      } else {
+        tvChart.timeScale().fitContent();
+      }
+    } catch (_) {
+      try {
+        tvChart.timeScale().fitContent();
+      } catch (_) {}
+    }
     requestAnimationFrame(() => {
       ignoreRangeEvent = false;
     });
@@ -1169,11 +1187,11 @@
 
     if (!candles.length) return;
 
-    // Deduplicate / sort ascending by time for lightweight-charts
+    // Deduplicate / sort ascending; drop non-monotonic / mixed-TF junk bars
     const byTime = new Map();
     candles.forEach((c) => {
       const time = toTvTime(c.time);
-      if (time == null) return;
+      if (time == null || time <= 0) return;
       byTime.set(time, {
         time,
         open: Number(c.open),
@@ -1182,7 +1200,34 @@
         close: Number(c.close),
       });
     });
-    const data = [...byTime.values()].sort((a, b) => a.time - b.time);
+    let data = [...byTime.values()].sort((a, b) => a.time - b.time);
+    // Keep dominant bar step (e.g. 4h=14400) — reject stray TF-mixed points
+    if (data.length >= 4) {
+      const steps = [];
+      for (let i = 1; i < data.length; i++) steps.push(data[i].time - data[i - 1].time);
+      const freq = new Map();
+      steps.forEach((s) => freq.set(s, (freq.get(s) || 0) + 1));
+      let dom = steps[0];
+      let best = 0;
+      freq.forEach((n, s) => {
+        if (n > best) {
+          best = n;
+          dom = s;
+        }
+      });
+      if (dom > 0) {
+        const filtered = [data[0]];
+        for (let i = 1; i < data.length; i++) {
+          const dlt = data[i].time - filtered[filtered.length - 1].time;
+          // allow 1× or 2× step (one missing bar); drop wild gaps/mixes
+          if (dlt === dom || dlt === dom * 2) filtered.push(data[i]);
+          else if (dlt > 0 && dlt < dom * 0.25) continue; // denser TF noise
+          else if (dlt > dom * 2 && dlt <= dom * 6) filtered.push(data[i]); // weekend/gap
+          // else skip outlier
+        }
+        if (filtered.length >= Math.max(10, Math.floor(data.length * 0.5))) data = filtered;
+      }
+    }
     const last = data[data.length - 1];
     const candleSig = last
       ? `${data.length}:${data[0].time}:${last.time}:${last.open}:${last.high}:${last.low}:${last.close}`
@@ -1359,16 +1404,32 @@
           })
           .filter(Boolean)
           .sort((a, b) => a.time - b.time);
+      const candleFirst = data.length ? data[0].time : null;
+      const candleLast = data.length ? data[data.length - 1].time : null;
       const setRegNamed = (series, pts, label) => {
         if (!series) return;
-        const data = toLine(pts);
-        series.setData(data);
-        const last = data.length ? data[data.length - 1].value : null;
-        const px = last != null ? fmtNum(last, 6) : "—";
+        let line = toLine(pts);
+        // Clamp Reg endpoints into candle time span so overlays cannot widen the axis
+        if (line.length && candleFirst != null && candleLast != null) {
+          line = line
+            .map((p) => ({
+              time: Math.min(Math.max(p.time, candleFirst), candleLast),
+              value: p.value,
+            }))
+            .sort((a, b) => a.time - b.time);
+          // de-dupe identical times after clamp
+          const m = new Map();
+          line.forEach((p) => m.set(p.time, p));
+          line = [...m.values()].sort((a, b) => a.time - b.time);
+        }
+        series.setData(line);
+        const lastPt = line.length ? line[line.length - 1].value : null;
+        const px = lastPt != null ? fmtNum(lastPt, 6) : "—";
         series.applyOptions({
           title: `${label} ${px}`,
-          lastValueVisible: last != null,
+          lastValueVisible: lastPt != null,
           priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
+          autoscaleInfoProvider: () => null,
         });
       };
       setRegNamed(regBaseSeries, regLines.base, "4h Reg base");
