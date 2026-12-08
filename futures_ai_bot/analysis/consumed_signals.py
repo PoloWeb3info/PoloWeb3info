@@ -1,10 +1,9 @@
-"""Durable signal place ledger with a soft re-place window.
+"""Durable signal place ledger — hard one-place per 4h ``signal_id`` by default.
 
-After a successful place on a 4h arm ``signal_id``, that id stays hard-blocked
-for ``SIGNAL_REPLACE_COOLDOWN_SEC`` (default 10 minutes). After the window,
-the same id may arm again; a new place is allowed only if the **full** gate is
-still strong (4h arm + 30m Stoch + anti-chase + score). Each place
-refreshes ``placed_at``.
+After a successful place, that ``signal_id`` stays consumed until a **new**
+4h arm id appears. Soft 10m re-entry is off when ``HARD_ONE_PLACE_PER_SIGNAL=1``
+(default). Legacy soft window remains available only if that flag is explicitly
+disabled (then ``SIGNAL_REPLACE_COOLDOWN_SEC`` applies).
 """
 
 from __future__ import annotations
@@ -19,11 +18,23 @@ from typing import Any
 _MAX_IDS_PER_SYMBOL = 64
 _lock = threading.Lock()
 
-# Soft one-place: hard block for this long after each successful place
+# Legacy soft window (only when HARD_ONE_PLACE_PER_SIGNAL=0)
 DEFAULT_REPLACE_COOLDOWN_SEC = 600
 
 
+def hard_one_place_per_signal() -> bool:
+    """True (default): consumed signal_ids never soft-reopen."""
+    raw = os.getenv("HARD_ONE_PLACE_PER_SIGNAL")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def replace_cooldown_sec() -> float:
+    """Post-place hard window when soft re-entry mode is enabled.
+
+    In hard one-place mode this value is unused for blocking (ledger = forever).
+    """
     raw = os.getenv("SIGNAL_REPLACE_COOLDOWN_SEC")
     if raw is None or not str(raw).strip():
         return float(DEFAULT_REPLACE_COOLDOWN_SEC)
@@ -119,6 +130,7 @@ def save_consumed_map(by_symbol: ConsumedMap, *, path: Path | None = None) -> Pa
     payload = {
         "version": 2,
         "updated_at": time.time(),
+        "hard_one_place": hard_one_place_per_signal(),
         "cooldown_sec": replace_cooldown_sec(),
         "by_symbol": cleaned,
     }
@@ -180,11 +192,19 @@ def hard_blocked_ids(
     symbol: str,
     now: float,
     cooldown_sec: float | None = None,
+    hard_one_place: bool | None = None,
 ) -> set[str]:
-    """Ids still inside the post-place hard window."""
-    cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
+    """Ids that must not re-arm / re-place.
+
+    Hard one-place mode: every ledger id for the symbol.
+    Soft mode: ids still inside the post-place cooldown window.
+    """
+    hard = hard_one_place_per_signal() if hard_one_place is None else bool(hard_one_place)
     sym = str(symbol or "").upper()
     bucket = (by_symbol or {}).get(sym) or {}
+    if hard:
+        return set(bucket.keys())
+    cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
     out: set[str] = set()
     for sid, ts in bucket.items():
         if cool <= 0:
@@ -200,8 +220,15 @@ def soft_consumed_ids(
     symbol: str,
     now: float,
     cooldown_sec: float | None = None,
+    hard_one_place: bool | None = None,
 ) -> set[str]:
-    """Ids past the hard window but still on the ledger (eligible for strong recheck)."""
+    """Ids past the hard window but still on the ledger (soft recheck).
+
+    Empty when hard one-place mode is on.
+    """
+    hard = hard_one_place_per_signal() if hard_one_place is None else bool(hard_one_place)
+    if hard:
+        return set()
     cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
     sym = str(symbol or "").upper()
     bucket = (by_symbol or {}).get(sym) or {}
@@ -218,7 +245,11 @@ def block_remaining_sec(
     placed_at: float,
     now: float,
     cooldown_sec: float | None = None,
+    hard_one_place: bool | None = None,
 ) -> float:
+    hard = hard_one_place_per_signal() if hard_one_place is None else bool(hard_one_place)
+    if hard:
+        return 0.0  # permanent until new signal_id — no timed remaining
     cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
     return max(0.0, cool - (float(now) - float(placed_at)))
 

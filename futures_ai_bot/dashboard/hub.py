@@ -80,7 +80,7 @@ class BotHub:
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
     # 4h Reg arm per symbol (wait for 30m Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
-    # Durable place ledger: symbol -> signal_id -> placed_at (soft 10m recheck)
+    # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
     _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
     _consumed_loaded: bool = False
     _last_watchlist_refresh: float = 0.0
@@ -488,14 +488,22 @@ class BotHub:
         from futures_ai_bot.analysis.consumed_signals import (
             block_remaining_sec,
             hard_blocked_ids,
+            hard_one_place_per_signal,
             placed_at_for,
             replace_cooldown_sec,
             soft_consumed_ids,
         )
         from futures_ai_bot.analysis.signal_arm import regression_signal_id
 
-        hard_ids = hard_blocked_ids(self._consumed_signals, symbol=sym, now=now_ts)
-        soft_ids = soft_consumed_ids(self._consumed_signals, symbol=sym, now=now_ts)
+        hard_mode = bool(
+            getattr(settings, "hard_one_place_per_signal", True) and hard_one_place_per_signal()
+        )
+        hard_ids = hard_blocked_ids(
+            self._consumed_signals, symbol=sym, now=now_ts, hard_one_place=hard_mode
+        )
+        soft_ids = soft_consumed_ids(
+            self._consumed_signals, symbol=sym, now=now_ts, hard_one_place=hard_mode
+        )
         live_sid = regression_signal_id(regression)
         armed, _, arm_event = sync_armed_signal(
             symbol=sym,
@@ -523,9 +531,10 @@ class BotHub:
             armed_age_sec=armed.age_sec(now_ts) if armed else None,
             cool_down_candles=candles_confirm,
         )
-        # Soft recheck: cooldown elapsed, same signal_id still live, but full gate not strong
+        # Consume meta: hard one-place blocks forever; soft recheck only if flag off
         consume_meta: dict[str, Any] = {
             "cooldown_sec": replace_cooldown_sec(),
+            "hard_one_place": hard_mode,
             "signal_id": live_sid,
             "hard_blocked": bool(live_sid and live_sid in hard_ids),
             "soft_recheck": bool(live_sid and live_sid in soft_ids),
@@ -534,16 +543,20 @@ class BotHub:
         if placed_at is not None:
             consume_meta["placed_at"] = placed_at
             consume_meta["block_remaining_sec"] = round(
-                block_remaining_sec(placed_at=placed_at, now=now_ts), 1
+                block_remaining_sec(
+                    placed_at=placed_at, now=now_ts, hard_one_place=hard_mode
+                ),
+                1,
             )
         if (
-            not decision.ok
+            not hard_mode
+            and not decision.ok
             and live_sid
             and live_sid in soft_ids
             and decision.reason
             not in {"signal_already_placed", "signal_discarded", "regression_no_channel_hit"}
         ):
-            # Same arm past 10m — waiting for full gate to be strong again
+            # Legacy soft mode only: same arm past cooldown — waiting for strong gate
             from dataclasses import replace as dc_replace
 
             decision = dc_replace(
@@ -726,6 +739,7 @@ class BotHub:
                 atr_length=int(settings.smart_sl_atr_length),
                 atr_buffer=float(settings.smart_sl_atr_buffer),
                 swing_lookback=int(settings.smart_sl_swing_lookback),
+                max_clamp_ratio=float(settings.smart_sl_max_clamp_ratio),
             )
             payload["smart_exits"] = plan.as_dict()
         return payload
@@ -1210,9 +1224,9 @@ class BotHub:
             if placed_ok:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
-                # Soft one-place: hard-block this signal_id for ~10m, then allow
-                # strong-gate recheck; each place refreshes placed_at.
+                # Hard one-place: consume signal_id until a new 4h arm (no soft re-entry).
                 from futures_ai_bot.analysis.consumed_signals import (
+                    hard_one_place_per_signal,
                     record_consumed,
                     replace_cooldown_sec,
                 )
@@ -1234,15 +1248,27 @@ class BotHub:
                     placed_at=now,
                 )
                 self.persist_consumed_signals()
-                cool_m = int(replace_cooldown_sec() // 60)
+                hard_mode = hard_one_place_per_signal()
+                if hard_mode:
+                    msg = (
+                        f"signal_consumed {sym} id={sid or '?'} — "
+                        "hard one-place until new 4h signal_id"
+                    )
+                else:
+                    cool_m = int(replace_cooldown_sec() // 60)
+                    msg = (
+                        f"signal_consumed {sym} id={sid or '?'} — "
+                        f"hard-block {cool_m}m then strong recheck"
+                    )
                 await self.log_activity(
-                    f"signal_consumed {sym} id={sid or '?'} — hard-block {cool_m}m then strong recheck",
+                    msg,
                     level="info",
                     extra={
                         "symbol": sym,
                         "signal_id": sid,
                         "event": "signal_consumed",
                         "placed_at": now,
+                        "hard_one_place": hard_mode,
                         "cooldown_sec": replace_cooldown_sec(),
                     },
                 )
@@ -1536,6 +1562,7 @@ class BotHub:
                 atr_length=int(settings.smart_sl_atr_length),
                 atr_buffer=float(settings.smart_sl_atr_buffer),
                 swing_lookback=int(settings.smart_sl_swing_lookback),
+                max_clamp_ratio=float(settings.smart_sl_max_clamp_ratio),
                 quantity=float(qty),
             )
             if not smart_plan.ok or smart_plan.sl is None or smart_plan.tp is None:
@@ -1699,6 +1726,7 @@ class BotHub:
                 atr_length=int(settings.smart_sl_atr_length),
                 atr_buffer=float(settings.smart_sl_atr_buffer),
                 swing_lookback=int(settings.smart_sl_swing_lookback),
+                max_clamp_ratio=float(settings.smart_sl_max_clamp_ratio),
                 quantity=float(qty) if qty else None,
             )
             if not smart_plan.ok:

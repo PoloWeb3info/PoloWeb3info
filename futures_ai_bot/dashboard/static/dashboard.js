@@ -175,22 +175,32 @@
       signal_already_placed: {
         icon: "1",
         cls: "skip",
-        text: "Placed on this 4h arm — hard-block ~10m (then strong recheck)",
+        text: "Already placed on this 4h signal_id — wait for a new arm",
       },
       signal_discarded: {
         icon: "⊘",
         cls: "skip",
-        text: "Placed on this 4h arm — hard-block ~10m (then strong recheck)",
+        text: "Already placed on this 4h signal_id — wait for a new arm",
       },
       waiting_recheck: {
         icon: "↻",
         cls: "wait",
-        text: "10m elapsed — same arm waiting full gate strong again",
+        text: "Legacy soft recheck (off when hard one-place is on)",
       },
       one_place_per_signal: {
         icon: "1",
         cls: "skip",
-        text: "Post-place cooldown / soft recheck on same signal_id",
+        text: "Hard one-place per 4h signal_id (no soft re-entry)",
+      },
+      structure_sl_too_wide: {
+        icon: "SL",
+        cls: "skip",
+        text: "Structure SL too wide vs $0.50 cap — skip extreme clamp",
+      },
+      no_usable_structure_sl: {
+        icon: "SL",
+        cls: "skip",
+        text: "No usable Reg/swing SL on protective side — skip",
       },
       no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear structure — wait" },
       confirmation_unclear: { icon: "?", cls: "wait", text: "Confirmation unclear — wait" },
@@ -306,22 +316,32 @@
       },
       signal_already_placed: {
         label: "signal_already_placed",
-        mean: "এই arm-এ place হয়েছে — ~10m hard-block; তারপর strong হলে আবার place হতে পারে",
+        mean: "এই 4h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
         cls: "skip",
       },
       signal_discarded: {
         label: "signal_already_placed",
-        mean: "এই arm-এ place হয়েছে — ~10m hard-block; তারপর strong হলে আবার place হতে পারে",
+        mean: "এই 4h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
         cls: "skip",
       },
       waiting_recheck: {
         label: "waiting_recheck",
-        mean: "10m পেরিয়েছে — একই signal_id; 4h+Stoch+cool-down+score আবার strong হওয়ার অপেক্ষা",
+        mean: "Legacy soft recheck (HARD_ONE_PLACE_PER_SIGNAL=1 এ বন্ধ)",
         cls: "wait",
       },
       one_place_per_signal: {
         label: "one_place_per_signal",
-        mean: "Post-place 10m cooldown + strong recheck (durable placed_at)",
+        mean: "Hard one-place per signal_id — soft 10m re-entry off",
+        cls: "skip",
+      },
+      structure_sl_too_wide: {
+        label: "structure_sl_too_wide",
+        mean: "Structure SL >> $0.50 cap (clamp ratio high) → place skip",
+        cls: "skip",
+      },
+      no_usable_structure_sl: {
+        label: "no_usable_structure_sl",
+        mean: "Protective Reg/swing SL নেই → place skip",
         cls: "skip",
       },
       warming: { label: "warming", mean: "candle কম / analysis চলছে", cls: "mute" },
@@ -829,7 +849,11 @@
           `${se.clamped ? " · clamped" : ""}` +
           `${se.tp_source ? ` · ${se.tp_source}` : ""}</div>`
         : se && se.reason
-          ? `<div class="muted">Smart SL/TP: ${se.reason}</div>`
+          ? `<div class="muted">Smart SL/TP skip: ${se.reason}${
+              se.metrics && se.metrics.clamp_ratio != null
+                ? ` · clamp_ratio=${fmtNum(se.metrics.clamp_ratio, 2)}`
+                : ""
+            }</div>`
           : "";
     whyEl.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top"><strong class="why-title ${place ? "ok" : "no"}">${place ? "✓" : "✕"} ${whyTitle}</strong></div>

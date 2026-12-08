@@ -77,7 +77,19 @@ def test_hub_place_trade_has_sl_tp() -> None:
 
     hub = BotHub()
     hub.seed_candles()
+    # Seed Reg levels so Smart SL has usable structure (no extreme clamp)
+    entry = float(hub.last_price or hub.candles[-1]["close"])
+    hub.controls.symbol = "BTCUSDT"
+    hub.analyses["BTCUSDT"] = {
+        "regression": {
+            "last_base": entry * 0.992,
+            "last_upper": entry * 1.02,
+            "last_lower": entry * 0.98,
+        },
+        "mark": entry,
+    }
     trade = asyncio.run(hub.place_paper_trade(side="BUY", score=88, structure="bos_cont"))
+    assert trade.get("ok") is not False
     assert trade["sl"] < trade["entry_price"]
     # Smart SL/TP (default): TP attached; risk capped; fixed-% flag off when smart on
     assert trade.get("tp") is not None

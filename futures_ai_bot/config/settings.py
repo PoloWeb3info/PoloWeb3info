@@ -132,6 +132,10 @@ class FuturesSettings:
     smart_sl_atr_buffer: float = 0.25
     smart_sl_atr_length: int = 14
     smart_sl_swing_lookback: int = 12
+    # Skip place when raw structure SL / max cash-risk distance exceeds this
+    smart_sl_max_clamp_ratio: float = 2.0
+    # Hard consume: no soft 10m re-place of the same 4h signal_id
+    hard_one_place_per_signal: bool = True
     exit_on_opposite_signal: bool = True
 
     # Capital protection stubs (wired fully in Step 5)
@@ -320,6 +324,8 @@ def load_settings() -> FuturesSettings:
         smart_sl_atr_buffer=max(0.0, _env_float("SMART_SL_ATR_BUFFER", 0.25)),
         smart_sl_atr_length=max(5, _env_int("SMART_SL_ATR_LENGTH", 14)),
         smart_sl_swing_lookback=max(3, _env_int("SMART_SL_SWING_LOOKBACK", 12)),
+        smart_sl_max_clamp_ratio=max(1.0, _env_float("SMART_SL_MAX_CLAMP_RATIO", 2.0)),
+        hard_one_place_per_signal=_env_bool("HARD_ONE_PLACE_PER_SIGNAL", True),
         exit_on_opposite_signal=_env_bool("EXIT_ON_OPPOSITE_SIGNAL", True),
         risk_per_trade_pct=_env_float("RISK_PER_TRADE_PCT", 0.25),
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 1.0),

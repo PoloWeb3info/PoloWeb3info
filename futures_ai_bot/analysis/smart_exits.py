@@ -68,9 +68,15 @@ def compute_smart_sl_tp(
     swing_lookback: int = 12,
     quantity: float | None = None,
     min_r_for_band: float = 1.0,
+    max_clamp_ratio: float = 2.0,
     drop_forming: bool = True,
 ) -> SmartExitPlan:
-    """Compute direction-aware structure SL + capped cash risk + 1.5R/band TP."""
+    """Compute direction-aware structure SL + capped cash risk + 1.5R/band TP.
+
+    Extreme clamp (raw structure distance / max cash-risk distance >
+    ``max_clamp_ratio``) → ok=False (skip place). No usable structure on the
+    protective side → skip. Mild clamp under the ratio is still allowed.
+    """
     side_u: Side = "BUY" if str(side).upper() == "BUY" else "SELL"
     entry_f = float(entry)
     if entry_f <= 0:
@@ -140,12 +146,71 @@ def compute_smart_sl_tp(
 
     assert structure_sl is not None
     raw_dist = abs(entry_f - structure_sl)
+    has_structure = "no_structure_below_entry" not in notes and "no_structure_above_entry" not in notes
+    if not has_structure:
+        return SmartExitPlan(
+            ok=False,
+            reason="no_usable_structure_sl",
+            side=side_u,
+            entry=entry_f,
+            sl=None,
+            tp=None,
+            structure_sl=structure_sl,
+            clamped=False,
+            notes=tuple(notes + ["require_structure_sl"]),
+            max_risk_usd=max_risk,
+            notional_usdt=round(notional, 6),
+            quantity=qty,
+            metrics={
+                "max_dist": round(max_dist, 8),
+                "raw_structure_dist": round(raw_dist, 8),
+            },
+        )
+
+    clamp_ratio = (raw_dist / max_dist) if max_dist > 0 else float("inf")
+    max_ratio = max(1.0, float(max_clamp_ratio))
+    if clamp_ratio > max_ratio + 1e-12:
+        return SmartExitPlan(
+            ok=False,
+            reason="structure_sl_too_wide",
+            side=side_u,
+            entry=entry_f,
+            sl=None,
+            tp=None,
+            sl_dist=round(raw_dist, 8),
+            structure_sl=float(structure_sl),
+            clamped=True,
+            sl_source=sl_source,
+            notes=tuple(
+                notes
+                + [
+                    f"clamp_ratio={clamp_ratio:.3f}",
+                    f"max_clamp_ratio={max_ratio:.3f}",
+                    "skip_extreme_clamp",
+                ]
+            ),
+            max_risk_usd=max_risk,
+            notional_usdt=round(notional, 6),
+            quantity=qty,
+            metrics={
+                "atr": round(atr_v, 8),
+                "max_dist": round(max_dist, 8),
+                "max_dist_pct": round(100.0 * max_dist / entry_f, 4) if entry_f else None,
+                "raw_structure_dist": round(raw_dist, 8),
+                "clamp_ratio": round(clamp_ratio, 4),
+                "max_clamp_ratio": max_ratio,
+                "swing": swing,
+                "last_base": base,
+            },
+        )
+
     clamped = False
     sl = float(structure_sl)
     if raw_dist > max_dist + 1e-12:
         clamped = True
         sl = entry_f - max_dist if side_u == "BUY" else entry_f + max_dist
         notes.append(f"clamped_from_{raw_dist:.8g}_to_{max_dist:.8g}")
+        notes.append(f"clamp_ratio={clamp_ratio:.3f}")
 
     # Invalid if SL ends on wrong side of entry (or zero distance)
     if side_u == "BUY" and sl >= entry_f:
@@ -259,6 +324,8 @@ def compute_smart_sl_tp(
         "last_upper": float(last_upper) if last_upper not in (None, 0, 0.0) else None,
         "last_lower": float(last_lower) if last_lower not in (None, 0, 0.0) else None,
         "raw_structure_dist": round(raw_dist, 8),
+        "clamp_ratio": round(clamp_ratio, 4),
+        "max_clamp_ratio": max_ratio,
     }
 
     return SmartExitPlan(

@@ -1,4 +1,4 @@
-"""Soft one-place: 10m hard-block, then strong-gate recheck on same signal_id."""
+"""Hard one-place per signal_id (default); legacy soft 10m recheck optional."""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def test_legacy_v1_list_migrates(tmp_path: Path) -> None:
     assert loaded["APEUSDT"]["SELL:reg_up:1"] == 1_700_000_500.0
 
 
-def test_hard_block_then_soft_recheck_allows_arm() -> None:
+def test_hard_one_place_never_rearms_same_signal_id() -> None:
     buy = _channel_buy_reg()
     armed, _, event = sync_armed_signal(
         symbol="ESPUSDT",
@@ -138,10 +138,13 @@ def test_hard_block_then_soft_recheck_allows_arm() -> None:
     placed = 1_000.0
     ledger = record_consumed({}, symbol="ESPUSDT", signal_id=sid, placed_at=placed)
 
-    # Inside 10m → hard blocked
-    hard = hard_blocked_ids(ledger, symbol="ESPUSDT", now=placed + 60, cooldown_sec=600)
-    soft = soft_consumed_ids(ledger, symbol="ESPUSDT", now=placed + 60, cooldown_sec=600)
-    assert sid in hard and sid not in soft
+    hard = hard_blocked_ids(
+        ledger, symbol="ESPUSDT", now=placed + 60, hard_one_place=True
+    )
+    soft = soft_consumed_ids(
+        ledger, symbol="ESPUSDT", now=placed + 60, hard_one_place=True
+    )
+    assert sid in hard and soft == set()
     blocked, _, ev = sync_armed_signal(
         symbol="ESPUSDT",
         regression=buy,
@@ -151,9 +154,68 @@ def test_hard_block_then_soft_recheck_allows_arm() -> None:
     )
     assert blocked is None and ev == "blocked_discarded"
 
-    # After 10m → soft; arm allowed again for strong recheck
-    hard2 = hard_blocked_ids(ledger, symbol="ESPUSDT", now=placed + 601, cooldown_sec=600)
-    soft2 = soft_consumed_ids(ledger, symbol="ESPUSDT", now=placed + 601, cooldown_sec=600)
+    # Days later — still hard-blocked (no soft re-entry)
+    hard2 = hard_blocked_ids(
+        ledger, symbol="ESPUSDT", now=placed + 86_400, hard_one_place=True
+    )
+    soft2 = soft_consumed_ids(
+        ledger, symbol="ESPUSDT", now=placed + 86_400, hard_one_place=True
+    )
+    assert sid in hard2 and soft2 == set()
+    still, _, ev2 = sync_armed_signal(
+        symbol="ESPUSDT",
+        regression=buy,
+        now=placed + 86_400,
+        current=None,
+        discarded_ids=hard2,
+    )
+    assert still is None and ev2 == "blocked_discarded"
+
+
+def test_legacy_soft_recheck_when_hard_flag_off() -> None:
+    buy = _channel_buy_reg()
+    armed, _, event = sync_armed_signal(
+        symbol="ESPUSDT",
+        regression=buy,
+        now=100.0,
+        current=None,
+        discarded_ids=set(),
+    )
+    assert event == "armed" and armed is not None
+    sid = armed.signal_id
+    placed = 1_000.0
+    ledger = record_consumed({}, symbol="ESPUSDT", signal_id=sid, placed_at=placed)
+
+    hard = hard_blocked_ids(
+        ledger,
+        symbol="ESPUSDT",
+        now=placed + 60,
+        cooldown_sec=600,
+        hard_one_place=False,
+    )
+    soft = soft_consumed_ids(
+        ledger,
+        symbol="ESPUSDT",
+        now=placed + 60,
+        cooldown_sec=600,
+        hard_one_place=False,
+    )
+    assert sid in hard and sid not in soft
+
+    hard2 = hard_blocked_ids(
+        ledger,
+        symbol="ESPUSDT",
+        now=placed + 601,
+        cooldown_sec=600,
+        hard_one_place=False,
+    )
+    soft2 = soft_consumed_ids(
+        ledger,
+        symbol="ESPUSDT",
+        now=placed + 601,
+        cooldown_sec=600,
+        hard_one_place=False,
+    )
     assert sid not in hard2 and sid in soft2
     rearmed, _, ev2 = sync_armed_signal(
         symbol="ESPUSDT",

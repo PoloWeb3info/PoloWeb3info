@@ -96,7 +96,7 @@ def create_app() -> FastAPI:
             await HUB.log_activity(
                 f"AUTO ON · PUBLIC LEAD — watching Binance {watch_txt}. "
                 "4h Reg arm → 30m Stoch → cool-down → place on Lead; "
-                "Smart SL/TP (structure+ATR, max risk $0.50, 1.5R/band) + flip on opposite. "
+                "Smart SL/TP (skip extreme clamp) · hard one-place/signal · flip on opposite. "
                 "Use Copy Trading Lead API key (My Lead → API).",
                 level="warn",
             )
