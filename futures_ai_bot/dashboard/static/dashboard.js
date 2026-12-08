@@ -37,6 +37,8 @@
   let historyTab = "live"; // live | tp | sl | all
   let gateTab = "live"; // live | choch | vbr | vol | miss | fail | rate
   let pairSearch = "";
+  let pairIconCache = new Map(); // SYMBOL -> { src } | { letter, base }
+  let lastPairStripSig = "";
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
@@ -765,8 +767,20 @@
     return el;
   }
 
-  function bindPairIcon(img) {
+  function bindPairIcon(img, sym) {
     if (!img) return;
+    const key = String(sym || img.closest("[data-pair]")?.getAttribute("data-pair") || "").toUpperCase();
+    const cached = key ? pairIconCache.get(key) : null;
+    if (cached?.src) {
+      img.onload = null;
+      img.onerror = null;
+      if (img.src !== cached.src) img.src = cached.src;
+      return;
+    }
+    if (cached?.letter) {
+      img.replaceWith(makePairLetterAvatar(cached.letter, cached.base || cached.letter));
+      return;
+    }
     let chain = [];
     try {
       chain = JSON.parse(img.getAttribute("data-chain") || "[]");
@@ -776,6 +790,9 @@
     let i = 0;
     const letter = img.getAttribute("data-letter") || "?";
     const base = img.getAttribute("data-base") || letter;
+    img.onload = () => {
+      if (key) pairIconCache.set(key, { src: img.currentSrc || img.src });
+    };
     img.onerror = () => {
       i += 1;
       if (i < chain.length) {
@@ -783,6 +800,8 @@
         return;
       }
       img.onerror = null;
+      img.onload = null;
+      if (key) pairIconCache.set(key, { letter, base });
       img.replaceWith(makePairLetterAvatar(letter, base));
     };
   }
@@ -800,9 +819,55 @@
     return map[step] || map.vol;
   }
 
-  function renderPairStrip() {
+  function pairCardModel(sym, analyses, focus) {
+    const a = analyses[sym] || {};
+    const d = a.decision || {};
+    const hit = classifyPipelineStep(a);
+    const badge = stepBadge(hit.step);
+    const ok = !!d.ok;
+    const side = hit.side || d.side || "";
+    const coolWait = !ok && normalizeGateReason(d.reason) === "waiting_cool_down";
+    const cls = [
+      "pair-card",
+      ok ? "on" : a.status === "error" || hit.step === "fail" ? "off" : coolWait ? "cool" : "warn",
+      sym === focus ? "active" : "",
+      hit.step === "miss" ? "missed" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const tip = String(hit.note || coolDownSummary(a) || "");
+    return { sym, a, hit, badge, side, cls, tip };
+  }
+
+  function ensurePairIcon(wrap, sym) {
+    if (!wrap) return;
+    const cached = pairIconCache.get(String(sym).toUpperCase());
+    if (wrap.querySelector("img.pair-ico, .pair-ico-letter")) {
+      // keep existing icon node — no blink
+      return;
+    }
+    if (cached?.letter) {
+      wrap.appendChild(makePairLetterAvatar(cached.letter, cached.base || cached.letter));
+      return;
+    }
+    const ico = binanceIconChain(sym);
+    const img = document.createElement("img");
+    img.className = "pair-ico";
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.setAttribute("data-letter", ico.letter);
+    img.setAttribute("data-base", ico.base);
+    img.setAttribute("data-chain", JSON.stringify(ico.chain));
+    img.src = cached?.src || ico.chain[0] || "";
+    wrap.appendChild(img);
+    bindPairIcon(img, sym);
+  }
+
+  function renderPairStrip(opts = {}) {
     const el = $("pair-strip");
     if (!el) return;
+    const force = !!opts.force;
     const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
     const focus = String(
@@ -821,6 +886,20 @@
     const countEl = $("pair-count");
     if (countEl) countEl.textContent = `${filtered.length}/${pairs.length}`;
 
+    // Skip no-op rebuilds (price ticks used to redraw icons every second)
+    const sig = filtered
+      .map((sym) => {
+        const m = pairCardModel(sym, analyses, focus);
+        return `${sym}|${m.cls}|${m.side}|${m.badge.t}|${m.hit.step}`;
+      })
+      .join(";");
+    const listSig = `${q}|${focus}|${filtered.length}|${sig}`;
+    if (!force && listSig === lastPairStripSig && el.querySelector(".pair-card")) {
+      renderGateMeter();
+      return;
+    }
+    lastPairStripSig = listSig;
+
     if (!filtered.length) {
       el.innerHTML = `<div class="muted pair-empty">No pair match “${pairSearch}”</div>`;
       renderPairTabs(focus);
@@ -828,44 +907,55 @@
       return;
     }
 
-    el.innerHTML = filtered
-      .map((sym) => {
-        const a = analyses[sym] || {};
-        const d = a.decision || {};
-        const hit = classifyPipelineStep(a);
-        const badge = stepBadge(hit.step);
-        const ok = !!d.ok;
-        const side = hit.side || d.side || "";
-        const coolWait = !ok && normalizeGateReason(d.reason) === "waiting_cool_down";
-        const cls = [
-          "pair-card",
-          ok ? "on" : a.status === "error" || hit.step === "fail" ? "off" : coolWait ? "cool" : "warn",
-          sym === focus ? "active" : "",
-          hit.step === "miss" ? "missed" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        const ico = binanceIconChain(sym);
-        const chainJson = JSON.stringify(ico.chain).replace(/"/g, "&quot;");
-        const tip = String(hit.note || coolDownSummary(a) || "").replace(/"/g, "&quot;");
-        const sideCls = side === "BUY" ? "buy" : side === "SELL" ? "sell" : "";
-        const first = ico.chain[0] || "";
-        return `<button type="button" class="${cls}" data-pair="${sym}" title="${tip}">
-          <span class="pair-ico-wrap">
-            <img class="pair-ico" src="${first}" alt="" loading="lazy" decoding="async"
-              data-chain="${chainJson}" data-letter="${ico.letter}" data-base="${ico.base}" />
-          </span>
+    const want = new Set(filtered.map((s) => String(s).toUpperCase()));
+    // Remove cards no longer visible
+    [...el.querySelectorAll("button.pair-card[data-pair]")].forEach((btn) => {
+      const sym = String(btn.getAttribute("data-pair") || "").toUpperCase();
+      if (!want.has(sym)) btn.remove();
+    });
+    el.querySelectorAll(".pair-empty").forEach((n) => n.remove());
+
+    const existing = new Map(
+      [...el.querySelectorAll("button.pair-card[data-pair]")].map((btn) => [
+        String(btn.getAttribute("data-pair") || "").toUpperCase(),
+        btn,
+      ])
+    );
+
+    filtered.forEach((sym) => {
+      const key = String(sym).toUpperCase();
+      const m = pairCardModel(sym, analyses, focus);
+      const sideCls = m.side === "BUY" ? "buy" : m.side === "SELL" ? "sell" : "";
+      let btn = existing.get(key);
+      if (!btn) {
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute("data-pair", sym);
+        btn.innerHTML = `<span class="pair-ico-wrap"></span>
           <span class="pair-meta">
             <span class="pair-sym">${shortPair(sym)}</span>
-            <span class="pair-sub">${side ? `<span class="pair-side ${sideCls}">${side}</span>` : `<span class="pair-side muted">—</span>`}<span class="pair-step ${badge.cls}">${badge.t}</span></span>
-          </span>
-        </button>`;
-      })
-      .join("");
-    el.querySelectorAll("button[data-pair]").forEach((btn) => {
-      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+            <span class="pair-sub"><span class="pair-side"></span><span class="pair-step"></span></span>
+          </span>`;
+        btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+        el.appendChild(btn);
+        ensurePairIcon(btn.querySelector(".pair-ico-wrap"), sym);
+      }
+      btn.className = m.cls;
+      btn.title = m.tip;
+      const sideEl = btn.querySelector(".pair-side");
+      const stepEl = btn.querySelector(".pair-step");
+      if (sideEl) {
+        sideEl.className = `pair-side ${sideCls}${m.side ? "" : " muted"}`.trim();
+        sideEl.textContent = m.side || "—";
+      }
+      if (stepEl) {
+        stepEl.className = `pair-step ${m.badge.cls}`;
+        stepEl.textContent = m.badge.t;
+      }
+      // Keep DOM order aligned with filtered list
+      el.appendChild(btn);
     });
-    el.querySelectorAll("img.pair-ico").forEach((img) => bindPairIcon(img));
+
     renderPairTabs(focus);
     renderGateMeter();
   }
@@ -2495,6 +2585,7 @@
         renderTicker(msg.market, state.account);
       }
       if (state.analysis) renderAnalysis(state.analysis);
+      // Avoid rebuilding pair icons on every price tick (blinks). Analysis WS updates strip.
       if (msg.analyses) renderPairStrip();
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
