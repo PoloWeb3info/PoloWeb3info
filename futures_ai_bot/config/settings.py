@@ -54,7 +54,7 @@ class FuturesSettings:
     max_position_notional_usdt: float = 30.0
     margin_type: str = "CROSSED"
     position_mode: str = "ONE_WAY"
-    max_simultaneous_positions: int = 5
+    max_simultaneous_positions: int = 3
 
     # Direction + signal floor
     allow_long: bool = True
@@ -63,51 +63,58 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # AI signal: 1h Reg arm + 30m Stoch. 4h Reg = chart display-only. BOS/CHoCH unused.
-    direction_timeframe: str = "1h"
-    confirmation_timeframe: str = "1h"
-    mid_timeframe: str = "1h"
+    # Primary path: Volume Breakout + Retest (legacy Reg kept behind SIGNAL_STRATEGY=regression)
+    signal_strategy: str = "vbr"  # vbr|regression
+    vbr_structure_timeframe: str = "15m"
+    vbr_confirm_timeframe: str = "5m"
+    vbr_htf_timeframe: str = "1h"
+    vbr_pivot_n: int = 3
+    vbr_level_lookback: int = 40
+    vbr_volume_mult: float = 1.5
+    vbr_zone_atr_k: float = 0.2
+    vbr_max_wait_bars: int = 12
+    vbr_late_pump_atr: float = 1.0
+    vbr_min_break_atr: float = 0.1
+    vbr_require_htf: bool = True
+    vbr_structure_exits: bool = True
+
+    # Legacy Reg knobs (unused when signal_strategy=vbr)
+    direction_timeframe: str = "15m"
+    confirmation_timeframe: str = "5m"
+    mid_timeframe: str = "15m"
     regression_timeframe: str = "1h"
-    regression_confirm_timeframe: str = "4h"  # HTF Reg overlay only (not a place gate)
-    # 0 = no confirm time limit (wait until 30m Stoch matches armed 1h Reg)
+    regression_confirm_timeframe: str = "4h"
     regression_confirm_window_sec: int = 0
     htf_1h_timeframe: str = "1h"
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = False
-    # 1h Reg arms; 4h Reg overlay is chart display-only (not a place gate)
-    require_regression_mtf_agree: bool = True
-    # zone = below/above Base (default); break = legacy channel_signal match (unused live)
+    require_regression_mtf_agree: bool = False
     regression_confirm_mode: str = "zone"
-    # Structure / BOS / CHoCH off the live signal path
     require_structure_align: bool = False
-    structure_pivot_n: int = 5
+    structure_pivot_n: int = 3
     structure_min_break_pct: float = 0.0008
     structure_bos_max_age_bars: int = 24
 
-    # Triple (BOS+CHoCH+Reg) off — Reg + Stoch entries
     require_triple_align: bool = False
     regression_lookback: int = 40
     regression_upper_deviation: float = 2.0
     regression_lower_deviation: float = 2.0
     regression_min_pearson_abs: float = 0.25
 
-    # Stochastic confirmation on dedicated 30m TF (chart overlay uses same TF series)
-    require_stochastic_confirm: bool = True
+    require_stochastic_confirm: bool = False
     stochastic_timeframe: str = "30m"
     stoch_k_length: int = 10
     stoch_k_smooth: int = 4
     stoch_d_smooth: int = 4
 
-    # Optional soft confirms (hard only when require_* True)
     require_volume_spike: bool = False
     min_volume_ratio: float = 1.5
 
-    # Anti-chase / momentum cool-down place gate (after Reg+Stoch confirm)
-    require_anti_chase: bool = True
+    # Legacy Reg cool-down (off for VBR — retest/late-pump replace it)
+    require_anti_chase: bool = False
     anti_chase_atr_length: int = 14
     anti_chase_atr_stretch: float = 1.75
-    # Lower threshold for SELL-into-pump / BUY-into-dump detection
     anti_chase_adverse_atr_stretch: float = 1.25
     anti_chase_consecutive_bars: int = 3
     anti_chase_volume_climax_mult: float = 2.0
@@ -121,23 +128,17 @@ class FuturesSettings:
     anti_chase_near_extreme_atr: float = 0.75
     anti_chase_lookback: int = 12
 
-    # Protective exits (paper/live)
+    # Protective exits — VBR structure SL/TP preferred; fixed % fallback
     stop_loss_pct: float = 0.8
     take_profit_pct: float = 1.5
-    # True = place fixed % TP algo on every Public Lead/paper entry (still flip on opposite)
-    # When smart_sl_tp is on, fixed % path is bypassed at place time.
     use_fixed_take_profit: bool = True
-    # Chart-based Smart SL/TP off by default — fixed 0.8% SL / 1.5% TP places more reliably
-    # on exchange-min notional pairs (Smart cash-cap was skipping structure_sl_too_wide).
     smart_sl_tp: bool = False
-    max_sl_usd: float = 0.5
+    max_sl_usd: float = 1.0
     rr_tp: float = 1.5
     smart_sl_atr_buffer: float = 0.25
     smart_sl_atr_length: int = 14
     smart_sl_swing_lookback: int = 12
-    # Skip place when raw structure SL / max cash-risk distance exceeds this
     smart_sl_max_clamp_ratio: float = 2.0
-    # Hard consume: no soft 10m re-place of the same Reg signal_id
     hard_one_place_per_signal: bool = True
     exit_on_opposite_signal: bool = True
 
@@ -215,8 +216,12 @@ class FuturesSettings:
             raise ValueError("live requires PAPER_LIMITS_VALIDATED_FOR_LIVE=1 after paper gates")
         if self.live_armed() and self.trading_mode != "live":
             raise ValueError("internal arming inconsistency")
-        if not self.require_anti_chase:
-            raise ValueError("require_anti_chase must remain True (cool-down before every place)")
+        strategy = (self.signal_strategy or "vbr").strip().lower()
+        if strategy not in {"vbr", "regression"}:
+            raise ValueError("signal_strategy must be vbr|regression")
+        # Reg path still requires anti-chase; VBR uses retest + late-pump instead
+        if strategy == "regression" and not self.require_anti_chase:
+            raise ValueError("require_anti_chase must remain True for regression strategy")
         mode = (self.regression_confirm_mode or "zone").strip().lower()
         if mode not in {"zone", "break"}:
             raise ValueError("regression_confirm_mode must be zone|break")
@@ -247,6 +252,8 @@ def load_settings() -> FuturesSettings:
         notional = float(margin) * float(leverage)
 
     margin_type = (os.getenv("FUTURES_MARGIN_TYPE") or "CROSSED").strip().upper()
+    strategy = (os.getenv("SIGNAL_STRATEGY") or "vbr").strip().lower() or "vbr"
+    is_vbr = strategy == "vbr"
     settings = FuturesSettings(
         market_type=market_type,
         trading_mode=mode,
@@ -260,15 +267,28 @@ def load_settings() -> FuturesSettings:
         max_leverage=max_lev,
         max_position_notional_usdt=notional,
         margin_type=margin_type if margin_type in {"CROSSED", "ISOLATED"} else "CROSSED",
-        max_simultaneous_positions=_env_int("FUTURES_MAX_POSITIONS", 5),
+        max_simultaneous_positions=_env_int("FUTURES_MAX_POSITIONS", 3 if is_vbr else 5),
         allow_long=_env_bool("FUTURES_ALLOW_LONG", True),
         allow_short=_env_bool("FUTURES_ALLOW_SHORT", True),
         min_signal_score=max(80.0, _env_float("SIGNAL_QUALIFIED_MIN", 80.0)),
         preferred_strong_score=_env_float("SIGNAL_STRONG_MIN", 85.0),
         signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
-        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "1h").strip(),
-        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "1h").strip(),
-        mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or "1h").strip(),
+        signal_strategy=strategy,
+        vbr_structure_timeframe=(os.getenv("VBR_STRUCTURE_TF") or "15m").strip(),
+        vbr_confirm_timeframe=(os.getenv("VBR_CONFIRM_TF") or "5m").strip(),
+        vbr_htf_timeframe=(os.getenv("VBR_HTF_TF") or "1h").strip(),
+        vbr_pivot_n=max(2, _env_int("VBR_PIVOT_N", 3)),
+        vbr_level_lookback=max(10, _env_int("VBR_LEVEL_LOOKBACK", 40)),
+        vbr_volume_mult=max(1.0, _env_float("VBR_VOLUME_MULT", 1.5)),
+        vbr_zone_atr_k=max(0.05, _env_float("VBR_ZONE_ATR_K", 0.2)),
+        vbr_max_wait_bars=max(3, _env_int("VBR_MAX_WAIT_BARS", 12)),
+        vbr_late_pump_atr=max(0.2, _env_float("VBR_LATE_PUMP_ATR", 1.0)),
+        vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
+        vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", True),
+        vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
+        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or ("15m" if is_vbr else "1h")).strip(),
+        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or ("5m" if is_vbr else "1h")).strip(),
+        mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or ("15m" if is_vbr else "1h")).strip(),
         regression_timeframe=(os.getenv("REGRESSION_TIMEFRAME") or "1h").strip(),
         regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "4h").strip(),
         regression_confirm_window_sec=max(
@@ -278,13 +298,15 @@ def load_settings() -> FuturesSettings:
         htf_2h_timeframe=(os.getenv("MTF_2H_TIMEFRAME") or "2h").strip(),
         htf_4h_timeframe=(os.getenv("MTF_4H_TIMEFRAME") or "4h").strip(),
         require_htf_align=_env_bool("REQUIRE_HTF_ALIGN", False),
-        require_regression_mtf_agree=_env_bool("REQUIRE_REGRESSION_MTF_AGREE", True),
+        require_regression_mtf_agree=_env_bool(
+            "REQUIRE_REGRESSION_MTF_AGREE", False if is_vbr else True
+        ),
         regression_confirm_mode=(
             os.getenv("REGRESSION_CONFIRM_MODE") or "zone"
         ).strip().lower()
         or "zone",
         require_structure_align=_env_bool("REQUIRE_STRUCTURE_ALIGN", False),
-        structure_pivot_n=max(2, _env_int("STRUCTURE_PIVOT_N", 5)),
+        structure_pivot_n=max(2, _env_int("STRUCTURE_PIVOT_N", 3 if is_vbr else 5)),
         structure_min_break_pct=max(0.0, _env_float("STRUCTURE_MIN_BREAK_PCT", 0.0008)),
         structure_bos_max_age_bars=max(3, _env_int("STRUCTURE_BOS_MAX_AGE_BARS", 24)),
         require_triple_align=_env_bool("REQUIRE_TRIPLE_ALIGN", False),
@@ -292,15 +314,20 @@ def load_settings() -> FuturesSettings:
         regression_upper_deviation=_env_float("REGRESSION_UPPER_DEV", 2.0),
         regression_lower_deviation=_env_float("REGRESSION_LOWER_DEV", 2.0),
         regression_min_pearson_abs=_env_float("REGRESSION_MIN_PEARSON", 0.25),
-        require_stochastic_confirm=_env_bool("REQUIRE_STOCHASTIC_CONFIRM", True),
+        require_stochastic_confirm=_env_bool(
+            "REQUIRE_STOCHASTIC_CONFIRM", False if is_vbr else True
+        ),
         stochastic_timeframe=(os.getenv("STOCHASTIC_TIMEFRAME") or "30m").strip(),
         stoch_k_length=max(1, _env_int("STOCH_K_LENGTH", 10)),
         stoch_k_smooth=max(1, _env_int("STOCH_K_SMOOTH", 4)),
         stoch_d_smooth=max(1, _env_int("STOCH_D_SMOOTH", 4)),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
-        # Always on — cool-down before every place (env cannot disable)
-        require_anti_chase=True,
+        require_anti_chase=(
+            True
+            if not is_vbr
+            else _env_bool("REQUIRE_ANTI_CHASE", False)
+        ),
         anti_chase_atr_length=max(5, _env_int("ANTI_CHASE_ATR_LENGTH", 14)),
         anti_chase_atr_stretch=max(0.5, _env_float("ANTI_CHASE_ATR_STRETCH", 1.75)),
         anti_chase_adverse_atr_stretch=max(
@@ -325,7 +352,7 @@ def load_settings() -> FuturesSettings:
         take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
         smart_sl_tp=_env_bool("SMART_SL_TP", False),
-        max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 0.5)),
+        max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 1.0)),
         rr_tp=max(0.5, _env_float("RR_TP", 1.5)),
         smart_sl_atr_buffer=max(0.0, _env_float("SMART_SL_ATR_BUFFER", 0.25)),
         smart_sl_atr_length=max(5, _env_int("SMART_SL_ATR_LENGTH", 14)),

@@ -139,9 +139,10 @@
   function reasonMeta(code) {
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
-      regression_signal_ok: { icon: "R", cls: "ok", text: "1h Regression signal — trade allowed" },
-      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch agree — trade allowed" },
-      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch agree — place" },
+      vbr_retest_hold: { icon: "VB", cls: "ok", text: "Breakout retest hold — trade allowed" },
+      regression_signal_ok: { icon: "R", cls: "ok", text: "Legacy Reg (disabled)" },
+      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "Legacy Reg+Stoch (disabled)" },
+      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "Legacy path (disabled)" },
       reg_arm_confirmed: {
         icon: "RS",
         cls: "ok",
@@ -230,9 +231,17 @@
       regression_stoch: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch path" },
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
-      regression_arm_stoch: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch → cool-down" },
-      stoch_not_ready: { icon: "S", cls: "wait", text: "30m Stochastic not ready — wait" },
-      stoch_not_confirming: { icon: "S", cls: "wait", text: "1h armed — waiting 30m Stoch same side" },
+      regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
+      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 15m break → retest hold" },
+      vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
+      vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
+      vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },
+      vbr_late_pump: { icon: "VB", cls: "wait", text: "Late pump — no chase" },
+      vbr_htf_against: { icon: "VB", cls: "wait", text: "1h trend against break" },
+      vbr_retest_failed: { icon: "VB", cls: "wait", text: "Retest failed — cancelled" },
+      vbr_retest_timeout: { icon: "VB", cls: "wait", text: "Retest timeout" },
+      stoch_not_ready: { icon: "S", cls: "wait", text: "Legacy Stoch (disabled)" },
+      stoch_not_confirming: { icon: "S", cls: "wait", text: "Legacy Stoch (disabled)" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
       htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
       htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
@@ -762,7 +771,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip on"><span class="dot"></span>Fixed 0.8% SL / 1.5% TP · flip on reverse</span>
+      <span class="status-chip on"><span class="dot"></span>VBR structure SL/TP · 15m break → retest · max 3</span>
       <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
@@ -773,6 +782,12 @@
     const whyEl = $("why");
     const banner = $("chart-why");
     renderBotStatus();
+    // Keep chart on structure TF so Level/BREAK/RETEST align with candles
+    const hint = a && a.chart_hint_interval;
+    if (hint && $("interval") && $("interval").value !== hint) {
+      $("interval").value = hint;
+      if (state && state.controls) state.controls.interval = hint;
+    }
     if (!a || !Object.keys(a).length) {
       el.innerHTML = `<div class="muted">Waiting for live analysis…</div>`;
       whyEl.innerHTML = `<div class="muted">—</div>`;
@@ -786,63 +801,39 @@
     }
     const d = a.decision || {};
     const place = !!d.ok;
-    const tri = a.triple || d.triple || {};
-    const reg = a.regression || {};
-    const st = a.stochastic || d.stochastic || {};
-    const ch = a.reg_channel || {};
-    const counts = ch.counts || reg.signal_counts || {};
-    const hit = ch.hit || reg.channel_hit;
-    const chSig = ch.signal || reg.channel_signal;
-    const hitLabel = hit
-      ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
-      : "no hit";
-    const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "4h";
-    const confirmZone = ch.confirm_zone || ch.confirm_hit || "";
-    const confirmMode = ch.confirm_mode || "display_only";
-    const confirmHit =
-      confirmMode === "display_only"
-        ? `chart only${confirmZone ? ` · ${String(confirmZone).replace(/_/g, " ")}` : ""}`
-        : confirmZone
-          ? String(confirmZone).replace(/_/g, " ")
-          : "—";
-    const stochMove = st.move || "—";
-    const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
-    const armed = a.armed || {};
-    const armPill = armed.side
-      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait Stoch)`
-      : "No 1h arm";
+    const vbr = a.vbr || {};
+    const level = vbr.level || {};
+    const state = vbr.state || "IDLE";
+    const levelTxt = level.price != null
+      ? `${level.kind || "level"} @ ${fmtNum(level.price, 6)}`
+      : "no level yet";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
           <span class="badge badge-score">Score ${fmtNum(d.score, 0)}</span>
           <span class="badge badge-ok">${a.symbol || ""}</span>
+          <span class="badge badge-ok">VBR</span>
         </div>
         <span class="muted">${fmtTime(a.ts)}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">⏱</span>${armPill}</span>
-        <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
-        <span class="meta-pill"><span class="reason-ico">1h</span>${a.regression_tf || "1h"}</span>
-        <span class="meta-pill"><span class="reason-ico">${confirmTf}</span>${confirmTf} ${confirmHit}</span>
-        <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
-        <span class="meta-pill"><span class="reason-ico">S</span>${a.stochastic_tf || st.timeframe || "30m"} K ${stochK}</span>
+        <span class="meta-pill"><span class="reason-ico">◎</span>State ${state}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>${levelTxt}</span>
+        <span class="meta-pill"><span class="reason-ico">↕</span>Side ${vbr.side || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${vbr.break_volume_ratio ?? a.volume_ratio ?? "—"}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">↕</span>Break ${hitLabel}</span>
-        <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${counts.buy ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${counts.sell ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">↑</span>Up ${counts.reg_up ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">═</span>Touch→next off</span>
+        <span class="meta-pill"><span class="reason-ico">15</span>Struct ${a.structure_tf || "15m"}</span>
+        <span class="meta-pill"><span class="reason-ico">5</span>Confirm ${a.confirm_tf || "5m"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>HTF ${a.htf_tf || "1h"} ${vbr.htf_ok == null ? "" : (vbr.htf_ok ? "ok" : "against")}</span>
+        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["1h", "30m"]).join(" + ")}</span>
-        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
+        <span class="meta-pill"><span class="reason-ico">🛡</span>SL ${vbr.sl != null ? fmtNum(vbr.sl, 6) : "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">◎</span>TP ${vbr.tp != null ? fmtNum(vbr.tp, 6) : "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>${vbr.r_multiple != null ? fmtNum(vbr.r_multiple, 2) + "R" : "—"}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_arm_stoch")} ${place ? reasonChip(d.reason || "reg_arm_confirmed") : ""}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "vbr_breakout_retest")} ${reasonChip(d.reason || state)}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -1178,7 +1169,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg base",
+      title: "Level",
       ...REG_OVERLAY,
     });
     regUpSeries = tvChart.addLineSeries({
@@ -1188,7 +1179,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg up",
+      title: "Zone high",
       ...REG_OVERLAY,
     });
     regDownSeries = tvChart.addLineSeries({
@@ -1198,7 +1189,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg down",
+      title: "Zone low",
       ...REG_OVERLAY,
     });
     // HTF Reg channel (default 4h display-only; thinner / cooler colors)
@@ -1208,7 +1199,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg base",
+      title: "—",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
@@ -1218,7 +1209,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg up",
+      title: "—",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -1228,7 +1219,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg down",
+      title: "—",
       ...REG_OVERLAY,
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
@@ -1355,6 +1346,15 @@
 
   function updateStochSeries(ohlcData, sig) {
     if (!stochKSeries || !stochDSeries) return;
+    // VBR path: hide Stoch overlay (clean chart)
+    if ((state?.analysis?.strategy || "vbr") === "vbr") {
+      stochKSeries.setData([]);
+      stochDSeries.setData([]);
+      stochKSeries.applyOptions({ title: "" });
+      stochDSeries.applyOptions({ title: "" });
+      lastStochSig = "vbr-off";
+      return;
+    }
     // Prefer server signal-TF Stoch series (default 30m); fallback = chart TF compute
     const lines = state?.analysis?.stochastic_lines || {};
     const kLine = Array.isArray(lines.k) ? lines.k : [];
@@ -1668,6 +1668,11 @@
           text = "";
         } else if (m.kind === "signal") {
           shape = sell ? "arrowDown" : "arrowUp";
+        } else if (m.kind === "vbr") {
+          shape = m.shape || "circle";
+          color = m.color || color;
+          position = m.position || position;
+          text = m.text || m.label || "";
         } else if (m.kind === "reject") {
           // skip reject text noise on chart
           return;
@@ -1767,12 +1772,22 @@
           autoscaleInfoProvider: () => null,
         });
       };
-      setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
-      setRegNamed(regUpSeries, regLines.up, "1h Reg up");
-      setRegNamed(regDownSeries, regLines.down, "1h Reg down");
-      setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${confirmTfLabel} Reg base`);
-      setRegNamed(reg30UpSeries, regLinesConfirm.up, `${confirmTfLabel} Reg up`);
-      setRegNamed(reg30DownSeries, regLinesConfirm.down, `${confirmTfLabel} Reg down`);
+      const isVbr = (state?.analysis?.strategy || "vbr") === "vbr";
+      if (isVbr) {
+        setRegNamed(regBaseSeries, regLines.base, "Level");
+        setRegNamed(regUpSeries, regLines.up, "Zone high");
+        setRegNamed(regDownSeries, regLines.down, "Zone low");
+        setRegNamed(reg30BaseSeries, [], "—");
+        setRegNamed(reg30UpSeries, [], "—");
+        setRegNamed(reg30DownSeries, [], "—");
+      } else {
+        setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
+        setRegNamed(regUpSeries, regLines.up, "1h Reg up");
+        setRegNamed(regDownSeries, regLines.down, "1h Reg down");
+        setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${confirmTfLabel} Reg base`);
+        setRegNamed(reg30UpSeries, regLinesConfirm.up, `${confirmTfLabel} Reg up`);
+        setRegNamed(reg30DownSeries, regLinesConfirm.down, `${confirmTfLabel} Reg down`);
+      }
       lastRegSig = regSig;
     }
 

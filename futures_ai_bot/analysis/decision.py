@@ -38,11 +38,82 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "1h Reg arms → 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
+        "VBR break+volume → retest hold place — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def decide_from_vbr(
+    vbr: Any,
+    *,
+    settings: FuturesSettings | None = None,
+) -> TradeDecision:
+    """Map a VbrSnapshot into TradeDecision (primary live path)."""
+    settings = settings or load_settings()
+    vbr_dict = vbr.as_dict() if hasattr(vbr, "as_dict") else dict(vbr or {})
+    side = vbr_dict.get("side")
+    reason = str(vbr_dict.get("reason") or "vbr_reject")
+    rejects = list(vbr_dict.get("rejects") or ())
+    notes = tuple(vbr_dict.get("notes") or ())
+    score = float(vbr_dict.get("score") or 0.0)
+
+    if side == "BUY" and not settings.allow_long:
+        return _reject(
+            reason="side_disabled",
+            rejects=["side_disabled_long"],
+            side=side,
+            soft_notes=notes,
+        )
+    if side == "SELL" and not settings.allow_short:
+        return _reject(
+            reason="side_disabled",
+            rejects=["side_disabled_short"],
+            side=side,
+            soft_notes=notes,
+        )
+
+    if not bool(vbr_dict.get("ok")) or side not in {"BUY", "SELL"}:
+        return _reject(
+            reason=reason,
+            rejects=rejects or [reason],
+            score=score,
+            soft_notes=notes,
+            side=side if side in {"BUY", "SELL"} else None,
+            mtf_reason="vbr_breakout_retest",
+            breakdown={"vbr": score},
+        )
+
+    if score < float(settings.min_signal_score):
+        return _reject(
+            reason="score_below_floor",
+            rejects=[f"score_below_floor:{settings.min_signal_score}"],
+            score=score,
+            soft_notes=notes,
+            side=side,
+            mtf_reason="vbr_breakout_retest",
+            breakdown={"vbr": score},
+        )
+
+    tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
+    return TradeDecision(
+        ok=True,
+        side=side,  # type: ignore[arg-type]
+        score=score,
+        tier=tier,
+        reason="vbr_retest_hold",
+        rejects=(),
+        soft_notes=notes,
+        breakdown={"vbr": score, "vol": float(vbr_dict.get("break_volume_ratio") or 0)},
+        mtf_reason="vbr_breakout_retest",
+        triple={
+            "ok": True,
+            "bias": "bullish" if side == "BUY" else "bearish",
+            "strategy": "vbr",
+            "state": vbr_dict.get("state"),
+        },
+    )
 
 
 def _reject(

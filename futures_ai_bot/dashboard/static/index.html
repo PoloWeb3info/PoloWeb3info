@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=25" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=26" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -100,7 +100,7 @@
           <button id="btn-apply" type="button">Apply</button>
         </div>
         <input id="symbol" type="hidden" value="BTCUSDT" />
-        <input id="interval" type="hidden" value="1h" />
+        <input id="interval" type="hidden" value="15m" />
       </section>
       <div id="size-hint" class="size-hint muted">Size = margin × leverage (exchange min may raise it)</div>
 
@@ -109,9 +109,9 @@
           <div class="panel-head chart-head">
             <h2 id="chart-title">Chart · BTCUSDT</h2>
             <div id="chart-legend" class="chart-legend" title="Analysis colours">
-              <span class="leg"><i class="sw reg"></i>1h Reg</span>
-              <span class="leg"><i class="sw reg30"></i>4h Reg</span>
-              <span class="leg"><i class="sw stoch-k"></i>Stoch %K</span>
+              <span class="leg"><i class="sw reg"></i>Level</span>
+              <span class="leg"><i class="sw reg30"></i>Zone</span>
+              <span class="leg"><i class="sw stoch-k"></i>VBR markers</span>
               <span class="leg"><i class="sw stoch-d"></i>%D</span>
               <span class="leg"><i class="sw sl"></i>SL</span>
               <span class="leg"><i class="sw tp"></i>TP 1.5%</span>
@@ -134,7 +134,7 @@
         </section>
 
         <section class="panel signal-board">
-          <div class="panel-head"><h2>Signal board</h2><span class="muted">1h arm (Up/Down break or same-bar Base BO/BD) → 30m Stoch → cool-down</span></div>
+          <div class="panel-head"><h2>Signal board</h2><span class="muted">15m break+volume → retest hold (5m) → 1h filter · chart shows Level/BREAK/RETEST</span></div>
           <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
           <div id="bot-status" class="status-strip">Checking…</div>
           <div class="panel-head subhead">
@@ -213,6 +213,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=70"></script>
+  <script src="/static/dashboard.js?v=71"></script>
 </body>
 </html>

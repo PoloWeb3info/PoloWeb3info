@@ -23,7 +23,7 @@ def test_default_entry_risk_ok() -> None:
     assert res.sizing["leverage"] == 5
     assert res.sizing["notional_usdt"] == 30.0
     assert res.sizing["quantity"] == 30.0 / 50_000.0
-    assert settings.max_simultaneous_positions == 5
+    assert settings.max_simultaneous_positions == 3
 
 
 def test_cannot_exceed_leverage_or_notional_caps() -> None:
@@ -99,12 +99,13 @@ def test_insufficient_margin_and_cross_overcommit() -> None:
     assert res.ok is False
     assert res.reason == "insufficient_margin"
 
+    # available covers one margin ($6) but open margin already near wallet → overcommit
     over = AccountRiskState(
-        wallet_balance_usdt=5.0,
-        available_balance_usdt=5.0,
-        equity_usdt=5.0,
-        peak_equity_usdt=5.0,
-        open_margin_usdt=3.0,
+        wallet_balance_usdt=10.0,
+        available_balance_usdt=6.0,
+        equity_usdt=10.0,
+        peak_equity_usdt=10.0,
+        open_margin_usdt=6.0,
     )
     res2 = evaluate_entry_risk(settings=settings, state=over)
     assert res2.ok is False

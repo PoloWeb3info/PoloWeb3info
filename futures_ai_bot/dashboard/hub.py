@@ -41,7 +41,7 @@ class DashboardControls:
     symbol: str = "BTCUSDT"  # chart focus symbol
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
-    interval: str = "1h"
+    interval: str = "15m"
     stop_loss_pct: float = 0.8
     take_profit_pct: float = 1.5
     chart_source: str = "live"  # live public fapi | demo
@@ -190,7 +190,22 @@ class BotHub:
                     "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        # BOS/CHoCH markers removed — Regression-only signal path
+        # VBR level / break / retest / entry markers (chart visibility)
+        for vm in list(analysis.get("chart_markers") or []):
+            marks.append(
+                {
+                    "time": vm.get("time"),
+                    "price": analysis.get("mark") or analysis.get("last") or self.last_price,
+                    "side": (analysis.get("vbr") or {}).get("side") or "BUY",
+                    "kind": "vbr",
+                    "symbol": sym,
+                    "label": vm.get("text") or "VBR",
+                    "shape": vm.get("shape"),
+                    "color": vm.get("color"),
+                    "position": vm.get("position"),
+                    "text": vm.get("text") or "",
+                }
+            )
         if analysis.get("decision"):
             d = analysis["decision"]
             marks.append(
@@ -395,98 +410,8 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """1h Reg arm + 30m Stoch (+ cool-down). 4h Reg is chart display-only."""
-        from futures_ai_bot.analysis.decision import decide_trade
-        from futures_ai_bot.analysis.regression import compute_regression_trend
-        from futures_ai_bot.analysis.scoring import SoftContext
-        from futures_ai_bot.analysis.signal_arm import sync_armed_signal
-        from futures_ai_bot.analysis.stochastic import (
-            compute_stochastic_series,
-            summarize_stochastic,
-        )
-        from futures_ai_bot.config import load_settings
-
-        settings = load_settings()
-        tf_reg = settings.regression_timeframe or settings.htf_1h_timeframe or "1h"
-        tf_reg_confirm = settings.regression_confirm_timeframe or "4h"
-        tf_stoch = settings.stochastic_timeframe or "30m"
-        confirm_window = float(settings.regression_confirm_window_sec)
-        tf_step = {
-            "1m": 60,
-            "5m": 300,
-            "15m": 900,
-            "30m": 1_800,
-            "1h": 3_600,
-            "2h": 7_200,
-            "4h": 14_400,
-        }
-        confirm_step = tf_step.get(tf_reg_confirm, 14_400)
-        place_step = tf_step.get(tf_reg, 3_600)
-        rows_place, rows_confirm, rows_stoch = await asyncio.gather(
-            asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_reg_confirm, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_stoch, limit=120),
-        )
-        candles_place = parse_kline_rows(rows_place)
-        candles_confirm = parse_kline_rows(rows_confirm)
-        candles_stoch = parse_kline_rows(rows_stoch)
-        if len(candles_place) < 20 or len(candles_confirm) < 20:
-            return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
-
-        reg_kwargs = dict(
-            lookback=int(settings.regression_lookback),
-            upper_deviation=float(settings.regression_upper_deviation),
-            lower_deviation=float(settings.regression_lower_deviation),
-            min_pearson_abs=float(settings.regression_min_pearson_abs),
-            extend_lines=True,
-        )
-        regression = compute_regression_trend(candles_place, **reg_kwargs)
-        regression_confirm = compute_regression_trend(candles_confirm, **reg_kwargs)
-        stoch = summarize_stochastic(
-            candles_stoch,
-            timeframe=tf_stoch,
-            k_length=int(settings.stoch_k_length),
-            k_smooth=int(settings.stoch_k_smooth),
-            d_smooth=int(settings.stoch_d_smooth),
-            wait_for_close=True,
-        )
-        # Chart overlay series = same closed-bar 30m Stoch as the signal path
-        stoch_closed = candles_stoch[:-1] if len(candles_stoch) > 1 else list(candles_stoch)
-        k_series, d_series = compute_stochastic_series(
-            stoch_closed,
-            k_length=int(settings.stoch_k_length),
-            k_smooth=int(settings.stoch_k_smooth),
-            d_smooth=int(settings.stoch_d_smooth),
-        )
-        stoch_lines: dict[str, list[dict[str, float | int]]] = {"k": [], "d": []}
-        for i, c in enumerate(stoch_closed):
-            t = int(c.get("open_time") or 0)
-            if t > 10_000_000_000:
-                t = t // 1000
-            if t <= 0:
-                continue
-            if k_series[i] is not None:
-                stoch_lines["k"].append({"time": t, "value": float(k_series[i])})  # type: ignore[arg-type]
-            if d_series[i] is not None:
-                stoch_lines["d"].append({"time": t, "value": float(d_series[i])})  # type: ignore[arg-type]
-
-        vols = [c["volume"] for c in candles_place[-21:-1] if c.get("volume")]
-        avg = sum(vols) / len(vols) if vols else 0.0
-        last_vol = float(candles_place[-1].get("volume") or 0.0)
-        ratio = (last_vol / avg) if avg > 0 else 0.0
-        # RSI soft context + cool-down use place-TF closes (1h)
-        from futures_ai_bot.analysis.cool_down import compute_rsi
-
-        closes_place = [
-            float(c.get("close") or 0.0)
-            for c in candles_place[:-1]
-            if float(c.get("close") or 0.0) > 0
-        ]
-        rsi_val = compute_rsi(closes_place, int(settings.anti_chase_rsi_length))
-        soft = SoftContext(volume_ratio=ratio, rsi=rsi_val)
-
-        now_ts = time.time()
-        self.ensure_consumed_loaded()
+        """Volume Breakout + Retest (15m structure / 5m confirm / 1h filter)."""
+        from futures_ai_bot.analysis.breakout_retest import compute_breakout_retest
         from futures_ai_bot.analysis.consumed_signals import (
             block_remaining_sec,
             hard_blocked_ids,
@@ -495,8 +420,47 @@ class BotHub:
             replace_cooldown_sec,
             soft_consumed_ids,
         )
-        from futures_ai_bot.analysis.signal_arm import regression_signal_id
+        from futures_ai_bot.analysis.decision import decide_from_vbr
+        from futures_ai_bot.config import load_settings
 
+        settings = load_settings()
+        tf_struct = settings.vbr_structure_timeframe or "15m"
+        tf_confirm = settings.vbr_confirm_timeframe or "5m"
+        tf_htf = settings.vbr_htf_timeframe or "1h"
+
+        rows_s, rows_c, rows_h = await asyncio.gather(
+            asyncio.to_thread(self._public.klines, sym, tf_struct, limit=120),
+            asyncio.to_thread(self._public.klines, sym, tf_confirm, limit=120),
+            asyncio.to_thread(self._public.klines, sym, tf_htf, limit=120),
+        )
+        candles_s = parse_kline_rows(rows_s)
+        candles_c = parse_kline_rows(rows_c)
+        candles_h = parse_kline_rows(rows_h)
+        if len(candles_s) < 30:
+            return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
+
+        vbr = compute_breakout_retest(
+            candles_s,
+            candles_c,
+            candles_h,
+            structure_tf=tf_struct,
+            confirm_tf=tf_confirm,
+            htf_tf=tf_htf,
+            pivot_n=int(settings.vbr_pivot_n),
+            level_lookback=int(settings.vbr_level_lookback),
+            vol_mult=float(settings.vbr_volume_mult),
+            zone_atr_k=float(settings.vbr_zone_atr_k),
+            max_wait_bars=int(settings.vbr_max_wait_bars),
+            late_pump_atr=float(settings.vbr_late_pump_atr),
+            min_break_atr=float(settings.vbr_min_break_atr),
+            rr_tp=float(settings.rr_tp),
+            atr_length=int(settings.smart_sl_atr_length),
+            require_htf=bool(settings.vbr_require_htf),
+        )
+        decision = decide_from_vbr(vbr, settings=settings)
+
+        now_ts = time.time()
+        self.ensure_consumed_loaded()
         hard_mode = bool(
             getattr(settings, "hard_one_place_per_signal", True) and hard_one_place_per_signal()
         )
@@ -506,34 +470,10 @@ class BotHub:
         soft_ids = soft_consumed_ids(
             self._consumed_signals, symbol=sym, now=now_ts, hard_one_place=hard_mode
         )
-        live_sid = regression_signal_id(regression)
-        armed, _, arm_event = sync_armed_signal(
-            symbol=sym,
-            regression=regression,
-            now=now_ts,
-            window_sec=confirm_window,
-            current=self._armed_signals.get(sym),
-            discarded_ids=hard_ids,
-        )
-        if armed is None:
-            self._armed_signals.pop(sym, None)
-        else:
-            self._armed_signals[sym] = armed
+        live_sid = vbr.signal_id
+        # Clear legacy Reg arms — VBR does not use them
+        self._armed_signals.pop(sym, None)
 
-        decision = decide_trade(
-            None,
-            settings=settings,
-            soft=soft,
-            signal_age_sec=0.0,
-            regression=regression,
-            regression_confirm=regression_confirm,
-            htf=None,
-            stochastic=stoch,
-            armed_side=armed.side if armed else None,
-            armed_age_sec=armed.age_sec(now_ts) if armed else None,
-            cool_down_candles=candles_place,
-        )
-        # Consume meta: hard one-place blocks forever; soft recheck only if flag off
         consume_meta: dict[str, Any] = {
             "cooldown_sec": replace_cooldown_sec(),
             "hard_one_place": hard_mode,
@@ -550,200 +490,146 @@ class BotHub:
                 ),
                 1,
             )
-        if (
-            not hard_mode
-            and not decision.ok
-            and live_sid
-            and live_sid in soft_ids
-            and decision.reason
-            not in {"signal_already_placed", "signal_discarded", "regression_no_channel_hit"}
-        ):
-            # Legacy soft mode only: same arm past cooldown — waiting for strong gate
+
+        if decision.ok and live_sid and live_sid in hard_ids:
             from dataclasses import replace as dc_replace
 
             decision = dc_replace(
                 decision,
-                reason="waiting_recheck",
+                ok=False,
+                reason="signal_already_placed",
+                tier="reject",
                 rejects=tuple(
                     dict.fromkeys(
-                        ["waiting_recheck", "soft_consume_recheck", *list(decision.rejects)]
+                        ["signal_already_placed", "one_place_per_signal", *list(decision.rejects)]
                     )
                 ),
             )
-        elif not decision.ok and live_sid and live_sid in hard_ids:
             consume_meta["gate"] = "signal_already_placed"
-        def _reg_line_times(candles: list[dict], reg: Any, *, default_step: int) -> list[int]:
-            times: list[int] = []
-            for c in candles[reg.start_index : reg.end_index + 1]:
-                t = int(c.get("open_time") or 0)
-                # Binance open_time is ms (~1.7e12); chart needs unix seconds
-                if t > 10_000_000_000:
-                    t = t // 1000
-                times.append(t)
-            # At most +1 bar past last candle — long future extensions stretch the
-            # chart time axis (dense left candles, huge gaps / sparse right).
-            if reg.extend_lines and times:
-                step = max(1, times[-1] - times[-2]) if len(times) >= 2 else default_step
-                times = [times[0], times[-1] + step]
-            return times
 
-        reg_times = _reg_line_times(candles_place, regression, default_step=place_step)
-        reg_times_confirm = _reg_line_times(
-            candles_confirm, regression_confirm, default_step=confirm_step
+        mark = float(candles_s[-1].get("close") or 0)
+        state = vbr.state
+        level = vbr.level or {}
+        level_txt = (
+            f"{level.get('kind', 'level')}@{float(level.get('price') or 0):.6g}"
+            if level
+            else "no level"
         )
-        confirm_lines = regression_confirm.chart_lines(times=reg_times_confirm)
-        triple = decision.triple or {}
-        mark = float(candles_place[-1].get("close") or 0)
-        counts = dict(regression.signal_counts or {})
-        from futures_ai_bot.analysis.regression import zone_confirm_label, zone_confirms_side
-
-        hit = regression.channel_hit
-        ch_sig = regression.channel_signal
-        hit_txt = f"{tf_reg} {hit}→{ch_sig}" if hit and ch_sig else f"{tf_reg} no break"
-        # HTF Reg overlay is display-only (not a place gate) — still expose for chart/meter info
-        zone_side = armed.side if armed is not None else None
-        zone_ok = (
-            zone_confirms_side(regression_confirm, zone_side)  # type: ignore[arg-type]
-            if zone_side in {"BUY", "SELL"}
-            else False
+        vol_txt = (
+            f"vol×{vbr.break_volume_ratio:.2f}"
+            if vbr.break_volume_ratio is not None
+            else "vol—"
         )
-        zone_name = zone_confirm_label(zone_side) if zone_side else "zone_none"  # type: ignore[arg-type]
-        hit_c_txt = (
-            f"{tf_reg_confirm} display {zone_name} "
-            f"px={regression_confirm.last_price:.6g} "
-            f"base={regression_confirm.last_base:.6g}"
-        )
-        count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
-        stoch_txt = f"{tf_stoch} Stoch {stoch.move}"
-        if stoch.k is not None:
-            stoch_txt += f" K={stoch.k:.1f}"
-        armed_dict = armed.as_dict(now=now_ts) if armed is not None else None
-        age = int(armed_dict["age_sec"]) if armed_dict else 0
-        arm_txt = (
-            f"armed {armed.side} for {age}s — waiting 30m Stoch + cool-down ({arm_event})"
-            if armed is not None
-            else f"no {tf_reg} arm ({arm_event})"
-        )
-        cool = decision.cool_down or {}
-        cool_txt = ""
-        if cool:
-            m = cool.get("metrics") or {}
-            bits = [str(cool.get("reason") or "")]
-            if m.get("stretch") is not None:
-                bits.append(f"stretch={m.get('stretch')}")
-            if m.get("rsi") is not None:
-                bits.append(f"rsi={m.get('rsi')}")
-            if m.get("near_extreme_ok") is not None:
-                bits.append(f"near_ext={m.get('near_extreme_ok')}")
-            cool_txt = "cool " + ",".join(bits)
         if decision.ok:
             why_place = (
-                f"{decision.side} — {arm_txt}; {hit_txt} + {stoch_txt}; "
-                f"{cool_txt or 'anti-chase ok'}; score {decision.score:.1f}; "
-                f"r={regression.pearson_r:.2f}; {count_txt}"
+                f"{decision.side} VBR {state} — {level_txt}; break+{vol_txt}; "
+                f"retest hold; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
-                f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{arm_txt}; {hit_txt}; {stoch_txt}; "
-                f"{cool_txt}; {count_txt}; score={decision.score:.1f}"
+                f"No trade: {decision.reason}; state={state}; {level_txt}; "
+                f"{vol_txt}; rejects={list(decision.rejects)}; score={decision.score:.1f}"
             )
+
+        lines = vbr.chart_lines or {}
+        # Map VBR lines onto legacy chart keys so UI can draw without Reg/Stoch
+        regression_lines = {
+            "base": lines.get("level") or [],
+            "up": lines.get("zone_high") or [],
+            "down": lines.get("zone_low") or [],
+        }
+        empty_lines = {"base": [], "upper": [], "lower": []}
+
+        smart_exits = None
+        if vbr.sl is not None and vbr.tp is not None and mark > 0:
+            smart_exits = {
+                "ok": True,
+                "sl": vbr.sl,
+                "tp": vbr.tp,
+                "r_multiple": vbr.r_multiple,
+                "risk_pct": vbr.risk_pct,
+                "reason": "vbr_structure_exits",
+                "tp_source": "vbr_rr",
+            }
+
         payload: dict[str, Any] = {
             "ts": time.time(),
             "symbol": sym,
             "status": "ok",
-            "bias": regression.bias,
+            "strategy": "vbr",
+            "bias": (
+                "bullish"
+                if vbr.side == "BUY"
+                else "bearish"
+                if vbr.side == "SELL"
+                else "neutral"
+            ),
             "mtf_agreed": decision.ok,
-            "mtf_reason": "regression_arm_stoch",
-            "armed": armed_dict,
-            "arm_event": arm_event,
-            "confirm_window_sec": int(confirm_window),
-            "signal_timeframes": [tf_reg, tf_stoch],
-            "structure_tf": None,
-            "regression_tf": tf_reg,
-            "regression_confirm_tf": tf_reg_confirm,
-            "stochastic_tf": tf_stoch,
-            "direction_tf": tf_reg,
-            "confirmation_tf": tf_stoch,
-            "direction_character": regression.bias,
-            "confirmation_character": stoch.move,
-            "htf": {},
-            "tf_4h_character": regression.bias,
-            "tf_confirm_character": regression_confirm.bias,
-            "last_event": None,
+            "mtf_reason": "vbr_breakout_retest",
+            "armed": None,
+            "arm_event": state.lower(),
+            "confirm_window_sec": 0,
+            "signal_timeframes": [tf_struct, tf_confirm, tf_htf],
+            "structure_tf": tf_struct,
+            "confirm_tf": tf_confirm,
+            "htf_tf": tf_htf,
+            "regression_tf": None,
+            "regression_confirm_tf": None,
+            "stochastic_tf": None,
+            "direction_tf": tf_struct,
+            "confirmation_tf": tf_confirm,
+            "direction_character": state,
+            "confirmation_character": vbr.reason,
+            "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
+            "tf_4h_character": None,
+            "tf_confirm_character": None,
+            "last_event": {
+                "event_type": state,
+                "side": vbr.side,
+                "level": level,
+                "break_time": vbr.break_time,
+                "retest_time": vbr.retest_time,
+            },
             "events": [],
-            "regression": regression.as_dict(),
-            "regression_confirm": regression_confirm.as_dict(),
-            # Legacy aliases used by older UI payloads
-            "regression_30m": regression_confirm.as_dict(),
-            "regression_by_tf": {
-                tf_reg: regression.as_dict(),
-                tf_reg_confirm: regression_confirm.as_dict(),
-            },
-            "regression_lines": regression.chart_lines(times=reg_times),
-            "regression_lines_confirm": confirm_lines,
-            "regression_lines_30m": confirm_lines,
+            "vbr": vbr.as_dict(),
+            "regression": {},
+            "regression_confirm": {},
+            "regression_30m": {},
+            "regression_by_tf": {},
+            "regression_lines": regression_lines,
+            "regression_lines_confirm": empty_lines,
+            "regression_lines_30m": empty_lines,
             "reg_channel": {
-                "hit": hit,
-                "signal": ch_sig,
-                "counts": counts,
-                "slope_bias": regression.slope_bias,
-                "last_base": regression.last_base,
-                "last_upper": regression.last_upper,
-                "last_lower": regression.last_lower,
-                "timeframe": tf_reg,
-                "confirm_tf": tf_reg_confirm,
-                "confirm_mode": "display_only",
-                "confirm_zone": zone_name,
-                "confirm_zone_ok": zone_ok,
-                "confirm_hit": None,
-                "confirm_signal": None,
-                "confirm_last_base": regression_confirm.last_base,
-                "confirm_last_upper": regression_confirm.last_upper,
-                "confirm_last_lower": regression_confirm.last_lower,
-                "confirm_last_price": regression_confirm.last_price,
+                "hit": "vbr_break" if vbr.break_time else None,
+                "signal": vbr.side,
+                "counts": {},
+                "slope_bias": None,
+                "last_base": level.get("price"),
+                "last_upper": vbr.zone_high,
+                "last_lower": vbr.zone_low,
+                "timeframe": tf_struct,
+                "confirm_tf": tf_confirm,
+                "confirm_mode": "vbr_retest",
+                "confirm_zone": state,
+                "confirm_zone_ok": decision.ok,
             },
-            "stochastic": stoch.as_dict(),
-            "stochastic_lines": stoch_lines,
-            "cool_down": cool,
-            "triple": triple,
+            "stochastic": {},
+            "stochastic_lines": {"k": [], "d": []},
+            "cool_down": {},
+            "triple": decision.triple,
             "decision": decision.as_dict(),
             "consume": consume_meta,
             "why_place": why_place,
             "why_reject": why_reject,
-            "volume_ratio": round(ratio, 3),
+            "volume_ratio": vbr.break_volume_ratio,
             "mark": mark,
             "last": mark,
-            "smart_exits": None,
+            "smart_exits": smart_exits,
+            "chart_markers": list(vbr.markers or []),
+            "chart_hint_interval": tf_struct,
         }
-        # Preview Smart SL/TP when a side is known (cheap; place-time recomputes)
-        preview_side = None
-        if decision.ok and decision.side in {"BUY", "SELL"}:
-            preview_side = decision.side
-        elif armed is not None and getattr(armed, "side", None) in {"BUY", "SELL"}:
-            preview_side = str(armed.side)
-        if preview_side and mark > 0 and bool(settings.smart_sl_tp):
-            from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
-
-            plan = compute_smart_sl_tp(
-                side=preview_side,  # type: ignore[arg-type]
-                entry=float(mark),
-                margin_usdt=float(self.controls.margin_per_trade_usdt),
-                leverage=float(self.controls.leverage),
-                last_base=float(regression.last_base or 0) or None,
-                last_upper=float(regression.last_upper or 0) or None,
-                last_lower=float(regression.last_lower or 0) or None,
-                candles=candles_confirm,
-                max_sl_usd=float(settings.max_sl_usd),
-                rr_tp=float(settings.rr_tp),
-                atr_length=int(settings.smart_sl_atr_length),
-                atr_buffer=float(settings.smart_sl_atr_buffer),
-                swing_lookback=int(settings.smart_sl_swing_lookback),
-                max_clamp_ratio=float(settings.smart_sl_max_clamp_ratio),
-            )
-            payload["smart_exits"] = plan.as_dict()
         return payload
 
     async def refresh_analysis(self, symbol: str | None = None) -> None:
@@ -1150,7 +1036,7 @@ class BotHub:
                 await self.log_activity(f"loop_error: {exc}", level="error")
 
     async def maybe_auto_trade_watchlist(self) -> None:
-        """Auto place when 1h Regression signal matches on any watchlist pair."""
+        """Auto place when VBR retest-hold signals on any watchlist pair."""
         if not self.controls.trading_enabled or self.controls.kill_switch:
             return
         if self.controls.mode not in {"paper", "live", "public_lead"}:
@@ -1203,7 +1089,7 @@ class BotHub:
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "regression_signal_ok"),
+                    reason=str(d.get("reason") or "vbr_retest_hold"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
@@ -1215,7 +1101,7 @@ class BotHub:
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "regression_signal_ok"),
+                    reason=str(d.get("reason") or "vbr_retest_hold"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
@@ -1225,7 +1111,7 @@ class BotHub:
             if placed_ok:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
-                # Hard one-place: consume signal_id until a new 1h arm (no soft re-entry).
+                # Hard one-place: consume VBR signal_id (no soft re-entry).
                 from futures_ai_bot.analysis.consumed_signals import (
                     hard_one_place_per_signal,
                     record_consumed,
@@ -1233,14 +1119,9 @@ class BotHub:
                 )
 
                 self.ensure_consumed_loaded()
-                armed = self._armed_signals.get(sym)
-                sid = None
-                if armed is not None:
-                    sid = getattr(armed, "signal_id", None)
+                sid = (payload.get("consume") or {}).get("signal_id")
                 if not sid:
-                    sid = (payload.get("armed") or {}).get("signal_id")
-                if not sid:
-                    sid = (payload.get("consume") or {}).get("signal_id")
+                    sid = (payload.get("vbr") or {}).get("signal_id")
                 self._armed_signals.pop(sym, None)
                 self._consumed_signals = record_consumed(
                     self._consumed_signals,
@@ -1253,7 +1134,7 @@ class BotHub:
                 if hard_mode:
                     msg = (
                         f"signal_consumed {sym} id={sid or '?'} — "
-                        "hard one-place until new 4h signal_id"
+                        "hard one-place until new VBR break id"
                     )
                 else:
                     cool_m = int(replace_cooldown_sec() // 60)
@@ -1532,18 +1413,44 @@ class BotHub:
         smart_plan = None
         sl_override = None
         tp_override = None
-        if use_smart:
+        analysis = self.analyses.get(sym) or {}
+        vbr = analysis.get("vbr") or {}
+        use_vbr_exits = bool(
+            getattr(load_settings(), "vbr_structure_exits", True)
+            and vbr.get("sl") is not None
+            and vbr.get("tp") is not None
+        )
+        if use_vbr_exits:
+            sl_override = float(vbr["sl"])
+            tp_override = float(vbr["tp"])
+            smart_plan = type("VbrExit", (), {})()  # lightweight namespace
+            smart_plan.ok = True
+            smart_plan.sl = sl_override
+            smart_plan.tp = tp_override
+            smart_plan.r_multiple = vbr.get("r_multiple")
+            smart_plan.risk_usd = None
+            smart_plan.reason = "vbr_structure_exits"
+            smart_plan.notes = tuple(vbr.get("notes") or ())
+            smart_plan.as_dict = lambda: {
+                "ok": True,
+                "sl": sl_override,
+                "tp": tp_override,
+                "r_multiple": vbr.get("r_multiple"),
+                "risk_pct": vbr.get("risk_pct"),
+                "reason": "vbr_structure_exits",
+            }
+            use_smart = True  # force algo SL/TP prices path
+            use_fixed_tp = False
+        elif use_smart:
             from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
 
-            analysis = self.analyses.get(sym) or {}
             reg = analysis.get("regression") or analysis.get("reg_channel") or {}
-            # Prefer place-TF (1h Reg) candles for ATR/swing Smart SL
             candles_for_sl = None
             try:
                 tf_place = str(
-                    analysis.get("regression_tf")
-                    or getattr(load_settings(), "regression_timeframe", "1h")
-                    or "1h"
+                    analysis.get("structure_tf")
+                    or analysis.get("regression_tf")
+                    or "15m"
                 )
                 rows = await asyncio.to_thread(self._public.klines, sym, tf_place, limit=80)
                 candles_for_sl = parse_kline_rows(rows)
@@ -1590,7 +1497,7 @@ class BotHub:
                 quantity=qty,
                 structure_type=structure,
                 score=score,
-                require_tp=True if use_smart else use_fixed_tp,
+                require_tp=True if (use_smart or use_vbr_exits) else use_fixed_tp,
                 sl_price=sl_override,
                 tp_price=tp_override,
             )
@@ -1604,7 +1511,11 @@ class BotHub:
             return result
 
         qty = float(result.get("quantity") or 0)
-        if use_smart and smart_plan is not None:
+        if use_vbr_exits and smart_plan is not None:
+            sl = float(smart_plan.sl or 0)
+            tp = float(smart_plan.tp or 0)
+            exit_mode = "vbr_structure_exits"
+        elif use_smart and smart_plan is not None:
             sl = float(smart_plan.sl or 0)
             tp = float(smart_plan.tp or 0)
             exit_mode = "smart_sl_tp"
@@ -1705,13 +1616,32 @@ class BotHub:
         from futures_ai_bot.config import load_settings as _load_settings
 
         settings = _load_settings()
-        use_smart = bool(settings.smart_sl_tp)
-        use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart
+        analysis = self.analyses.get(sym) or {}
+        vbr = analysis.get("vbr") or {}
+        use_vbr_exits = bool(
+            settings.vbr_structure_exits and vbr.get("sl") is not None and vbr.get("tp") is not None
+        )
+        use_smart = bool(settings.smart_sl_tp) and not use_vbr_exits
+        use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart and not use_vbr_exits
         smart_plan = None
-        if use_smart:
+        if use_vbr_exits:
+            sl = float(vbr["sl"])
+            tp = float(vbr["tp"])
+            exit_mode = "vbr_structure_exits"
+            smart_plan = type("VbrExit", (), {})()
+            smart_plan.r_multiple = vbr.get("r_multiple")
+            smart_plan.risk_usd = None
+            smart_plan.as_dict = lambda: {
+                "ok": True,
+                "sl": sl,
+                "tp": tp,
+                "r_multiple": vbr.get("r_multiple"),
+                "risk_pct": vbr.get("risk_pct"),
+                "reason": "vbr_structure_exits",
+            }
+        elif use_smart:
             from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
 
-            analysis = self.analyses.get(sym) or {}
             reg = analysis.get("regression") or analysis.get("reg_channel") or {}
             smart_plan = compute_smart_sl_tp(
                 side=side.upper(),  # type: ignore[arg-type]
@@ -1763,11 +1693,11 @@ class BotHub:
             "notional_usdt": notional,
             "sl": sl,
             "tp": tp,
-            "use_fixed_tp": bool(tp is not None) and not use_smart,
-            "use_smart_sl_tp": use_smart,
+            "use_fixed_tp": bool(tp is not None) and not use_smart and not use_vbr_exits,
+            "use_smart_sl_tp": bool(use_smart or use_vbr_exits),
             "exit_mode": exit_mode,
             "r_multiple": (smart_plan.r_multiple if smart_plan else None),
-            "risk_usd": (smart_plan.risk_usd if smart_plan else None),
+            "risk_usd": (getattr(smart_plan, "risk_usd", None) if smart_plan else None),
             "smart_exits": (smart_plan.as_dict() if smart_plan else None),
             "score": score,
             "structure_type": structure,
