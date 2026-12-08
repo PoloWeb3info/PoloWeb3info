@@ -294,6 +294,7 @@ button.pair-chip:hover { border-color: var(--accent); }
 .pair-step.vol { color: #9ed0e8; border-color: #3d6f8c; }
 .pair-step.miss { color: #c9c9c9; border-color: #555; }
 .pair-step.fail { color: #f07178; border-color: #6b2f2f; }
+.pair-step.rate { color: #e6c07b; border-color: #6b5530; }
 
 .grid {
   display: grid;

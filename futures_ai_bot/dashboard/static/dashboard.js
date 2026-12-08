@@ -35,7 +35,7 @@
   let lastRegSig = "";
   let lastStochSig = "";
   let historyTab = "live"; // live | tp | sl | all
-  let gateTab = "live"; // live | choch | vbr | vol | miss | fail
+  let gateTab = "live"; // live | choch | vbr | vol | miss | fail | rate
   let pairSearch = "";
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
@@ -519,7 +519,11 @@
     const note = (...parts) => parts.filter(Boolean).join(" · ");
 
     if (a?.status === "error") {
-      return { step: "fail", side: "", note: a.why || "error" };
+      const why = String(a.why || "error");
+      if (/http_418|binance_ip_ban|-1003|too many requests/i.test(why)) {
+        return { step: "rate", side: "", note: why.slice(0, 80) };
+      }
+      return { step: "fail", side: "", note: why };
     }
     if (!a || !Object.keys(a).length || a.status === "warming") {
       return { step: "vol", side: "", note: "warming" };
@@ -637,6 +641,13 @@
         mean: "Setup invalidated / retest failed / late pump",
         rows: [],
       },
+      rate: {
+        id: "rate",
+        ico: "⏳",
+        label: "Rate",
+        mean: "Binance REST cool-down (IP weight) — auto-resumes",
+        rows: [],
+      },
     };
 
     pairs.forEach((sym) => {
@@ -650,7 +661,7 @@
       });
     });
 
-    const order = ["live", "choch", "vbr", "vol", "miss", "fail"];
+    const order = ["live", "choch", "vbr", "vol", "miss", "fail", "rate"];
     if (!order.includes(gateTab)) gateTab = "live";
     const active = tabs[gateTab] || tabs.live;
 
@@ -784,6 +795,7 @@
       vol: { t: "Vol", cls: "vol" },
       miss: { t: "Miss", cls: "miss" },
       fail: { t: "Fail", cls: "fail" },
+      rate: { t: "Rate", cls: "rate" },
     };
     return map[step] || map.vol;
   }
