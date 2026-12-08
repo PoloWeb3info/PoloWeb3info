@@ -85,8 +85,8 @@ class DashboardControls:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "1h"
-    stop_loss_pct: float = 1.5
-    take_profit_pct: float = 3.0
+    stop_loss_pct: float = 1.0
+    take_profit_pct: float = 1.0
     chart_source: str = "live"  # live public fapi | demo
     kill_switch: bool = False
     trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE
@@ -679,7 +679,7 @@ class BotHub:
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),
         )
-        # Fixed % exits (user: SL 1.5% / TP 3%) when structure exits off
+        # Fixed % exits (user: SL 1% / TP 1% both sides) when structure exits off
         if (
             not bool(getattr(settings, "vbr_structure_exits", False))
             and vbr.ok
