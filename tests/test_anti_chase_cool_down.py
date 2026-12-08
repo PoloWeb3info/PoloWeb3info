@@ -149,6 +149,133 @@ def test_evaluate_blocks_mid_pump() -> None:
     assert "anti_chase" in cool.rejects
 
 
+def _zeta_h_like_pump_near_highs(n: int = 50) -> list[dict]:
+    """ZETA/H-like: grind then climax near swing high (dump-stretch small, upside huge, RSI hot).
+
+    Old SELL logic saw stretch_down << 1.75 → cool_down_ok; new logic must block.
+    """
+    rows: list[dict] = []
+    px = 0.04
+    for i in range(n - 12):
+        o = px
+        c = px * (1.0 + (0.002 if i % 3 else -0.001))
+        rows.append(
+            {
+                "open_time": i * 3_600_000,
+                "open": o,
+                "high": max(o, c) * 1.01,
+                "low": min(o, c) * 0.99,
+                "close": c,
+                "volume": 1000.0,
+            }
+        )
+        px = c
+    # Parabolic pump into highs (like ZETA/H before short)
+    for i in range(10):
+        o = px
+        c = px * 1.04
+        rows.append(
+            {
+                "open_time": len(rows) * 3_600_000,
+                "open": o,
+                "high": c * 1.01,
+                "low": o * 0.995,
+                "close": c,
+                "volume": 3000.0 + i * 500.0,
+            }
+        )
+        px = c
+    # Forming bar still near highs (small dump stretch)
+    rows.append(
+        {
+            "open_time": len(rows) * 3_600_000,
+            "open": px,
+            "high": px * 1.005,
+            "low": px * 0.99,
+            "close": px * 0.998,
+            "volume": 8000.0,
+        }
+    )
+    return rows
+
+
+def test_sell_blocks_short_into_pump_zeta_h_like() -> None:
+    candles = _zeta_h_like_pump_near_highs()
+    cool = evaluate_anti_chase(
+        side="SELL",
+        candles=candles,
+        last_base=0.05,
+        atr_stretch=1.75,
+        rsi_hot=70.0,
+        drop_forming=True,
+    )
+    assert cool.ok is False, cool.as_dict()
+    assert cool.reason == "waiting_cool_down"
+    m = cool.metrics
+    assert m.get("stretch_up") is not None and float(m["stretch_up"]) >= 1.75
+    # Dump stretch stays mild near highs (the old miss)
+    assert m.get("stretch") is not None and float(m["stretch"]) < 1.75
+    assert m.get("adverse_stretch") is True or m.get("rsi_extreme") is True
+    assert any("upside_stretch" in r or "rsi_extreme" in r for r in cool.rejects) or "anti_chase" in cool.rejects
+
+
+def test_buy_blocks_long_into_dump_mirror() -> None:
+    """Mirror of ZETA/H: dump into lows → BUY must wait (downside stretch / RSI cold)."""
+    rows: list[dict] = []
+    px = 100.0
+    for i in range(40):
+        o = px
+        c = px * (1.0 - (0.002 if i % 3 else -0.001))
+        rows.append(
+            {
+                "open_time": i * 3_600_000,
+                "open": o,
+                "high": max(o, c) * 1.01,
+                "low": min(o, c) * 0.99,
+                "close": c,
+                "volume": 1000.0,
+            }
+        )
+        px = c
+    for i in range(10):
+        o = px
+        c = px * 0.96
+        rows.append(
+            {
+                "open_time": len(rows) * 3_600_000,
+                "open": o,
+                "high": o * 1.005,
+                "low": c * 0.99,
+                "close": c,
+                "volume": 4000.0,
+            }
+        )
+        px = c
+    rows.append(
+        {
+            "open_time": len(rows) * 3_600_000,
+            "open": px,
+            "high": px * 1.01,
+            "low": px * 0.995,
+            "close": px * 1.002,
+            "volume": 5000.0,
+        }
+    )
+    cool = evaluate_anti_chase(
+        side="BUY",
+        candles=rows,
+        last_base=90.0,
+        atr_stretch=1.75,
+        rsi_cold=30.0,
+        drop_forming=True,
+    )
+    assert cool.ok is False, cool.as_dict()
+    assert cool.reason == "waiting_cool_down"
+    m = cool.metrics
+    assert m.get("adverse_stretch") is True or m.get("rsi_extreme") is True
+    assert m.get("stretch_down") is not None and float(m["stretch_down"]) >= 1.5
+
+
 def test_evaluate_allows_after_pullback_near_extreme() -> None:
     cool = evaluate_anti_chase(
         side="BUY",

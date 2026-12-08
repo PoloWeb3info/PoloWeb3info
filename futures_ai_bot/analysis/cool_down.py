@@ -1,8 +1,10 @@
 """Momentum cool-down / anti-chase place gate (Option A).
 
-After 4h Reg arm + 1h Reg + 2h Stoch confirm, block place while price is still
-extended mid-pump (BUY) or mid-dump (SELL). Allow after a pullback toward Reg
-base and/or RSI cool from extreme, preferring entries nearer the pullback extreme.
+After 4h Reg arm + 1h zone + 30m Stoch confirm, block place while price is still
+chasing: mid-pump (BUY into strength) or mid-dump (SELL into weakness), and also
+block SELL into a hot pump (upside stretch / RSI hot) and BUY into a cold dump
+(downside stretch / RSI cold). Allow after pullback toward Reg base and/or RSI
+cool from extreme, preferring entries nearer the pullback extreme.
 
 No order-book. Not a profitability promise.
 """
@@ -164,12 +166,14 @@ def evaluate_anti_chase(
             break
         consec += 1
 
-    stretch: float | None = None
+    # Pump extension (from swing low) and dump extension (from swing high)
+    stretch_up: float | None = None
+    stretch_down: float | None = None
     if atr_v is not None:
-        if side == "BUY":
-            stretch = (close - swing_low) / atr_v
-        else:
-            stretch = (swing_high - close) / atr_v
+        stretch_up = (close - swing_low) / atr_v
+        stretch_down = (swing_high - close) / atr_v
+    # Legacy "stretch" = chase in the trade direction (BUY pump / SELL dump)
+    stretch = stretch_up if side == "BUY" else stretch_down
 
     vols = [b["volume"] for b in bars[-(atr_length + 1) : -1]]
     avg_vol = (sum(vols) / len(vols)) if vols else 0.0
@@ -184,7 +188,36 @@ def evaluate_anti_chase(
 
     extended_consec = consec >= max(1, int(consecutive_bars))
     extended_stretch = stretch is not None and stretch >= float(atr_stretch)
-    extended = extended_consec or extended_stretch or climax_ft
+    # Adverse-direction chase: short into pump (near highs) / long into dump (near lows).
+    # Near-high / near-low = large stretch one way and mild the other, so a BUY
+    # pullback from a pump (large stretch_down but RSI mid after cool) is not
+    # mistaken for buy-into-dump.
+    thr = float(atr_stretch)
+    adverse_stretch = False
+    rsi_extreme = False
+    if side == "SELL":
+        adverse_stretch = (
+            stretch_up is not None
+            and stretch_up >= thr
+            and (stretch_down is None or stretch_down < thr)
+        )
+        rsi_extreme = rsi is not None and rsi >= float(rsi_hot)
+    else:
+        near_lows = (
+            stretch_down is not None
+            and stretch_down >= thr
+            and (stretch_up is None or stretch_up < thr)
+        )
+        # Dump chase needs cold RSI too — otherwise healthy pump-pullbacks look "adverse"
+        adverse_stretch = near_lows and rsi is not None and rsi <= float(rsi_cold)
+        rsi_extreme = rsi is not None and rsi <= float(rsi_cold)
+    extended = (
+        extended_consec
+        or extended_stretch
+        or climax_ft
+        or adverse_stretch
+        or rsi_extreme
+    )
 
     metrics: dict[str, float | int | bool | None] = {
         "atr": round(atr_v, 8) if atr_v is not None else None,
@@ -192,8 +225,12 @@ def evaluate_anti_chase(
         "rsi_max": round(rsi_max, 2) if rsi_max is not None else None,
         "rsi_min": round(rsi_min, 2) if rsi_min is not None else None,
         "stretch": round(stretch, 3) if stretch is not None else None,
+        "stretch_up": round(stretch_up, 3) if stretch_up is not None else None,
+        "stretch_down": round(stretch_down, 3) if stretch_down is not None else None,
         "consecutive": consec,
         "climax_follow_through": climax_ft,
+        "adverse_stretch": adverse_stretch,
+        "rsi_extreme": rsi_extreme,
         "extended": extended,
         "close": close,
         "swing_high": swing_high,
@@ -215,9 +252,11 @@ def evaluate_anti_chase(
     rsi_cool_ok = False
     near_extreme_ok = False
     notes: list[str] = ["extended"]
+    # Adverse chase (SELL into pump / BUY into dump) needs opposite cool geometry
+    adverse_chase = bool(adverse_stretch or rsi_extreme)
 
     if atr_v is not None:
-        if side == "BUY":
+        if side == "BUY" and not adverse_chase:
             pull_from_high = (swing_high - close) / atr_v
             pullback_ok = pull_from_high >= float(pullback_atr)
             near_extreme_ok = (close - swing_low) <= float(near_extreme_atr) * atr_v
@@ -227,7 +266,8 @@ def evaluate_anti_chase(
                     close <= float(last_base) + float(near_base_atr) * atr_v
                     and close < swing_high - float(pullback_atr) * atr_v
                 )
-        else:
+            metrics["pull_atr"] = round(pull_from_high, 3)
+        elif side == "SELL" and not adverse_chase:
             bounce_from_low = (close - swing_low) / atr_v
             pullback_ok = bounce_from_low >= float(pullback_atr)
             near_extreme_ok = (swing_high - close) <= float(near_extreme_atr) * atr_v
@@ -236,19 +276,54 @@ def evaluate_anti_chase(
                     close >= float(last_base) - float(near_base_atr) * atr_v
                     and close > swing_low + float(pullback_atr) * atr_v
                 )
-        metrics["pull_atr"] = round(
-            (swing_high - close) / atr_v if side == "BUY" else (close - swing_low) / atr_v,
-            3,
-        )
+            metrics["pull_atr"] = round(bounce_from_low, 3)
+        elif side == "SELL" and adverse_chase:
+            # Short into pump: need fade from highs (not "near high" = cleared)
+            pull_from_high = (swing_high - close) / atr_v
+            pullback_ok = pull_from_high >= float(pullback_atr)
+            near_extreme_ok = (close - swing_low) <= float(near_extreme_atr) * atr_v
+            if last_base is not None and float(last_base) > 0:
+                near_base_ok = abs(close - float(last_base)) <= float(near_base_atr) * atr_v or (
+                    close <= float(last_base) + float(near_base_atr) * atr_v
+                    and close < swing_high - float(pullback_atr) * atr_v
+                )
+            metrics["pull_atr"] = round(pull_from_high, 3)
+            notes.append("adverse_sell_into_pump")
+        else:
+            # BUY into dump: need bounce from lows
+            bounce_from_low = (close - swing_low) / atr_v
+            pullback_ok = bounce_from_low >= float(pullback_atr)
+            near_extreme_ok = (swing_high - close) <= float(near_extreme_atr) * atr_v
+            if last_base is not None and float(last_base) > 0:
+                near_base_ok = abs(close - float(last_base)) <= float(near_base_atr) * atr_v or (
+                    close >= float(last_base) - float(near_base_atr) * atr_v
+                    and close > swing_low + float(pullback_atr) * atr_v
+                )
+            metrics["pull_atr"] = round(bounce_from_low, 3)
+            notes.append("adverse_buy_into_dump")
 
     if rsi is not None:
-        if side == "BUY":
+        if side == "BUY" and not adverse_chase:
+            rsi_cool_ok = (
+                rsi_max is not None
+                and rsi_max >= float(rsi_hot)
+                and rsi <= float(rsi_cool_buy_max)
+            )
+        elif side == "SELL" and not adverse_chase:
+            rsi_cool_ok = (
+                rsi_min is not None
+                and rsi_min <= float(rsi_cold)
+                and rsi >= float(rsi_cool_sell_min)
+            )
+        elif side == "SELL" and adverse_chase:
+            # Was hot; wait until RSI cools toward mid before shorting
             rsi_cool_ok = (
                 rsi_max is not None
                 and rsi_max >= float(rsi_hot)
                 and rsi <= float(rsi_cool_buy_max)
             )
         else:
+            # BUY into dump: was cold; wait RSI warm toward mid
             rsi_cool_ok = (
                 rsi_min is not None
                 and rsi_min <= float(rsi_cold)
@@ -296,8 +371,15 @@ def evaluate_anti_chase(
     why = []
     if extended_consec:
         why.append(f"consecutive_bars={consec}")
-    if extended_stretch:
+    if extended_stretch and stretch is not None:
         why.append(f"atr_stretch={stretch:.2f}")
+    if adverse_stretch:
+        if side == "SELL" and stretch_up is not None:
+            why.append(f"upside_stretch={stretch_up:.2f}")
+        elif side == "BUY" and stretch_down is not None:
+            why.append(f"downside_stretch={stretch_down:.2f}")
+    if rsi_extreme and rsi is not None:
+        why.append(f"rsi_extreme={rsi:.1f}")
     if climax_ft:
         why.append("volume_climax_follow_through")
     return CoolDownResult(

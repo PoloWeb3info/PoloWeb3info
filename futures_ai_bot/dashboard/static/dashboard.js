@@ -346,9 +346,17 @@
     if (m.stretch != null && Number.isFinite(Number(m.stretch))) {
       bits.push(`stretch=${Number(m.stretch).toFixed(2)}`);
     }
+    if (m.stretch_up != null && Number.isFinite(Number(m.stretch_up))) {
+      bits.push(`up=${Number(m.stretch_up).toFixed(2)}`);
+    }
+    if (m.stretch_down != null && Number.isFinite(Number(m.stretch_down))) {
+      bits.push(`dn=${Number(m.stretch_down).toFixed(2)}`);
+    }
     if (m.rsi != null && Number.isFinite(Number(m.rsi))) {
       bits.push(`RSI=${Number(m.rsi).toFixed(0)}`);
     }
+    if (m.rsi_extreme) bits.push("RSI_ext");
+    if (m.adverse_stretch) bits.push("adverse");
     if (m.consecutive) bits.push(`consec=${m.consecutive}`);
     if (m.climax_follow_through) bits.push("vol_climax");
     else if (m.extended && cool.ok === false) bits.push("extended");
