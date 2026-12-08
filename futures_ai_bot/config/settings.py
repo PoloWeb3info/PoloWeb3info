@@ -101,6 +101,22 @@ class FuturesSettings:
     require_volume_spike: bool = False
     min_volume_ratio: float = 1.5
 
+    # Anti-chase / momentum cool-down place gate (after Reg+Stoch confirm)
+    require_anti_chase: bool = True
+    anti_chase_atr_length: int = 14
+    anti_chase_atr_stretch: float = 1.75
+    anti_chase_consecutive_bars: int = 3
+    anti_chase_volume_climax_mult: float = 2.0
+    anti_chase_rsi_length: int = 14
+    anti_chase_rsi_hot: float = 70.0
+    anti_chase_rsi_cold: float = 30.0
+    anti_chase_rsi_cool_buy_max: float = 55.0
+    anti_chase_rsi_cool_sell_min: float = 45.0
+    anti_chase_pullback_atr: float = 0.5
+    anti_chase_near_base_atr: float = 1.0
+    anti_chase_near_extreme_atr: float = 0.75
+    anti_chase_lookback: int = 12
+
     # Protective exits (paper/live)
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
@@ -257,6 +273,24 @@ def load_settings() -> FuturesSettings:
         stoch_d_smooth=max(1, _env_int("STOCH_D_SMOOTH", 4)),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
+        require_anti_chase=_env_bool("REQUIRE_ANTI_CHASE", True),
+        anti_chase_atr_length=max(5, _env_int("ANTI_CHASE_ATR_LENGTH", 14)),
+        anti_chase_atr_stretch=max(0.5, _env_float("ANTI_CHASE_ATR_STRETCH", 1.75)),
+        anti_chase_consecutive_bars=max(2, _env_int("ANTI_CHASE_CONSECUTIVE_BARS", 3)),
+        anti_chase_volume_climax_mult=max(
+            1.2, _env_float("ANTI_CHASE_VOLUME_CLIMAX_MULT", 2.0)
+        ),
+        anti_chase_rsi_length=max(5, _env_int("ANTI_CHASE_RSI_LENGTH", 14)),
+        anti_chase_rsi_hot=_env_float("ANTI_CHASE_RSI_HOT", 70.0),
+        anti_chase_rsi_cold=_env_float("ANTI_CHASE_RSI_COLD", 30.0),
+        anti_chase_rsi_cool_buy_max=_env_float("ANTI_CHASE_RSI_COOL_BUY_MAX", 55.0),
+        anti_chase_rsi_cool_sell_min=_env_float("ANTI_CHASE_RSI_COOL_SELL_MIN", 45.0),
+        anti_chase_pullback_atr=max(0.1, _env_float("ANTI_CHASE_PULLBACK_ATR", 0.5)),
+        anti_chase_near_base_atr=max(0.2, _env_float("ANTI_CHASE_NEAR_BASE_ATR", 1.0)),
+        anti_chase_near_extreme_atr=max(
+            0.2, _env_float("ANTI_CHASE_NEAR_EXTREME_ATR", 0.75)
+        ),
+        anti_chase_lookback=max(6, _env_int("ANTI_CHASE_LOOKBACK", 12)),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),
         take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),

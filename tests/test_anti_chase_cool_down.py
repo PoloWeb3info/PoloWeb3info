@@ -1,0 +1,211 @@
+"""Option A: momentum cool-down / anti-chase place gate."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from futures_ai_bot.analysis.cool_down import evaluate_anti_chase
+from futures_ai_bot.analysis.decision import decide_trade
+from futures_ai_bot.analysis.regression import compute_regression_trend
+from futures_ai_bot.analysis.scoring import SoftContext
+from futures_ai_bot.analysis.stochastic import summarize_stochastic
+from futures_ai_bot.config.settings import FuturesSettings
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _bull_rows():
+    return json.loads((FIXTURES / "structure_bullish_bos.json").read_text(encoding="utf-8"))[
+        "candles"
+    ]
+
+
+def _channel_buy_reg():
+    rows = [dict(c) for c in _bull_rows()]
+    prev = dict(rows[-2])
+    last = dict(rows[-1])
+    px = float(prev.get("close") or last.get("close") or 0.0) or 1.0
+    prev["close"] = px
+    last["open"] = px
+    last["high"] = px
+    last["low"] = px * 0.55
+    last["close"] = px * 0.60
+    rows[-2] = prev
+    rows[-1] = last
+    return compute_regression_trend(rows, lookback=40, min_pearson_abs=0.1, hit_lookback=5)
+
+
+def _settings(**kwargs) -> FuturesSettings:
+    base = dict(
+        require_htf_align=False,
+        require_structure_align=False,
+        require_triple_align=False,
+        require_stochastic_confirm=True,
+        require_regression_mtf_agree=True,
+        regression_confirm_window_sec=0,
+        require_anti_chase=True,
+    )
+    base.update(kwargs)
+    return replace(FuturesSettings(), **base)
+
+
+def _stoch_candles(*, rising: bool, n: int = 80) -> list[dict]:
+    rows: list[dict] = []
+    for i in range(n):
+        close = 50.0 + i * 0.4 if rising else 100.0 - i * 0.4
+        rows.append(
+            {
+                "open_time": i * 7_200_000,
+                "open": close,
+                "high": close + 5.0,
+                "low": close - 5.0,
+                "close": close,
+                "volume": 1000.0,
+            }
+        )
+    tip = rows[-6:-1]
+    for j, r in enumerate(tip):
+        c = 90.0 + j * 2.0 if rising else 20.0 - j * 2.0
+        r["close"] = c
+        r["open"] = c
+        r["high"] = c + 3.0
+        r["low"] = c - 3.0
+    return rows
+
+
+def _pump_candles(n: int = 60) -> list[dict]:
+    """Strong consecutive green bars → extended mid-pump."""
+    rows: list[dict] = []
+    px = 100.0
+    for i in range(n):
+        o = px
+        c = px * 1.012
+        rows.append(
+            {
+                "open_time": i * 3_600_000,
+                "open": o,
+                "high": c * 1.002,
+                "low": o * 0.998,
+                "close": c,
+                "volume": 2000.0 if i < n - 4 else 5000.0,
+            }
+        )
+        px = c
+    # forming bar
+    rows.append(
+        {
+            "open_time": n * 3_600_000,
+            "open": px,
+            "high": px * 1.01,
+            "low": px,
+            "close": px * 1.008,
+            "volume": 6000.0,
+        }
+    )
+    return rows
+
+
+def _cooled_pullback_candles(n: int = 60) -> list[dict]:
+    """Pump then pull back toward lows (near extreme)."""
+    rows = _pump_candles(n=n - 8)[:-1]  # drop forming from pump helper
+    px = float(rows[-1]["close"])
+    # 6 pullback bars down toward local low
+    for i in range(6):
+        o = px
+        c = px * 0.985
+        rows.append(
+            {
+                "open_time": (len(rows)) * 3_600_000,
+                "open": o,
+                "high": o * 1.001,
+                "low": c * 0.998,
+                "close": c,
+                "volume": 1200.0,
+            }
+        )
+        px = c
+    # forming
+    rows.append(
+        {
+            "open_time": len(rows) * 3_600_000,
+            "open": px,
+            "high": px * 1.002,
+            "low": px * 0.997,
+            "close": px,
+            "volume": 1000.0,
+        }
+    )
+    return rows
+
+
+def test_evaluate_blocks_mid_pump() -> None:
+    cool = evaluate_anti_chase(side="BUY", candles=_pump_candles(), last_base=100.0)
+    assert cool.ok is False
+    assert cool.reason == "waiting_cool_down"
+    assert "anti_chase" in cool.rejects
+
+
+def test_evaluate_allows_after_pullback_near_extreme() -> None:
+    cool = evaluate_anti_chase(
+        side="BUY",
+        candles=_cooled_pullback_candles(),
+        last_base=100.0,
+        atr_stretch=1.2,
+        consecutive_bars=3,
+        pullback_atr=0.35,
+        near_extreme_atr=1.5,
+    )
+    assert cool.ok is True, cool.as_dict()
+    assert cool.reason == "cool_down_ok"
+
+
+def test_decide_waits_cool_down_on_pump() -> None:
+    buy = _channel_buy_reg()
+    decision = decide_trade(
+        None,
+        settings=_settings(),
+        soft=SoftContext(rsi=72, ema_trend="bullish"),
+        regression=buy,
+        regression_confirm=buy,
+        stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+        armed_side="BUY",
+        armed_age_sec=5.0,
+        cool_down_candles=_pump_candles(),
+    )
+    assert decision.ok is False
+    assert decision.reason == "waiting_cool_down"
+    assert "anti_chase" in decision.rejects
+    assert decision.cool_down.get("reason") == "waiting_cool_down"
+
+
+def test_decide_places_when_cooled_or_gate_off() -> None:
+    buy = _channel_buy_reg()
+    off = decide_trade(
+        None,
+        settings=_settings(require_anti_chase=False),
+        soft=SoftContext(rsi=55, ema_trend="bullish"),
+        regression=buy,
+        regression_confirm=buy,
+        stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+        armed_side="BUY",
+        armed_age_sec=5.0,
+        cool_down_candles=_pump_candles(),
+    )
+    assert off.ok is True
+    assert off.reason == "reg_arm_confirmed"
+
+    # No candles → skip gate (unit-test path)
+    skipped = decide_trade(
+        None,
+        settings=_settings(),
+        soft=SoftContext(rsi=55, ema_trend="bullish"),
+        regression=buy,
+        regression_confirm=buy,
+        stochastic=summarize_stochastic(_stoch_candles(rising=True)),
+        armed_side="BUY",
+        armed_age_sec=5.0,
+        cool_down_candles=None,
+    )
+    assert skipped.ok is True

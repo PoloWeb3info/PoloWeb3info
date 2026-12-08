@@ -148,6 +148,16 @@
       reg_tf_not_ready: { icon: "R", cls: "wait", text: "Waiting 1h Reg line break confirm" },
       waiting_30m_confirm: { icon: "R", cls: "wait", text: "4h armed — waiting confirm Reg same side" },
       waiting_reg_confirm: { icon: "R", cls: "wait", text: "4h armed — waiting 1h Reg same side" },
+      waiting_cool_down: {
+        icon: "❄",
+        cls: "wait",
+        text: "Reg+Stoch OK — waiting momentum cool-down (anti-chase)",
+      },
+      anti_chase: {
+        icon: "❄",
+        cls: "wait",
+        text: "Anti-chase — mid-pump/dump, wait pullback",
+      },
       signal_confirm_timeout: { icon: "⏱", cls: "skip", text: "Confirm window expired — signal discarded" },
       signal_discarded: { icon: "⊘", cls: "skip", text: "That 4h signal already used — wait new break" },
       no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear structure — wait" },
@@ -222,6 +232,16 @@
       waiting_reg_confirm: {
         label: "waiting_reg_confirm",
         mean: "4h arm আছে, 1h same side এখনো নেই",
+        cls: "wait",
+      },
+      waiting_cool_down: {
+        label: "waiting_cool_down",
+        mean: "Reg+Stoch OK — mid-pump/dump, cool-down/anti-chase wait",
+        cls: "wait",
+      },
+      anti_chase: {
+        label: "anti_chase",
+        mean: "Anti-chase gate — pullback / RSI cool দরকার",
         cls: "wait",
       },
       stoch_not_confirming: {
@@ -310,6 +330,8 @@
 
     const order = [
       "place_ready",
+      "waiting_cool_down",
+      "anti_chase",
       "waiting_reg_confirm",
       "waiting_30m_confirm",
       "stoch_not_confirming",

@@ -1,5 +1,6 @@
 """Deterministic AI analysis — scoring and BUY/SELL decisions (no LLM orders)."""
 
+from futures_ai_bot.analysis.cool_down import CoolDownResult, evaluate_anti_chase
 from futures_ai_bot.analysis.decision import TradeDecision, decide_trade
 from futures_ai_bot.analysis.regression import RegressionTrend, compute_regression_trend
 from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
@@ -7,6 +8,7 @@ from futures_ai_bot.analysis.stochastic import StochasticSignal, summarize_stoch
 from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
 
 __all__ = [
+    "CoolDownResult",
     "RegressionTrend",
     "ScoreBreakdown",
     "SoftContext",
@@ -16,6 +18,7 @@ __all__ = [
     "align_bos_choch_regression",
     "compute_regression_trend",
     "decide_trade",
+    "evaluate_anti_chase",
     "score_structure_side",
     "summarize_stochastic",
 ]

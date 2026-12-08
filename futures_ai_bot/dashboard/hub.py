@@ -422,7 +422,16 @@ class BotHub:
         avg = sum(vols) / len(vols) if vols else 0.0
         last_vol = float(candles_4h[-1].get("volume") or 0.0)
         ratio = (last_vol / avg) if avg > 0 else 0.0
-        soft = SoftContext(volume_ratio=ratio)
+        # RSI for scoring soft context from confirm-TF closes (anti-chase uses same series)
+        from futures_ai_bot.analysis.cool_down import compute_rsi
+
+        closes_c = [
+            float(c.get("close") or 0.0)
+            for c in candles_confirm[:-1]
+            if float(c.get("close") or 0.0) > 0
+        ]
+        rsi_val = compute_rsi(closes_c, int(settings.anti_chase_rsi_length))
+        soft = SoftContext(volume_ratio=ratio, rsi=rsi_val)
 
         now_ts = time.time()
         discarded = set(self._discarded_signal_ids.get(sym) or set())
@@ -451,6 +460,7 @@ class BotHub:
             stochastic=stoch,
             armed_side=armed.side if armed else None,
             armed_age_sec=armed.age_sec(now_ts) if armed else None,
+            cool_down_candles=candles_confirm,
         )
         def _reg_line_times(candles: list[dict], reg: Any, *, default_step: int) -> list[int]:
             times: list[int] = []
@@ -492,18 +502,31 @@ class BotHub:
             if armed is not None
             else f"no 4h arm ({arm_event})"
         )
+        cool = decision.cool_down or {}
+        cool_txt = ""
+        if cool:
+            m = cool.get("metrics") or {}
+            bits = [str(cool.get("reason") or "")]
+            if m.get("stretch") is not None:
+                bits.append(f"stretch={m.get('stretch')}")
+            if m.get("rsi") is not None:
+                bits.append(f"rsi={m.get('rsi')}")
+            if m.get("near_extreme_ok") is not None:
+                bits.append(f"near_ext={m.get('near_extreme_ok')}")
+            cool_txt = "cool " + ",".join(bits)
         if decision.ok:
             why_place = (
                 f"{decision.side} — {arm_txt}; {hit_txt} + {hit_c_txt} + {stoch_txt}; "
-                f"score {decision.score:.1f}; r={regression.pearson_r:.2f}; {count_txt}"
+                f"{cool_txt or 'anti-chase ok'}; score {decision.score:.1f}; "
+                f"r={regression.pearson_r:.2f}; {count_txt}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{arm_txt}; {hit_txt}; {hit_c_txt}; {stoch_txt}; {count_txt}; "
-                f"score={decision.score:.1f}"
+                f"{arm_txt}; {hit_txt}; {hit_c_txt}; {stoch_txt}; "
+                f"{cool_txt}; {count_txt}; score={decision.score:.1f}"
             )
         return {
             "ts": time.time(),
@@ -554,6 +577,7 @@ class BotHub:
                 "confirm_signal": ch_c,
             },
             "stochastic": stoch.as_dict(),
+            "cool_down": cool,
             "triple": triple,
             "decision": decision.as_dict(),
             "why_place": why_place,

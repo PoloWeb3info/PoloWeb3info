@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from futures_ai_bot.analysis.cool_down import CoolDownResult, evaluate_anti_chase
 from futures_ai_bot.analysis.regression import RegressionTrend
 from futures_ai_bot.analysis.scoring import (
     SoftContext,
@@ -35,8 +36,9 @@ class TradeDecision:
     triple: dict[str, Any] = field(default_factory=dict)
     htf: dict[str, Any] = field(default_factory=dict)
     stochastic: dict[str, Any] = field(default_factory=dict)
+    cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "4h Reg arms → 1h Reg + 2h Stoch confirm — not a profitability promise."
+        "4h Reg arms → 1h Reg + 2h Stoch confirm → anti-chase cool-down — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -55,6 +57,7 @@ def _reject(
     triple: dict[str, Any] | None = None,
     htf: dict[str, Any] | None = None,
     stochastic: dict[str, Any] | None = None,
+    cool_down: dict[str, Any] | None = None,
 ) -> TradeDecision:
     return TradeDecision(
         ok=False,
@@ -69,6 +72,7 @@ def _reject(
         triple=triple or {},
         htf=htf or {},
         stochastic=stochastic or {},
+        cool_down=cool_down or {},
     )
 
 
@@ -84,14 +88,16 @@ def decide_trade(
     stochastic: StochasticSignal | None = None,
     armed_side: Side | None = None,
     armed_age_sec: float | None = None,
+    cool_down_candles: list[dict[str, Any]] | None = None,
 ) -> TradeDecision:
-    """BUY/SELL when armed 4h Reg is confirmed by 1h Reg + 2h Stoch."""
+    """BUY/SELL when armed 4h Reg is confirmed by 1h Reg + 2h Stoch, then anti-chase."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
     stoch_dict = stochastic.as_dict() if stochastic else {}
     mtf_reason = mtf.reason if mtf is not None else "regression_arm_confirm"
     confirm_window = float(settings.regression_confirm_window_sec)  # 0 = no timeout
+    cool_dict: dict[str, Any] = {}
 
     if signal_age_sec is not None and float(signal_age_sec) > float(settings.signal_max_age_sec):
         return _reject(
@@ -430,7 +436,45 @@ def decide_trade(
             triple=triple.as_dict() if triple else {},
             htf=htf_dict,
             stochastic=stoch_dict,
+            cool_down=cool_dict,
         )
+
+    # --- Anti-chase / momentum cool-down (Option A) after Reg+Stoch ---
+    if bool(settings.require_anti_chase):
+        cool: CoolDownResult = evaluate_anti_chase(
+            side=side,  # type: ignore[arg-type]
+            candles=cool_down_candles,
+            last_base=float(regression.last_base) if regression is not None else None,
+            atr_length=int(settings.anti_chase_atr_length),
+            atr_stretch=float(settings.anti_chase_atr_stretch),
+            consecutive_bars=int(settings.anti_chase_consecutive_bars),
+            volume_climax_mult=float(settings.anti_chase_volume_climax_mult),
+            rsi_length=int(settings.anti_chase_rsi_length),
+            rsi_hot=float(settings.anti_chase_rsi_hot),
+            rsi_cold=float(settings.anti_chase_rsi_cold),
+            rsi_cool_buy_max=float(settings.anti_chase_rsi_cool_buy_max),
+            rsi_cool_sell_min=float(settings.anti_chase_rsi_cool_sell_min),
+            pullback_atr=float(settings.anti_chase_pullback_atr),
+            near_base_atr=float(settings.anti_chase_near_base_atr),
+            near_extreme_atr=float(settings.anti_chase_near_extreme_atr),
+            lookback=int(settings.anti_chase_lookback),
+        )
+        cool_dict = cool.as_dict()
+        soft_notes.extend(list(cool.notes))
+        if not cool.ok:
+            return _reject(
+                reason="waiting_cool_down",
+                rejects=list(cool.rejects) or ["anti_chase", "waiting_cool_down"],
+                score=score,
+                soft_notes=tuple(dict.fromkeys(soft_notes)),
+                breakdown=dict(breakdown.parts),
+                mtf_reason=mtf_reason,
+                side=side,
+                triple=triple.as_dict() if triple else {},
+                htf=htf_dict,
+                stochastic=stoch_dict,
+                cool_down=cool_dict,
+            )
 
     tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
     return TradeDecision(
@@ -456,4 +500,5 @@ def decide_trade(
         ),
         htf=htf_dict,
         stochastic=stoch_dict,
+        cool_down=cool_dict,
     )
