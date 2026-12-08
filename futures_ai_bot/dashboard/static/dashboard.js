@@ -407,12 +407,12 @@
       },
       waiting_recheck: {
         label: "waiting_recheck",
-        mean: "Legacy soft recheck (HARD_ONE_PLACE_PER_SIGNAL=1 এ বন্ধ)",
-        cls: "wait",
+        mean: "Removed — one signal one trade (no 10m soft recheck)",
+        cls: "skip",
       },
       one_place_per_signal: {
         label: "one_place_per_signal",
-        mean: "Hard one-place per signal_id — soft 10m re-entry off",
+        mean: "One signal → one trade only (no timed re-place)",
         cls: "skip",
       },
       structure_sl_too_wide: {
@@ -548,7 +548,9 @@
         push(
           "signal_already_placed",
           sym,
-          [d.side || "", rem || "in 10m window", coolBits].filter(Boolean).join(" · ")
+          [d.side || "", rem || "already placed — no re-order", coolBits]
+            .filter(Boolean)
+            .join(" · ")
         );
         return;
       }
@@ -556,7 +558,9 @@
         push(
           reason,
           sym,
-          [d.side || armed.side || "", "soft recheck", coolBits || d.reason].filter(Boolean).join(" · ")
+          [d.side || armed.side || "", "blocked (one-shot)", coolBits || d.reason]
+            .filter(Boolean)
+            .join(" · ")
         );
         return;
       }

@@ -1623,11 +1623,7 @@ class BotHub:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
                 # Hard one-place: consume VBR signal_id (no soft re-entry).
-                from futures_ai_bot.analysis.consumed_signals import (
-                    hard_one_place_per_signal,
-                    record_consumed,
-                    replace_cooldown_sec,
-                )
+                from futures_ai_bot.analysis.consumed_signals import record_consumed
 
                 self.ensure_consumed_loaded()
                 sid = (payload.get("consume") or {}).get("signal_id")
@@ -1641,28 +1637,17 @@ class BotHub:
                     placed_at=now,
                 )
                 self.persist_consumed_signals()
-                hard_mode = hard_one_place_per_signal()
-                if hard_mode:
-                    msg = (
-                        f"signal_consumed {sym} id={sid or '?'} — "
-                        "hard one-place until new VBR break id"
-                    )
-                else:
-                    cool_m = int(replace_cooldown_sec() // 60)
-                    msg = (
-                        f"signal_consumed {sym} id={sid or '?'} — "
-                        f"hard-block {cool_m}m then strong recheck"
-                    )
                 await self.log_activity(
-                    msg,
+                    f"signal_consumed {sym} id={sid or '?'} — "
+                    "one signal → one trade (no 10m re-place)",
                     level="info",
                     extra={
                         "symbol": sym,
                         "signal_id": sid,
                         "event": "signal_consumed",
                         "placed_at": now,
-                        "hard_one_place": hard_mode,
-                        "cooldown_sec": replace_cooldown_sec(),
+                        "hard_one_place": True,
+                        "cooldown_sec": 0,
                     },
                 )
             else:
