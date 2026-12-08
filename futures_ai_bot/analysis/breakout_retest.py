@@ -257,7 +257,7 @@ class VbrSnapshot:
     chart_lines: dict[str, list[dict[str, float | int]]] = field(default_factory=dict)
     markers: list[dict[str, Any]] = field(default_factory=list)
     honesty: str = (
-        "VBR: break+volume watch → retest hold place only — not a profitability promise."
+        "VBR: volume break (+ optional strong-break entry) or retest hold — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -340,6 +340,9 @@ def compute_breakout_retest(
     min_break_atr: float = 0.1,
     min_swing_atr: float = 1.0,
     level_mode: str = "extreme",
+    allow_break_entry: bool = True,
+    break_entry_max_age_bars: int = 2,
+    break_sl_atr: float = 0.25,
     rr_tp: float = 1.5,
     atr_length: int = 14,
     require_htf: bool = True,
@@ -651,6 +654,81 @@ def compute_breakout_retest(
             break
 
     if touch_i is None:
+        # Strong-break entry: volume break already ok — place without retest (CHoCH gated upstream)
+        max_break_age = max(0, int(break_entry_max_age_bars))
+        if (
+            allow_break_entry
+            and htf_ok
+            and age <= max_break_age
+            and zone_low is not None
+            and zone_high is not None
+        ):
+            br = closed[break_i]
+            forming = structure_candles[-1] if structure_candles else br
+            mark = float(forming.get("close") or br.get("close") or 0)
+            pad = max(0.05, float(break_sl_atr)) * atr
+            if side == "BUY":
+                sl = min(float(zone_low), float(br.get("low") or zone_low)) - pad
+                risk = mark - sl
+                tp = mark + float(rr_tp) * risk if risk > 0 else None
+            else:
+                sl = max(float(zone_high), float(br.get("high") or zone_high)) + pad
+                risk = sl - mark
+                tp = mark - float(rr_tp) * risk if risk > 0 else None
+            if risk > 0 and tp is not None and mark > 0:
+                entry_markers = list(markers)
+                entry_markers.append(
+                    {
+                        "time": break_t,
+                        "position": "belowBar" if side == "BUY" else "aboveBar",
+                        "color": "#3ecf8e" if side == "BUY" else "#f07178",
+                        "shape": "arrowUp" if side == "BUY" else "arrowDown",
+                        "text": "ENTRY",
+                    }
+                )
+                risk_pct = (risk / mark) * 100.0
+                score = 84.0
+                if vol_r >= 2.0:
+                    score += 4.0
+                if htf_ok:
+                    score += 2.0
+                score = min(96.0, score)
+                return VbrSnapshot(
+                    ok=True,
+                    state="ENTRY_SIGNAL",
+                    side=side,
+                    reason="vbr_strong_break",
+                    rejects=(),
+                    notes=(
+                        "break_ok",
+                        "strong_break_entry",
+                        "no_retest",
+                        f"vol={vol_r:.2f}",
+                        f"age_bars={age}",
+                        "tight_sl",
+                    ),
+                    score=round(score, 1),
+                    signal_id=f"{side}:vbr_break:{break_t}",
+                    level=level,
+                    zone_low=zone_low,
+                    zone_high=zone_high,
+                    break_time=break_t,
+                    break_index=break_i,
+                    break_volume_ratio=round(vol_r, 3),
+                    confirm_time=break_t,
+                    atr=atr,
+                    htf_ok=htf_ok,
+                    late_pump=False,
+                    sl=round(sl, 8),
+                    tp=round(float(tp), 8),
+                    r_multiple=float(rr_tp),
+                    risk_pct=round(risk_pct, 3),
+                    structure_tf=structure_tf,
+                    confirm_tf=confirm_tf,
+                    htf_tf=htf_tf,
+                    chart_lines=lines,
+                    markers=entry_markers,
+                )
         return VbrSnapshot(
             ok=False,
             state="BREAK_WATCH",

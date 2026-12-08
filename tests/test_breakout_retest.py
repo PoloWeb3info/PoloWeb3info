@@ -109,6 +109,7 @@ def test_no_chase_without_retest() -> None:
         pivot_n=3,
         min_swing_atr=0.0,
         level_mode="latest",
+        allow_break_entry=False,
     )
     assert snap.ok is False
     assert snap.reason in {

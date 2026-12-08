@@ -81,9 +81,13 @@ class FuturesSettings:
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
     vbr_structure_exits: bool = True
-    # AND gate: VBR retest hold + same-side CHoCH level
+    # AND gate: VBR signal + same-side CHoCH level
     vbr_require_choch: bool = True
     vbr_choch_max_age_sec: int = 72 * 3600  # 72h on 1h structure
+    # Strong-break entry: volume break → place without retest (CHoCH still required)
+    vbr_allow_break_entry: bool = True
+    vbr_break_entry_max_age_bars: int = 2
+    vbr_break_sl_atr: float = 0.25  # tight SL beyond zone/break extreme
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -307,6 +311,9 @@ def load_settings() -> FuturesSettings:
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
+        vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
+        vbr_break_entry_max_age_bars=max(0, _env_int("VBR_BREAK_ENTRY_MAX_AGE_BARS", 2)),
+        vbr_break_sl_atr=max(0.05, _env_float("VBR_BREAK_SL_ATR", 0.25)),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
         trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),

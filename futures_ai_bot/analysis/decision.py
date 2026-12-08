@@ -140,7 +140,15 @@ def decide_from_vbr(
         side=side,  # type: ignore[arg-type]
         score=score,
         tier=tier,
-        reason="vbr_choch_confirmed" if choch_meta.get("required") else "vbr_retest_hold",
+        reason=(
+            (
+                "vbr_strong_break_choch"
+                if str(vbr_dict.get("reason") or "") == "vbr_strong_break"
+                else "vbr_choch_confirmed"
+            )
+            if choch_meta.get("required")
+            else str(vbr_dict.get("reason") or "vbr_retest_hold")
+        ),
         rejects=(),
         soft_notes=tuple(notes),
         breakdown={
