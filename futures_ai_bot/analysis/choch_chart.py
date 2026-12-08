@@ -164,7 +164,35 @@ def choch_confirms_vbr_side(
             "time": None,
         }
 
-    # Newest CHoCH only — older opposite prints must not confirm
+    def _fresh(e: dict[str, Any]) -> bool:
+        t = int(e.get("_t") or 0)
+        if t <= 0:
+            return False
+        if max_age_sec is not None and now_ts is not None:
+            if float(now_ts) - float(t) > float(max_age_sec):
+                return False
+        if break_time is not None:
+            br = _t_sec(break_time)
+            # CHoCH may lead the break; ignore prints long after break
+            if t > br + 2 * 86400:
+                return False
+        return True
+
+    same = [e for e in ranked if e.get("_side") == want_side and _fresh(e)]
+    if same:
+        best = max(same, key=lambda x: int(x.get("_t") or 0))
+        t = int(best.get("_t") or 0)
+        return {
+            "ok": True,
+            "reason": "choch_level_confirmed",
+            "want": want,
+            "level": float(best.get("level") or 0) or None,
+            "time": t if t > 0 else None,
+            "direction": want,
+            "side": want_side,
+        }
+
+    # No same-side confirm — explain via newest print
     best = max(ranked, key=lambda x: int(x.get("_t") or 0))
     t = int(best.get("_t") or 0)
     if best.get("_side") != want_side:
@@ -177,33 +205,10 @@ def choch_confirms_vbr_side(
             "direction": best.get("direction"),
             "side": best.get("_side"),
         }
-
-    if max_age_sec is not None and now_ts is not None and t > 0:
-        if float(now_ts) - float(t) > float(max_age_sec):
-            return {
-                "ok": False,
-                "reason": "choch_confirm_stale",
-                "want": want,
-                "level": float(best.get("level") or 0) or None,
-                "time": t,
-            }
-    if break_time is not None and t > 0:
-        br = _t_sec(break_time)
-        if t > br + 2 * 86400:
-            return {
-                "ok": False,
-                "reason": "choch_confirm_stale",
-                "want": want,
-                "level": float(best.get("level") or 0) or None,
-                "time": t,
-            }
-
     return {
-        "ok": True,
-        "reason": "choch_level_confirmed",
+        "ok": False,
+        "reason": "choch_confirm_stale",
         "want": want,
         "level": float(best.get("level") or 0) or None,
         "time": t if t > 0 else None,
-        "direction": want,
-        "side": want_side,
     }

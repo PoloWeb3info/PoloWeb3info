@@ -1075,7 +1075,8 @@ def _strong_break_snapshot(
     zone_low = level_px - zpad
     zone_high = level_px + zpad
     ez = max(0.15, float(entry_zone_atr)) * atr
-    # Small place window beyond break level (leave it → miss this signal)
+    # Visual band only — strong-break places ON the break candle itself.
+    # Do NOT miss when close runs >0.45 ATR past the level (normal for 1.5× vol breaks).
     if side == "BUY":
         entry_lo = level_px
         entry_hi = level_px + ez
@@ -1115,7 +1116,7 @@ def _strong_break_snapshot(
             side=side,
             reason="vbr_entry_zone_missed",
             rejects=["bad_mark"],
-            notes=("break_ok", "entry_zone_miss"),
+            notes=("break_ok", "bad_mark"),
             level=level,
             zone_low=entry_lo,
             zone_high=entry_hi,
@@ -1131,20 +1132,15 @@ def _strong_break_snapshot(
             chart_lines=lines,
             markers=markers,
         )
-    outside = mark > entry_hi + 1e-12 if side == "BUY" else mark < entry_lo - 1e-12
-    if outside:
+    # Still on break side? If wick/close already reclaimed level → no entry.
+    if side == "BUY" and mark <= level_px:
         return VbrSnapshot(
             ok=False,
             state="INVALID",
             side=side,
-            reason="vbr_entry_zone_missed",
-            rejects=["left_entry_zone", "trade_missed"],
-            notes=(
-                "break_ok",
-                "entry_zone_miss",
-                f"vol={vol_r:.2f}",
-                f"entry_zone_atr={float(entry_zone_atr):.2f}",
-            ),
+            reason="vbr_setup_invalidated",
+            rejects=["reclaimed_level_on_break_bar"],
+            notes=("break_ok", "reclaimed_on_break_bar", f"vol={vol_r:.2f}"),
             level=level,
             zone_low=entry_lo,
             zone_high=entry_hi,
@@ -1153,7 +1149,29 @@ def _strong_break_snapshot(
             break_volume_ratio=round(vol_r, 3),
             atr=atr,
             htf_ok=htf_ok,
-            late_pump=True,
+            signal_id=sid,
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers,
+        )
+    if side == "SELL" and mark >= level_px:
+        return VbrSnapshot(
+            ok=False,
+            state="INVALID",
+            side=side,
+            reason="vbr_setup_invalidated",
+            rejects=["reclaimed_level_on_break_bar"],
+            notes=("break_ok", "reclaimed_on_break_bar", f"vol={vol_r:.2f}"),
+            level=level,
+            zone_low=entry_lo,
+            zone_high=entry_hi,
+            break_time=break_t,
+            break_index=break_i,
+            break_volume_ratio=round(vol_r, 3),
+            atr=atr,
+            htf_ok=htf_ok,
             signal_id=sid,
             structure_tf=structure_tf,
             confirm_tf=confirm_tf,
@@ -1225,11 +1243,12 @@ def _strong_break_snapshot(
             "strong_break_entry",
             "same_candle_only",
             "one_signal_one_trade",
-            "entry_zone_ok",
+            "break_candle_entry",
+            "no_entry_zone_chase_gate",
             "no_retest",
             f"vol={vol_r:.2f}",
             "age_bars=0",
-            f"entry_zone_atr={float(entry_zone_atr):.2f}",
+            f"ext_atr={(abs(mark - level_px) / atr) if atr else 0:.2f}",
         ),
         score=round(min(96.0, score), 1),
         signal_id=sid,
