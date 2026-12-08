@@ -82,7 +82,7 @@ class FuturesSettings:
     vbr_level_mode: str = "extreme"  # extreme|latest
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
-    # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 1% / 1% both sides)
+    # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 1.5% / 1.5% both sides)
     vbr_structure_exits: bool = False
     # AND gate: VBR signal + same-side CHoCH level
     vbr_require_choch: bool = True
@@ -158,12 +158,12 @@ class FuturesSettings:
     anti_chase_lookback: int = 12
 
     # Protective exits — fixed % when VBR_STRUCTURE_EXITS=0
-    stop_loss_pct: float = 1.0
-    take_profit_pct: float = 1.0
+    stop_loss_pct: float = 1.5
+    take_profit_pct: float = 1.5
     use_fixed_take_profit: bool = True
     smart_sl_tp: bool = False
     max_sl_usd: float = 1.0
-    rr_tp: float = 1.0  # 1% / 1%
+    rr_tp: float = 1.0  # 1.5% / 1.5%
     smart_sl_atr_buffer: float = 0.25
     smart_sl_atr_length: int = 14
     smart_sl_swing_lookback: int = 12
@@ -396,8 +396,8 @@ def load_settings() -> FuturesSettings:
             0.2, _env_float("ANTI_CHASE_NEAR_EXTREME_ATR", 0.75)
         ),
         anti_chase_lookback=max(6, _env_int("ANTI_CHASE_LOOKBACK", 12)),
-        stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),
-        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.0),
+        stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.5),
+        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
         smart_sl_tp=_env_bool("SMART_SL_TP", False),
         max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 1.0)),
