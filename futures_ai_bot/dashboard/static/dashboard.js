@@ -23,6 +23,7 @@
   let manualPairLock = false;
   let lockedPair = null;
   let lockResyncAt = 0;
+  let pairSwitchGen = 0; // drop stale switchChartPair HTTP responses on rapid clicks
   let lastChartInterval = null;
   let lastChartSymbol = null;
   let lastCandleSig = "";
@@ -651,6 +652,7 @@
   async function switchChartPair(symbol) {
     if (!symbol) return;
     const sym = String(symbol).replace("/", "").toUpperCase();
+    const gen = ++pairSwitchGen;
     lockChartPair(sym);
     $("symbol").value = sym;
     // Optimistic focus — reject WS ticks for the prior pair while /api/controls is in flight
@@ -682,23 +684,29 @@
           chart_source: $("chart-source").value || "live",
         }),
       });
+      // Rapid clicks: a slower prior POST must not re-lock / redraw the old pair
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
       applyControls(st.controls, { allowSymbol: true });
       if (st.analyses) state.analyses = st.analyses;
       // Prefer chart from controls response (fresh klines); fall back to full state
       if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
+        const chartSym = String(st.chart.symbol || "").toUpperCase();
+        if (chartSym && chartSym !== sym) return;
         if (!state) state = {};
         state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
-        state.chart = st.chart;
-        drawChart(st.chart);
+        state.chart = { ...st.chart, symbol: sym };
+        drawChart(state.chart);
       }
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
       const snap = await api("/api/state");
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
       ingest(snap);
       // Re-render lists scoped to this pair only
       renderOpens(realPositions(forChartSymbol(snap.open_trades)));
       renderExPos(realPositions(forChartSymbol(snap.exchange_positions)));
       renderOrders(forChartSymbol(snap.open_orders));
     } catch (err) {
-      console.warn("switchChartPair", err);
+      if (gen === pairSwitchGen) console.warn("switchChartPair", err);
     }
   }
 
@@ -972,7 +980,11 @@
       focusSym = lockedPair;
     } else if (allowSymbol && c.symbol) {
       focusSym = String(c.symbol).toUpperCase();
-      if (opts.allowSymbol === true) lockChartPair(focusSym);
+      // Only (re)lock when this matches the active lock / user intent — never
+      // let a stale switch response relock to a prior pair.
+      if (opts.allowSymbol === true && (!lockedPair || lockedPair === focusSym)) {
+        lockChartPair(focusSym);
+      }
     }
     $("symbol").value = focusSym;
     if (state && state.controls) {
@@ -1848,13 +1860,15 @@
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.chart) {
-        const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+        const focus = focusPairOrLocked();
         const incoming = String(msg.chart.symbol || msg.symbol || "").toUpperCase();
-        if (incoming && focus && incoming !== focus) {
+        const incomingCandles = msg.chart.candles;
+        // Require explicit symbol when locked — never stamp focus onto foreign OHLC
+        if (manualPairLock && !incoming) {
+          // drop unscope chart tick
+        } else if (incoming && focus && incoming !== focus) {
           // Stale tick for a different pair — keep current chart
         } else if (!incoming || incoming === focus) {
-          // Ignore empty candle payloads mid-refresh (would blank a good chart)
-          const incomingCandles = msg.chart.candles;
           if (Array.isArray(incomingCandles) && incomingCandles.length === 0) {
             // keep existing series until fresh klines arrive
           } else {
@@ -1891,9 +1905,11 @@
       if (msg.exchange_positions) state.exchange_positions = msg.exchange_positions;
       if (msg.open_orders) state.open_orders = msg.open_orders;
       if (msg.chart) {
-        const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+        const focus = focusPairOrLocked();
         const incoming = String(msg.chart.symbol || "").toUpperCase();
-        if (!incoming || !focus || incoming === focus) {
+        if (manualPairLock && !incoming) {
+          // drop unscope chart push
+        } else if (!incoming || !focus || incoming === focus) {
           const incomingCandles = msg.chart.candles;
           if (Array.isArray(incomingCandles) && incomingCandles.length === 0) {
             // mid-refresh empty — wait for filled chart
