@@ -35,7 +35,7 @@
   let lastRegSig = "";
   let lastStochSig = "";
   let historyTab = "live"; // live | tp | sl | all
-  let gateTab = "live"; // live | vbr | vol | choch
+  let gateTab = "live"; // live | choch | vbr | vol | miss | fail
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
@@ -515,15 +515,41 @@
         ? Number(v.break_volume_ratio)
         : null;
     const volTxt = vol != null ? `vol×${vol.toFixed(2)}` : "";
+    const note = (...parts) => parts.filter(Boolean).join(" · ");
 
     if (a?.status === "error") {
-      return { step: "vol", side: "", note: a.why || "error" };
+      return { step: "fail", side: "", note: a.why || "error" };
     }
     if (!a || !Object.keys(a).length || a.status === "warming") {
       return { step: "vol", side: "", note: "warming" };
     }
     if (d.ok) {
-      return { step: "live", side, note: reason || "place ready" };
+      return { step: "live", side, note: note(side, reason || "place ready") };
+    }
+
+    const missReasons = new Set([
+      "vbr_entry_zone_missed",
+      "left_entry_zone",
+      "trade_missed",
+      "signal_already_placed",
+      "signal_discarded",
+      "waiting_recheck",
+      "one_place_per_signal",
+    ]);
+    if (missReasons.has(reason) || missReasons.has(vReason)) {
+      return { step: "miss", side, note: note(side, volTxt, reason || vReason) };
+    }
+
+    const failReasons = new Set([
+      "vbr_retest_failed",
+      "vbr_setup_invalidated",
+      "vbr_retest_timeout",
+      "vbr_htf_against",
+      "vbr_sl_invalid",
+      "vbr_late_pump",
+    ]);
+    if (failReasons.has(reason) || failReasons.has(vReason) || state === "INVALID") {
+      return { step: "fail", side, note: note(side, volTxt, reason || vReason || state) };
     }
 
     const chochReasons = new Set([
@@ -533,46 +559,30 @@
       "vbr_ok_waiting_choch",
     ]);
     if (chochReasons.has(reason) || vReason === "vbr_strong_break" || vReason === "vbr_retest_hold") {
-      return {
-        step: "choch",
-        side,
-        note: [side, volTxt, reason || vReason].filter(Boolean).join(" · "),
-      };
+      return { step: "choch", side, note: note(side, volTxt, reason || vReason) };
     }
 
-    const breakDone = new Set([
+    const breakActive = new Set([
       "vbr_waiting_retest",
       "vbr_retest_disabled",
       "vbr_waiting_hold",
-      "vbr_late_pump",
-      "vbr_retest_failed",
-      "vbr_setup_invalidated",
-      "vbr_entry_zone_missed",
-      "vbr_htf_against",
-      "vbr_retest_timeout",
       "vbr_strong_break",
       "vbr_strong_break_choch",
-      "signal_already_placed",
-      "waiting_recheck",
     ]);
-    const breakStates = new Set(["BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL", "INVALID"]);
+    const breakStates = new Set(["BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"]);
     if (
-      breakDone.has(reason) ||
-      breakDone.has(vReason) ||
+      breakActive.has(reason) ||
+      breakActive.has(vReason) ||
       breakStates.has(state) ||
       (v.break_time != null && reason !== "vbr_waiting_break" && vReason !== "vbr_waiting_break")
     ) {
-      return {
-        step: "vbr",
-        side,
-        note: [side, volTxt, reason || vReason || state].filter(Boolean).join(" · "),
-      };
+      return { step: "vbr", side, note: note(side, volTxt, reason || vReason || state) };
     }
 
     return {
       step: "vol",
       side,
-      note: [side, reason || vReason || "need vol≥1.5× break"].filter(Boolean).join(" · "),
+      note: note(side, reason || vReason || "need vol≥1.5× break"),
     };
   }
 
@@ -581,33 +591,49 @@
     if (!el) return;
     const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
+    const opens = realPositions(state?.open_trades || state?.exchange_positions || []);
+    const openSyms = new Set(opens.map((t) => String(t.symbol || "").toUpperCase()).filter(Boolean));
     const tabs = {
       live: {
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "Signal ready — all steps passed (place path)",
-        rows: [],
-      },
-      vbr: {
-        id: "vbr",
-        ico: "▲",
-        label: "Break",
-        mean: "VBR level already broken (volume break done)",
-        rows: [],
-      },
-      vol: {
-        id: "vol",
-        ico: "▣",
-        label: "Vol 1.5×",
-        mean: "Waiting volume ≥1.5× breakout on the VBR level",
+        mean: "Signal ready to place (all gates passed)",
         rows: [],
       },
       choch: {
         id: "choch",
         ico: "⇄",
         label: "CHoCH",
-        mean: "VBR ok — waiting / blocked on same-side CHoCH",
+        mean: "Break/volume ok — waiting same-side CHoCH",
+        rows: [],
+      },
+      vbr: {
+        id: "vbr",
+        ico: "▲",
+        label: "Break",
+        mean: "VBR level broken with volume — next gate pending",
+        rows: [],
+      },
+      vol: {
+        id: "vol",
+        ico: "▣",
+        label: "Vol 1.5×",
+        mean: "Watching VBR level — need volume ≥1.5× breakout",
+        rows: [],
+      },
+      miss: {
+        id: "miss",
+        ico: "∅",
+        label: "Miss",
+        mean: "Left entry zone / already placed — no re-order",
+        rows: [],
+      },
+      fail: {
+        id: "fail",
+        ico: "✕",
+        label: "Fail",
+        mean: "Setup invalidated / retest failed / late pump",
         rows: [],
       },
     };
@@ -615,13 +641,19 @@
     pairs.forEach((sym) => {
       const hit = classifyPipelineStep(analyses[sym]);
       const bucket = tabs[hit.step] || tabs.vol;
-      bucket.rows.push({ sym, extra: hit.note || "", side: hit.side || "" });
+      const openTag = openSyms.has(String(sym).toUpperCase()) ? "OPEN" : "";
+      bucket.rows.push({
+        sym,
+        extra: [hit.note || "", openTag].filter(Boolean).join(" · "),
+        side: hit.side || "",
+      });
     });
 
-    if (!["live", "vbr", "vol", "choch"].includes(gateTab)) gateTab = "live";
+    const order = ["live", "choch", "vbr", "vol", "miss", "fail"];
+    if (!order.includes(gateTab)) gateTab = "live";
     const active = tabs[gateTab] || tabs.live;
 
-    const tabBtns = ["live", "vbr", "vol", "choch"]
+    const tabBtns = order
       .map((id) => {
         const t = tabs[id];
         const on = id === gateTab ? " active-tab" : "";
