@@ -613,6 +613,12 @@
     if (!symbol) return;
     const sym = String(symbol).replace("/", "").toUpperCase();
     $("symbol").value = sym;
+    // Optimistic focus — reject WS ticks for the prior pair while /api/controls is in flight
+    if (!state) state = {};
+    state.controls = { ...(state.controls || {}), symbol: sym };
+    if (state.chart && String(state.chart.symbol || "").toUpperCase() !== sym) {
+      state.chart = { symbol: sym, interval: state.controls.interval || "4h", candles: [], markers: [] };
+    }
     userPinnedView = false;
     chartBootstrapped = false;
     // Force next drawChart to treat this as a new context (same 4h times ≠ same pair)
@@ -693,6 +699,12 @@
     if (!a || !Object.keys(a).length) {
       el.innerHTML = `<div class="muted">Waiting for live analysis…</div>`;
       whyEl.innerHTML = `<div class="muted">—</div>`;
+      return;
+    }
+    const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    const aSym = String(a.symbol || "").toUpperCase();
+    if (aSym && focus && aSym !== focus) {
+      // Stale analysis for another pair — keep UI scoped to the chart focus
       return;
     }
     const d = a.decision || {};
@@ -1375,13 +1387,14 @@
     if (!tvChart || !candleSeries) return;
     const light = !!opts.light;
     const candles = (chart && chart.candles) || [];
-    const wantSym = String(state?.controls?.symbol || chartSymbol()).toUpperCase();
+    // Prefer DOM selection (user intent) over possibly-stale state.controls mid-switch
+    const wantSym = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
     const chartSym = chart?.symbol != null && chart.symbol !== ""
       ? String(chart.symbol).toUpperCase()
       : "";
     // Drop stale WS/state chart payloads for a different pair
     if (chartSym && wantSym && chartSym !== wantSym) return;
-    const focus = chartSym || wantSym;
+    const focus = wantSym || chartSym;
     const markers = ((chart && chart.markers) || []).filter((m) => {
       const ms = String(m.symbol || focus).toUpperCase();
       return ms === focus && m.price != null && Number(m.price) > 0;
@@ -1728,9 +1741,17 @@
     }
     if (msg.type === "analysis") {
       if (!state) state = {};
-      state.analysis = msg.analysis;
       if (msg.analyses) state.analyses = msg.analyses;
-      renderAnalysis(msg.analysis);
+      const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+      const incoming = msg.analysis || {};
+      const aSym = String(incoming.symbol || "").toUpperCase();
+      if (!aSym || !focus || aSym === focus) {
+        state.analysis = incoming;
+        renderAnalysis(incoming);
+      } else if (state.analyses && state.analyses[focus]) {
+        state.analysis = state.analyses[focus];
+        renderAnalysis(state.analysis);
+      }
       renderPairStrip();
       if (state.chart) drawChart({ ...state.chart, markers: state.chart.markers });
       return;
@@ -1741,27 +1762,41 @@
       state.mark_price = msg.mark_price;
       state.market = msg.market;
       state.account = msg.account || state.account;
-      state.analysis = msg.analysis || state.analysis;
       if (msg.analyses) state.analyses = msg.analyses;
+      const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+      const priceSym = String(msg.symbol || msg.market?.symbol || msg.analysis?.symbol || "").toUpperCase();
+      if (msg.analysis && (!priceSym || !focus || priceSym === focus || String(msg.analysis.symbol || "").toUpperCase() === focus)) {
+        state.analysis = msg.analysis;
+      } else if (focus && state.analyses && state.analyses[focus]) {
+        state.analysis = state.analyses[focus];
+      }
       state.exchange_positions = msg.exchange_positions || state.exchange_positions;
       state.open_orders = msg.open_orders || state.open_orders;
-      renderTicker(msg.market, state.account);
-      if (msg.analysis) renderAnalysis(msg.analysis);
+      if (!priceSym || !focus || priceSym === focus) {
+        renderTicker(msg.market, state.account);
+      }
+      if (state.analysis) renderAnalysis(state.analysis);
       if (msg.analyses) renderPairStrip();
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.chart) {
-        const focus = String(state?.controls?.symbol || chartSymbol()).toUpperCase();
+        const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
         const incoming = String(msg.chart.symbol || msg.symbol || "").toUpperCase();
         if (incoming && focus && incoming !== focus) {
           // Stale tick for a different pair — keep current chart
-        } else {
-          state.chart = {
-            ...(state.chart || {}),
-            ...msg.chart,
-            symbol: incoming || focus,
-          };
-          drawChart(state.chart, { light: true });
+        } else if (!incoming || incoming === focus) {
+          // Ignore empty candle payloads mid-refresh (would blank a good chart)
+          const incomingCandles = msg.chart.candles;
+          if (Array.isArray(incomingCandles) && incomingCandles.length === 0) {
+            // keep existing series until fresh klines arrive
+          } else {
+            state.chart = {
+              ...(state.chart || {}),
+              ...msg.chart,
+              symbol: incoming || focus,
+            };
+            drawChart(state.chart, { light: true });
+          }
         }
       } else {
         syncMarkLine(state.mark_price);
@@ -1785,15 +1820,20 @@
       if (msg.exchange_positions) state.exchange_positions = msg.exchange_positions;
       if (msg.open_orders) state.open_orders = msg.open_orders;
       if (msg.chart) {
-        const focus = String(state?.controls?.symbol || chartSymbol()).toUpperCase();
+        const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
         const incoming = String(msg.chart.symbol || "").toUpperCase();
         if (!incoming || !focus || incoming === focus) {
-          state.chart = {
-            ...(state.chart || {}),
-            ...msg.chart,
-            symbol: incoming || focus,
-          };
-          drawChart(state.chart);
+          const incomingCandles = msg.chart.candles;
+          if (Array.isArray(incomingCandles) && incomingCandles.length === 0) {
+            // mid-refresh empty — wait for filled chart
+          } else {
+            state.chart = {
+              ...(state.chart || {}),
+              ...msg.chart,
+              symbol: incoming || focus,
+            };
+            drawChart(state.chart);
+          }
         }
       }
       renderOpens(state.open_trades);
