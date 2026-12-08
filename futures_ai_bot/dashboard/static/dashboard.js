@@ -286,7 +286,7 @@
       },
       stoch_not_confirming: {
         label: "stoch_not_confirming",
-        mean: "4h arm আছে, 30m Stoch opposite"
+        mean: "4h arm আছে, 30m Stoch opposite",
         cls: "wait",
       },
       stoch_not_ready: {
@@ -316,7 +316,7 @@
       },
       waiting_recheck: {
         label: "waiting_recheck",
-        mean: "10m পেরিয়েছে — একই signal_id; 4h+Stoch+cool-down+score আবার strong হওয়ার অপেক্ষা"
+        mean: "10m পেরিয়েছে — একই signal_id; 4h+Stoch+cool-down+score আবার strong হওয়ার অপেক্ষা",
         cls: "wait",
       },
       one_place_per_signal: {
@@ -2069,21 +2069,7 @@
     e.preventDefault();
     $("login-error").hidden = true;
     try {
-      const login = await api("/api/login", {
-        method: "POST",
-        body: JSON.stringify({ password: $("password").value }),
-      });
-      if (login.token) sessionStorage.setItem("fab_token", login.token);
-      showApp(true);
-      connectWs();
-      ingest(await api("/api/state"));
-      ensureTvChart();
-      requestAnimationFrame(() => {
-        if (tvChart) {
-          const el = $("tv-chart");
-          tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 520 });
-        }
-      });
+      await completeLogin($("password").value);
     } catch (err) {
       $("login-error").hidden = false;
       $("login-error").textContent = String(err.message || err);
@@ -2210,9 +2196,31 @@
     $("api-msg").textContent = "Keys cleared";
   });
 
-  // Never keep password in the address bar
+  async function completeLogin(password) {
+    const login = await api("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    });
+    if (login.token) sessionStorage.setItem("fab_token", login.token);
+    showApp(true);
+    connectWs();
+    const st = await api("/api/state");
+    ingest(st);
+    ensureTvChart();
+    renderPairTabs(st?.controls?.symbol || "BTCUSDT");
+    requestAnimationFrame(() => {
+      if (tvChart) {
+        const el = $("tv-chart");
+        tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 520 });
+      }
+    });
+  }
+
+  // Prefer form login; if password was pasted into the URL, one-shot login then strip it
+  let bootPassword = "";
   try {
     const u = new URL(location.href);
+    bootPassword = u.searchParams.get("password") || "";
     if (u.searchParams.has("password") || u.searchParams.has("totp")) {
       u.searchParams.delete("password");
       u.searchParams.delete("totp");
@@ -2220,22 +2228,29 @@
     }
   } catch (_) {}
 
-  api("/api/session")
-    .then((s) => {
-      if (s.authenticated) {
-        if (s.token) sessionStorage.setItem("fab_token", s.token);
-        showApp(true);
-        connectWs();
-        return api("/api/state").then((st) => {
-          ingest(st);
-          ensureTvChart();
-          renderPairTabs(st?.controls?.symbol || "BTCUSDT");
-        });
-      }
-      sessionStorage.removeItem("fab_token");
-      showApp(false);
-    })
-    .catch(() => showApp(false));
+  const boot = bootPassword
+    ? completeLogin(bootPassword).catch((err) => {
+        $("login-error").hidden = false;
+        $("login-error").textContent = String(err.message || err);
+        showApp(false);
+      })
+    : api("/api/session")
+        .then((s) => {
+          if (s.authenticated) {
+            if (s.token) sessionStorage.setItem("fab_token", s.token);
+            showApp(true);
+            connectWs();
+            return api("/api/state").then((st) => {
+              ingest(st);
+              ensureTvChart();
+              renderPairTabs(st?.controls?.symbol || "BTCUSDT");
+            });
+          }
+          sessionStorage.removeItem("fab_token");
+          showApp(false);
+        })
+        .catch(() => showApp(false));
+  void boot;
 
   window.addEventListener("resize", () => {
     if (tvChart) {
