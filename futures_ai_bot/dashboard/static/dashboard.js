@@ -36,6 +36,7 @@
   let lastStochSig = "";
   let historyTab = "live"; // live | tp | sl | all
   let gateTab = "live"; // live | choch | vbr | vol | miss | fail
+  let pairSearch = "";
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
@@ -690,30 +691,97 @@
     });
   }
 
+  function baseAssetFromSym(sym) {
+    let s = String(sym || "")
+      .toUpperCase()
+      .replace(/[:/]/g, "")
+      .replace(/(USDT|BUSD|USDC|FDUSD|USD)$/i, "");
+    if (s.startsWith("1000000")) s = s.slice(7);
+    else if (s.startsWith("1000")) s = s.slice(4);
+    return s || "BTC";
+  }
+
+  function binanceIconUrl(sym) {
+    const base = baseAssetFromSym(sym);
+    return {
+      primary: `https://cdn.jsdelivr.net/gh/lindomar-oliveira/binance-data-plus/assets/img/${base}.png`,
+      fallback: `https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/${base.toLowerCase()}.svg`,
+      letter: base.slice(0, 1),
+      base,
+    };
+  }
+
+  function stepBadge(step) {
+    const map = {
+      live: { t: "Live", cls: "live" },
+      choch: { t: "CHoCH", cls: "choch" },
+      vbr: { t: "Break", cls: "break" },
+      vol: { t: "Vol", cls: "vol" },
+      miss: { t: "Miss", cls: "miss" },
+      fail: { t: "Fail", cls: "fail" },
+    };
+    return map[step] || map.vol;
+  }
+
   function renderPairStrip() {
     const el = $("pair-strip");
     if (!el) return;
     const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
-    const focus = state?.controls?.symbol || $("symbol")?.value || "BTCUSDT";
-    el.innerHTML = pairs
+    const focus = String(
+      lockedPair || state?.controls?.symbol || $("symbol")?.value || "BTCUSDT"
+    ).toUpperCase();
+    const q = String(pairSearch || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "");
+    const filtered = pairs.filter((sym) => {
+      if (!q) return true;
+      const s = String(sym || "").toUpperCase();
+      const base = baseAssetFromSym(s);
+      return s.includes(q) || base.includes(q) || s.replace("USDT", "").includes(q);
+    });
+    const countEl = $("pair-count");
+    if (countEl) countEl.textContent = `${filtered.length}/${pairs.length}`;
+
+    if (!filtered.length) {
+      el.innerHTML = `<div class="muted pair-empty">No pair match “${pairSearch}”</div>`;
+      renderPairTabs(focus);
+      renderGateMeter();
+      return;
+    }
+
+    el.innerHTML = filtered
       .map((sym) => {
         const a = analyses[sym] || {};
         const d = a.decision || {};
+        const hit = classifyPipelineStep(a);
+        const badge = stepBadge(hit.step);
         const ok = !!d.ok;
-        const side = d.side || "";
-        const reason = normalizeGateReason(d.reason);
-        const coolWait = !ok && reason === "waiting_cool_down";
-        const coolBits = coolDownSummary(a);
-        const cls = ok ? "on" : a.status === "error" ? "off" : coolWait ? "cool" : "warn";
-        const label = ok
-          ? side
-          : coolWait
-            ? `❄${side || ""}`
-            : a.bias || "…";
-        const tip = coolBits ? ` title="${String(coolBits).replace(/"/g, "&quot;")}"` : "";
-        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}"${tip}>
-          <span class="dot"></span>${sym.replace("USDT", "")} ${label}
+        const side = hit.side || d.side || "";
+        const coolWait = !ok && normalizeGateReason(d.reason) === "waiting_cool_down";
+        const cls = [
+          "pair-card",
+          ok ? "on" : a.status === "error" || hit.step === "fail" ? "off" : coolWait ? "cool" : "warn",
+          sym === focus ? "active" : "",
+          hit.step === "miss" ? "missed" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const ico = binanceIconUrl(sym);
+        const tip = String(hit.note || coolDownSummary(a) || "")
+          .replace(/"/g, "&quot;");
+        const sideCls = side === "BUY" ? "buy" : side === "SELL" ? "sell" : "";
+        return `<button type="button" class="${cls}" data-pair="${sym}" title="${tip}">
+          <span class="pair-ico-wrap">
+            <img class="pair-ico" src="${ico.primary}" alt="" loading="lazy" decoding="async"
+              data-fallback="${ico.fallback}" data-letter="${ico.letter}"
+              onerror="if(this.dataset.fallback&&this.src!==this.dataset.fallback){this.src=this.dataset.fallback;return;}this.onerror=null;this.replaceWith(Object.assign(document.createElement('span'),{className:'pair-ico-letter',textContent:this.dataset.letter||'?'}));" />
+          </span>
+          <span class="pair-meta">
+            <span class="pair-sym">${shortPair(sym)}</span>
+            <span class="pair-sub">${side ? `<span class="pair-side ${sideCls}">${side}</span>` : `<span class="pair-side muted">—</span>`}<span class="pair-step ${badge.cls}">${badge.t}</span></span>
+          </span>
         </button>`;
       })
       .join("");
@@ -2602,6 +2670,15 @@
       renderTradeHistory();
     });
   });
+
+  const pairSearchEl = $("pair-search");
+  if (pairSearchEl) {
+    pairSearchEl.value = pairSearch;
+    pairSearchEl.addEventListener("input", () => {
+      pairSearch = String(pairSearchEl.value || "");
+      renderPairStrip();
+    });
+  }
 
   $("btn-start").addEventListener("click", async () => {
     const enabled = $("btn-start").textContent === "Start";

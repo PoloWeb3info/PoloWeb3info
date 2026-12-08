@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=29" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=30" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -190,13 +190,31 @@
 
         <section class="panel signal-board">
           <div class="panel-head"><h2>Signal board</h2><span class="muted">1h VBR break + vol 1.5× + same-side CHoCH · fixed SL/TP %</span></div>
-          <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
-          <div id="bot-status" class="status-strip">Checking…</div>
           <div class="panel-head subhead">
             <h3>Signal steps</h3>
             <span class="muted">Live · CHoCH · Break · Vol 1.5× · Miss · Fail</span>
           </div>
           <div id="gate-meter" class="gate-meter"><div class="muted">Waiting for watchlist analysis…</div></div>
+          <div class="pair-section">
+            <div class="pair-toolbar">
+              <div class="pair-toolbar-title">
+                <h3>Pairs</h3>
+                <span class="muted" id="pair-count">0</span>
+              </div>
+              <label class="pair-search-wrap" for="pair-search">
+                <span class="pair-search-ico" aria-hidden="true">⌕</span>
+                <input
+                  id="pair-search"
+                  type="search"
+                  placeholder="Search pair (BTC, ETH…)"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+            </div>
+            <div id="pair-strip" class="pair-grid">Pairs…</div>
+          </div>
+          <div id="bot-status" class="status-strip">Checking…</div>
           <div id="analysis" class="list"></div>
           <div id="why" class="list"></div>
           <div class="panel-head subhead"><h3>Recent signals</h3></div>
@@ -268,6 +286,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=92"></script>
+  <script src="/static/dashboard.js?v=93"></script>
 </body>
 </html>
