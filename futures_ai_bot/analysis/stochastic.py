@@ -1,7 +1,7 @@
 """Stochastic oscillator for signal confirmation (TradingView-style).
 
 Defaults match user chart config: %K length 10, %K smooth 4, %D smooth 4.
-Signal analysis uses a dedicated timeframe (default 2h) — display chart TF is separate.
+Signal analysis uses a dedicated timeframe (default 30m); dashboard overlay uses the same TF series.
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ def compute_stochastic_series(
 def summarize_stochastic(
     candles: Sequence[dict[str, Any]],
     *,
-    timeframe: str = "2h",
+    timeframe: str = "30m",
     k_length: int = 10,
     k_smooth: int = 4,
     d_smooth: int = 4,

@@ -78,7 +78,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 4h Reg arm per symbol (wait for 1h zone + 2h Stoch + anti-chase; no time limit)
+    # 4h Reg arm per symbol (wait for 1h zone + 30m Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
     _last_watchlist_refresh: float = 0.0
@@ -367,18 +367,21 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """4h Reg arm + 1h Reg confirm + 2h Stoch — no BOS/CHoCH entries."""
+        """4h Reg arm + 1h zone confirm + 30m Stoch — no BOS/CHoCH entries."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
         from futures_ai_bot.analysis.signal_arm import sync_armed_signal
-        from futures_ai_bot.analysis.stochastic import summarize_stochastic
+        from futures_ai_bot.analysis.stochastic import (
+            compute_stochastic_series,
+            summarize_stochastic,
+        )
         from futures_ai_bot.config import load_settings
 
         settings = load_settings()
         tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
         tf_reg_confirm = settings.regression_confirm_timeframe or "1h"
-        tf_stoch = settings.stochastic_timeframe or settings.htf_2h_timeframe or "2h"
+        tf_stoch = settings.stochastic_timeframe or "30m"
         confirm_window = float(settings.regression_confirm_window_sec)
         confirm_step = {
             "1m": 60,
@@ -389,14 +392,14 @@ class BotHub:
             "2h": 7_200,
             "4h": 14_400,
         }.get(tf_reg_confirm, 3_600)
-        rows_4h, rows_confirm, rows_2h = await asyncio.gather(
+        rows_4h, rows_confirm, rows_stoch = await asyncio.gather(
             asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_reg_confirm, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_stoch, limit=120),
         )
         candles_4h = parse_kline_rows(rows_4h)
         candles_confirm = parse_kline_rows(rows_confirm)
-        candles_2h = parse_kline_rows(rows_2h)
+        candles_stoch = parse_kline_rows(rows_stoch)
         if len(candles_4h) < 20 or len(candles_confirm) < 20:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
@@ -410,13 +413,32 @@ class BotHub:
         regression = compute_regression_trend(candles_4h, **reg_kwargs)
         regression_confirm = compute_regression_trend(candles_confirm, **reg_kwargs)
         stoch = summarize_stochastic(
-            candles_2h,
+            candles_stoch,
             timeframe=tf_stoch,
             k_length=int(settings.stoch_k_length),
             k_smooth=int(settings.stoch_k_smooth),
             d_smooth=int(settings.stoch_d_smooth),
             wait_for_close=True,
         )
+        # Chart overlay series = same closed-bar 30m Stoch as the signal path
+        stoch_closed = candles_stoch[:-1] if len(candles_stoch) > 1 else list(candles_stoch)
+        k_series, d_series = compute_stochastic_series(
+            stoch_closed,
+            k_length=int(settings.stoch_k_length),
+            k_smooth=int(settings.stoch_k_smooth),
+            d_smooth=int(settings.stoch_d_smooth),
+        )
+        stoch_lines: dict[str, list[dict[str, float | int]]] = {"k": [], "d": []}
+        for i, c in enumerate(stoch_closed):
+            t = int(c.get("open_time") or 0)
+            if t > 10_000_000_000:
+                t = t // 1000
+            if t <= 0:
+                continue
+            if k_series[i] is not None:
+                stoch_lines["k"].append({"time": t, "value": float(k_series[i])})  # type: ignore[arg-type]
+            if d_series[i] is not None:
+                stoch_lines["d"].append({"time": t, "value": float(d_series[i])})  # type: ignore[arg-type]
 
         vols = [c["volume"] for c in candles_4h[-21:-1] if c.get("volume")]
         avg = sum(vols) / len(vols) if vols else 0.0
@@ -503,7 +525,7 @@ class BotHub:
             f"down={regression_confirm.last_lower:.6g}"
         )
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
-        stoch_txt = f"2h Stoch {stoch.move}"
+        stoch_txt = f"{tf_stoch} Stoch {stoch.move}"
         if stoch.k is not None:
             stoch_txt += f" K={stoch.k:.1f}"
         armed_dict = armed.as_dict(now=now_ts) if armed is not None else None
@@ -595,6 +617,7 @@ class BotHub:
                 "confirm_last_price": regression_confirm.last_price,
             },
             "stochastic": stoch.as_dict(),
+            "stochastic_lines": stoch_lines,
             "cool_down": cool,
             "triple": triple,
             "decision": decision.as_dict(),

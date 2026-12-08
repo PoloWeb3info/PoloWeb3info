@@ -1,4 +1,4 @@
-"""4h Regression + 2h Stochastic confirmation gate."""
+"""4h Regression + 30m Stochastic confirmation gate."""
 
 from __future__ import annotations
 
@@ -86,8 +86,8 @@ def _stoch_candles(*, rising: bool, n: int = 80) -> list[dict]:
 
 
 def test_stoch_move_up_and_down() -> None:
-    up = summarize_stochastic(_stoch_candles(rising=True), timeframe="2h")
-    down = summarize_stochastic(_stoch_candles(rising=False), timeframe="2h")
+    up = summarize_stochastic(_stoch_candles(rising=True), timeframe="30m")
+    down = summarize_stochastic(_stoch_candles(rising=False), timeframe="30m")
     assert up.ok and up.move == "up" and up.side == "BUY", up.as_dict()
     assert down.ok and down.move == "down" and down.side == "SELL", down.as_dict()
 

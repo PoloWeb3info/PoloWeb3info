@@ -26,7 +26,7 @@
   let lastRegSig = "";
   let lastStochSig = "";
   let markPriceLine = null;
-  // TradingView Stoch defaults from user config (chart display only — not for signals)
+  // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
   const STOCH_K_SMOOTH = 4;
   const STOCH_D_SMOOTH = 4;
@@ -135,12 +135,12 @@
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
       regression_signal_ok: { icon: "R", cls: "ok", text: "4h Regression signal — trade allowed" },
-      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch agree — trade allowed" },
-      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h+1h Reg + 2h Stoch agree — place" },
+      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch agree — trade allowed" },
+      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h+1h zone + 30m Stoch agree — place" },
       reg_arm_confirmed: {
         icon: "RS",
         cls: "ok",
-        text: "4h armed + 1h zone + 2h Stoch + cool-down — place",
+        text: "4h armed + 1h zone + 30m Stoch + cool-down — place",
       },
       reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "4h armed + confirm Reg — place" },
       reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "4h armed + 1h Reg confirmed — place" },
@@ -183,11 +183,11 @@
       reg_base_breakout: { icon: "R", cls: "ok", text: "4h Reg base breakout — BUY arm" },
       reg_base_breakdown: { icon: "R", cls: "ok", text: "4h Reg base breakdown — SELL arm" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
-      regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch path" },
-      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+1h Reg + 2h Stoch path" },
-      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 1h + 2h Stoch confirm (no time limit)" },
-      stoch_not_ready: { icon: "S", cls: "wait", text: "2h Stochastic not ready — wait" },
-      stoch_not_confirming: { icon: "S", cls: "wait", text: "4h armed — waiting 2h Stoch same side" },
+      regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch path" },
+      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+1h zone + 30m Stoch path" },
+      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 1h zone + 30m Stoch (no time limit)" },
+      stoch_not_ready: { icon: "S", cls: "wait", text: "30m Stochastic not ready — wait" },
+      stoch_not_confirming: { icon: "S", cls: "wait", text: "4h armed — waiting 30m Stoch same side" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
       htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
       htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
@@ -254,12 +254,12 @@
       },
       stoch_not_confirming: {
         label: "stoch_not_confirming",
-        mean: "4h(+1h) আছে, 2h Stoch opposite",
+        mean: "4h(+1h zone) আছে, 30m Stoch opposite",
         cls: "wait",
       },
       stoch_not_ready: {
         label: "stoch_not_ready",
-        mean: "2h Stochastic ready না",
+        mean: "30m Stochastic ready না",
         cls: "wait",
       },
       score_below_floor: {
@@ -574,7 +574,7 @@
         <span class="meta-pill"><span class="reason-ico">4h</span>${a.regression_tf || "4h"}</span>
         <span class="meta-pill"><span class="reason-ico">${confirmTf}</span>${confirmTf} ${confirmHit}</span>
         <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
-        <span class="meta-pill"><span class="reason-ico">2h</span>${a.stochastic_tf || st.timeframe || "2h"} K ${stochK}</span>
+        <span class="meta-pill"><span class="reason-ico">S</span>${a.stochastic_tf || st.timeframe || "30m"} K ${stochK}</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">↕</span>Break ${hitLabel}</span>
@@ -585,7 +585,7 @@
         <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "1h", "2h"]).join(" + ")}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "1h", "30m"]).join(" + ")}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
@@ -1006,9 +1006,35 @@
   }
 
   function updateStochSeries(ohlcData, sig) {
-    if (!stochKSeries || !stochDSeries || !ohlcData.length) return;
+    if (!stochKSeries || !stochDSeries) return;
+    // Prefer server signal-TF Stoch series (default 30m); fallback = chart TF compute
+    const lines = state?.analysis?.stochastic_lines || {};
+    const kLine = Array.isArray(lines.k) ? lines.k : [];
+    const dLine = Array.isArray(lines.d) ? lines.d : [];
+    const tf = state?.analysis?.stochastic_tf || "30m";
+    let stochSig = sig || "";
+    if (kLine.length && dLine.length) {
+      const lastK = kLine[kLine.length - 1] || {};
+      stochSig = `sig:${tf}:${kLine.length}:${lastK.time}:${lastK.value}`;
+      if (stochSig === lastStochSig) return;
+      const toPts = (rows) =>
+        rows
+          .map((p) => {
+            const time = toTvTime(p.time);
+            if (time == null || !Number.isFinite(Number(p.value))) return null;
+            return { time, value: Number(p.value) };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.time - b.time);
+      stochKSeries.setData(toPts(kLine));
+      stochDSeries.setData(toPts(dLine));
+      stochKSeries.applyOptions({ title: `Stoch %K ${tf}` });
+      stochDSeries.applyOptions({ title: `Stoch %D ${tf}` });
+      lastStochSig = stochSig;
+      return;
+    }
+    if (!ohlcData || !ohlcData.length) return;
     if (sig && sig === lastStochSig) return;
-    // Wait for timeframe closes: compute on closed bars only (drop forming bar)
     const closed = ohlcData.length > 1 ? ohlcData.slice(0, -1) : ohlcData;
     const stoch = computeStochastic(closed, STOCH_K_LEN, STOCH_K_SMOOTH, STOCH_D_SMOOTH);
     stochKSeries.setData(stoch.k);

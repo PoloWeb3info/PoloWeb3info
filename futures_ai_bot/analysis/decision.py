@@ -42,7 +42,7 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "4h Reg arms → 1h Reg + 2h Stoch confirm → anti-chase cool-down — not a profitability promise."
+        "4h Reg arms → 1h zone + 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -94,7 +94,7 @@ def decide_trade(
     armed_age_sec: float | None = None,
     cool_down_candles: list[dict[str, Any]] | None = None,
 ) -> TradeDecision:
-    """BUY/SELL when armed 4h Reg is confirmed by 1h Reg + 2h Stoch, then anti-chase."""
+    """BUY/SELL when armed 4h Reg is confirmed by 1h zone + 30m Stoch, then anti-chase."""
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
@@ -326,7 +326,7 @@ def decide_trade(
 
     assert side is not None
 
-    # --- Stochastic confirmation (2h): Reg Down + Stoch down = SELL; Reg Up + Stoch up = BUY ---
+    # --- Stochastic confirmation (30m): same-side closed-bar move as armed Reg ---
     if bool(settings.require_stochastic_confirm):
         if stochastic is None or not stochastic.ok or stochastic.move not in {"up", "down"}:
             return _reject(

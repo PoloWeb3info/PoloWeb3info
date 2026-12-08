@@ -63,13 +63,13 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # AI signal: 4h Reg arm + 1h Reg confirm + 2h Stoch. BOS/CHoCH unused.
+    # AI signal: 4h Reg arm + 1h zone confirm + 30m Stoch. BOS/CHoCH unused.
     direction_timeframe: str = "4h"
     confirmation_timeframe: str = "4h"
     mid_timeframe: str = "4h"
     regression_timeframe: str = "4h"
     regression_confirm_timeframe: str = "1h"
-    # 0 = no confirm time limit (wait until 1h Reg + 2h Stoch match armed 4h)
+    # 0 = no confirm time limit (wait until 1h zone + 30m Stoch match armed 4h)
     regression_confirm_window_sec: int = 0
     htf_1h_timeframe: str = "1h"
     htf_2h_timeframe: str = "2h"
@@ -92,9 +92,9 @@ class FuturesSettings:
     regression_lower_deviation: float = 2.0
     regression_min_pearson_abs: float = 0.25
 
-    # Stochastic confirmation on dedicated 2h TF (chart Stoch is display-only)
+    # Stochastic confirmation on dedicated 30m TF (chart overlay uses same TF series)
     require_stochastic_confirm: bool = True
-    stochastic_timeframe: str = "2h"
+    stochastic_timeframe: str = "30m"
     stoch_k_length: int = 10
     stoch_k_smooth: int = 4
     stoch_d_smooth: int = 4
@@ -278,7 +278,7 @@ def load_settings() -> FuturesSettings:
         regression_lower_deviation=_env_float("REGRESSION_LOWER_DEV", 2.0),
         regression_min_pearson_abs=_env_float("REGRESSION_MIN_PEARSON", 0.25),
         require_stochastic_confirm=_env_bool("REQUIRE_STOCHASTIC_CONFIRM", True),
-        stochastic_timeframe=(os.getenv("STOCHASTIC_TIMEFRAME") or "2h").strip(),
+        stochastic_timeframe=(os.getenv("STOCHASTIC_TIMEFRAME") or "30m").strip(),
         stoch_k_length=max(1, _env_int("STOCH_K_LENGTH", 10)),
         stoch_k_smooth=max(1, _env_int("STOCH_K_SMOOTH", 4)),
         stoch_d_smooth=max(1, _env_int("STOCH_D_SMOOTH", 4)),
