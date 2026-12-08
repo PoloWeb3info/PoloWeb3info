@@ -157,7 +157,13 @@
       missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Reg + Stoch" },
       missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Reg + Stoch" },
       regression_not_ready: { icon: "R", cls: "wait", text: "4h Regression not ready" },
-      regression_no_channel_hit: { icon: "R", cls: "wait", text: "Waiting 4h Reg up/down/base line break" },
+      regression_no_channel_hit: {
+        icon: "R",
+        cls: "wait",
+        text: "Waiting 4h Reg up/down or strong base BO/BD",
+      },
+      reg_base_breakout: { icon: "R", cls: "ok", text: "4h Reg base breakout — BUY arm" },
+      reg_base_breakdown: { icon: "R", cls: "ok", text: "4h Reg base breakdown — SELL arm" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
       regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch path" },
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+1h Reg + 2h Stoch path" },
@@ -235,7 +241,7 @@
       },
       regression_no_channel_hit: {
         label: "regression_no_channel_hit",
-        mean: "4h Reg break নেই → arm হয় না",
+        mean: "4h Reg up/down/base BO-BD নেই → arm হয় না",
         cls: "mute",
       },
       signal_discarded: {

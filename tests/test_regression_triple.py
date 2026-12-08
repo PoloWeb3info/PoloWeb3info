@@ -94,6 +94,7 @@ def test_reg_band_touch_only_does_not_signal() -> None:
 
     # Wick touches upper but close stays below → no reg_up
     hit, side = _classify_bar_hit(
+        open_=101.0,
         high=104.05,
         low=100.0,
         close=102.0,
@@ -109,6 +110,7 @@ def test_reg_band_touch_only_does_not_signal() -> None:
 
     # Wick touches lower but close stays above → no reg_down
     hit, side = _classify_bar_hit(
+        open_=99.0,
         high=100.0,
         low=95.95,
         close=98.0,
@@ -127,6 +129,7 @@ def test_reg_up_down_close_break_rules() -> None:
     from futures_ai_bot.analysis.regression import _classify_bar_hit
 
     hit, side = _classify_bar_hit(
+        open_=103.2,
         high=106.0,
         low=103.0,
         close=105.5,
@@ -141,6 +144,7 @@ def test_reg_up_down_close_break_rules() -> None:
     assert hit == "reg_up" and side == "SELL"
 
     hit, side = _classify_bar_hit(
+        open_=96.8,
         high=97.0,
         low=94.0,
         close=94.5,
@@ -158,11 +162,13 @@ def test_reg_up_down_close_break_rules() -> None:
 def test_reg_base_breakout_and_breakdown_rules() -> None:
     from futures_ai_bot.analysis.regression import _classify_bar_hit
 
+    # Strong one-candle BO: open below base, close well above, fat body
     hit, side = _classify_bar_hit(
-        high=101.2,
-        low=99.8,
-        close=101.1,
-        prev_close=99.9,
+        open_=99.7,
+        high=101.4,
+        low=99.5,
+        close=101.2,
+        prev_close=99.8,
         base=100.0,
         upper=104.0,
         lower=96.0,
@@ -172,11 +178,13 @@ def test_reg_base_breakout_and_breakdown_rules() -> None:
     )
     assert hit == "reg_base_breakout" and side == "BUY"
 
+    # Strong one-candle BD: open above base, close well below, fat body
     hit, side = _classify_bar_hit(
-        high=100.2,
-        low=98.8,
-        close=98.9,
-        prev_close=100.1,
+        open_=100.3,
+        high=100.5,
+        low=98.6,
+        close=98.8,
+        prev_close=100.2,
         base=100.0,
         upper=104.0,
         lower=96.0,
@@ -185,6 +193,22 @@ def test_reg_base_breakout_and_breakdown_rules() -> None:
         touch_eps=0.01,
     )
     assert hit == "reg_base_breakdown" and side == "SELL"
+
+    # Weak doji-like poke through base must NOT arm
+    hit, side = _classify_bar_hit(
+        open_=99.95,
+        high=100.6,
+        low=99.4,
+        close=100.55,
+        prev_close=99.9,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit is None and side is None
 
 
 def test_triple_aligns_when_channel_buy_matches_bos() -> None:

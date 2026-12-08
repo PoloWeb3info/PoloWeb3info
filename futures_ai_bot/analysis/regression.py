@@ -1,10 +1,10 @@
 """TradingView-style Regression Trend channel (linear fit + std-dev bands).
 
-Channel break signals (user rules — line break, not mere touch):
-- Reg Up line break   → SELL (down)
-- Reg Down line break → BUY (up)
-- Reg base breakout   → BUY
-- Reg base breakdown  → SELL
+Channel break signals (user rules — close must break the line, not mere touch):
+- Reg Up line break   → SELL
+- Reg Down line break → BUY
+- Strong one-candle Reg base breakout (close above base)  → BUY arm
+- Strong one-candle Reg base breakdown (close below base) → SELL arm
 """
 
 from __future__ import annotations
@@ -146,8 +146,17 @@ def _band_at(intercept: float, slope: float, x: float, std: float, *, upper_dev:
     return base, base + upper_dev * std, base - lower_dev * std
 
 
+def _strong_one_candle(*, open_: float, high: float, low: float, close: float, min_break: float) -> bool:
+    """True when the bar body is decisive (not a doji / weak wick poke)."""
+    rng = max(high - low, 1e-12)
+    body = abs(close - open_)
+    # Majority body + body at least as large as the channel min-break distance
+    return body >= max(min_break, rng * 0.55)
+
+
 def _classify_bar_hit(
     *,
+    open_: float,
     high: float,
     low: float,
     close: float,
@@ -161,7 +170,7 @@ def _classify_bar_hit(
 ) -> tuple[ChannelHit | None, ChannelSide | None]:
     """Map one bar to channel break + side (close must cross the line).
 
-    Priority: extreme band breaks first, then base breakout/breakdown.
+    Priority: extreme band breaks first, then strong one-candle base BO/BD.
     Touch-only (wick to the line without close-through) does NOT signal.
     """
     if prev_close is None:
@@ -185,16 +194,22 @@ def _classify_bar_hit(
     ):
         return "reg_down", "BUY"
 
-    # Reg base: candle spans base and closes through with meaningful distance
+    # Strong one-candle Reg base breakout / breakdown
+    # Candle must trade through the base and close clearly on the far side.
     spans_base = low <= base + touch_eps and high >= base - touch_eps
     if not spans_base:
         return None, None
+    if not _strong_one_candle(
+        open_=open_, high=high, low=low, close=close, min_break=min_break
+    ):
+        return None, None
 
-    crossed_up = prev_close <= base + touch_eps and close >= base + min_break
-    crossed_dn = prev_close >= base - touch_eps and close <= base - min_break
-    if crossed_up:
+    # Prefer open-side → close-side on the same candle; also allow prev_close gate
+    started_below = open_ <= base + touch_eps or prev_close <= base + touch_eps
+    started_above = open_ >= base - touch_eps or prev_close >= base - touch_eps
+    if started_below and close >= base + min_break:
         return "reg_base_breakout", "BUY"
-    if crossed_dn:
+    if started_above and close <= base - min_break:
         return "reg_base_breakdown", "SELL"
     return None, None
 
@@ -316,6 +331,7 @@ def compute_regression_trend(
         )
         touch_eps = max(abs(base_i) * float(touch_pct), eff_std * 0.05, 1e-9)
         hit, side = _classify_bar_hit(
+            open_=_o,
             high=high,
             low=low,
             close=close,
