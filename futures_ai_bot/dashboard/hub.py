@@ -729,17 +729,15 @@ class BotHub:
             ping = await asyncio.to_thread(client.ping_signed)
             # All symbols — needed for multi-pair flip management
             positions = await asyncio.to_thread(client.position_risk, None)
-            orders: list[dict[str, Any]] = []
-            algos: list[dict[str, Any]] = []
-            for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
-                try:
-                    orders.extend(await asyncio.to_thread(client.open_orders, sym) or [])
-                except Exception:
-                    pass
-                try:
-                    algos.extend(await asyncio.to_thread(client.open_algo_orders, sym) or [])
-                except Exception:
-                    pass
+            # One-shot all open orders / algos (avoid 100× per-symbol REST loops)
+            try:
+                orders = list(await asyncio.to_thread(client.open_orders, None) or [])
+            except Exception:
+                orders = []
+            try:
+                algos = list(await asyncio.to_thread(client.open_algo_orders, None) or [])
+            except Exception:
+                algos = []
             open_pos = []
             for p in positions:
                 amt = float(p.get("positionAmt") or 0)
@@ -932,7 +930,9 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 45:
+                # Full top-100 scan ~5–8s @ concurrency 8; 20s keeps Binance weight headroom
+                # (100×3 klines @ limit 120 ≈ weight ~600 / cycle; IP limit 2400/min).
+                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 20:
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
 
