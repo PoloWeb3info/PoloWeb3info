@@ -759,8 +759,13 @@ class BotHub:
                 raise RuntimeError(f"top_watchlist_too_small:{len(symbols)}")
             prev = list(self.controls.watchlist)
             self.controls.watchlist = symbols
+            # Never auto-jump chart focus when ranking changes — respect manual pair selection
             if self.controls.symbol not in symbols:
-                self.controls.symbol = symbols[0]
+                await self.log_activity(
+                    f"chart focus {self.controls.symbol} not in new top-{len(symbols)} "
+                    "(kept — no auto pair change)",
+                    level="info",
+                )
             self._last_watchlist_refresh = now
             if symbols != prev:
                 await self.log_activity(

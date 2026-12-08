@@ -106,3 +106,25 @@ def test_controls_symbol_response_includes_chart(client: TestClient) -> None:
     assert body["controls"]["symbol"] == "ETHUSDT"
     assert "chart" in body
     assert body["chart"]["symbol"] == "ETHUSDT"
+
+
+def test_watchlist_refresh_does_not_auto_change_chart_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from futures_ai_bot.universe import top100 as top100_mod
+
+    hub = BotHub()
+    hub.controls.symbol = "RAREPAIRUSDT"
+    hub.controls.watchlist = ["BTCUSDT", "ETHUSDT"]
+    hub._last_watchlist_refresh = 0.0
+
+    def _fake_top100(**kwargs):  # noqa: ANN003
+        return [
+            {"symbol": s}
+            for s in ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT"]
+        ]
+
+    monkeypatch.setattr(top100_mod, "fetch_top100_usdtm_symbols", _fake_top100)
+    asyncio.run(hub.refresh_top_watchlist(force=True))
+    assert hub.controls.symbol == "RAREPAIRUSDT"
+    assert "BTCUSDT" in hub.controls.watchlist

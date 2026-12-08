@@ -19,6 +19,10 @@
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
   let chartBootstrapped = false;
+  // Manual pair lock: picking a pair must not be overwritten by WS state/controls
+  let manualPairLock = false;
+  let lockedPair = null;
+  let lockResyncAt = 0;
   let lastChartInterval = null;
   let lastChartSymbol = null;
   let lastCandleSig = "";
@@ -613,9 +617,41 @@
     } catch (_) {}
   }
 
+  function lockChartPair(sym) {
+    const s = String(sym || "").replace("/", "").toUpperCase();
+    if (!s) return;
+    manualPairLock = true;
+    lockedPair = s;
+  }
+
+  function focusPairOrLocked() {
+    if (manualPairLock && lockedPair) return lockedPair;
+    return String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+  }
+
+  async function resyncLockedPairIfDrifted(serverSym) {
+    if (!manualPairLock || !lockedPair) return;
+    const srv = String(serverSym || "").toUpperCase();
+    if (!srv || srv === lockedPair) return;
+    const now = Date.now();
+    if (now - lockResyncAt < 2500) return;
+    lockResyncAt = now;
+    try {
+      await api("/api/controls", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: lockedPair,
+          interval: $("interval").value || "4h",
+          chart_source: $("chart-source").value || "live",
+        }),
+      });
+    } catch (_) {}
+  }
+
   async function switchChartPair(symbol) {
     if (!symbol) return;
     const sym = String(symbol).replace("/", "").toUpperCase();
+    lockChartPair(sym);
     $("symbol").value = sym;
     // Optimistic focus — reject WS ticks for the prior pair while /api/controls is in flight
     if (!state) state = {};
@@ -646,12 +682,12 @@
           chart_source: $("chart-source").value || "live",
         }),
       });
-      applyControls(st.controls);
+      applyControls(st.controls, { allowSymbol: true });
       if (st.analyses) state.analyses = st.analyses;
       // Prefer chart from controls response (fresh klines); fall back to full state
       if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
         if (!state) state = {};
-        state.controls = st.controls || state.controls;
+        state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
         state.chart = st.chart;
         drawChart(st.chart);
       }
@@ -924,12 +960,24 @@
         .join("") || `<div class="muted">No activity</div>`;
   }
 
-  function applyControls(c) {
+  function applyControls(c, opts = {}) {
     if (!c) return;
     $("amount").value = c.margin_per_trade_usdt;
     $("leverage").value = c.leverage;
     $("margin-type").value = c.margin_type === "ISOLATED" ? "ISOLATED" : "CROSSED";
-    $("symbol").value = c.symbol || "BTCUSDT";
+    // Respect manual pair lock — WS state/controls must not yank the chart pair
+    const allowSymbol = opts.allowSymbol === true || !manualPairLock;
+    let focusSym = String(c.symbol || "BTCUSDT").toUpperCase();
+    if (!allowSymbol && lockedPair) {
+      focusSym = lockedPair;
+    } else if (allowSymbol && c.symbol) {
+      focusSym = String(c.symbol).toUpperCase();
+      if (opts.allowSymbol === true) lockChartPair(focusSym);
+    }
+    $("symbol").value = focusSym;
+    if (state && state.controls) {
+      state.controls = { ...state.controls, ...c, symbol: focusSym };
+    }
     $("interval").value = c.interval || "4h";
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 1;
@@ -941,8 +989,8 @@
       c.mode === "live" ? "public_lead" : c.mode === "public_lead" ? "public_lead" : "paper";
     $("mode-pill").textContent = c.mode || "paper";
     const title = $("chart-title");
-    if (title) title.textContent = `Chart · ${c.symbol || "BTCUSDT"}`;
-    renderPairTabs(c.symbol || "BTCUSDT");
+    if (title) title.textContent = `Chart · ${focusSym}`;
+    renderPairTabs(focusSym);
     renderBotStatus();
     const kill = !!c.kill_switch;
     $("kill-pill").hidden = !kill;
@@ -1714,7 +1762,7 @@
             chart_source: $("chart-source").value || "live",
           }),
         });
-        applyControls(st.controls);
+        applyControls(st.controls, { allowSymbol: true });
         if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
           if (!state) state = {};
           state.controls = st.controls || state.controls;
@@ -1729,18 +1777,34 @@
   function ingest(msg) {
     if (!msg) return;
     if (msg.type === "state") {
+      const keepPair = manualPairLock ? lockedPair || chartSymbol() : null;
       state = msg;
-      applyControls(msg.controls);
+      applyControls(msg.controls, { allowSymbol: !manualPairLock });
+      if (keepPair) {
+        state.controls = { ...(state.controls || {}), symbol: keepPair };
+        $("symbol").value = keepPair;
+        const title = $("chart-title");
+        if (title) title.textContent = `Chart · ${keepPair}`;
+        void resyncLockedPairIfDrifted(msg.controls?.symbol);
+      }
       renderApiStatus(msg.api_keys);
       renderTicker(msg.market, msg.account);
-      renderAnalysis(msg.analysis);
+      const focus = focusPairOrLocked();
+      const focusAnalysis =
+        (state.analyses && state.analyses[focus]) ||
+        (String(msg.analysis?.symbol || "").toUpperCase() === focus ? msg.analysis : null) ||
+        msg.analysis;
+      if (focusAnalysis) renderAnalysis(focusAnalysis);
       renderPairStrip();
       renderSignals(msg.signals);
       renderOpens(msg.open_trades);
       renderExPos(msg.exchange_positions);
       renderOrders(msg.open_orders);
       renderActivity(msg.activities, msg.closed_trades);
-      drawChart(msg.chart);
+      const chartSym = String(msg.chart?.symbol || "").toUpperCase();
+      if (!keepPair || !chartSym || chartSym === keepPair) {
+        drawChart(msg.chart);
+      }
       return;
     }
     if (msg.type === "analysis") {
@@ -1808,7 +1872,10 @@
       return;
     }
     if (msg.type === "controls") {
-      applyControls(msg.controls);
+      applyControls(msg.controls, { allowSymbol: !manualPairLock });
+      if (manualPairLock && lockedPair) {
+        void resyncLockedPairIfDrifted(msg.controls?.symbol);
+      }
       return;
     }
     if (msg.type === "signal") {
@@ -2035,7 +2102,7 @@
       method: "POST",
       body: JSON.stringify({ trading_enabled: enabled }),
     });
-    applyControls(st.controls);
+    applyControls(st.controls); // keep locked pair
   });
 
   $("btn-kill").addEventListener("click", async () => {
@@ -2044,14 +2111,17 @@
       method: "POST",
       body: JSON.stringify({ kill_switch: arm, trading_enabled: arm ? false : undefined }),
     });
-    applyControls(st.controls);
+    applyControls(st.controls); // keep locked pair
   });
 
   ["amount", "leverage", "symbol"].forEach((id) => {
     const node = $(id);
     if (!node) return;
     node.addEventListener("input", updateSizeHint);
-    node.addEventListener("change", updateSizeHint);
+    node.addEventListener("change", () => {
+      updateSizeHint();
+      if (id === "symbol" && node.value) lockChartPair(node.value);
+    });
   });
   updateSizeHint();
 
@@ -2059,6 +2129,7 @@
     let mode = $("trade-mode").value;
     if (mode === "live") mode = "public_lead";
     const wantedLead = mode === "public_lead";
+    if ($("symbol").value) lockChartPair($("symbol").value);
     const st = await api("/api/controls", {
       method: "POST",
       body: JSON.stringify({
@@ -2074,7 +2145,7 @@
         mode,
       }),
     });
-    applyControls(st.controls);
+    applyControls(st.controls, { allowSymbol: true });
     if (wantedLead && st.live_block) {
       alert(
         (st.live_block.message || "Public Lead blocked") +
