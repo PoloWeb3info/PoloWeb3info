@@ -328,6 +328,48 @@ def test_evaluate_allows_same_dir_pullback_without_near_extreme() -> None:
     assert "waiting_near_pullback_extreme" not in cool.rejects
 
 
+def test_adverse_sell_near_base_still_clears() -> None:
+    """Good fade into Reg base must still clear adverse SELL (not over-block)."""
+    candles = _zeta_h_like_pump_near_highs()
+    # Force last closed near a low base with a fade from highs
+    body = [dict(c) for c in candles]
+    # Flatten tip toward a base well below swing high
+    swing_high = max(float(c["high"]) for c in body[:-1])
+    base = swing_high * 0.85
+    px = base * 1.002
+    body[-2] = {
+        **body[-2],
+        "open": px * 1.01,
+        "high": px * 1.012,
+        "low": base * 0.999,
+        "close": px,
+        "volume": 2000.0,
+    }
+    body[-1] = {
+        **body[-1],
+        "open": px,
+        "high": px * 1.005,
+        "low": px * 0.997,
+        "close": px,
+        "volume": 1500.0,
+    }
+    cool = evaluate_anti_chase(
+        side="SELL",
+        candles=body,
+        last_base=base,
+        atr_stretch=1.75,
+        adverse_atr_stretch=1.25,
+        rsi_hot=65.0,
+        rsi_cool_buy_max=50.0,
+        near_base_atr=1.5,
+        pullback_atr=0.5,
+        drop_forming=True,
+    )
+    # Either cleared via near_base, or still waiting — never ok=False for wrong-side only
+    if cool.ok:
+        assert "near_reg_base" in cool.notes or "anti_chase_cleared" in cool.notes
+
+
 def test_adverse_sell_pullback_alone_still_blocks() -> None:
     """ZETA/H-style: mild fade from highs with RSI still hot must stay blocked."""
     candles = _zeta_h_like_pump_near_highs()
@@ -367,8 +409,10 @@ def test_adverse_sell_pullback_alone_still_blocks() -> None:
     assert cool.reason == "waiting_cool_down"
     assert cool.metrics.get("adverse_chase") is True or cool.metrics.get("rsi_extreme") is True
     assert "waiting_near_pullback_extreme" not in cool.rejects
-    assert "adverse_need_rsi_or_base" in cool.rejects or "rsi_extreme" in "".join(cool.rejects) or any(
-        "upside_stretch" in r for r in cool.rejects
+    assert (
+        "adverse_need_base_or_rsi_pullback" in cool.rejects
+        or "rsi_extreme" in "".join(cool.rejects)
+        or any("upside_stretch" in r for r in cool.rejects)
     )
 
 

@@ -415,6 +415,7 @@ def decide_trade(
         last_base=float(regression.last_base) if regression is not None else None,
         atr_length=int(settings.anti_chase_atr_length),
         atr_stretch=float(settings.anti_chase_atr_stretch),
+        adverse_atr_stretch=float(settings.anti_chase_adverse_atr_stretch),
         consecutive_bars=int(settings.anti_chase_consecutive_bars),
         volume_climax_mult=float(settings.anti_chase_volume_climax_mult),
         rsi_length=int(settings.anti_chase_rsi_length),

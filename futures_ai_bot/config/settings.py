@@ -42,9 +42,9 @@ class FuturesSettings:
 
     # Universe
     quote_asset: str = "USDT"
-    universe_size: int = 100
+    universe_size: int = 50
     # Dashboard auto-watchlist = top N USDT-M by 24h quote volume
-    dashboard_watchlist_size: int = 100
+    dashboard_watchlist_size: int = 50
     min_quote_volume_24h: float = 1_000_000.0
 
     # Sizing — $5 margin × 5x ≈ $25 notional
@@ -107,13 +107,15 @@ class FuturesSettings:
     require_anti_chase: bool = True
     anti_chase_atr_length: int = 14
     anti_chase_atr_stretch: float = 1.75
+    # Lower threshold for SELL-into-pump / BUY-into-dump detection
+    anti_chase_adverse_atr_stretch: float = 1.25
     anti_chase_consecutive_bars: int = 3
     anti_chase_volume_climax_mult: float = 2.0
     anti_chase_rsi_length: int = 14
-    anti_chase_rsi_hot: float = 70.0
-    anti_chase_rsi_cold: float = 30.0
-    anti_chase_rsi_cool_buy_max: float = 55.0
-    anti_chase_rsi_cool_sell_min: float = 45.0
+    anti_chase_rsi_hot: float = 65.0
+    anti_chase_rsi_cold: float = 35.0
+    anti_chase_rsi_cool_buy_max: float = 50.0
+    anti_chase_rsi_cool_sell_min: float = 50.0
     anti_chase_pullback_atr: float = 0.5
     anti_chase_near_base_atr: float = 1.0
     anti_chase_near_extreme_atr: float = 0.75
@@ -247,9 +249,9 @@ def load_settings() -> FuturesSettings:
     settings = FuturesSettings(
         market_type=market_type,
         trading_mode=mode,
-        universe_size=min(100, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 100))),
+        universe_size=min(100, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 50))),
         dashboard_watchlist_size=min(
-            100, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 100))
+            100, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 50))
         ),
         min_quote_volume_24h=_env_float("FUTURES_MIN_QUOTE_VOLUME_24H", 1_000_000.0),
         margin_per_trade_usdt=margin,
@@ -300,15 +302,18 @@ def load_settings() -> FuturesSettings:
         require_anti_chase=True,
         anti_chase_atr_length=max(5, _env_int("ANTI_CHASE_ATR_LENGTH", 14)),
         anti_chase_atr_stretch=max(0.5, _env_float("ANTI_CHASE_ATR_STRETCH", 1.75)),
+        anti_chase_adverse_atr_stretch=max(
+            0.5, _env_float("ANTI_CHASE_ADVERSE_ATR_STRETCH", 1.25)
+        ),
         anti_chase_consecutive_bars=max(2, _env_int("ANTI_CHASE_CONSECUTIVE_BARS", 3)),
         anti_chase_volume_climax_mult=max(
             1.2, _env_float("ANTI_CHASE_VOLUME_CLIMAX_MULT", 2.0)
         ),
         anti_chase_rsi_length=max(5, _env_int("ANTI_CHASE_RSI_LENGTH", 14)),
-        anti_chase_rsi_hot=_env_float("ANTI_CHASE_RSI_HOT", 70.0),
-        anti_chase_rsi_cold=_env_float("ANTI_CHASE_RSI_COLD", 30.0),
-        anti_chase_rsi_cool_buy_max=_env_float("ANTI_CHASE_RSI_COOL_BUY_MAX", 55.0),
-        anti_chase_rsi_cool_sell_min=_env_float("ANTI_CHASE_RSI_COOL_SELL_MIN", 45.0),
+        anti_chase_rsi_hot=_env_float("ANTI_CHASE_RSI_HOT", 65.0),
+        anti_chase_rsi_cold=_env_float("ANTI_CHASE_RSI_COLD", 35.0),
+        anti_chase_rsi_cool_buy_max=_env_float("ANTI_CHASE_RSI_COOL_BUY_MAX", 50.0),
+        anti_chase_rsi_cool_sell_min=_env_float("ANTI_CHASE_RSI_COOL_SELL_MIN", 50.0),
         anti_chase_pullback_atr=max(0.1, _env_float("ANTI_CHASE_PULLBACK_ATR", 0.5)),
         anti_chase_near_base_atr=max(0.2, _env_float("ANTI_CHASE_NEAR_BASE_ATR", 1.0)),
         anti_chase_near_extreme_atr=max(

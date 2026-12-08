@@ -788,7 +788,7 @@ class BotHub:
             return list(self.controls.watchlist)
 
         settings = load_settings()
-        n = int(settings.dashboard_watchlist_size or 100)
+        n = int(settings.dashboard_watchlist_size or 50)
         try:
             rows = await asyncio.to_thread(
                 fetch_top100_usdtm_symbols, settings=settings, client=self._public, size=n
@@ -1074,8 +1074,7 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Full top-100 scan ~4–7s @ concurrency 12; 15s near Binance weight headroom
-                # (100×3 klines @ limit 120 ≈ weight ~600 / cycle; IP limit 2400/min → ~4/min).
+                # Top-50 scan @ concurrency 12; 15s interval keeps Binance weight headroom.
                 if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 15:
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()

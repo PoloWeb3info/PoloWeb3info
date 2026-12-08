@@ -100,13 +100,14 @@ def evaluate_anti_chase(
     last_base: float | None = None,
     atr_length: int = 14,
     atr_stretch: float = 1.75,
+    adverse_atr_stretch: float | None = None,
     consecutive_bars: int = 3,
     volume_climax_mult: float = 2.0,
     rsi_length: int = 14,
-    rsi_hot: float = 70.0,
-    rsi_cold: float = 30.0,
-    rsi_cool_buy_max: float = 55.0,
-    rsi_cool_sell_min: float = 45.0,
+    rsi_hot: float = 65.0,
+    rsi_cold: float = 35.0,
+    rsi_cool_buy_max: float = 50.0,
+    rsi_cool_sell_min: float = 50.0,
     pullback_atr: float = 0.5,
     near_base_atr: float = 1.0,
     near_extreme_atr: float = 0.75,
@@ -192,23 +193,23 @@ def evaluate_anti_chase(
     extended_consec = consec >= max(1, int(consecutive_bars))
     extended_stretch = stretch is not None and stretch >= float(atr_stretch)
     # Adverse-direction chase: short into pump (near highs) / long into dump (near lows).
-    # Near-high / near-low = large stretch one way and mild the other, so a BUY
-    # pullback from a pump (large stretch_down but RSI mid after cool) is not
-    # mistaken for buy-into-dump.
+    # Adverse uses a lower stretch threshold than same-dir chase so SELL-into-pump /
+    # BUY-into-dump flags earlier; same-dir atr_stretch stays for mid-impulse blocks.
     thr = float(atr_stretch)
+    adv_thr = float(adverse_atr_stretch) if adverse_atr_stretch is not None else min(thr, 1.25)
     adverse_stretch = False
     rsi_extreme = False
     if side == "SELL":
         adverse_stretch = (
             stretch_up is not None
-            and stretch_up >= thr
+            and stretch_up >= adv_thr
             and (stretch_down is None or stretch_down < thr)
         )
         rsi_extreme = rsi is not None and rsi >= float(rsi_hot)
     else:
         near_lows = (
             stretch_down is not None
-            and stretch_down >= thr
+            and stretch_down >= adv_thr
             and (stretch_up is None or stretch_up < thr)
         )
         # Dump chase needs cold RSI too — otherwise healthy pump-pullbacks look "adverse"
@@ -233,6 +234,7 @@ def evaluate_anti_chase(
         "consecutive": consec,
         "climax_follow_through": climax_ft,
         "adverse_stretch": adverse_stretch,
+        "adverse_atr_stretch": round(adv_thr, 3),
         "rsi_extreme": rsi_extreme,
         "extended": extended,
         "close": close,
@@ -342,12 +344,13 @@ def evaluate_anti_chase(
     if near_extreme_ok:
         notes.append("near_pullback_extreme")
 
-    # Adverse (ZETA/H): bare pullback is not enough — need RSI cool or near Reg base.
+    # Adverse (ZETA/H): near Reg base still clears (good pullbacks). Else need RSI cool
+    # AND a real fade/bounce — bare pullback or lukewarm RSI alone is not enough.
     # Same-direction: pullback / RSI cool / near base all clear (near_extreme soft only).
     if adverse_chase:
-        clear_signal = near_base_ok or rsi_cool_ok
-        if pullback_ok and not clear_signal:
-            notes.append("adverse_need_rsi_or_base")
+        clear_signal = near_base_ok or (rsi_cool_ok and pullback_ok)
+        if not clear_signal:
+            notes.append("adverse_need_base_or_rsi_pullback")
     else:
         clear_signal = pullback_ok or near_base_ok or rsi_cool_ok
 
@@ -387,8 +390,8 @@ def evaluate_anti_chase(
         why.append(f"rsi_extreme={rsi:.1f}")
     if climax_ft:
         why.append("volume_climax_follow_through")
-    if adverse_chase and pullback_ok and not (near_base_ok or rsi_cool_ok):
-        why.append("adverse_need_rsi_or_base")
+    if adverse_chase and not (near_base_ok or (rsi_cool_ok and pullback_ok)):
+        why.append("adverse_need_base_or_rsi_pullback")
     return CoolDownResult(
         ok=False,
         reason="waiting_cool_down",
