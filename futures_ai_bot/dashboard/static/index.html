@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=24" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=25" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -137,7 +137,10 @@
           <div class="panel-head"><h2>Signal board</h2><span class="muted">4h arm (band + base BO/BD) → 1h zone + 30m Stoch</span></div>
           <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
           <div id="bot-status" class="status-strip">Checking…</div>
-          <div class="panel-head subhead"><h3>Signal gate meter</h3><span class="muted">pending pairs by reason</span></div>
+          <div class="panel-head subhead">
+            <h3>Signal gate meter</h3>
+            <span class="muted">incl. Momentum Cool-Down (Option A: stretch / RSI / volume)</span>
+          </div>
           <div id="gate-meter" class="gate-meter"><div class="muted">Waiting for watchlist analysis…</div></div>
           <div id="analysis" class="list"></div>
           <div id="why" class="list"></div>
@@ -210,6 +213,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=47"></script>
+  <script src="/static/dashboard.js?v=48"></script>
 </body>
 </html>

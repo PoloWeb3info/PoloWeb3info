@@ -258,13 +258,18 @@
       },
       waiting_cool_down: {
         label: "waiting_cool_down",
-        mean: "Reg+Stoch OK — mid-pump/dump, cool-down/anti-chase wait",
+        mean: "Momentum Cool-Down (Option A) — Reg+Stoch OK but stretch/RSI/volume still extended; wait pullback",
         cls: "wait",
       },
       anti_chase: {
-        label: "anti_chase",
-        mean: "Anti-chase gate — pullback / RSI cool দরকার",
+        label: "waiting_cool_down",
+        mean: "Momentum Cool-Down (Option A) — Reg+Stoch OK but stretch/RSI/volume still extended; wait pullback",
         cls: "wait",
+      },
+      cool_down_ok: {
+        label: "cool_down_ok",
+        mean: "Momentum Cool-Down cleared (not extended / pullback+RSI ok)",
+        cls: "ok",
       },
       stoch_not_confirming: {
         label: "stoch_not_confirming",
@@ -317,6 +322,51 @@
     return String(sym || "").replace(/USDT$/i, "");
   }
 
+  function coolDownPayload(a) {
+    return a?.cool_down || a?.decision?.cool_down || {};
+  }
+
+  /** Option A flags: stretch / RSI / volume climax — for gate chips + tooltips */
+  function coolDownSummary(a) {
+    const cool = coolDownPayload(a);
+    if (!cool || (!cool.reason && !(cool.metrics && Object.keys(cool.metrics).length))) return "";
+    const m = cool.metrics || {};
+    const bits = [];
+    if (cool.reason) bits.push(String(cool.reason));
+    if (m.stretch != null && Number.isFinite(Number(m.stretch))) {
+      bits.push(`stretch=${Number(m.stretch).toFixed(2)}`);
+    }
+    if (m.rsi != null && Number.isFinite(Number(m.rsi))) {
+      bits.push(`RSI=${Number(m.rsi).toFixed(0)}`);
+    }
+    if (m.consecutive) bits.push(`consec=${m.consecutive}`);
+    if (m.climax_follow_through) bits.push("vol_climax");
+    else if (m.extended && cool.ok === false) bits.push("extended");
+    if (m.pullback_ok === true) bits.push("pullback_ok");
+    else if (m.pullback_ok === false && cool.ok === false) bits.push("no_pullback");
+    if (m.rsi_cool_ok === true) bits.push("RSI_cool");
+    else if (m.rsi_cool_ok === false && cool.ok === false && m.extended) bits.push("RSI_hot");
+    if (m.near_extreme_ok === true) bits.push("near_ext");
+    else if (m.near_extreme_ok === false && cool.ok === false) bits.push("not_near_ext");
+    (cool.rejects || []).forEach((r) => {
+      const s = String(r || "");
+      if (!s || s === "anti_chase" || s === "waiting_cool_down") return;
+      if (bits.some((b) => b.includes(s.split("=")[0]))) return;
+      if (
+        /stretch|consecutive|volume|still_extended|near|climax|prefer/i.test(s)
+      ) {
+        bits.push(s);
+      }
+    });
+    return bits.slice(0, 7).join(" · ");
+  }
+
+  function normalizeGateReason(reason) {
+    const r = String(reason || "");
+    if (r === "anti_chase") return "waiting_cool_down";
+    return r || "unknown";
+  }
+
   function renderGateMeter() {
     const el = $("gate-meter");
     if (!el) return;
@@ -344,17 +394,25 @@
         return;
       }
       const d = a.decision || {};
+      const coolBits = coolDownSummary(a);
       if (d.ok) {
-        push("place_ready", sym, d.side || "");
+        const side = d.side || "";
+        const extra = [side, coolBits || "cool_down_ok"].filter(Boolean).join(" · ");
+        push("place_ready", sym, extra);
         return;
       }
-      const reason = d.reason || "unknown";
+      const reason = normalizeGateReason(d.reason);
       const armed = a.armed || {};
-      const extra = [
+      const base = [
         armed.side ? `arm ${armed.side}` : "",
         d.side && !armed.side ? d.side : "",
         d.score != null && reason === "score_below_floor" ? `score ${fmtNum(d.score, 0)}` : "",
-      ]
+      ];
+      if (reason === "waiting_cool_down") {
+        push(reason, sym, [d.side || armed.side || "", coolBits].filter(Boolean).join(" · "));
+        return;
+      }
+      const extra = [...base, reason === "waiting_reg_confirm" ? "" : coolBits]
         .filter(Boolean)
         .join(" · ");
       push(reason, sym, extra);
@@ -363,6 +421,7 @@
     const order = [
       "place_ready",
       "waiting_cool_down",
+      "cool_down_ok",
       "anti_chase",
       "waiting_reg_confirm",
       "waiting_30m_confirm",
@@ -386,8 +445,14 @@
       return;
     }
 
-    el.innerHTML = `<table class="gate-table">
-      <thead><tr><th>অবস্থা</th><th>কয়টা</th><th>মানে + pending pairs</th></tr></thead>
+    const coolPending = buckets.get("waiting_cool_down") || [];
+    const coolHead =
+      coolPending.length > 0
+        ? `<div class="cool-gate-banner wait">Momentum Cool-Down Gate (Option A) — <b>${coolPending.length}</b> pair(s) waiting: stretch / RSI / volume flags on chips</div>`
+        : `<div class="cool-gate-banner ok">Momentum Cool-Down Gate (Option A) — no pairs blocked on cool-down right now</div>`;
+
+    el.innerHTML = `${coolHead}<table class="gate-table">
+      <thead><tr><th>অবস্থা</th><th>কয়টা</th><th>মানে + pending pairs (+ cool flags)</th></tr></thead>
       <tbody>
         ${codes
           .map((code) => {
@@ -395,13 +460,13 @@
             const rows = buckets.get(code) || [];
             const chips = rows
               .map((r) => {
-                const tip = r.extra ? ` title="${r.extra}"` : "";
+                const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
                 return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${
                   r.extra ? `<span class="gate-extra">${r.extra}</span>` : ""
                 }</button>`;
               })
               .join("");
-            return `<tr class="gate-row ${meta.cls}">
+            return `<tr class="gate-row ${meta.cls}${code === "waiting_cool_down" ? " cool-row" : ""}">
               <td><code>${meta.label}</code></td>
               <td class="gate-count">${rows.length}</td>
               <td><div class="gate-mean">${meta.mean}</div><div class="gate-pairs">${chips || "—"}</div></td>
@@ -428,9 +493,18 @@
         const d = a.decision || {};
         const ok = !!d.ok;
         const side = d.side || "";
-        const cls = ok ? "on" : a.status === "error" ? "off" : "warn";
-        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}">
-          <span class="dot"></span>${sym.replace("USDT", "")} ${ok ? side : a.bias || "…"}
+        const reason = normalizeGateReason(d.reason);
+        const coolWait = !ok && reason === "waiting_cool_down";
+        const coolBits = coolDownSummary(a);
+        const cls = ok ? "on" : a.status === "error" ? "off" : coolWait ? "cool" : "warn";
+        const label = ok
+          ? side
+          : coolWait
+            ? `❄${side || ""}`
+            : a.bias || "…";
+        const tip = coolBits ? ` title="${String(coolBits).replace(/"/g, "&quot;")}"` : "";
+        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}"${tip}>
+          <span class="dot"></span>${sym.replace("USDT", "")} ${label}
         </button>`;
       })
       .join("");

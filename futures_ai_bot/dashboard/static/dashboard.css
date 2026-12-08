@@ -331,14 +331,36 @@ button.pair-chip:hover { border-color: var(--accent); }
 .status-chip.on .dot { background: var(--good); }
 .status-chip.warn .dot { background: var(--warn); }
 .status-chip.off .dot { background: var(--bad); }
+.status-chip.cool {
+  border-color: #3d6f8c;
+  color: #9ed0e8;
+}
+.status-chip.cool .dot { background: #4db8e8; }
 
 .gate-meter {
   margin: 0 0 12px;
   overflow: auto;
-  max-height: 320px;
+  max-height: 360px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #0c1117;
+}
+.cool-gate-banner {
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  border-bottom: 1px solid var(--line);
+}
+.cool-gate-banner.wait {
+  background: #1a1610;
+  color: #e6c07b;
+}
+.cool-gate-banner.ok {
+  background: #101814;
+  color: #8fbf9f;
+}
+.gate-row.cool-row {
+  background: #14110c;
 }
 .gate-table {
   width: 100%;
