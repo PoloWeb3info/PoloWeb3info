@@ -1011,6 +1011,30 @@
     });
   }
 
+  // Lightweight Charts shares ONE time scale across all series. Plotting 30m Stoch
+  // timestamps onto a 4h candle chart inserts ~8 logical slots per candle and
+  // produces dense-left / sparse-gappy-right bars. Always sample Stoch onto the
+  // candle times so overlays never invent intermediate axis slots.
+  function alignOverlayToCandleTimes(rows, candleTimes) {
+    if (!candleTimes || !candleTimes.length || !rows || !rows.length) return [];
+    const pts = rows
+      .map((p) => {
+        const time = toTvTime(p.time);
+        if (time == null || !Number.isFinite(Number(p.value))) return null;
+        return { time, value: Number(p.value) };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.time - b.time);
+    if (!pts.length) return [];
+    const out = [];
+    let j = 0;
+    for (const ct of candleTimes) {
+      while (j + 1 < pts.length && pts[j + 1].time <= ct) j += 1;
+      if (pts[j].time <= ct) out.push({ time: ct, value: pts[j].value });
+    }
+    return out;
+  }
+
   function updateStochSeries(ohlcData, sig) {
     if (!stochKSeries || !stochDSeries) return;
     // Prefer server signal-TF Stoch series (default 30m); fallback = chart TF compute
@@ -1018,22 +1042,22 @@
     const kLine = Array.isArray(lines.k) ? lines.k : [];
     const dLine = Array.isArray(lines.d) ? lines.d : [];
     const tf = state?.analysis?.stochastic_tf || "30m";
+    const candleTimes = (ohlcData || [])
+      .map((c) => toTvTime(c.time))
+      .filter((t) => t != null && t > 0);
     let stochSig = sig || "";
     if (kLine.length && dLine.length) {
       const lastK = kLine[kLine.length - 1] || {};
-      stochSig = `sig:${tf}:${kLine.length}:${lastK.time}:${lastK.value}`;
+      stochSig = `sig:${tf}:${kLine.length}:${lastK.time}:${lastK.value}:aligned:${candleTimes.length}`;
       if (stochSig === lastStochSig) return;
-      const toPts = (rows) =>
-        rows
-          .map((p) => {
-            const time = toTvTime(p.time);
-            if (time == null || !Number.isFinite(Number(p.value))) return null;
-            return { time, value: Number(p.value) };
-          })
-          .filter(Boolean)
-          .sort((a, b) => a.time - b.time);
-      stochKSeries.setData(toPts(kLine));
-      stochDSeries.setData(toPts(dLine));
+      // Snap finer-TF Stoch onto candle grid — never feed raw 30m times into the axis
+      if (candleTimes.length >= 2) {
+        stochKSeries.setData(alignOverlayToCandleTimes(kLine, candleTimes));
+        stochDSeries.setData(alignOverlayToCandleTimes(dLine, candleTimes));
+      } else {
+        stochKSeries.setData([]);
+        stochDSeries.setData([]);
+      }
       stochKSeries.applyOptions({ title: `Stoch %K ${tf}` });
       stochDSeries.applyOptions({ title: `Stoch %D ${tf}` });
       lastStochSig = stochSig;
