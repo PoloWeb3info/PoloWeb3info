@@ -1,4 +1,4 @@
-"""4h Reg arms → wait (no time limit) for 30m Stoch confirm (1h Reg display-only)."""
+"""1h Reg arms → wait (no time limit) for 30m Stoch confirm (4h Reg display-only)."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 """Momentum cool-down / anti-chase place gate (Option A).
 
-After 4h Reg arm + 30m Stoch confirm, block place while price is still
+After 1h Reg arm + 30m Stoch confirm, block place while price is still
 chasing: mid-pump (BUY into strength) or mid-dump (SELL into weakness), and also
 block SELL into a hot pump (upside stretch / RSI hot) and BUY into a cold dump
 (downside stretch / RSI cold).

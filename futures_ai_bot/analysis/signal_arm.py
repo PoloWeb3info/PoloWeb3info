@@ -1,4 +1,4 @@
-"""4h Reg arm: hold candidate side until 30m Stoch confirm (no time limit)."""
+"""1h Reg arm: hold candidate side until 30m Stoch confirm (no time limit)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class ArmedRegSignal:
 
 
 def regression_signal_id(regression: RegressionTrend) -> str | None:
-    """Stable id for the newest 4h channel break (side + hit + bar time)."""
+    """Stable id for the newest place-TF channel break (side + hit + bar time)."""
     side = regression.channel_signal
     if side not in {"BUY", "SELL"}:
         return None
@@ -60,7 +60,7 @@ def sync_armed_signal(
     window_sec: float = 0.0,  # unused — kept for call-site compatibility; never expires
 ) -> tuple[ArmedRegSignal | None, set[str], str]:
     """
-    Arm on fresh 4h Reg break; keep until place/consume or a newer/opposite break.
+    Arm on fresh 1h Reg break; keep until place/consume or a newer/opposite break.
     ``discarded_ids`` = hard-blocked ids (still inside post-place cooldown).
     Soft-consumed ids (cooldown elapsed) are NOT passed here so the same arm can
     re-enter and recheck the full gate.

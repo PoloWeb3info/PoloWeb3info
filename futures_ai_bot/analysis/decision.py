@@ -38,7 +38,7 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "4h Reg arms → 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
+        "1h Reg arms → 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -90,9 +90,9 @@ def decide_trade(
     armed_age_sec: float | None = None,
     cool_down_candles: list[dict[str, Any]] | None = None,
 ) -> TradeDecision:
-    """BUY/SELL when armed 4h Reg is confirmed by 30m Stoch, then anti-chase.
+    """BUY/SELL when armed 1h Reg is confirmed by 30m Stoch, then anti-chase.
 
-    1h Reg may still be computed for chart display; it is not a place gate.
+    4h Reg may still be computed for chart display; it is not a place gate.
     """
     settings = settings or load_settings()
     soft = soft or SoftContext()
@@ -216,13 +216,13 @@ def decide_trade(
                 htf=htf_dict,
                 stochastic=stoch_dict,
             )
-        # 4h Reg arms a side; confirm-TF Reg (default 1h) confirms later (not always-on)
+        # 1h Reg arms a side; HTF Reg (default 4h) is chart display-only
         if bool(settings.require_regression_mtf_agree):
-            side_4h = (
+            side_reg = (
                 regression.channel_signal if regression.channel_signal in {"BUY", "SELL"} else None
             )
             if armed_side not in {"BUY", "SELL"}:
-                if side_4h is None:
+                if side_reg is None:
                     return _reject(
                         reason="regression_no_channel_hit",
                         rejects=["reg_4h_no_break", "no_recent_channel_hit"],
@@ -231,7 +231,7 @@ def decide_trade(
                         htf=htf_dict,
                         stochastic=stoch_dict,
                     )
-                # Same 4h arm already placed (or otherwise consumed) — one place only
+                # Same Reg arm already placed (or otherwise consumed) — one place only
                 return _reject(
                     reason="signal_already_placed",
                     rejects=[
@@ -241,7 +241,7 @@ def decide_trade(
                         "waiting_new_4h_break",
                     ],
                     soft_notes=tuple(regression.notes),
-                    side=side_4h,  # type: ignore[arg-type]
+                    side=side_reg,  # type: ignore[arg-type]
                     mtf_reason=mtf_reason,
                     htf=htf_dict,
                     stochastic=stoch_dict,
@@ -261,8 +261,8 @@ def decide_trade(
                     htf=htf_dict,
                     stochastic=stoch_dict,
                 )
-            # 1h Reg is display-only (chart overlay) — not a place gate.
-            # Place path: 4h arm → 30m Stoch → cool-down.
+            # 4h Reg is display-only (chart overlay) — not a place gate.
+            # Place path: 1h arm → 30m Stoch → cool-down.
             side = armed_side
         elif regression.channel_signal in {"BUY", "SELL"}:
             side = regression.channel_signal  # type: ignore[assignment]

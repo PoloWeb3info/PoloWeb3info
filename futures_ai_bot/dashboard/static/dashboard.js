@@ -139,27 +139,27 @@
   function reasonMeta(code) {
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
-      regression_signal_ok: { icon: "R", cls: "ok", text: "4h Regression signal — trade allowed" },
-      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch agree — trade allowed" },
-      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h arm + 30m Stoch agree — place" },
+      regression_signal_ok: { icon: "R", cls: "ok", text: "1h Regression signal — trade allowed" },
+      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch agree — trade allowed" },
+      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch agree — place" },
       reg_arm_confirmed: {
         icon: "RS",
         cls: "ok",
-        text: "4h armed + 30m Stoch + cool-down — place",
+        text: "1h armed + 30m Stoch + cool-down — place",
       },
-      reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "4h armed + 30m Stoch — place" },
-      reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "4h armed + 30m Stoch — place" },
-      reg_mtf_confirmed: { icon: "R", cls: "ok", text: "4h Reg arm confirmed — trade allowed" },
+      reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "1h armed + 30m Stoch — place" },
+      reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "1h armed + 30m Stoch — place" },
+      reg_mtf_confirmed: { icon: "R", cls: "ok", text: "1h Reg arm confirmed — trade allowed" },
       bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "Legacy triple align (disabled)" },
       mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "Structure clear (optional)" },
       tf_not_aligned: { icon: "≠", cls: "wait", text: "Structure unclear — wait" },
-      reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "Legacy 4h/1h disagree (unused)" },
+      reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "Legacy Reg TF disagree (unused)" },
       reg_tf_not_ready: { icon: "R", cls: "wait", text: "Legacy 1h confirm wait (unused)" },
       waiting_30m_confirm: { icon: "R", cls: "wait", text: "Legacy confirm-Reg wait (unused)" },
       waiting_reg_confirm: {
         icon: "R",
         cls: "wait",
-        text: "Legacy 1h zone wait (removed — 4h → 30m Stoch)",
+        text: "Legacy zone wait (removed — 1h Reg → 30m Stoch)",
       },
       waiting_cool_down: {
         icon: "❄",
@@ -175,12 +175,12 @@
       signal_already_placed: {
         icon: "1",
         cls: "skip",
-        text: "Already placed on this 4h signal_id — wait for a new arm",
+        text: "Already placed on this 1h signal_id — wait for a new arm",
       },
       signal_discarded: {
         icon: "⊘",
         cls: "skip",
-        text: "Already placed on this 4h signal_id — wait for a new arm",
+        text: "Already placed on this 1h signal_id — wait for a new arm",
       },
       waiting_recheck: {
         icon: "↻",
@@ -190,7 +190,7 @@
       one_place_per_signal: {
         icon: "1",
         cls: "skip",
-        text: "Hard one-place per 4h signal_id (no soft re-entry)",
+        text: "Hard one-place per 1h signal_id (no soft re-entry)",
       },
       structure_sl_too_wide: {
         icon: "SL",
@@ -208,23 +208,23 @@
       triple_not_aligned: { icon: "↯", cls: "wait", text: "Triple not aligned (disabled path)" },
       missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Reg + Stoch" },
       missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Reg + Stoch" },
-      regression_not_ready: { icon: "R", cls: "wait", text: "4h Regression not ready" },
+      regression_not_ready: { icon: "R", cls: "wait", text: "1h Regression not ready" },
       regression_no_channel_hit: {
         icon: "R",
         cls: "wait",
-        text: "Waiting 4h Reg up/down or trend Base BO/BD / touch→next",
+        text: "Waiting 1h Reg up/down or trend Base BO/BD / touch→next",
       },
-      reg_base_breakout: { icon: "R", cls: "ok", text: "4h uptrend Base BO + green — BUY arm" },
-      reg_base_breakdown: { icon: "R", cls: "ok", text: "4h downtrend Base BD + red — SELL arm" },
-      reg_base_touch_buy: { icon: "R", cls: "ok", text: "4h downtrend Base touch → next bullish — BUY arm" },
-      reg_base_touch_sell: { icon: "R", cls: "ok", text: "4h uptrend Base touch → next bearish — SELL arm" },
+      reg_base_breakout: { icon: "R", cls: "ok", text: "1h uptrend Base BO + green — BUY arm" },
+      reg_base_breakdown: { icon: "R", cls: "ok", text: "1h downtrend Base BD + red — SELL arm" },
+      reg_base_touch_buy: { icon: "R", cls: "ok", text: "1h downtrend Base touch → next bullish — BUY arm" },
+      reg_base_touch_sell: { icon: "R", cls: "ok", text: "1h uptrend Base touch → next bearish — SELL arm" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
-      regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch path" },
-      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h arm + 30m Stoch path" },
-      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 30m Stoch (no time limit)" },
-      regression_arm_stoch: { icon: "RS", cls: "ok", text: "4h arm → 30m Stoch → cool-down" },
+      regression_stoch: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch path" },
+      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
+      regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
+      regression_arm_stoch: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch → cool-down" },
       stoch_not_ready: { icon: "S", cls: "wait", text: "30m Stochastic not ready — wait" },
-      stoch_not_confirming: { icon: "S", cls: "wait", text: "4h armed — waiting 30m Stoch same side" },
+      stoch_not_confirming: { icon: "S", cls: "wait", text: "1h armed — waiting 30m Stoch same side" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
       htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
       htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
@@ -276,7 +276,7 @@
       },
       waiting_reg_confirm: {
         label: "waiting_reg_confirm",
-        mean: "Legacy — 1h zone gate removed; place is 4h → 30m Stoch → cool-down",
+        mean: "Legacy — zone gate removed; place is 1h Reg → 30m Stoch → cool-down",
         cls: "wait",
       },
       waiting_cool_down: {
@@ -296,7 +296,7 @@
       },
       stoch_not_confirming: {
         label: "stoch_not_confirming",
-        mean: "4h arm আছে, 30m Stoch opposite",
+        mean: "1h arm আছে, 30m Stoch opposite",
         cls: "wait",
       },
       stoch_not_ready: {
@@ -311,17 +311,17 @@
       },
       regression_no_channel_hit: {
         label: "regression_no_channel_hit",
-        mean: "4h Reg up/down/base BO-BD নেই → arm হয় না",
+        mean: "1h Reg up/down/base BO-BD নেই → arm হয় না",
         cls: "mute",
       },
       signal_already_placed: {
         label: "signal_already_placed",
-        mean: "এই 4h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
+        mean: "এই 1h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
         cls: "skip",
       },
       signal_discarded: {
         label: "signal_already_placed",
-        mean: "এই 4h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
+        mean: "এই 1h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
         cls: "skip",
       },
       waiting_recheck: {
@@ -663,7 +663,7 @@
         method: "POST",
         body: JSON.stringify({
           symbol: lockedPair,
-          interval: $("interval").value || "4h",
+          interval: $("interval").value || "1h",
           chart_source: $("chart-source").value || "live",
         }),
       });
@@ -680,7 +680,7 @@
     if (!state) state = {};
     state.controls = { ...(state.controls || {}), symbol: sym };
     if (state.chart && String(state.chart.symbol || "").toUpperCase() !== sym) {
-      state.chart = { symbol: sym, interval: state.controls.interval || "4h", candles: [], markers: [] };
+      state.chart = { symbol: sym, interval: state.controls.interval || "1h", candles: [], markers: [] };
     }
     userPinnedView = false;
     chartBootstrapped = false;
@@ -701,7 +701,7 @@
         method: "POST",
         body: JSON.stringify({
           symbol: sym,
-          interval: $("interval").value || "4h",
+          interval: $("interval").value || "1h",
           chart_source: $("chart-source").value || "live",
         }),
       });
@@ -788,7 +788,7 @@
     const hitLabel = hit
       ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
       : "no hit";
-    const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "1h";
+    const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "4h";
     const confirmZone = ch.confirm_zone || ch.confirm_hit || "";
     const confirmMode = ch.confirm_mode || "display_only";
     const confirmHit =
@@ -802,7 +802,7 @@
     const armed = a.armed || {};
     const armPill = armed.side
       ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait Stoch)`
-      : "No 4h arm";
+      : "No 1h arm";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
@@ -815,7 +815,7 @@
         <span class="meta-pill"><span class="reason-ico">⏱</span>${armPill}</span>
         <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
-        <span class="meta-pill"><span class="reason-ico">4h</span>${a.regression_tf || "4h"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>${a.regression_tf || "1h"}</span>
         <span class="meta-pill"><span class="reason-ico">${confirmTf}</span>${confirmTf} ${confirmHit}</span>
         <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
         <span class="meta-pill"><span class="reason-ico">S</span>${a.stochastic_tf || st.timeframe || "30m"} K ${stochK}</span>
@@ -830,7 +830,7 @@
         <span class="meta-pill"><span class="reason-ico">═</span>Touch↑ ${counts.reg_base_touch_buy ?? 0}/↓ ${counts.reg_base_touch_sell ?? 0}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "30m"]).join(" + ")}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["1h", "30m"]).join(" + ")}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
@@ -1031,7 +1031,7 @@
     if (state && state.controls) {
       state.controls = { ...state.controls, ...c, symbol: focusSym };
     }
-    $("interval").value = c.interval || "4h";
+    $("interval").value = c.interval || "1h";
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 1;
     if ($("tp-pct")) {
@@ -1170,7 +1170,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg base",
+      title: "1h Reg base",
       ...REG_OVERLAY,
     });
     regUpSeries = tvChart.addLineSeries({
@@ -1180,7 +1180,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg up",
+      title: "1h Reg up",
       ...REG_OVERLAY,
     });
     regDownSeries = tvChart.addLineSeries({
@@ -1190,17 +1190,17 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg down",
+      title: "1h Reg down",
       ...REG_OVERLAY,
     });
-    // Confirm-TF Reg channel (default 1h; thinner / cooler colors)
+    // HTF Reg channel (default 4h display-only; thinner / cooler colors)
     reg30BaseSeries = tvChart.addLineSeries({
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg base",
+      title: "4h Reg base",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
@@ -1210,7 +1210,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg up",
+      title: "4h Reg up",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -1220,7 +1220,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg down",
+      title: "4h Reg down",
       ...REG_OVERLAY,
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
@@ -1504,7 +1504,7 @@
       const ms = String(m.symbol || focus).toUpperCase();
       return ms === focus && m.price != null && Number(m.price) > 0;
     });
-    const interval = chart?.interval || state?.controls?.interval || "4h";
+    const interval = chart?.interval || state?.controls?.interval || "1h";
     const symbol = focus;
     if (!light) {
       $("chart-meta").textContent = `${chart?.source || "live"} · ${interval}`;
@@ -1734,19 +1734,19 @@
         : state?.analyses?.[focus]?.mark || state?.mark_price;
     syncMarkLine(markPx);
 
-    // Regression: 4h + confirm-TF channels — redraw when either changes
+    // Regression: 1h place + HTF display channels — redraw when either changes
     const regLines = state?.analysis?.regression_lines || {};
     const regLinesConfirm =
       state?.analysis?.regression_lines_confirm || state?.analysis?.regression_lines_30m || {};
     const reg = state?.analysis?.regression;
     const regConfirm = state?.analysis?.regression_confirm || state?.analysis?.regression_30m;
-    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "1h";
+    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "4h";
     const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const candleTimes = data.map((c) => c.time);
       const setRegNamed = (series, pts, label) => {
         if (!series) return;
-        // Snap Reg times onto the chart candle grid (1h confirm times on a 4h/2h/1d
+        // Snap Reg times onto the chart candle grid (4h overlay times on a 1h/2h/1d
         // chart otherwise insert one extra logical slot → ratio-2 gap).
         const line = snapOverlayPointsToCandles(pts || [], candleTimes);
         series.setData(line);
@@ -1759,9 +1759,9 @@
           autoscaleInfoProvider: () => null,
         });
       };
-      setRegNamed(regBaseSeries, regLines.base, "4h Reg base");
-      setRegNamed(regUpSeries, regLines.up, "4h Reg up");
-      setRegNamed(regDownSeries, regLines.down, "4h Reg down");
+      setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
+      setRegNamed(regUpSeries, regLines.up, "1h Reg up");
+      setRegNamed(regDownSeries, regLines.down, "1h Reg down");
       setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${confirmTfLabel} Reg base`);
       setRegNamed(reg30UpSeries, regLinesConfirm.up, `${confirmTfLabel} Reg up`);
       setRegNamed(reg30DownSeries, regLinesConfirm.down, `${confirmTfLabel} Reg down`);

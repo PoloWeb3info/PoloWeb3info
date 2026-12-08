@@ -1,4 +1,4 @@
-"""4h Regression + 30m Stochastic confirmation gate."""
+"""1h Regression + 30m Stochastic confirmation gate."""
 
 from __future__ import annotations
 

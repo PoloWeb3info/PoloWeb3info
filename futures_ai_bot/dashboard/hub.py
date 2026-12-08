@@ -41,7 +41,7 @@ class DashboardControls:
     symbol: str = "BTCUSDT"  # chart focus symbol
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
-    interval: str = "4h"
+    interval: str = "1h"
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
     chart_source: str = "live"  # live public fapi | demo
@@ -78,7 +78,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 4h Reg arm per symbol (wait for 30m Stoch + anti-chase; no time limit)
+    # 1h Reg arm per symbol (wait for 30m Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
     _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -395,7 +395,7 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """4h Reg arm + 30m Stoch (+ cool-down). 1h Reg is chart display-only."""
+        """1h Reg arm + 30m Stoch (+ cool-down). 4h Reg is chart display-only."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
@@ -407,11 +407,11 @@ class BotHub:
         from futures_ai_bot.config import load_settings
 
         settings = load_settings()
-        tf_reg = settings.regression_timeframe or settings.htf_4h_timeframe or "4h"
-        tf_reg_confirm = settings.regression_confirm_timeframe or "1h"
+        tf_reg = settings.regression_timeframe or settings.htf_1h_timeframe or "1h"
+        tf_reg_confirm = settings.regression_confirm_timeframe or "4h"
         tf_stoch = settings.stochastic_timeframe or "30m"
         confirm_window = float(settings.regression_confirm_window_sec)
-        confirm_step = {
+        tf_step = {
             "1m": 60,
             "5m": 300,
             "15m": 900,
@@ -419,16 +419,18 @@ class BotHub:
             "1h": 3_600,
             "2h": 7_200,
             "4h": 14_400,
-        }.get(tf_reg_confirm, 3_600)
-        rows_4h, rows_confirm, rows_stoch = await asyncio.gather(
+        }
+        confirm_step = tf_step.get(tf_reg_confirm, 14_400)
+        place_step = tf_step.get(tf_reg, 3_600)
+        rows_place, rows_confirm, rows_stoch = await asyncio.gather(
             asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_reg_confirm, limit=120),
             asyncio.to_thread(self._public.klines, sym, tf_stoch, limit=120),
         )
-        candles_4h = parse_kline_rows(rows_4h)
+        candles_place = parse_kline_rows(rows_place)
         candles_confirm = parse_kline_rows(rows_confirm)
         candles_stoch = parse_kline_rows(rows_stoch)
-        if len(candles_4h) < 20 or len(candles_confirm) < 20:
+        if len(candles_place) < 20 or len(candles_confirm) < 20:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
         reg_kwargs = dict(
@@ -438,7 +440,7 @@ class BotHub:
             min_pearson_abs=float(settings.regression_min_pearson_abs),
             extend_lines=True,
         )
-        regression = compute_regression_trend(candles_4h, **reg_kwargs)
+        regression = compute_regression_trend(candles_place, **reg_kwargs)
         regression_confirm = compute_regression_trend(candles_confirm, **reg_kwargs)
         stoch = summarize_stochastic(
             candles_stoch,
@@ -468,19 +470,19 @@ class BotHub:
             if d_series[i] is not None:
                 stoch_lines["d"].append({"time": t, "value": float(d_series[i])})  # type: ignore[arg-type]
 
-        vols = [c["volume"] for c in candles_4h[-21:-1] if c.get("volume")]
+        vols = [c["volume"] for c in candles_place[-21:-1] if c.get("volume")]
         avg = sum(vols) / len(vols) if vols else 0.0
-        last_vol = float(candles_4h[-1].get("volume") or 0.0)
+        last_vol = float(candles_place[-1].get("volume") or 0.0)
         ratio = (last_vol / avg) if avg > 0 else 0.0
-        # RSI for scoring soft context from confirm-TF closes (anti-chase uses same series)
+        # RSI soft context + cool-down use place-TF closes (1h)
         from futures_ai_bot.analysis.cool_down import compute_rsi
 
-        closes_c = [
+        closes_place = [
             float(c.get("close") or 0.0)
-            for c in candles_confirm[:-1]
+            for c in candles_place[:-1]
             if float(c.get("close") or 0.0) > 0
         ]
-        rsi_val = compute_rsi(closes_c, int(settings.anti_chase_rsi_length))
+        rsi_val = compute_rsi(closes_place, int(settings.anti_chase_rsi_length))
         soft = SoftContext(volume_ratio=ratio, rsi=rsi_val)
 
         now_ts = time.time()
@@ -529,7 +531,7 @@ class BotHub:
             stochastic=stoch,
             armed_side=armed.side if armed else None,
             armed_age_sec=armed.age_sec(now_ts) if armed else None,
-            cool_down_candles=candles_confirm,
+            cool_down_candles=candles_place,
         )
         # Consume meta: hard one-place blocks forever; soft recheck only if flag off
         consume_meta: dict[str, Any] = {
@@ -585,20 +587,20 @@ class BotHub:
                 times = [times[0], times[-1] + step]
             return times
 
-        reg_times = _reg_line_times(candles_4h, regression, default_step=14_400)
+        reg_times = _reg_line_times(candles_place, regression, default_step=place_step)
         reg_times_confirm = _reg_line_times(
             candles_confirm, regression_confirm, default_step=confirm_step
         )
         confirm_lines = regression_confirm.chart_lines(times=reg_times_confirm)
         triple = decision.triple or {}
-        mark = float(candles_4h[-1].get("close") or 0)
+        mark = float(candles_place[-1].get("close") or 0)
         counts = dict(regression.signal_counts or {})
         from futures_ai_bot.analysis.regression import zone_confirm_label, zone_confirms_side
 
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
-        hit_txt = f"4h {hit}→{ch_sig}" if hit and ch_sig else "4h no break"
-        # 1h zone is display-only (not a place gate) — still expose for chart/meter info
+        hit_txt = f"{tf_reg} {hit}→{ch_sig}" if hit and ch_sig else f"{tf_reg} no break"
+        # HTF Reg overlay is display-only (not a place gate) — still expose for chart/meter info
         zone_side = armed.side if armed is not None else None
         zone_ok = (
             zone_confirms_side(regression_confirm, zone_side)  # type: ignore[arg-type]
@@ -620,7 +622,7 @@ class BotHub:
         arm_txt = (
             f"armed {armed.side} for {age}s — waiting 30m Stoch + cool-down ({arm_event})"
             if armed is not None
-            else f"no 4h arm ({arm_event})"
+            else f"no {tf_reg} arm ({arm_event})"
         )
         cool = decision.cool_down or {}
         cool_txt = ""
@@ -677,7 +679,7 @@ class BotHub:
             # Legacy aliases used by older UI payloads
             "regression_30m": regression_confirm.as_dict(),
             "regression_by_tf": {
-                "4h": regression.as_dict(),
+                tf_reg: regression.as_dict(),
                 tf_reg_confirm: regression_confirm.as_dict(),
             },
             "regression_lines": regression.chart_lines(times=reg_times),
@@ -1148,7 +1150,7 @@ class BotHub:
                 await self.log_activity(f"loop_error: {exc}", level="error")
 
     async def maybe_auto_trade_watchlist(self) -> None:
-        """Auto place when 4h Regression signal matches on any watchlist pair."""
+        """Auto place when 1h Regression signal matches on any watchlist pair."""
         if not self.controls.trading_enabled or self.controls.kill_switch:
             return
         if self.controls.mode not in {"paper", "live", "public_lead"}:
@@ -1223,7 +1225,7 @@ class BotHub:
             if placed_ok:
                 self._last_trade_ts_by_symbol[sym] = now
                 self._last_analysis_trade_ts = now
-                # Hard one-place: consume signal_id until a new 4h arm (no soft re-entry).
+                # Hard one-place: consume signal_id until a new 1h arm (no soft re-entry).
                 from futures_ai_bot.analysis.consumed_signals import (
                     hard_one_place_per_signal,
                     record_consumed,
@@ -1535,15 +1537,15 @@ class BotHub:
 
             analysis = self.analyses.get(sym) or {}
             reg = analysis.get("regression") or analysis.get("reg_channel") or {}
-            # Prefer 1h confirm candles already on payload lines; recompute via public if needed
+            # Prefer place-TF (1h Reg) candles for ATR/swing Smart SL
             candles_for_sl = None
             try:
-                tf_confirm = str(
-                    analysis.get("regression_confirm_tf")
-                    or getattr(load_settings(), "regression_confirm_timeframe", "1h")
+                tf_place = str(
+                    analysis.get("regression_tf")
+                    or getattr(load_settings(), "regression_timeframe", "1h")
                     or "1h"
                 )
-                rows = await asyncio.to_thread(self._public.klines, sym, tf_confirm, limit=80)
+                rows = await asyncio.to_thread(self._public.klines, sym, tf_place, limit=80)
                 candles_for_sl = parse_kline_rows(rows)
             except Exception:
                 candles_for_sl = None

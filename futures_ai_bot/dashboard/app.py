@@ -95,7 +95,7 @@ def create_app() -> FastAPI:
             HUB.controls.mode = "public_lead"
             await HUB.log_activity(
                 f"AUTO ON · PUBLIC LEAD — watching Binance {watch_txt}. "
-                "4h Reg arm → 30m Stoch → cool-down → place on Lead; "
+                "1h Reg arm → 30m Stoch → cool-down → place on Lead; "
                 "Smart SL/TP (skip extreme clamp) · hard one-place/signal · flip on opposite. "
                 "Use Copy Trading Lead API key (My Lead → API).",
                 level="warn",
@@ -295,7 +295,7 @@ def create_app() -> FastAPI:
         _require_auth(request)
         raise HTTPException(
             status_code=403,
-            detail="manual_trade_disabled — press Start; bot places only on 4h Regression signal",
+            detail="manual_trade_disabled — press Start; bot places only on 1h Regression signal",
         )
 
     @app.websocket("/ws")

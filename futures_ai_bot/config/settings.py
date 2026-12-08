@@ -63,19 +63,19 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # AI signal: 4h Reg arm + 1h zone confirm + 30m Stoch. BOS/CHoCH unused.
-    direction_timeframe: str = "4h"
-    confirmation_timeframe: str = "4h"
-    mid_timeframe: str = "4h"
-    regression_timeframe: str = "4h"
-    regression_confirm_timeframe: str = "1h"
-    # 0 = no confirm time limit (wait until 1h zone + 30m Stoch match armed 4h)
+    # AI signal: 1h Reg arm + 30m Stoch. 4h Reg = chart display-only. BOS/CHoCH unused.
+    direction_timeframe: str = "1h"
+    confirmation_timeframe: str = "1h"
+    mid_timeframe: str = "1h"
+    regression_timeframe: str = "1h"
+    regression_confirm_timeframe: str = "4h"  # HTF Reg overlay only (not a place gate)
+    # 0 = no confirm time limit (wait until 30m Stoch matches armed 1h Reg)
     regression_confirm_window_sec: int = 0
     htf_1h_timeframe: str = "1h"
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = False
-    # 4h Reg arms first; 1h zone = whole side of Base (BUY below / SELL above), not line break
+    # 1h Reg arms; 4h Reg overlay is chart display-only (not a place gate)
     require_regression_mtf_agree: bool = True
     # zone = below/above Base (default); break = legacy channel_signal match (unused live)
     regression_confirm_mode: str = "zone"
@@ -136,7 +136,7 @@ class FuturesSettings:
     smart_sl_swing_lookback: int = 12
     # Skip place when raw structure SL / max cash-risk distance exceeds this
     smart_sl_max_clamp_ratio: float = 2.0
-    # Hard consume: no soft 10m re-place of the same 4h signal_id
+    # Hard consume: no soft 10m re-place of the same Reg signal_id
     hard_one_place_per_signal: bool = True
     exit_on_opposite_signal: bool = True
 
@@ -265,11 +265,11 @@ def load_settings() -> FuturesSettings:
         min_signal_score=max(80.0, _env_float("SIGNAL_QUALIFIED_MIN", 80.0)),
         preferred_strong_score=_env_float("SIGNAL_STRONG_MIN", 85.0),
         signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
-        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "4h").strip(),
-        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "4h").strip(),
-        mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or "4h").strip(),
-        regression_timeframe=(os.getenv("REGRESSION_TIMEFRAME") or "4h").strip(),
-        regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "1h").strip(),
+        direction_timeframe=(os.getenv("MTF_DIRECTION_TIMEFRAME") or "1h").strip(),
+        confirmation_timeframe=(os.getenv("MTF_CONFIRM_TIMEFRAME") or "1h").strip(),
+        mid_timeframe=(os.getenv("MTF_MID_TIMEFRAME") or "1h").strip(),
+        regression_timeframe=(os.getenv("REGRESSION_TIMEFRAME") or "1h").strip(),
+        regression_confirm_timeframe=(os.getenv("REGRESSION_CONFIRM_TIMEFRAME") or "4h").strip(),
         regression_confirm_window_sec=max(
             0, _env_int("REGRESSION_CONFIRM_WINDOW_SEC", 0)
         ),

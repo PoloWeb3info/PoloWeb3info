@@ -65,7 +65,7 @@ def score_regression_side(
     min_volume_ratio: float = 1.5,
     regression: RegressionTrend | None = None,
 ) -> ScoreBreakdown:
-    """Score BUY/SELL from 4h Regression trend only (no BOS/CHoCH)."""
+    """Score BUY/SELL from place-TF Regression trend only (no BOS/CHoCH)."""
     soft = soft or SoftContext()
     parts: dict[str, float] = {}
     notes: list[str] = []
