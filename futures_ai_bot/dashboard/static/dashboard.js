@@ -599,125 +599,175 @@
     if (!el) return;
     const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
-    const opens = realPositions(state?.open_trades || state?.exchange_positions || []);
-    const openSyms = new Set(opens.map((t) => String(t.symbol || "").toUpperCase()).filter(Boolean));
+    let opens = realPositions(state?.open_trades || []);
+    if (!opens.length) opens = realPositions(state?.exchange_positions || []);
+    const openBySym = new Map();
+    opens.forEach((t) => {
+      const sym = String(t.symbol || "").toUpperCase();
+      if (sym && !openBySym.has(sym)) openBySym.set(sym, t);
+    });
+    const openSyms = new Set(openBySym.keys());
+
     const tabs = {
       open: {
         id: "open",
         ico: "◆",
-        label: "Open Trade",
-        mean: "Pairs with an open position — click to open chart",
+        label: "Open",
+        mean: "Live positions only — not listed in Miss/Fail/pipeline tabs",
         rows: [],
+        group: "book",
       },
       live: {
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "Signal ready to place (all gates passed)",
+        mean: "Ready to place now (VBR + vol 1.5× + same-side CHoCH)",
         rows: [],
+        group: "action",
       },
       choch: {
         id: "choch",
         ico: "⇄",
         label: "CHoCH",
-        mean: "Break/volume ok — waiting same-side CHoCH",
+        mean: "Break ok — waiting same-side CHoCH confirm",
         rows: [],
+        group: "action",
       },
       vbr: {
         id: "vbr",
         ico: "▲",
         label: "Break",
-        mean: "VBR level broken with volume — next gate pending",
+        mean: "Volume break seen — next gate still pending",
         rows: [],
+        group: "action",
       },
       vol: {
         id: "vol",
         ico: "▣",
-        label: "Vol 1.5×",
-        mean: "Watching VBR level — need volume ≥1.5× breakout",
+        label: "Watch",
+        mean: "Waiting for VBR level break with volume ≥1.5×",
         rows: [],
+        group: "action",
       },
       miss: {
         id: "miss",
         ico: "∅",
         label: "Miss",
-        mean: "Left entry zone / already placed — no re-order",
+        mean: "Signal window gone (zone left / consumed) — no open position",
         rows: [],
+        group: "status",
       },
       fail: {
         id: "fail",
         ico: "✕",
         label: "Fail",
-        mean: "Setup invalidated / retest failed / late pump",
+        mean: "Setup dead this cycle (invalid / retest fail / timeout)",
         rows: [],
+        group: "status",
       },
       rate: {
         id: "rate",
         ico: "⏳",
         label: "Rate",
-        mean: "Binance REST cool-down (IP weight) — auto-resumes",
+        mean: "Binance REST cool-down — auto resumes",
         rows: [],
+        group: "status",
       },
     };
 
-    opens.forEach((t) => {
-      const sym = String(t.symbol || "").toUpperCase();
-      if (!sym) return;
+    // 1) Open book — exclusive (never also Miss / Fail / Live…)
+    openBySym.forEach((t, sym) => {
       const side = String(t.side || "").toUpperCase();
       const pnl = tradePnlUsdt(t);
       tabs.open.rows.push({
         sym,
+        side,
+        pnl,
+        status: t.trail_status || "OPEN",
         extra: [
           side,
           t.trail_status || "OPEN",
-          pnl != null ? `uPnL ${fmtNum(pnl, 2)}` : "",
+          pnl != null ? `uPnL $${fmtNum(pnl, 2)}` : "",
+          t.sl != null ? `SL ${fmtNum(t.sl, 6)}` : "",
+          t.tp != null ? `TP ${fmtNum(t.tp, 6)}` : "",
         ]
           .filter(Boolean)
           .join(" · "),
-        side,
       });
     });
+    tabs.open.rows.sort((a, b) => (Number(b.pnl) || 0) - (Number(a.pnl) || 0));
 
+    // 2) Pipeline for pairs WITHOUT an open position
     pairs.forEach((sym) => {
-      const hit = classifyPipelineStep(analyses[sym]);
+      const key = String(sym || "").toUpperCase();
+      if (openSyms.has(key)) return;
+      const hit = classifyPipelineStep(analyses[sym] || analyses[key]);
       const bucket = tabs[hit.step] || tabs.vol;
-      const openTag = openSyms.has(String(sym).toUpperCase()) ? "OPEN" : "";
+      // signal_already_placed without open book → Miss is fine (consumed / flattened)
       bucket.rows.push({
-        sym,
-        extra: [hit.note || "", openTag].filter(Boolean).join(" · "),
+        sym: key,
         side: hit.side || "",
+        extra: hit.note || "",
       });
     });
 
-    const order = ["open", "live", "choch", "vbr", "vol", "miss", "fail", "rate"];
-    if (!order.includes(gateTab)) gateTab = "live";
+    // Hide empty status tabs unless selected; always show action + open
+    const primary = ["open", "live", "choch", "vbr", "vol"];
+    const secondary = ["miss", "fail", "rate"].filter(
+      (id) => tabs[id].rows.length > 0 || gateTab === id
+    );
+    const order = [...primary, ...secondary];
+    if (!order.includes(gateTab)) gateTab = tabs.live.rows.length ? "live" : "open";
     const active = tabs[gateTab] || tabs.live;
 
-    const tabBtns = order
-      .map((id) => {
-        const t = tabs[id];
-        const on = id === gateTab ? " active-tab" : "";
-        return `<button type="button" class="ghost history-tab gate-tab${on}" data-gate="${id}">
-          <span class="gate-ico" aria-hidden="true">${t.ico}</span> ${t.label}
-          <b>${t.rows.length}</b>
-        </button>`;
-      })
-      .join("");
+    const tabBtn = (id) => {
+      const t = tabs[id];
+      const on = id === gateTab ? " active-tab" : "";
+      const empty = t.rows.length === 0 ? " gate-tab-empty" : "";
+      const hot = id === "live" && t.rows.length ? " gate-tab-hot" : "";
+      const book = id === "open" && t.rows.length ? " gate-tab-book" : "";
+      return `<button type="button" class="ghost history-tab gate-tab${on}${empty}${hot}${book}" data-gate="${id}">
+        <span class="gate-ico" aria-hidden="true">${t.ico}</span> ${t.label}
+        <b>${t.rows.length}</b>
+      </button>`;
+    };
 
     const chips = active.rows
       .map((r) => {
         const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
-        const side = r.side ? `<span class="gate-extra">${r.side}</span>` : "";
-        return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${side}</button>`;
+        const sideCls =
+          r.side === "BUY" ? " buy" : r.side === "SELL" ? " sell" : "";
+        const side = r.side ? `<span class="gate-extra${sideCls}">${r.side}</span>` : "";
+        const pnl =
+          r.pnl != null
+            ? `<span class="gate-pnl ${r.pnl >= 0 ? "pos" : "neg"}">${r.pnl >= 0 ? "+" : ""}${fmtNum(r.pnl, 2)}</span>`
+            : "";
+        return `<button type="button" class="gate-pair${sideCls}" data-pair="${r.sym}"${tip}>
+          <span class="gate-sym">${shortPair(r.sym)}</span>${side}${pnl}
+        </button>`;
       })
       .join("");
 
+    const emptyHint =
+      active.id === "open"
+        ? "No open trades — Live tab shows place-ready signals"
+        : `No pairs in ${active.label}`;
+
     el.innerHTML = `
       <div class="gate-pipe-head">
-        <div class="history-tabs gate-tabs" role="tablist" aria-label="Signal steps">${tabBtns}</div>
-        <div class="gate-mean">${active.mean}</div>
+        <div class="history-tabs gate-tabs gate-tabs-primary" role="tablist" aria-label="Action steps">
+          ${primary.map(tabBtn).join("")}
+        </div>
+        ${
+          secondary.length
+            ? `<div class="history-tabs gate-tabs gate-tabs-status" role="tablist" aria-label="Status">${secondary
+                .map(tabBtn)
+                .join("")}</div>`
+            : ""
+        }
+        <div class="gate-mean"><b>${active.label}</b> · ${active.mean}</div>
       </div>
-      <div class="gate-pairs gate-pairs-panel">${chips || `<span class="muted">No pairs in ${active.label}</span>`}</div>`;
+      <div class="gate-pairs gate-pairs-panel">${chips || `<span class="muted">${emptyHint}</span>`}</div>`;
 
     el.querySelectorAll("button.gate-tab[data-gate]").forEach((btn) => {
       btn.onclick = () => {
@@ -726,7 +776,14 @@
       };
     });
     el.querySelectorAll("button[data-pair]").forEach((btn) => {
-      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+      btn.onclick = () => {
+        const sym = btn.getAttribute("data-pair");
+        if (gateTab === "open") {
+          // Jump to chart for that open position
+          showTab("trade");
+        }
+        switchChartPair(sym);
+      };
     });
   }
 

@@ -524,6 +524,13 @@ button.pair-chip:hover { border-color: var(--accent); }
 .gate-tabs {
   margin-bottom: 6px;
 }
+.gate-tabs-primary {
+  gap: 8px;
+}
+.gate-tabs-status {
+  margin-top: 2px;
+  opacity: 0.92;
+}
 .gate-tab .gate-ico {
   display: inline-block;
   width: 0.9em;
@@ -531,10 +538,36 @@ button.pair-chip:hover { border-color: var(--accent); }
   opacity: 0.85;
   margin-right: 2px;
 }
+.gate-tab-empty {
+  opacity: 0.45;
+}
+.gate-tab-hot {
+  border-color: #3ecf8e !important;
+  color: #3ecf8e;
+}
+.gate-tab-book {
+  border-color: #3d9cfd !important;
+}
 .gate-pairs-panel {
   padding: 10px;
   min-height: 72px;
 }
+.gate-pair.buy {
+  border-color: rgba(62, 207, 142, 0.45);
+}
+.gate-pair.sell {
+  border-color: rgba(240, 113, 120, 0.45);
+}
+.gate-extra.buy { color: #3ecf8e; }
+.gate-extra.sell { color: #f07178; }
+.gate-pnl {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+.gate-pnl.pos { color: #3ecf8e; }
+.gate-pnl.neg { color: #f07178; }
+.gate-sym { font-weight: 650; }
 .cool-gate-banner {
   padding: 8px 10px;
   font-size: 0.78rem;

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=32" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=33" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -193,7 +193,7 @@
           <div class="panel-head"><h2>Signal board</h2><span class="muted">1h VBR break + vol 1.5× + same-side CHoCH · fixed SL/TP %</span></div>
           <div class="panel-head subhead">
             <h3>Signal steps</h3>
-            <span class="muted">Open Trade · Live · CHoCH · Break · Vol · Miss · Fail · Rate</span>
+            <span class="muted">Open = positions · Live/CHoCH/Break/Watch = pipeline · Miss/Fail only if no open</span>
           </div>
           <div id="gate-meter" class="gate-meter"><div class="muted">Waiting for watchlist analysis…</div></div>
           <div class="pair-section">
@@ -297,6 +297,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=100"></script>
+  <script src="/static/dashboard.js?v=101"></script>
 </body>
 </html>
