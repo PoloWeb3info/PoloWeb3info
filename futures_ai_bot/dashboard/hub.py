@@ -945,6 +945,49 @@ class BotHub:
                     continue
                 kept.append(t)
             self.open_trades = kept
+            # Rebuild missing hub opens from exchange (survives process restart for trail/HUD)
+            known = {str(t.get("symbol") or "").upper() for t in self.open_trades}
+            algo_by_sym: dict[str, dict[str, float]] = {}
+            for a in algos:
+                s = str(a.get("symbol") or "").upper()
+                if not s:
+                    continue
+                ot = str(a.get("orderType") or "").upper()
+                trig = float(a.get("triggerPrice") or 0)
+                if trig <= 0:
+                    continue
+                bucket = algo_by_sym.setdefault(s, {})
+                if ot in {"STOP_MARKET", "STOP"}:
+                    bucket["sl"] = trig
+                if ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
+                    bucket["tp"] = trig
+            for p in open_pos:
+                s = str(p.get("symbol") or "").upper()
+                if not s or s in known:
+                    continue
+                sl = float((algo_by_sym.get(s) or {}).get("sl") or 0) or None
+                tp = float((algo_by_sym.get(s) or {}).get("tp") or 0) or None
+                entry = float(p.get("entry_price") or 0)
+                self.open_trades.append(
+                    {
+                        "position_id": f"sync-{s}-{uuid.uuid4().hex[:6]}",
+                        "symbol": s,
+                        "side": p.get("side"),
+                        "entry_price": entry,
+                        "quantity": float(p.get("size") or 0),
+                        "sl": sl,
+                        "tp": tp,
+                        "initial_sl": sl,
+                        "trail_status": "OPEN",
+                        "trail_strong": False,
+                        "exit_mode": "synced_exchange",
+                        "opened_at": time.time(),
+                        "mode": "public_lead",
+                        "reason": "exchange_sync",
+                        "why": "Synced from exchange after restart",
+                    }
+                )
+                known.add(s)
             self.open_orders = [
                 {
                     "order_id": o.get("orderId"),
