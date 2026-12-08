@@ -236,7 +236,7 @@
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
       regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
-      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 15m break → retest hold" },
+      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h break → retest hold" },
       choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH chart-only — not in place path" },
       vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
       vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
@@ -828,8 +828,8 @@
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${vbr.break_volume_ratio ?? a.volume_ratio ?? "—"}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">15</span>Struct ${a.structure_tf || "15m"}</span>
-        <span class="meta-pill"><span class="reason-ico">5</span>Confirm ${a.confirm_tf || "5m"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>Struct ${a.structure_tf || "1h"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>Confirm ${a.confirm_tf || "1h"}</span>
         <span class="meta-pill"><span class="reason-ico">1h</span>HTF ${a.htf_tf || "1h"} ${vbr.htf_ok == null ? "" : (vbr.htf_ok ? "ok" : "against")}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
       </div>

@@ -41,7 +41,7 @@ class DashboardControls:
     symbol: str = "BTCUSDT"  # chart focus symbol
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
-    interval: str = "15m"
+    interval: str = "1h"
     stop_loss_pct: float = 0.8
     take_profit_pct: float = 1.5
     chart_source: str = "live"  # live public fapi | demo
@@ -568,8 +568,8 @@ class BotHub:
         from futures_ai_bot.config import load_settings
 
         settings = load_settings()
-        tf_struct = settings.vbr_structure_timeframe or "15m"
-        tf_confirm = settings.vbr_confirm_timeframe or "5m"
+        tf_struct = settings.vbr_structure_timeframe or "1h"
+        tf_confirm = settings.vbr_confirm_timeframe or "1h"
         tf_htf = settings.vbr_htf_timeframe or "1h"
 
         rows_s, rows_c, rows_h = await asyncio.gather(
@@ -1295,7 +1295,7 @@ class BotHub:
                 continue
             try:
                 rows = await asyncio.to_thread(
-                    self._public.klines, sym, settings.vbr_structure_timeframe or "15m", limit=80
+                    self._public.klines, sym, settings.vbr_structure_timeframe or "1h", limit=80
                 )
                 candles = parse_kline_rows(rows)
             except Exception:
@@ -1858,7 +1858,7 @@ class BotHub:
                 tf_place = str(
                     analysis.get("structure_tf")
                     or analysis.get("regression_tf")
-                    or "15m"
+                    or "1h"
                 )
                 rows = await asyncio.to_thread(self._public.klines, sym, tf_place, limit=80)
                 candles_for_sl = parse_kline_rows(rows)

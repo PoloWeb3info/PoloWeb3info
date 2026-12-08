@@ -65,8 +65,8 @@ class FuturesSettings:
 
     # Primary path: Volume Breakout + Retest (legacy Reg kept behind SIGNAL_STRATEGY=regression)
     signal_strategy: str = "vbr"  # vbr|regression
-    vbr_structure_timeframe: str = "15m"
-    vbr_confirm_timeframe: str = "5m"
+    vbr_structure_timeframe: str = "1h"
+    vbr_confirm_timeframe: str = "1h"
     vbr_htf_timeframe: str = "1h"
     vbr_pivot_n: int = 3
     vbr_level_lookback: int = 40
@@ -75,7 +75,8 @@ class FuturesSettings:
     vbr_max_wait_bars: int = 12
     vbr_late_pump_atr: float = 1.0
     vbr_min_break_atr: float = 0.1
-    vbr_require_htf: bool = True
+    # Same-TF HTF is redundant when structure/confirm/htf are all 1h
+    vbr_require_htf: bool = False
     vbr_structure_exits: bool = True
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
@@ -284,8 +285,8 @@ def load_settings() -> FuturesSettings:
         preferred_strong_score=_env_float("SIGNAL_STRONG_MIN", 85.0),
         signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
         signal_strategy=strategy,
-        vbr_structure_timeframe=(os.getenv("VBR_STRUCTURE_TF") or "15m").strip(),
-        vbr_confirm_timeframe=(os.getenv("VBR_CONFIRM_TF") or "5m").strip(),
+        vbr_structure_timeframe=(os.getenv("VBR_STRUCTURE_TF") or "1h").strip(),
+        vbr_confirm_timeframe=(os.getenv("VBR_CONFIRM_TF") or "1h").strip(),
         vbr_htf_timeframe=(os.getenv("VBR_HTF_TF") or "1h").strip(),
         vbr_pivot_n=max(2, _env_int("VBR_PIVOT_N", 3)),
         vbr_level_lookback=max(10, _env_int("VBR_LEVEL_LOOKBACK", 40)),
@@ -294,7 +295,7 @@ def load_settings() -> FuturesSettings:
         vbr_max_wait_bars=max(3, _env_int("VBR_MAX_WAIT_BARS", 12)),
         vbr_late_pump_atr=max(0.2, _env_float("VBR_LATE_PUMP_ATR", 1.0)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
-        vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", True),
+        vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
