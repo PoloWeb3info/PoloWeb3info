@@ -217,55 +217,43 @@ def test_reg_base_breakout_and_breakdown_rules() -> None:
     assert hit != "reg_base_breakdown"
 
 
-def test_reg_base_touch_next_candle_rules() -> None:
-    # Downtrend: after Base touch, next candle bullish → BUY
+def test_reg_base_touch_next_candle_disabled() -> None:
+    # Downtrend: prior Base touch + next green must NOT arm (touch→next removed)
     hit, side = _hit(
         open_=99.8,
         high=100.8,
         low=99.6,
-        close=100.5,  # green
+        close=100.5,  # green after prev Base span
         prev_open=100.1,
         prev_high=100.3,
-        prev_low=99.7,  # prev touched base
+        prev_low=99.7,
         prev_close=99.9,
         trend_bias="bearish",
     )
-    assert hit == "reg_base_touch_buy" and side == "BUY"
+    assert hit is None and side is None
+    assert hit != "reg_base_touch_buy"
 
-    # Uptrend: after Base touch, next candle bearish → SELL
+    # Uptrend: prior Base touch + next red must NOT arm
     hit, side = _hit(
         open_=100.2,
         high=100.4,
         low=99.2,
-        close=99.5,  # red
+        close=99.5,  # red after prev Base span
         prev_open=99.9,
         prev_high=100.4,
-        prev_low=99.8,  # prev touched base
+        prev_low=99.8,
         prev_close=100.1,
         trend_bias="bullish",
     )
-    assert hit == "reg_base_touch_sell" and side == "SELL"
-
-    # Prev did not touch Base → no touch-next arm
-    hit, side = _hit(
-        open_=99.8,
-        high=100.8,
-        low=99.6,
-        close=100.5,
-        prev_open=101.0,
-        prev_high=101.5,
-        prev_low=100.5,
-        prev_close=101.2,
-        trend_bias="bearish",
-    )
     assert hit is None and side is None
+    assert hit != "reg_base_touch_sell"
 
-    # Wrong color for trend → no touch-next (weak red, not a strong BD either)
+    # Weak bar after Base touch still no arm
     hit, side = _hit(
         open_=100.05,
         high=100.15,
         low=99.85,
-        close=99.95,  # small red — wrong for downtrend touch-next BUY
+        close=99.95,
         prev_open=100.1,
         prev_high=100.3,
         prev_low=99.7,

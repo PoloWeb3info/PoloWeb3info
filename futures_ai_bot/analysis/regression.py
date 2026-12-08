@@ -1,12 +1,12 @@
 """TradingView-style Regression Trend channel (linear fit + std-dev bands).
 
-Channel break / arm signals (4h):
+Channel break / arm signals (place TF, default 1h) — only on the interacting bar:
 - Reg Up line break   → SELL
 - Reg Down line break → BUY
 - Uptrend: Base breakout up + continue green → BUY (``reg_base_breakout``)
 - Downtrend: Base breakout down + continue red → SELL (``reg_base_breakdown``)
-- Downtrend: after Base touch, next candle bullish → BUY (``reg_base_touch_buy``)
-- Uptrend: after Base touch, next candle bearish → SELL (``reg_base_touch_sell``)
+
+Base-touch → next-candle color arms (``reg_base_touch_*``) are disabled.
 """
 
 from __future__ import annotations
@@ -184,8 +184,8 @@ def _classify_bar_hit(
 ) -> tuple[ChannelHit | None, ChannelSide | None]:
     """Map one bar to channel break / base arm + side.
 
-    Priority: extreme band breaks → trend-gated strong Base BO/BD →
-    Base-touch then next-candle color (trend-gated). Up/Down breaks win first.
+    Priority: extreme band breaks → trend-gated strong Base BO/BD on the
+    same bar that spans Base. No Base-touch → next-candle arms.
     """
     if prev_close is None:
         return None, None
@@ -211,13 +211,10 @@ def _classify_bar_hit(
         return "reg_down", "BUY"
 
     spans_base = _spans_base(high, low, base, touch_eps)
-    prev_touched = (
-        prev_high is not None
-        and prev_low is not None
-        and _spans_base(prev_high, prev_low, base, touch_eps)
-    )
+    # Unused: kept so call sites / older tests that pass prev_high/low stay valid
+    del prev_open, prev_high, prev_low
 
-    # Trend-gated strong Base breakout / breakdown (decisive body + continue color)
+    # Trend-gated strong Base breakout / breakdown (same candle spans Base)
     if spans_base and _strong_one_candle(
         open_=open_, high=high, low=low, close=close, min_break=min_break
     ):
@@ -239,15 +236,6 @@ def _classify_bar_hit(
             and close <= base - min_break
         ):
             return "reg_base_breakdown", "SELL"
-
-    # After Base touch on prior bar, next candle color arms (softer than BO/BD)
-    if prev_touched:
-        # Downtrend: next candle bullish → BUY
-        if trend_bias == "bearish" and bullish:
-            return "reg_base_touch_buy", "BUY"
-        # Uptrend: next candle bearish → SELL
-        if trend_bias == "bullish" and bearish:
-            return "reg_base_touch_sell", "SELL"
 
     return None, None
 
