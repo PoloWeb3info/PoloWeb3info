@@ -78,7 +78,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 4h Reg arm per symbol (wait for 1h Reg + 2h Stoch confirm; no time limit)
+    # 4h Reg arm per symbol (wait for 1h zone + 2h Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     _discarded_signal_ids: dict[str, set[str]] = field(default_factory=dict)
     _last_watchlist_refresh: float = 0.0

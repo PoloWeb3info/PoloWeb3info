@@ -5,6 +5,7 @@ from futures_ai_bot.analysis.decision import TradeDecision, decide_trade
 from futures_ai_bot.analysis.regression import (
     RegressionTrend,
     compute_regression_trend,
+    evaluate_regression_zone,
     zone_confirm_label,
     zone_confirms_side,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "compute_regression_trend",
     "decide_trade",
     "evaluate_anti_chase",
+    "evaluate_regression_zone",
     "score_structure_side",
     "summarize_stochastic",
     "zone_confirm_label",

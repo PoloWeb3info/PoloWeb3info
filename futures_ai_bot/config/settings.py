@@ -75,9 +75,9 @@ class FuturesSettings:
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = False
-    # 4h Reg arms first; 1h Reg zone-only confirm (Base–Down / Base–Up), not line break
+    # 4h Reg arms first; 1h zone = whole side of Base (BUY below / SELL above), not line break
     require_regression_mtf_agree: bool = True
-    # zone = price in band (default); break = legacy channel_signal match (unused live)
+    # zone = below/above Base (default); break = legacy channel_signal match (unused live)
     regression_confirm_mode: str = "zone"
     # Structure / BOS / CHoCH off the live signal path
     require_structure_align: bool = False

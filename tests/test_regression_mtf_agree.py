@@ -68,15 +68,29 @@ def _settings(**kwargs) -> FuturesSettings:
     return replace(FuturesSettings(), **base)
 
 
-def _zone_confirm(reg, *, side: str):
-    """1h zone confirm: BUY = mid Base–Down; SELL = mid Base–Up (no line break)."""
+def _zone_confirm(reg, *, side: str, beyond_band: bool = False):
+    """1h zone: BUY = below Base; SELL = above Base (optional: beyond Up/Down)."""
+    base = float(reg.last_base)
     if side == "BUY":
-        px = (float(reg.last_base) + float(reg.last_lower)) / 2.0
+        px = float(reg.last_lower) * 0.98 if beyond_band else min((base + float(reg.last_lower)) / 2.0, base)
     else:
-        px = (float(reg.last_base) + float(reg.last_upper)) / 2.0
+        px = float(reg.last_upper) * 1.02 if beyond_band else max((base + float(reg.last_upper)) / 2.0, base)
     out = dc_replace(reg, last_price=px, channel_hit=None, channel_signal=None)
     assert zone_confirms_side(out, side)  # type: ignore[arg-type]
     return out
+
+
+def test_zone_includes_beyond_up_down_lines() -> None:
+    buy = _channel_buy_reg()
+    below_down = _zone_confirm(buy, side="BUY", beyond_band=True)
+    assert below_down.last_price < float(buy.last_lower)
+    assert zone_confirms_side(below_down, "BUY")
+    above_up = _zone_confirm(buy, side="SELL", beyond_band=True)
+    assert above_up.last_price > float(buy.last_upper)
+    assert zone_confirms_side(above_up, "SELL")
+    # Opposite side of Base must miss
+    assert not zone_confirms_side(above_up, "BUY")
+    assert not zone_confirms_side(below_down, "SELL")
 
 
 def _stoch_candles(*, rising: bool, n: int = 80) -> list[dict]:

@@ -154,7 +154,7 @@
       waiting_reg_confirm: {
         icon: "R",
         cls: "wait",
-        text: "4h armed — waiting 1h price in zone (BUY: Base–Down / SELL: Base–Up)",
+        text: "4h armed — waiting 1h zone (BUY: below Base / SELL: above Base)",
       },
       waiting_cool_down: {
         icon: "❄",
@@ -239,7 +239,7 @@
       },
       waiting_reg_confirm: {
         label: "waiting_reg_confirm",
-        mean: "4h arm আছে — 1h zone (BUY Base–Down / SELL Base–Up) এখনো নেই",
+        mean: "4h arm আছে — 1h zone (BUY below Base / SELL above Base) এখনো নেই",
         cls: "wait",
       },
       waiting_cool_down: {

@@ -164,7 +164,8 @@ def test_evaluate_allows_after_pullback_near_extreme() -> None:
 
 
 def _zone_buy(reg):
-    px = (float(reg.last_base) + float(reg.last_lower)) / 2.0
+    base = float(reg.last_base)
+    px = min((base + float(reg.last_lower)) / 2.0, base)
     out = dc_replace(reg, last_price=px, channel_hit=None, channel_signal=None)
     assert zone_confirms_side(out, "BUY")
     return out

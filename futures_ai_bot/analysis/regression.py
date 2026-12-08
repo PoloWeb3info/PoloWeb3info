@@ -433,32 +433,39 @@ def zone_confirms_side(
     *,
     price: float | None = None,
 ) -> bool:
-    """1h zone-only confirm (no Up/Down/Base touch/break).
+    """1h zone-only confirm (no Up/Down/Base touch/break required).
 
-    4h BUY → price between Base and Down.
-    4h SELL → price between Base and Up.
-    Inclusive of the band edges (exact Base counts for either side).
+    Expanded whole-side-of-Base rule:
+    - 4h BUY  → 1h price **below Base** (Base–Down band OR below Down), px <= base
+    - 4h SELL → 1h price **above Base** (Base–Up band OR above Up), px >= base
+    Exact Base counts for either armed side.
     """
     if trend is None or side not in {"BUY", "SELL"}:
         return False
     px = float(price if price is not None else trend.last_price)
     base = float(trend.last_base)
-    up = float(trend.last_upper)
-    down = float(trend.last_lower)
-    if not all(map(math.isfinite, (px, base, up, down))) or px <= 0:
+    if not math.isfinite(px) or not math.isfinite(base) or px <= 0 or base <= 0:
         return False
     if side == "BUY":
-        lo, hi = (down, base) if down <= base else (base, down)
-        return lo <= px <= hi
-    lo, hi = (base, up) if base <= up else (up, base)
-    return lo <= px <= hi
+        return px <= base
+    return px >= base
+
+
+def evaluate_regression_zone(
+    trend: RegressionTrend | None,
+    side: ChannelSide,
+    *,
+    price: float | None = None,
+) -> bool:
+    """Alias for zone_confirms_side (expanded below/above Base rule)."""
+    return zone_confirms_side(trend, side, price=price)
 
 
 def zone_confirm_label(side: ChannelSide | None) -> str:
     if side == "BUY":
-        return "zone_base_down"
+        return "zone_below_base"
     if side == "SELL":
-        return "zone_base_up"
+        return "zone_above_base"
     return "zone_none"
 
 

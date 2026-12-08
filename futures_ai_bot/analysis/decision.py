@@ -270,7 +270,7 @@ def decide_trade(
                     stochastic=stoch_dict,
                 )
             # Zone-only 1h confirm: no Up/Down/Base touch/break required.
-            # BUY → price between Base and Down; SELL → between Base and Up.
+            # BUY → price below Base (≤); SELL → price above Base (≥).
             if not zone_confirms_side(regression_confirm, side):  # type: ignore[arg-type]
                 zone = zone_confirm_label(side)  # type: ignore[arg-type]
                 return _reject(
