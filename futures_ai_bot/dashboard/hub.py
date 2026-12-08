@@ -680,7 +680,7 @@ class BotHub:
     async def refresh_watchlist_analysis(self) -> None:
         """Analyze every watchlist pair (parallel, capped concurrency)."""
         pairs = list(self.controls.watchlist) or list(DEFAULT_WATCHLIST)
-        sem = asyncio.Semaphore(8)
+        sem = asyncio.Semaphore(12)
 
         async def _one(sym: str) -> tuple[str, dict[str, Any]]:
             async with sem:
@@ -930,9 +930,9 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Full top-100 scan ~5–8s @ concurrency 8; 20s keeps Binance weight headroom
-                # (100×3 klines @ limit 120 ≈ weight ~600 / cycle; IP limit 2400/min).
-                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 20:
+                # Full top-100 scan ~4–7s @ concurrency 12; 15s near Binance weight headroom
+                # (100×3 klines @ limit 120 ≈ weight ~600 / cycle; IP limit 2400/min → ~4/min).
+                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 15:
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
 
