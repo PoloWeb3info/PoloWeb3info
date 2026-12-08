@@ -1701,6 +1701,12 @@
         candleSeries.removePriceLine(line);
       } catch (_) {}
     });
+    // Always drop mark line explicitly (may not yet be in priceLines)
+    if (markPriceLine) {
+      try {
+        candleSeries.removePriceLine(markPriceLine);
+      } catch (_) {}
+    }
     priceLines = [];
     markPriceLine = null;
     clearHudLines();
@@ -1720,9 +1726,13 @@
         markPriceLine.applyOptions({ price: px });
         return;
       } catch (_) {
+        try {
+          candleSeries.removePriceLine(markPriceLine);
+        } catch (_) {}
         markPriceLine = null;
       }
     }
+    // One MARK only — Binance mark price (PnL / SL-TP trigger ref), not VBR LVL
     markPriceLine = candleSeries.createPriceLine({
       price: px,
       color: "#e6c07b",
@@ -1731,6 +1741,7 @@
       axisLabelVisible: true,
       title: "MARK",
     });
+    if (!priceLines.includes(markPriceLine)) priceLines.push(markPriceLine);
   }
 
   function structureStyle(m, sell) {
