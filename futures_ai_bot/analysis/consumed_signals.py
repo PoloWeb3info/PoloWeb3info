@@ -3,7 +3,7 @@
 After a successful place on a 4h arm ``signal_id``, that id stays hard-blocked
 for ``SIGNAL_REPLACE_COOLDOWN_SEC`` (default 10 minutes). After the window,
 the same id may arm again; a new place is allowed only if the **full** gate is
-still strong (4h arm + 1h zone + 30m Stoch + anti-chase + score). Each place
+still strong (4h arm + 30m Stoch + anti-chase + score). Each place
 refreshes ``placed_at``.
 """
 

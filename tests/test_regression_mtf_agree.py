@@ -1,4 +1,4 @@
-"""4h Reg arms → wait (no time limit) for 1h zone + 30m Stoch confirm."""
+"""4h Reg arms → wait (no time limit) for 30m Stoch confirm (1h Reg display-only)."""
 
 from __future__ import annotations
 
@@ -132,26 +132,27 @@ def test_sync_arms_on_4h_break() -> None:
     assert discarded == set()
 
 
-def test_wait_for_1h_while_armed() -> None:
+def test_1h_zone_not_required_for_place() -> None:
     buy = _channel_buy_reg()
-    # Price in SELL zone (Base–Up) while armed BUY → still waiting
+    # Wrong 1h zone must NOT block — 1h is display-only; Stoch same-side places
     wrong_zone = _zone_confirm(buy, side="SELL")
     decision = decide_trade(
         None,
         settings=_settings(),
-        soft=SoftContext(rsi=55),
+        soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
         regression_confirm=wrong_zone,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=10.0,
     )
-    assert decision.ok is False
-    assert decision.reason == "waiting_reg_confirm"
-    assert "reg_confirm_zone_miss" in decision.rejects
+    assert decision.ok is True
+    assert decision.side == "BUY"
+    assert decision.reason == "reg_arm_confirmed"
+    assert "reg_confirm_zone_miss" not in decision.rejects
 
 
-def test_arm_plus_1h_plus_stoch_places() -> None:
+def test_arm_plus_stoch_places() -> None:
     buy = _channel_buy_reg()
     confirm = _zone_confirm(buy, side="BUY")
     ok = decide_trade(

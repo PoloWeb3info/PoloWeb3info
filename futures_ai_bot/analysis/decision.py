@@ -6,11 +6,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from futures_ai_bot.analysis.cool_down import CoolDownResult, evaluate_anti_chase
-from futures_ai_bot.analysis.regression import (
-    RegressionTrend,
-    zone_confirm_label,
-    zone_confirms_side,
-)
+from futures_ai_bot.analysis.regression import RegressionTrend
 from futures_ai_bot.analysis.scoring import (
     SoftContext,
     ScoreBreakdown,
@@ -42,7 +38,7 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "4h Reg arms → 1h zone + 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
+        "4h Reg arms → 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -94,7 +90,10 @@ def decide_trade(
     armed_age_sec: float | None = None,
     cool_down_candles: list[dict[str, Any]] | None = None,
 ) -> TradeDecision:
-    """BUY/SELL when armed 4h Reg is confirmed by 1h zone + 30m Stoch, then anti-chase."""
+    """BUY/SELL when armed 4h Reg is confirmed by 30m Stoch, then anti-chase.
+
+    1h Reg may still be computed for chart display; it is not a place gate.
+    """
     settings = settings or load_settings()
     soft = soft or SoftContext()
     htf_dict = htf.as_dict() if htf else {}
@@ -262,42 +261,9 @@ def decide_trade(
                     htf=htf_dict,
                     stochastic=stoch_dict,
                 )
+            # 1h Reg is display-only (chart overlay) — not a place gate.
+            # Place path: 4h arm → 30m Stoch → cool-down.
             side = armed_side
-            confirm_tf = (settings.regression_confirm_timeframe or "1h").strip() or "1h"
-
-            if regression_confirm is None:
-                return _reject(
-                    reason="waiting_reg_confirm",
-                    rejects=["missing_reg_confirm_tf", "waiting_confirm", f"confirm_tf={confirm_tf}"],
-                    side=side,
-                    mtf_reason=mtf_reason,
-                    htf=htf_dict,
-                    stochastic=stoch_dict,
-                )
-            # Zone-only 1h confirm: no Up/Down/Base touch/break required.
-            # BUY → price below Base (≤); SELL → price above Base (≥).
-            if not zone_confirms_side(regression_confirm, side):  # type: ignore[arg-type]
-                zone = zone_confirm_label(side)  # type: ignore[arg-type]
-                return _reject(
-                    reason="waiting_reg_confirm",
-                    rejects=[
-                        "reg_confirm_zone_miss",
-                        zone,
-                        f"armed={side}",
-                        f"px={regression_confirm.last_price:.6g}",
-                        f"base={regression_confirm.last_base:.6g}",
-                        f"up={regression_confirm.last_upper:.6g}",
-                        f"down={regression_confirm.last_lower:.6g}",
-                        f"confirm_tf={confirm_tf}",
-                        "waiting_confirm",
-                    ],
-                    soft_notes=tuple(regression_confirm.notes)
-                    + (f"need_{zone}",),
-                    side=side,
-                    mtf_reason=mtf_reason,
-                    htf=htf_dict,
-                    stochastic=stoch_dict,
-                )
         elif regression.channel_signal in {"BUY", "SELL"}:
             side = regression.channel_signal  # type: ignore[assignment]
         elif regression.bias == "bullish":

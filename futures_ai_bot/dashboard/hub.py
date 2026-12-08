@@ -78,7 +78,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 4h Reg arm per symbol (wait for 1h zone + 30m Stoch + anti-chase; no time limit)
+    # 4h Reg arm per symbol (wait for 30m Stoch + anti-chase; no time limit)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (soft 10m recheck)
     _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -395,7 +395,7 @@ class BotHub:
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
 
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """4h Reg arm + 1h zone confirm + 30m Stoch — no BOS/CHoCH entries."""
+        """4h Reg arm + 30m Stoch (+ cool-down). 1h Reg is chart display-only."""
         from futures_ai_bot.analysis.decision import decide_trade
         from futures_ai_bot.analysis.regression import compute_regression_trend
         from futures_ai_bot.analysis.scoring import SoftContext
@@ -585,6 +585,7 @@ class BotHub:
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
         hit_txt = f"4h {hit}→{ch_sig}" if hit and ch_sig else "4h no break"
+        # 1h zone is display-only (not a place gate) — still expose for chart/meter info
         zone_side = armed.side if armed is not None else None
         zone_ok = (
             zone_confirms_side(regression_confirm, zone_side)  # type: ignore[arg-type]
@@ -593,11 +594,9 @@ class BotHub:
         )
         zone_name = zone_confirm_label(zone_side) if zone_side else "zone_none"  # type: ignore[arg-type]
         hit_c_txt = (
-            f"{tf_reg_confirm} {zone_name}={'ok' if zone_ok else 'wait'} "
+            f"{tf_reg_confirm} display {zone_name} "
             f"px={regression_confirm.last_price:.6g} "
-            f"base={regression_confirm.last_base:.6g} "
-            f"up={regression_confirm.last_upper:.6g} "
-            f"down={regression_confirm.last_lower:.6g}"
+            f"base={regression_confirm.last_base:.6g}"
         )
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
         stoch_txt = f"{tf_stoch} Stoch {stoch.move}"
@@ -606,7 +605,7 @@ class BotHub:
         armed_dict = armed.as_dict(now=now_ts) if armed is not None else None
         age = int(armed_dict["age_sec"]) if armed_dict else 0
         arm_txt = (
-            f"armed {armed.side} for {age}s — waiting confirm ({arm_event})"
+            f"armed {armed.side} for {age}s — waiting 30m Stoch + cool-down ({arm_event})"
             if armed is not None
             else f"no 4h arm ({arm_event})"
         )
@@ -624,7 +623,7 @@ class BotHub:
             cool_txt = "cool " + ",".join(bits)
         if decision.ok:
             why_place = (
-                f"{decision.side} — {arm_txt}; {hit_txt} + {hit_c_txt} + {stoch_txt}; "
+                f"{decision.side} — {arm_txt}; {hit_txt} + {stoch_txt}; "
                 f"{cool_txt or 'anti-chase ok'}; score {decision.score:.1f}; "
                 f"r={regression.pearson_r:.2f}; {count_txt}"
             )
@@ -633,7 +632,7 @@ class BotHub:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{arm_txt}; {hit_txt}; {hit_c_txt}; {stoch_txt}; "
+                f"{arm_txt}; {hit_txt}; {stoch_txt}; "
                 f"{cool_txt}; {count_txt}; score={decision.score:.1f}"
             )
         return {
@@ -642,11 +641,11 @@ class BotHub:
             "status": "ok",
             "bias": regression.bias,
             "mtf_agreed": decision.ok,
-            "mtf_reason": "regression_arm_confirm",
+            "mtf_reason": "regression_arm_stoch",
             "armed": armed_dict,
             "arm_event": arm_event,
             "confirm_window_sec": int(confirm_window),
-            "signal_timeframes": [tf_reg, tf_reg_confirm, tf_stoch],
+            "signal_timeframes": [tf_reg, tf_stoch],
             "structure_tf": None,
             "regression_tf": tf_reg,
             "regression_confirm_tf": tf_reg_confirm,
@@ -681,11 +680,11 @@ class BotHub:
                 "last_lower": regression.last_lower,
                 "timeframe": tf_reg,
                 "confirm_tf": tf_reg_confirm,
-                "confirm_mode": "zone",
+                "confirm_mode": "display_only",
                 "confirm_zone": zone_name,
                 "confirm_zone_ok": zone_ok,
-                "confirm_hit": zone_name if zone_ok else None,
-                "confirm_signal": zone_side if zone_ok else None,
+                "confirm_hit": None,
+                "confirm_signal": None,
                 "confirm_last_base": regression_confirm.last_base,
                 "confirm_last_upper": regression_confirm.last_upper,
                 "confirm_last_lower": regression_confirm.last_lower,

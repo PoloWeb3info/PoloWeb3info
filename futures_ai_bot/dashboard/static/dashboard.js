@@ -141,25 +141,25 @@
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
       regression_signal_ok: { icon: "R", cls: "ok", text: "4h Regression signal — trade allowed" },
       reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch agree — trade allowed" },
-      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h+1h zone + 30m Stoch agree — place" },
+      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h arm + 30m Stoch agree — place" },
       reg_arm_confirmed: {
         icon: "RS",
         cls: "ok",
-        text: "4h armed + 1h zone + 30m Stoch + cool-down — place",
+        text: "4h armed + 30m Stoch + cool-down — place",
       },
-      reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "4h armed + confirm Reg — place" },
-      reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "4h armed + 1h Reg confirmed — place" },
-      reg_mtf_confirmed: { icon: "R", cls: "ok", text: "4h+1h Reg agree — trade allowed" },
+      reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "4h armed + 30m Stoch — place" },
+      reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "4h armed + 30m Stoch — place" },
+      reg_mtf_confirmed: { icon: "R", cls: "ok", text: "4h Reg arm confirmed — trade allowed" },
       bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "Legacy triple align (disabled)" },
       mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "Structure clear (optional)" },
       tf_not_aligned: { icon: "≠", cls: "wait", text: "Structure unclear — wait" },
-      reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "4h & 1h Reg disagree — wait" },
-      reg_tf_not_ready: { icon: "R", cls: "wait", text: "Waiting 1h Reg line break confirm" },
-      waiting_30m_confirm: { icon: "R", cls: "wait", text: "4h armed — waiting confirm Reg same side" },
+      reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "Legacy 4h/1h disagree (unused)" },
+      reg_tf_not_ready: { icon: "R", cls: "wait", text: "Legacy 1h confirm wait (unused)" },
+      waiting_30m_confirm: { icon: "R", cls: "wait", text: "Legacy confirm-Reg wait (unused)" },
       waiting_reg_confirm: {
         icon: "R",
         cls: "wait",
-        text: "4h armed — waiting 1h zone (BUY: below Base / SELL: above Base)",
+        text: "Legacy 1h zone wait (removed — 4h → 30m Stoch)",
       },
       waiting_cool_down: {
         icon: "❄",
@@ -210,8 +210,9 @@
       reg_base_touch_sell: { icon: "R", cls: "ok", text: "4h uptrend Base touch → next bearish — SELL arm" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
       regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch path" },
-      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+1h zone + 30m Stoch path" },
-      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 1h zone + 30m Stoch (no time limit)" },
+      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h arm + 30m Stoch path" },
+      regression_arm_confirm: { icon: "RS", cls: "ok", text: "4h arm → 30m Stoch (no time limit)" },
+      regression_arm_stoch: { icon: "RS", cls: "ok", text: "4h arm → 30m Stoch → cool-down" },
       stoch_not_ready: { icon: "S", cls: "wait", text: "30m Stochastic not ready — wait" },
       stoch_not_confirming: { icon: "S", cls: "wait", text: "4h armed — waiting 30m Stoch same side" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
@@ -260,12 +261,12 @@
       place_ready: { label: "Place ready", mean: "সব confirm মিলেছে — place হতে পারে", cls: "ok" },
       waiting_30m_confirm: {
         label: "waiting_reg_confirm",
-        mean: "4h arm আছে, 1h same side এখনো নেই",
+        mean: "Legacy 1h wait (removed from place path)",
         cls: "wait",
       },
       waiting_reg_confirm: {
         label: "waiting_reg_confirm",
-        mean: "4h arm আছে — 1h zone (BUY below Base / SELL above Base) এখনো নেই",
+        mean: "Legacy — 1h zone gate removed; place is 4h → 30m Stoch → cool-down",
         cls: "wait",
       },
       waiting_cool_down: {
@@ -285,7 +286,7 @@
       },
       stoch_not_confirming: {
         label: "stoch_not_confirming",
-        mean: "4h(+1h zone) আছে, 30m Stoch opposite",
+        mean: "4h arm আছে, 30m Stoch opposite"
         cls: "wait",
       },
       stoch_not_ready: {
@@ -315,7 +316,7 @@
       },
       waiting_recheck: {
         label: "waiting_recheck",
-        mean: "10m পেরিয়েছে — একই signal_id; 4h+1h+Stoch+cool-down+score আবার strong হওয়ার অপেক্ষা",
+        mean: "10m পেরিয়েছে — একই signal_id; 4h+Stoch+cool-down+score আবার strong হওয়ার অপেক্ষা"
         cls: "wait",
       },
       one_place_per_signal: {
@@ -768,19 +769,19 @@
       ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
       : "no hit";
     const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "1h";
-    const confirmSig = ch.confirm_signal || "";
     const confirmZone = ch.confirm_zone || ch.confirm_hit || "";
-    const confirmZoneOk = !!ch.confirm_zone_ok;
-    const confirmHit = confirmZoneOk
-      ? `${String(confirmZone).replace(/_/g, " ")}→${confirmSig || "—"}`
-      : confirmZone
-        ? `waiting ${String(confirmZone).replace(/_/g, " ")}`
-        : "waiting zone";
+    const confirmMode = ch.confirm_mode || "display_only";
+    const confirmHit =
+      confirmMode === "display_only"
+        ? `chart only${confirmZone ? ` · ${String(confirmZone).replace(/_/g, " ")}` : ""}`
+        : confirmZone
+          ? String(confirmZone).replace(/_/g, " ")
+          : "—";
     const stochMove = st.move || "—";
     const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
     const armed = a.armed || {};
     const armPill = armed.side
-      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait confirm)`
+      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait Stoch)`
       : "No 4h arm";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
@@ -809,11 +810,11 @@
         <span class="meta-pill"><span class="reason-ico">═</span>Touch↑ ${counts.reg_base_touch_buy ?? 0}/↓ ${counts.reg_base_touch_sell ?? 0}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "1h", "30m"]).join(" + ")}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "30m"]).join(" + ")}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_arm_confirm")} ${place ? reasonChip(d.reason || "reg_arm_confirmed") : ""}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_arm_stoch")} ${place ? reasonChip(d.reason || "reg_arm_confirmed") : ""}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);

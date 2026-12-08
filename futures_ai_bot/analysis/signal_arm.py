@@ -1,4 +1,4 @@
-"""4h Reg arm: hold candidate side until 1h Reg + 2h Stoch confirm (no time limit)."""
+"""4h Reg arm: hold candidate side until 30m Stoch confirm (no time limit)."""
 
 from __future__ import annotations
 
