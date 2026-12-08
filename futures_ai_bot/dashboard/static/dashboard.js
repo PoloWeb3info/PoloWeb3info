@@ -590,40 +590,61 @@
     });
   }
 
+  function clearChartSeries() {
+    try {
+      if (candleSeries) {
+        candleSeries.setData([]);
+        candleSeries.setMarkers([]);
+      }
+      if (volumeSeries) volumeSeries.setData([]);
+      if (stochKSeries) stochKSeries.setData([]);
+      if (stochDSeries) stochDSeries.setData([]);
+      [regBaseSeries, regUpSeries, regDownSeries, reg30BaseSeries, reg30UpSeries, reg30DownSeries].forEach(
+        (s) => {
+          try {
+            if (s) s.setData([]);
+          } catch (_) {}
+        }
+      );
+    } catch (_) {}
+  }
+
   async function switchChartPair(symbol) {
     if (!symbol) return;
-    $("symbol").value = symbol;
+    const sym = String(symbol).replace("/", "").toUpperCase();
+    $("symbol").value = sym;
     userPinnedView = false;
     chartBootstrapped = false;
-    updateFollowBtn();
-    clearPriceLines();
+    // Force next drawChart to treat this as a new context (same 4h times ≠ same pair)
+    lastChartSymbol = null;
     lastCandleSig = "";
     lastMarkerSig = "";
     lastRegSig = "";
     lastStochSig = "";
-    if (candleSeries) candleSeries.setMarkers([]);
-    if (regBaseSeries) regBaseSeries.setData([]);
-    if (regUpSeries) regUpSeries.setData([]);
-    if (regDownSeries) regDownSeries.setData([]);
-    if (reg30BaseSeries) reg30BaseSeries.setData([]);
-    if (reg30UpSeries) reg30UpSeries.setData([]);
-    if (reg30DownSeries) reg30DownSeries.setData([]);
-    if (stochKSeries) stochKSeries.setData([]);
-    if (stochDSeries) stochDSeries.setData([]);
+    updateFollowBtn();
+    clearPriceLines();
+    clearChartSeries();
     const title = $("chart-title");
-    if (title) title.textContent = `Chart · ${symbol}`;
-    renderPairTabs(symbol);
+    if (title) title.textContent = `Chart · ${sym}`;
+    renderPairTabs(sym);
     try {
       const st = await api("/api/controls", {
         method: "POST",
         body: JSON.stringify({
-          symbol,
+          symbol: sym,
           interval: $("interval").value || "4h",
           chart_source: $("chart-source").value || "live",
         }),
       });
       applyControls(st.controls);
       if (st.analyses) state.analyses = st.analyses;
+      // Prefer chart from controls response (fresh klines); fall back to full state
+      if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
+        if (!state) state = {};
+        state.controls = st.controls || state.controls;
+        state.chart = st.chart;
+        drawChart(st.chart);
+      }
       const snap = await api("/api/state");
       ingest(snap);
       // Re-render lists scoped to this pair only
@@ -1354,7 +1375,13 @@
     if (!tvChart || !candleSeries) return;
     const light = !!opts.light;
     const candles = (chart && chart.candles) || [];
-    const focus = String(chart?.symbol || state?.controls?.symbol || chartSymbol()).toUpperCase();
+    const wantSym = String(state?.controls?.symbol || chartSymbol()).toUpperCase();
+    const chartSym = chart?.symbol != null && chart.symbol !== ""
+      ? String(chart.symbol).toUpperCase()
+      : "";
+    // Drop stale WS/state chart payloads for a different pair
+    if (chartSym && wantSym && chartSym !== wantSym) return;
+    const focus = chartSym || wantSym;
     const markers = ((chart && chart.markers) || []).filter((m) => {
       const ms = String(m.symbol || focus).toUpperCase();
       return ms === focus && m.price != null && Number(m.price) > 0;
@@ -1425,18 +1452,22 @@
       }
     }
     const last = data[data.length - 1];
+    const mid = data[Math.floor(data.length / 2)] || last;
+    const first = data[0];
+    // Include first/mid closes so pair switches (same 4h grid, different OHLC) force setData.
+    // Live ticks only move the last bar → seriesId stays stable → update(last) is safe.
+    const seriesId = last
+      ? `${symbol}:${interval}:${data.length}:${first.time}:${last.time}:${first.close}:${mid.close}`
+      : "";
     const candleSig = last
-      ? `${data.length}:${data[0].time}:${last.time}:${last.open}:${last.high}:${last.low}:${last.close}`
+      ? `${seriesId}:${last.open}:${last.high}:${last.low}:${last.close}`
       : "";
 
-    // Full setData only when series shape changes — otherwise update last bar (keeps pan smooth)
+    // Full setData on pair/TF/history change; light path may update only the last bar
     if (!light || contextChanged || candleSig !== lastCandleSig) {
-      const lenChanged =
-        !lastCandleSig ||
-        candleSig.split(":")[0] !== lastCandleSig.split(":")[0] ||
-        candleSig.split(":")[1] !== lastCandleSig.split(":")[1] ||
-        candleSig.split(":")[2] !== lastCandleSig.split(":")[2];
-      if (contextChanged || lenChanged || !lastCandleSig) {
+      const prevSeriesId = lastCandleSig ? lastCandleSig.split(":").slice(0, 7).join(":") : "";
+      const sameSeries = !!prevSeriesId && prevSeriesId === seriesId;
+      if (contextChanged || !lastCandleSig || !sameSeries || !light) {
         candleSeries.setData(data);
         const vols = candles
           .map((c) => {
@@ -1650,22 +1681,11 @@
         lastRegSig = "";
         lastStochSig = "";
         lastMarkerSig = "";
-        lastChartInterval = interval;
+        lastChartInterval = null;
+        lastChartSymbol = null;
         updateFollowBtn();
         // Clear stale TF bars immediately so prior interval cannot flash mid-fetch
-        try {
-          if (candleSeries) candleSeries.setData([]);
-          if (volumeSeries) volumeSeries.setData([]);
-          if (stochKSeries) stochKSeries.setData([]);
-          if (stochDSeries) stochDSeries.setData([]);
-          [regBaseSeries, regUpSeries, regDownSeries, reg30BaseSeries, reg30UpSeries, reg30DownSeries].forEach(
-            (s) => {
-              try {
-                if (s) s.setData([]);
-              } catch (_) {}
-            }
-          );
-        } catch (_) {}
+        clearChartSeries();
         bar.querySelectorAll("button[data-tf]").forEach((b) => {
           b.classList.toggle("active", b.getAttribute("data-tf") === interval);
         });
@@ -1678,6 +1698,12 @@
           }),
         });
         applyControls(st.controls);
+        if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
+          if (!state) state = {};
+          state.controls = st.controls || state.controls;
+          state.chart = st.chart;
+          drawChart(st.chart);
+        }
         ingest(await api("/api/state"));
       };
     });
@@ -1725,8 +1751,18 @@
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
       if (msg.chart) {
-        state.chart = { ...(state.chart || {}), ...msg.chart };
-        drawChart(state.chart, { light: true });
+        const focus = String(state?.controls?.symbol || chartSymbol()).toUpperCase();
+        const incoming = String(msg.chart.symbol || msg.symbol || "").toUpperCase();
+        if (incoming && focus && incoming !== focus) {
+          // Stale tick for a different pair — keep current chart
+        } else {
+          state.chart = {
+            ...(state.chart || {}),
+            ...msg.chart,
+            symbol: incoming || focus,
+          };
+          drawChart(state.chart, { light: true });
+        }
       } else {
         syncMarkLine(state.mark_price);
       }
@@ -1749,8 +1785,16 @@
       if (msg.exchange_positions) state.exchange_positions = msg.exchange_positions;
       if (msg.open_orders) state.open_orders = msg.open_orders;
       if (msg.chart) {
-        state.chart = { ...(state.chart || {}), ...msg.chart };
-        drawChart(state.chart);
+        const focus = String(state?.controls?.symbol || chartSymbol()).toUpperCase();
+        const incoming = String(msg.chart.symbol || "").toUpperCase();
+        if (!incoming || !focus || incoming === focus) {
+          state.chart = {
+            ...(state.chart || {}),
+            ...msg.chart,
+            symbol: incoming || focus,
+          };
+          drawChart(state.chart);
+        }
       }
       renderOpens(state.open_trades);
       renderExPos(state.exchange_positions);

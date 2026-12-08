@@ -262,7 +262,15 @@ class BotHub:
                 elif mt == "ISOLATED":
                     c.margin_type = "ISOLATED"
             if "symbol" in patch and patch["symbol"]:
-                c.symbol = str(patch["symbol"]).replace("/", "").upper()
+                new_sym = str(patch["symbol"]).replace("/", "").upper()
+                if new_sym != c.symbol:
+                    # Drop prior-pair candles immediately so chart never keeps
+                    # old OHLC under the new symbol (same 4h timestamps).
+                    c.symbol = new_sym
+                    self.candles = []
+                    self._last_kline_fetch = 0.0
+                else:
+                    c.symbol = new_sym
             if "watchlist" in patch and isinstance(patch["watchlist"], (list, tuple)):
                 cleaned = []
                 for s in patch["watchlist"]:
@@ -1038,8 +1046,10 @@ class BotHub:
                         "analyses": self.analyses,
                         "ts": time.time(),
                         "chart": {
+                            # symbol required — clients reject / avoid merging stale pair OHLC
+                            "symbol": self.controls.symbol,
                             "candles": self.candles[-180:],
-                            "markers": self._markers(),
+                            "markers": self._markers(self.controls.symbol),
                             "interval": self.controls.interval,
                             "source": self.controls.chart_source,
                         },

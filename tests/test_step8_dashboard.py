@@ -83,3 +83,26 @@ def test_hub_place_trade_has_sl_tp() -> None:
     assert trade.get("tp") is not None
     assert trade["tp"] > trade["entry_price"]
     assert trade.get("use_fixed_tp") is True
+
+
+def test_symbol_change_clears_stale_candles() -> None:
+    """Pair switch must not keep prior-pair OHLC under the new symbol."""
+    import asyncio
+
+    hub = BotHub()
+    hub.seed_candles(n=40, start_price=100.0)
+    hub.controls.symbol = "BTCUSDT"
+    assert len(hub.candles) >= 10
+    asyncio.run(hub.update_controls({"symbol": "ETHUSDT"}))
+    assert hub.controls.symbol == "ETHUSDT"
+    assert hub.candles == []
+
+
+def test_controls_symbol_response_includes_chart(client: TestClient) -> None:
+    client.post("/api/login", json={"password": "test-admin-secret"})
+    res = client.post("/api/controls", json={"symbol": "ETHUSDT", "chart_source": "demo"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["controls"]["symbol"] == "ETHUSDT"
+    assert "chart" in body
+    assert body["chart"]["symbol"] == "ETHUSDT"
