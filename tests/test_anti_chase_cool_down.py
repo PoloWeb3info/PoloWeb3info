@@ -276,18 +276,100 @@ def test_buy_blocks_long_into_dump_mirror() -> None:
     assert m.get("stretch_down") is not None and float(m["stretch_down"]) >= 1.5
 
 
-def test_evaluate_allows_after_pullback_near_extreme() -> None:
+def _pump_then_shallow_pullback() -> list[dict]:
+    """Stay extended vs swing_low but pull ≥0.5 ATR from swing_high (same-dir clear)."""
+    rows = _pump_candles(n=50)[:-1]
+    px = float(rows[-1]["close"])
+    # Two mild red bars — fade from highs without revisiting swing low
+    for _ in range(2):
+        o = px
+        c = px * 0.992
+        rows.append(
+            {
+                "open_time": len(rows) * 3_600_000,
+                "open": o,
+                "high": o * 1.001,
+                "low": c * 0.999,
+                "close": c,
+                "volume": 1500.0,
+            }
+        )
+        px = c
+    rows.append(
+        {
+            "open_time": len(rows) * 3_600_000,
+            "open": px,
+            "high": px * 1.002,
+            "low": px * 0.998,
+            "close": px,
+            "volume": 1200.0,
+        }
+    )
+    return rows
+
+
+def test_evaluate_allows_same_dir_pullback_without_near_extreme() -> None:
+    """Same-dir clear on pullback alone — near_extreme is soft, not required."""
     cool = evaluate_anti_chase(
         side="BUY",
-        candles=_cooled_pullback_candles(),
+        candles=_pump_then_shallow_pullback(),
         last_base=100.0,
-        atr_stretch=1.2,
-        consecutive_bars=3,
-        pullback_atr=0.35,
-        near_extreme_atr=1.5,
+        atr_stretch=1.75,
+        consecutive_bars=5,
+        pullback_atr=0.5,
+        near_extreme_atr=0.25,  # tiny → near_extreme_ok false while still extended
     )
     assert cool.ok is True, cool.as_dict()
     assert cool.reason == "cool_down_ok"
+    assert cool.metrics.get("extended") is True
+    assert cool.metrics.get("pullback_ok") is True
+    assert cool.metrics.get("near_extreme_ok") is False
+    assert "anti_chase_cleared" in cool.notes
+    assert "waiting_near_pullback_extreme" not in cool.rejects
+
+
+def test_adverse_sell_pullback_alone_still_blocks() -> None:
+    """ZETA/H-style: mild fade from highs with RSI still hot must stay blocked."""
+    candles = _zeta_h_like_pump_near_highs()
+    # Add a small red fade (not enough to cool RSI to ≤55)
+    body = [c for c in candles]
+    last_closed = body[-2]
+    px = float(last_closed["close"])
+    body[-1] = {
+        "open_time": last_closed["open_time"] + 3_600_000,
+        "open": px,
+        "high": px * 1.002,
+        "low": px * 0.97,
+        "close": px * 0.975,
+        "volume": 2000.0,
+    }
+    body.append(
+        {
+            "open_time": body[-1]["open_time"] + 3_600_000,
+            "open": body[-1]["close"],
+            "high": float(body[-1]["close"]) * 1.01,
+            "low": float(body[-1]["close"]) * 0.99,
+            "close": float(body[-1]["close"]) * 1.001,
+            "volume": 1500.0,
+        }
+    )
+    cool = evaluate_anti_chase(
+        side="SELL",
+        candles=body,
+        last_base=0.05,
+        atr_stretch=1.75,
+        rsi_hot=70.0,
+        rsi_cool_buy_max=55.0,
+        pullback_atr=0.5,
+        drop_forming=True,
+    )
+    assert cool.ok is False, cool.as_dict()
+    assert cool.reason == "waiting_cool_down"
+    assert cool.metrics.get("adverse_chase") is True or cool.metrics.get("rsi_extreme") is True
+    assert "waiting_near_pullback_extreme" not in cool.rejects
+    assert "adverse_need_rsi_or_base" in cool.rejects or "rsi_extreme" in "".join(cool.rejects) or any(
+        "upside_stretch" in r for r in cool.rejects
+    )
 
 
 def _zone_buy(reg):

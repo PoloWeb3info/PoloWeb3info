@@ -3,8 +3,11 @@
 After 4h Reg arm + 30m Stoch confirm, block place while price is still
 chasing: mid-pump (BUY into strength) or mid-dump (SELL into weakness), and also
 block SELL into a hot pump (upside stretch / RSI hot) and BUY into a cold dump
-(downside stretch / RSI cold). Allow after pullback toward Reg base and/or RSI
-cool from extreme, preferring entries nearer the pullback extreme.
+(downside stretch / RSI cold).
+
+Clear rules (near_extreme is soft note only — not a hard gate):
+- Same-direction chase: pullback_ok OR rsi_cool_ok OR near_base_ok
+- Adverse (ZETA/H-style): rsi_cool_ok OR near_base_ok only (bare pullback insufficient)
 
 No order-book. Not a profitability promise.
 """
@@ -330,7 +333,6 @@ def evaluate_anti_chase(
                 and rsi >= float(rsi_cool_sell_min)
             )
 
-    cool_signal = pullback_ok or near_base_ok or rsi_cool_ok
     if pullback_ok:
         notes.append("pullback_ok")
     if near_base_ok:
@@ -340,31 +342,34 @@ def evaluate_anti_chase(
     if near_extreme_ok:
         notes.append("near_pullback_extreme")
 
+    # Adverse (ZETA/H): bare pullback is not enough — need RSI cool or near Reg base.
+    # Same-direction: pullback / RSI cool / near base all clear (near_extreme soft only).
+    if adverse_chase:
+        clear_signal = near_base_ok or rsi_cool_ok
+        if pullback_ok and not clear_signal:
+            notes.append("adverse_need_rsi_or_base")
+    else:
+        clear_signal = pullback_ok or near_base_ok or rsi_cool_ok
+
     metrics.update(
         {
             "pullback_ok": pullback_ok,
             "near_base_ok": near_base_ok,
             "rsi_cool_ok": rsi_cool_ok,
             "near_extreme_ok": near_extreme_ok,
+            "clear_signal": clear_signal,
+            "adverse_chase": adverse_chase,
         }
     )
 
-    # Prefer nearer pullback extreme once cool evidence exists
-    if cool_signal and near_extreme_ok:
+    if clear_signal:
+        cleared_notes = ["anti_chase_cleared"]
+        if near_extreme_ok:
+            cleared_notes.append("near_extreme_soft")
         return CoolDownResult(
             ok=True,
             reason="cool_down_ok",
-            notes=tuple(dict.fromkeys(notes + ["anti_chase_cleared"])),
-            metrics=metrics,
-        )
-
-    if cool_signal and not near_extreme_ok:
-        # Cooled but still not near extreme — keep waiting for better entry
-        return CoolDownResult(
-            ok=False,
-            reason="waiting_cool_down",
-            rejects=("anti_chase", "waiting_near_pullback_extreme"),
-            notes=tuple(dict.fromkeys(notes + ["prefer_near_extreme"])),
+            notes=tuple(dict.fromkeys(notes + cleared_notes)),
             metrics=metrics,
         )
 
@@ -382,6 +387,8 @@ def evaluate_anti_chase(
         why.append(f"rsi_extreme={rsi:.1f}")
     if climax_ft:
         why.append("volume_climax_follow_through")
+    if adverse_chase and pullback_ok and not (near_base_ok or rsi_cool_ok):
+        why.append("adverse_need_rsi_or_base")
     return CoolDownResult(
         ok=False,
         reason="waiting_cool_down",

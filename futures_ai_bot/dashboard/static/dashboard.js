@@ -373,13 +373,13 @@
     if (m.rsi_cool_ok === true) bits.push("RSI_cool");
     else if (m.rsi_cool_ok === false && cool.ok === false && m.extended) bits.push("RSI_hot");
     if (m.near_extreme_ok === true) bits.push("near_ext");
-    else if (m.near_extreme_ok === false && cool.ok === false) bits.push("not_near_ext");
+    if (m.adverse_chase && m.pullback_ok && cool.ok === false) bits.push("need_rsi_cool");
     (cool.rejects || []).forEach((r) => {
       const s = String(r || "");
       if (!s || s === "anti_chase" || s === "waiting_cool_down") return;
       if (bits.some((b) => b.includes(s.split("=")[0]))) return;
       if (
-        /stretch|consecutive|volume|still_extended|near|climax|prefer/i.test(s)
+        /stretch|consecutive|volume|still_extended|climax|adverse_need|rsi_extreme/i.test(s)
       ) {
         bits.push(s);
       }
