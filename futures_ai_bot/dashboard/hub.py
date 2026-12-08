@@ -43,7 +43,7 @@ class DashboardControls:
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "1h"
     stop_loss_pct: float = 0.8
-    take_profit_pct: float = 2.0
+    take_profit_pct: float = 1.5
     chart_source: str = "live"  # live public fapi | demo
     kill_switch: bool = False
     trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE

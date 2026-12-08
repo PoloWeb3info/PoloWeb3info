@@ -123,11 +123,11 @@ class FuturesSettings:
 
     # Protective exits (paper/live)
     stop_loss_pct: float = 0.8
-    take_profit_pct: float = 2.0
+    take_profit_pct: float = 1.5
     # True = place fixed % TP algo on every Public Lead/paper entry (still flip on opposite)
     # When smart_sl_tp is on, fixed % path is bypassed at place time.
     use_fixed_take_profit: bool = True
-    # Chart-based Smart SL/TP off by default — fixed 0.8% SL / 2% TP places more reliably
+    # Chart-based Smart SL/TP off by default — fixed 0.8% SL / 1.5% TP places more reliably
     # on exchange-min notional pairs (Smart cash-cap was skipping structure_sl_too_wide).
     smart_sl_tp: bool = False
     max_sl_usd: float = 0.5
@@ -322,7 +322,7 @@ def load_settings() -> FuturesSettings:
         ),
         anti_chase_lookback=max(6, _env_int("ANTI_CHASE_LOOKBACK", 12)),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 0.8),
-        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 2.0),
+        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
         smart_sl_tp=_env_bool("SMART_SL_TP", False),
         max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 0.5)),

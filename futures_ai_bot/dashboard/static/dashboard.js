@@ -762,7 +762,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip on"><span class="dot"></span>Fixed 0.8% SL / 2% TP · flip on reverse</span>
+      <span class="status-chip on"><span class="dot"></span>Fixed 0.8% SL / 1.5% TP · flip on reverse</span>
       <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
@@ -1043,7 +1043,7 @@
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 0.8;
     if ($("tp-pct")) {
-      $("tp-pct").value = c.take_profit_pct ?? 2;
+      $("tp-pct").value = c.take_profit_pct ?? 1.5;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value =
@@ -2191,7 +2191,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.value) || 2,
+        take_profit_pct: Number($("tp-pct")?.value) || 1.5,
         trigger_type: $("trigger-type").value,
         mode,
       }),
