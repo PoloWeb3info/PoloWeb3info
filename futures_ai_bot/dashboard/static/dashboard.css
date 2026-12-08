@@ -345,6 +345,25 @@ button.pair-chip:hover { border-color: var(--accent); }
   border-radius: 10px;
   background: #0c1117;
 }
+.gate-pipe-head {
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--line);
+  background: #0f141b;
+}
+.gate-tabs {
+  margin-bottom: 6px;
+}
+.gate-tab .gate-ico {
+  display: inline-block;
+  width: 0.9em;
+  text-align: center;
+  opacity: 0.85;
+  margin-right: 2px;
+}
+.gate-pairs-panel {
+  padding: 10px;
+  min-height: 72px;
+}
 .cool-gate-banner {
   padding: 8px 10px;
   font-size: 0.78rem;

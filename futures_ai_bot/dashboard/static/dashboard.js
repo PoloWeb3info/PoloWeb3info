@@ -35,6 +35,7 @@
   let lastRegSig = "";
   let lastStochSig = "";
   let historyTab = "live"; // live | tp | sl | all
+  let gateTab = "live"; // live | vbr | vol | choch
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
@@ -502,141 +503,156 @@
     return r || "unknown";
   }
 
+  function classifyPipelineStep(a) {
+    const d = a?.decision || {};
+    const v = a?.vbr || {};
+    const reason = normalizeGateReason(d.reason || v.reason);
+    const vReason = String(v.reason || "");
+    const state = String(v.state || "");
+    const side = d.side || v.side || "";
+    const vol =
+      v.break_volume_ratio != null && Number.isFinite(Number(v.break_volume_ratio))
+        ? Number(v.break_volume_ratio)
+        : null;
+    const volTxt = vol != null ? `vol×${vol.toFixed(2)}` : "";
+
+    if (a?.status === "error") {
+      return { step: "vol", side: "", note: a.why || "error" };
+    }
+    if (!a || !Object.keys(a).length || a.status === "warming") {
+      return { step: "vol", side: "", note: "warming" };
+    }
+    if (d.ok) {
+      return { step: "live", side, note: reason || "place ready" };
+    }
+
+    const chochReasons = new Set([
+      "missing_choch_confirm",
+      "choch_against_side",
+      "choch_confirm_stale",
+      "vbr_ok_waiting_choch",
+    ]);
+    if (chochReasons.has(reason) || vReason === "vbr_strong_break" || vReason === "vbr_retest_hold") {
+      return {
+        step: "choch",
+        side,
+        note: [side, volTxt, reason || vReason].filter(Boolean).join(" · "),
+      };
+    }
+
+    const breakDone = new Set([
+      "vbr_waiting_retest",
+      "vbr_retest_disabled",
+      "vbr_waiting_hold",
+      "vbr_late_pump",
+      "vbr_retest_failed",
+      "vbr_setup_invalidated",
+      "vbr_entry_zone_missed",
+      "vbr_htf_against",
+      "vbr_retest_timeout",
+      "vbr_strong_break",
+      "vbr_strong_break_choch",
+      "signal_already_placed",
+      "waiting_recheck",
+    ]);
+    const breakStates = new Set(["BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL", "INVALID"]);
+    if (
+      breakDone.has(reason) ||
+      breakDone.has(vReason) ||
+      breakStates.has(state) ||
+      (v.break_time != null && reason !== "vbr_waiting_break" && vReason !== "vbr_waiting_break")
+    ) {
+      return {
+        step: "vbr",
+        side,
+        note: [side, volTxt, reason || vReason || state].filter(Boolean).join(" · "),
+      };
+    }
+
+    return {
+      step: "vol",
+      side,
+      note: [side, reason || vReason || "need vol≥1.5× break"].filter(Boolean).join(" · "),
+    };
+  }
+
   function renderGateMeter() {
     const el = $("gate-meter");
     if (!el) return;
     const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
-    const buckets = new Map();
-
-    const push = (code, sym, extra) => {
-      if (!buckets.has(code)) buckets.set(code, []);
-      buckets.get(code).push({ sym, extra: extra || "" });
+    const tabs = {
+      live: {
+        id: "live",
+        ico: "●",
+        label: "Live",
+        mean: "Signal ready — all steps passed (place path)",
+        rows: [],
+      },
+      vbr: {
+        id: "vbr",
+        ico: "▲",
+        label: "Break",
+        mean: "VBR level already broken (volume break done)",
+        rows: [],
+      },
+      vol: {
+        id: "vol",
+        ico: "▣",
+        label: "Vol 1.5×",
+        mean: "Waiting volume ≥1.5× breakout on the VBR level",
+        rows: [],
+      },
+      choch: {
+        id: "choch",
+        ico: "⇄",
+        label: "CHoCH",
+        mean: "VBR ok — waiting / blocked on same-side CHoCH",
+        rows: [],
+      },
     };
 
     pairs.forEach((sym) => {
-      const a = analyses[sym];
-      if (!a || !Object.keys(a).length) {
-        push("warming", sym, "");
-        return;
-      }
-      if (a.status === "error") {
-        push("error", sym, a.why || "");
-        return;
-      }
-      if (a.status === "warming") {
-        push("warming", sym, a.why || "");
-        return;
-      }
-      const d = a.decision || {};
-      const coolBits = coolDownSummary(a);
-      const consume = a.consume || {};
-      const rem =
-        consume.block_remaining_sec != null && Number(consume.block_remaining_sec) > 0
-          ? `${Math.ceil(Number(consume.block_remaining_sec) / 60)}m left`
-          : "";
-      if (d.ok) {
-        const side = d.side || "";
-        const extra = [side, coolBits || "cool_down_ok"].filter(Boolean).join(" · ");
-        push("place_ready", sym, extra);
-        return;
-      }
-      const reason = normalizeGateReason(d.reason);
-      const armed = a.armed || {};
-      const base = [
-        armed.side ? `arm ${armed.side}` : "",
-        d.side && !armed.side ? d.side : "",
-        d.score != null && reason === "score_below_floor" ? `score ${fmtNum(d.score, 0)}` : "",
-      ];
-      if (reason === "waiting_cool_down") {
-        push(reason, sym, [d.side || armed.side || "", coolBits].filter(Boolean).join(" · "));
-        return;
-      }
-      if (reason === "signal_already_placed" || reason === "signal_discarded") {
-        push(
-          "signal_already_placed",
-          sym,
-          [d.side || "", rem || "already placed — no re-order", coolBits]
-            .filter(Boolean)
-            .join(" · ")
-        );
-        return;
-      }
-      if (reason === "waiting_recheck") {
-        push(
-          reason,
-          sym,
-          [d.side || armed.side || "", "blocked (one-shot)", coolBits || d.reason]
-            .filter(Boolean)
-            .join(" · ")
-        );
-        return;
-      }
-      const extra = [...base, reason === "waiting_reg_confirm" ? "" : coolBits]
-        .filter(Boolean)
-        .join(" · ");
-      push(reason, sym, extra);
+      const hit = classifyPipelineStep(analyses[sym]);
+      const bucket = tabs[hit.step] || tabs.vol;
+      bucket.rows.push({ sym, extra: hit.note || "", side: hit.side || "" });
     });
 
-    const order = [
-      "place_ready",
-      "waiting_cool_down",
-      "cool_down_ok",
-      "anti_chase",
-      "waiting_reg_confirm",
-      "waiting_30m_confirm",
-      "stoch_not_confirming",
-      "stoch_not_ready",
-      "score_below_floor",
-      "waiting_recheck",
-      "signal_already_placed",
-      "signal_discarded",
-      "one_place_per_signal",
-      "regression_no_channel_hit",
-      "warming",
-      "error",
-    ];
-    const codes = [
-      ...order.filter((c) => buckets.has(c)),
-      ...[...buckets.keys()].filter((c) => !order.includes(c)).sort(),
-    ];
+    if (!["live", "vbr", "vol", "choch"].includes(gateTab)) gateTab = "live";
+    const active = tabs[gateTab] || tabs.live;
 
-    if (!codes.length) {
-      el.innerHTML = `<div class="muted">No watchlist analysis yet</div>`;
-      return;
-    }
+    const tabBtns = ["live", "vbr", "vol", "choch"]
+      .map((id) => {
+        const t = tabs[id];
+        const on = id === gateTab ? " active-tab" : "";
+        return `<button type="button" class="ghost history-tab gate-tab${on}" data-gate="${id}">
+          <span class="gate-ico" aria-hidden="true">${t.ico}</span> ${t.label}
+          <b>${t.rows.length}</b>
+        </button>`;
+      })
+      .join("");
 
-    const coolPending = buckets.get("waiting_cool_down") || [];
-    const coolHead =
-      coolPending.length > 0
-        ? `<div class="cool-gate-banner wait">Momentum Cool-Down Gate (Option A) — <b>${coolPending.length}</b> pair(s) waiting: stretch / RSI / volume flags on chips</div>`
-        : `<div class="cool-gate-banner ok">Momentum Cool-Down Gate (Option A) — no pairs blocked on cool-down right now</div>`;
+    const chips = active.rows
+      .map((r) => {
+        const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
+        const side = r.side ? `<span class="gate-extra">${r.side}</span>` : "";
+        return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${side}</button>`;
+      })
+      .join("");
 
-    el.innerHTML = `${coolHead}<table class="gate-table">
-      <thead><tr><th>অবস্থা</th><th>কয়টা</th><th>মানে + pending pairs (+ cool flags)</th></tr></thead>
-      <tbody>
-        ${codes
-          .map((code) => {
-            const meta = gateBucketMeta(code);
-            const rows = buckets.get(code) || [];
-            const chips = rows
-              .map((r) => {
-                const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
-                return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${
-                  r.extra ? `<span class="gate-extra">${r.extra}</span>` : ""
-                }</button>`;
-              })
-              .join("");
-            return `<tr class="gate-row ${meta.cls}${code === "waiting_cool_down" ? " cool-row" : ""}">
-              <td><code>${meta.label}</code></td>
-              <td class="gate-count">${rows.length}</td>
-              <td><div class="gate-mean">${meta.mean}</div><div class="gate-pairs">${chips || "—"}</div></td>
-            </tr>`;
-          })
-          .join("")}
-      </tbody>
-    </table>`;
+    el.innerHTML = `
+      <div class="gate-pipe-head">
+        <div class="history-tabs gate-tabs" role="tablist" aria-label="Signal steps">${tabBtns}</div>
+        <div class="gate-mean">${active.mean}</div>
+      </div>
+      <div class="gate-pairs gate-pairs-panel">${chips || `<span class="muted">No pairs in ${active.label}</span>`}</div>`;
 
+    el.querySelectorAll("button.gate-tab[data-gate]").forEach((btn) => {
+      btn.onclick = () => {
+        gateTab = btn.getAttribute("data-gate") || "live";
+        renderGateMeter();
+      };
+    });
     el.querySelectorAll("button[data-pair]").forEach((btn) => {
       btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
     });
