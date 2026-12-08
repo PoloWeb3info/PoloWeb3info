@@ -43,13 +43,18 @@ def test_strong_break_on_forming_candle_only() -> None:
         level_mode="latest",
         vol_mult=1.5,
         allow_break_entry=True,
-        break_sl_atr=0.25,
+        break_sl_atr=0.15,
+        max_risk_atr=0.75,
     )
     assert snap.ok is True
     assert snap.reason == "vbr_strong_break"
     assert snap.side == "BUY"
     assert "same_candle_only" in snap.notes
     assert any(m.get("text") == "ENTRY" for m in snap.markers)
+    assert snap.atr is not None and snap.sl is not None and snap.tp is not None
+    risk = 101.5 - float(snap.sl)
+    assert risk <= 0.75 * float(snap.atr) + 1e-6
+    assert float(snap.tp) - 101.5 <= 1.5 * risk + 1e-6
 
 
 def test_next_candle_after_break_has_no_strong_signal() -> None:

@@ -342,7 +342,8 @@ def compute_breakout_retest(
     level_mode: str = "extreme",
     allow_break_entry: bool = True,
     break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
-    break_sl_atr: float = 0.25,
+    break_sl_atr: float = 0.15,
+    max_risk_atr: float = 0.75,
     rr_tp: float = 1.5,
     atr_length: int = 14,
     require_htf: bool = True,
@@ -425,6 +426,7 @@ def compute_breakout_retest(
                     atr=atr,
                     zone_atr_k=zone_atr_k,
                     break_sl_atr=break_sl_atr,
+                    max_risk_atr=max_risk_atr,
                     rr_tp=rr_tp,
                     structure_tf=structure_tf,
                     confirm_tf=confirm_tf,
@@ -844,54 +846,39 @@ def compute_breakout_retest(
             markers=markers,
         )
 
-    # Structure SL / TP
+    # Structure SL / TP — level-ish swing, then ATR risk cap so TP stays tight
     swing = _retest_swing(closed, touch_i=touch_i, side=side, atr=atr)
     if side == "BUY":
-        sl = float(swing) - 0.05 * atr
-        risk = mark - sl
-        if risk <= 0:
-            return VbrSnapshot(
-                ok=False,
-                state="RETEST_TOUCH",
-                side=side,
-                reason="vbr_sl_invalid",
-                rejects=["sl_invalid"],
-                level=level,
-                zone_low=zone_low,
-                zone_high=zone_high,
-                break_time=break_t,
-                atr=atr,
-                signal_id=f"{side}:vbr_break:{break_t}",
-                structure_tf=structure_tf,
-                confirm_tf=confirm_tf,
-                htf_tf=htf_tf,
-                chart_lines=lines,
-                markers=markers,
-            )
-        tp = mark + rr_tp * risk
+        raw_sl = min(float(swing), float(zone_low)) - 0.05 * atr
     else:
-        sl = float(swing) + 0.05 * atr
-        risk = sl - mark
-        if risk <= 0:
-            return VbrSnapshot(
-                ok=False,
-                state="RETEST_TOUCH",
-                side=side,
-                reason="vbr_sl_invalid",
-                rejects=["sl_invalid"],
-                level=level,
-                zone_low=zone_low,
-                zone_high=zone_high,
-                break_time=break_t,
-                atr=atr,
-                signal_id=f"{side}:vbr_break:{break_t}",
-                structure_tf=structure_tf,
-                confirm_tf=confirm_tf,
-                htf_tf=htf_tf,
-                chart_lines=lines,
-                markers=markers,
-            )
-        tp = mark - rr_tp * risk
+        raw_sl = max(float(swing), float(zone_high)) + 0.05 * atr
+    sl, tp, risk = _tight_sl_tp(
+        side=side,
+        mark=mark,
+        raw_sl=raw_sl,
+        atr=atr,
+        rr_tp=rr_tp,
+        max_risk_atr=max_risk_atr,
+    )
+    if risk <= 0 or tp is None:
+        return VbrSnapshot(
+            ok=False,
+            state="RETEST_TOUCH",
+            side=side,
+            reason="vbr_sl_invalid",
+            rejects=["sl_invalid"],
+            level=level,
+            zone_low=zone_low,
+            zone_high=zone_high,
+            break_time=break_t,
+            atr=atr,
+            signal_id=f"{side}:vbr_break:{break_t}",
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers,
+        )
 
     risk_pct = (risk / mark) * 100.0 if mark > 0 else None
     score = 82.0
@@ -987,6 +974,44 @@ def _bar_break_at(
     }
 
 
+def _tight_sl_tp(
+    *,
+    side: Side,
+    mark: float,
+    raw_sl: float,
+    atr: float,
+    rr_tp: float,
+    max_risk_atr: float = 0.75,
+    min_risk_atr: float = 0.12,
+) -> tuple[float, float | None, float]:
+    """Keep SL near entry with ATR cap so 1.5R TP is not absurdly far."""
+    if mark <= 0 or atr <= 0:
+        return raw_sl, None, 0.0
+    max_risk = max(0.2, float(max_risk_atr)) * atr
+    min_risk = max(0.05, float(min_risk_atr)) * atr
+    if side == "BUY":
+        sl = float(raw_sl)
+        risk = mark - sl
+        if risk > max_risk:
+            sl = mark - max_risk
+            risk = max_risk
+        if risk < min_risk:
+            sl = mark - min_risk
+            risk = min_risk
+        tp = mark + float(rr_tp) * risk
+    else:
+        sl = float(raw_sl)
+        risk = sl - mark
+        if risk > max_risk:
+            sl = mark + max_risk
+            risk = max_risk
+        if risk < min_risk:
+            sl = mark + min_risk
+            risk = min_risk
+        tp = mark - float(rr_tp) * risk
+    return sl, tp, risk
+
+
 def _strong_break_snapshot(
     br: dict[str, Any],
     *,
@@ -994,6 +1019,7 @@ def _strong_break_snapshot(
     atr: float,
     zone_atr_k: float,
     break_sl_atr: float,
+    max_risk_atr: float,
     rr_tp: float,
     structure_tf: str,
     confirm_tf: str,
@@ -1012,14 +1038,19 @@ def _strong_break_snapshot(
     bar = structure_candles[break_i]
     mark = float(bar.get("close") or 0)
     pad = max(0.05, float(break_sl_atr)) * atr
+    # Tight: just beyond break level (ignore deep wick / far zone low)
     if side == "BUY":
-        sl = min(float(zone_low), float(bar.get("low") or zone_low)) - pad
-        risk = mark - sl
-        tp = mark + float(rr_tp) * risk if risk > 0 else None
+        raw_sl = level_px - pad
     else:
-        sl = max(float(zone_high), float(bar.get("high") or zone_high)) + pad
-        risk = sl - mark
-        tp = mark - float(rr_tp) * risk if risk > 0 else None
+        raw_sl = level_px + pad
+    sl, tp, risk = _tight_sl_tp(
+        side=side,
+        mark=mark,
+        raw_sl=raw_sl,
+        atr=atr,
+        rr_tp=rr_tp,
+        max_risk_atr=max_risk_atr,
+    )
     lines = _chart_level_lines(
         level=level_px,
         zone_low=zone_low,
@@ -1093,6 +1124,7 @@ def _strong_break_snapshot(
             f"vol={vol_r:.2f}",
             "age_bars=0",
             "tight_sl",
+            f"max_risk_atr={float(max_risk_atr):.2f}",
         ),
         score=round(min(96.0, score), 1),
         signal_id=f"{side}:vbr_break:{break_t}",

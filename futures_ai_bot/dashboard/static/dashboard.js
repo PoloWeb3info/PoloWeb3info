@@ -265,7 +265,7 @@
         text: "Signal only on breakout candle (not next bar)",
       },
       no_retest: { icon: "VB", cls: "ok", text: "Placed without retest (strong break)" },
-      tight_sl: { icon: "SL", cls: "ok", text: "Tight SL beyond break/zone" },
+      tight_sl: { icon: "SL", cls: "ok", text: "Tight SL at level + ATR risk cap" },
       vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },
       vbr_late_pump: { icon: "VB", cls: "wait", text: "Late pump — no chase" },
       vbr_htf_against: { icon: "VB", cls: "wait", text: "1h trend against break" },
