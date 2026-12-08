@@ -78,6 +78,9 @@ class FuturesSettings:
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
     vbr_structure_exits: bool = True
+    # AND gate: VBR retest hold + same-side CHoCH level
+    vbr_require_choch: bool = True
+    vbr_choch_max_age_sec: int = 72 * 3600  # 72h on 1h structure
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -297,6 +300,8 @@ def load_settings() -> FuturesSettings:
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
+        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
+        vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
         trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),

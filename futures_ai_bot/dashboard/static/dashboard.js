@@ -237,7 +237,14 @@
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
       regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
       vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h break → retest hold" },
+      vbr_choch_and: { icon: "VC", cls: "ok", text: "VBR + same-side CHoCH required" },
+      vbr_choch_confirmed: { icon: "VC", cls: "ok", text: "VBR retest + CHoCH confirmed — place" },
+      missing_choch_confirm: { icon: "C", cls: "wait", text: "VBR ok — waiting same-side CHoCH" },
+      choch_against_side: { icon: "C", cls: "wait", text: "CHoCH against VBR side — no place" },
+      choch_confirm_stale: { icon: "C", cls: "wait", text: "CHoCH too old — need fresh confirm" },
       choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH chart-only — not in place path" },
+      choch_level_confirmed: { icon: "C", cls: "ok", text: "CHoCH level confirms VBR side" },
+      vbr_ok_waiting_choch: { icon: "C", cls: "wait", text: "Need CHoCH with VBR before place" },
       vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
       vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
       vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },
@@ -842,11 +849,12 @@
         <span class="meta-pill"><span class="reason-ico">C</span>CHoCH ${(() => {
           const ch = a.choch_overlay || {};
           const act = ch.active;
-          if (!act || act.price == null) return "— chart-only";
-          return `${fmtNum(act.price, 6)} ${act.direction || ""} · chart-only`;
+          const gate = a.vbr_require_choch ? "AND-gate" : "chart-only";
+          if (!act || act.price == null) return `— ${gate}`;
+          return `${fmtNum(act.price, 6)} ${act.direction || ""} · ${gate}`;
         })()}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "vbr_breakout_retest")} ${reasonChip(d.reason || state)} ${reasonChip("choch_chart_only")}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || (a.vbr_require_choch ? "vbr_choch_and" : "vbr_breakout_retest"))} ${reasonChip(d.reason || state)} ${a.vbr_require_choch ? "" : reasonChip("choch_chart_only")}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);

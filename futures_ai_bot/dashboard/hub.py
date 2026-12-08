@@ -583,12 +583,14 @@ class BotHub:
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
-        # Chart-only CHoCH levels (does NOT affect decide_from_vbr / place)
+        # CHoCH levels on chart + AND-gate confirm when VBR_REQUIRE_CHOCH=1
+        require_choch = bool(getattr(settings, "vbr_require_choch", True))
         choch_overlay = build_choch_chart_overlay(
             candles_s,
             pivot_n=int(settings.structure_pivot_n),
             min_break_pct=float(settings.structure_min_break_pct),
             max_events=3,
+            place_confirm=require_choch,
         )
 
         vbr = compute_breakout_retest(
@@ -609,7 +611,9 @@ class BotHub:
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),
         )
-        decision = decide_from_vbr(vbr, settings=settings)
+        decision = decide_from_vbr(
+            vbr, settings=settings, choch_overlay=choch_overlay, now_ts=time.time()
+        )
 
         now_ts = time.time()
         self.ensure_consumed_loaded()
@@ -672,17 +676,24 @@ class BotHub:
             if vbr.break_volume_ratio is not None
             else "vol—"
         )
+        choch_active = (choch_overlay or {}).get("active") or {}
+        choch_txt = (
+            f"CHoCH@{float(choch_active.get('price') or 0):.6g} {choch_active.get('direction') or ''}"
+            if choch_active.get("price") is not None
+            else "CHoCH—"
+        )
         if decision.ok:
             why_place = (
-                f"{decision.side} VBR {state} — {level_txt}; break+{vol_txt}; "
-                f"retest hold; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
+                f"{decision.side} VBR+CHoCH {state} — {level_txt}; break+{vol_txt}; "
+                f"retest hold; {choch_txt}; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; state={state}; {level_txt}; "
-                f"{vol_txt}; rejects={list(decision.rejects)}; score={decision.score:.1f}"
+                f"{vol_txt}; {choch_txt}; rejects={list(decision.rejects)}; "
+                f"score={decision.score:.1f}"
             )
 
         lines = vbr.chart_lines or {}
@@ -746,7 +757,8 @@ class BotHub:
             },
             "events": list(choch_overlay.get("events") or []),
             "choch_overlay": choch_overlay,
-            "choch_chart_only": True,
+            "choch_chart_only": not require_choch,
+            "vbr_require_choch": require_choch,
             "vbr": vbr.as_dict(),
             "regression": {},
             "regression_confirm": {},

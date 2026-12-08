@@ -14,9 +14,12 @@ def test_choch_overlay_marks_events_and_stays_chart_only() -> None:
     rows = json.loads((FIXTURES / "structure_bearish_choch.json").read_text(encoding="utf-8"))[
         "candles"
     ]
-    out = build_choch_chart_overlay(rows, pivot_n=2, max_events=3)
+    out = build_choch_chart_overlay(rows, pivot_n=2, max_events=3, place_confirm=False)
     assert out["chart_only"] is True
     assert out["place_path"] is False
+    gated = build_choch_chart_overlay(rows, pivot_n=2, max_events=3, place_confirm=True)
+    assert gated["place_path"] is True
+    assert gated["chart_only"] is False
     assert any(m.get("text") == "CHoCH" for m in out["markers"])
     assert out["active"] is None or float(out["active"]["price"]) > 0
     for m in out["markers"]:
