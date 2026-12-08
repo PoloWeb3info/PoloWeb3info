@@ -1143,10 +1143,9 @@
     });
   }
 
-  // Lightweight Charts shares ONE time scale across all series. Plotting 30m Stoch
-  // timestamps onto a 4h candle chart inserts ~8 logical slots per candle and
-  // produces dense-left / sparse-gappy-right bars. Always sample Stoch onto the
-  // candle times so overlays never invent intermediate axis slots.
+  // Lightweight Charts shares ONE time scale across all series. Any overlay time
+  // that is not on the candle grid invents an extra logical slot (dense/gappy bars).
+  // Stoch: sample onto every candle. Reg/markers: snap endpoints to nearest candle.
   function alignOverlayToCandleTimes(rows, candleTimes) {
     if (!candleTimes || !candleTimes.length || !rows || !rows.length) return [];
     const pts = rows
@@ -1165,6 +1164,36 @@
       if (pts[j].time <= ct) out.push({ time: ct, value: pts[j].value });
     }
     return out;
+  }
+
+  function nearestCandleTime(t, candleTimes) {
+    if (!candleTimes || !candleTimes.length || t == null) return null;
+    let best = candleTimes[0];
+    let bestD = Math.abs(t - best);
+    // candleTimes are sorted ascending in drawChart
+    for (let i = 0; i < candleTimes.length; i++) {
+      const ct = candleTimes[i];
+      const d = Math.abs(t - ct);
+      if (d < bestD) {
+        best = ct;
+        bestD = d;
+      }
+      if (ct > t && d >= bestD) break;
+    }
+    return best;
+  }
+
+  function snapOverlayPointsToCandles(rows, candleTimes) {
+    if (!candleTimes || !candleTimes.length || !rows || !rows.length) return [];
+    const m = new Map();
+    rows.forEach((p) => {
+      const time = toTvTime(p.time);
+      if (time == null || !Number.isFinite(Number(p.value))) return;
+      const snapped = nearestCandleTime(time, candleTimes);
+      if (snapped == null) return;
+      m.set(snapped, { time: snapped, value: Number(p.value) });
+    });
+    return [...m.values()].sort((a, b) => a.time - b.time);
   }
 
   function updateStochSeries(ohlcData, sig) {
@@ -1477,10 +1506,13 @@
         }
         tvMarkers.push({ time, position, color, shape, text });
       });
-      const tMin = data[0].time;
-      const tMax = data[data.length - 1].time;
+      const candleTimes = data.map((c) => c.time);
       const clamped = tvMarkers
-        .map((m) => ({ ...m, time: Math.min(tMax, Math.max(tMin, m.time)) }))
+        .map((m) => {
+          const snapped = nearestCandleTime(m.time, candleTimes);
+          return snapped == null ? null : { ...m, time: snapped };
+        })
+        .filter(Boolean)
         .sort((a, b) => a.time - b.time);
       candleSeries.setMarkers(clamped);
 
@@ -1551,33 +1583,12 @@
     const confirmTfLabel = state?.analysis?.regression_confirm_tf || "1h";
     const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
-      const toLine = (pts) =>
-        (pts || [])
-          .map((p) => {
-            const time = toTvTime(p.time);
-            if (time == null || !Number.isFinite(Number(p.value))) return null;
-            return { time, value: Number(p.value) };
-          })
-          .filter(Boolean)
-          .sort((a, b) => a.time - b.time);
-      const candleFirst = data.length ? data[0].time : null;
-      const candleLast = data.length ? data[data.length - 1].time : null;
+      const candleTimes = data.map((c) => c.time);
       const setRegNamed = (series, pts, label) => {
         if (!series) return;
-        let line = toLine(pts);
-        // Clamp Reg endpoints into candle time span so overlays cannot widen the axis
-        if (line.length && candleFirst != null && candleLast != null) {
-          line = line
-            .map((p) => ({
-              time: Math.min(Math.max(p.time, candleFirst), candleLast),
-              value: p.value,
-            }))
-            .sort((a, b) => a.time - b.time);
-          // de-dupe identical times after clamp
-          const m = new Map();
-          line.forEach((p) => m.set(p.time, p));
-          line = [...m.values()].sort((a, b) => a.time - b.time);
-        }
+        // Snap Reg times onto the chart candle grid (1h confirm times on a 4h/2h/1d
+        // chart otherwise insert one extra logical slot → ratio-2 gap).
+        const line = snapOverlayPointsToCandles(pts || [], candleTimes);
         series.setData(line);
         const lastPt = line.length ? line[line.length - 1].value : null;
         const px = lastPt != null ? fmtNum(lastPt, 6) : "—";
@@ -1624,7 +1635,29 @@
         $("interval").value = interval;
         userPinnedView = false;
         chartBootstrapped = false;
+        lastCandleSig = "";
+        lastRegSig = "";
+        lastStochSig = "";
+        lastMarkerSig = "";
+        lastChartInterval = interval;
         updateFollowBtn();
+        // Clear stale TF bars immediately so prior interval cannot flash mid-fetch
+        try {
+          if (candleSeries) candleSeries.setData([]);
+          if (volumeSeries) volumeSeries.setData([]);
+          if (stochKSeries) stochKSeries.setData([]);
+          if (stochDSeries) stochDSeries.setData([]);
+          [regBaseSeries, regUpSeries, regDownSeries, reg30BaseSeries, reg30UpSeries, reg30DownSeries].forEach(
+            (s) => {
+              try {
+                if (s) s.setData([]);
+              } catch (_) {}
+            }
+          );
+        } catch (_) {}
+        bar.querySelectorAll("button[data-tf]").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-tf") === interval);
+        });
         const st = await api("/api/controls", {
           method: "POST",
           body: JSON.stringify({
