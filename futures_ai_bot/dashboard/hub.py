@@ -1512,8 +1512,11 @@ class BotHub:
 
         qty = float(result.get("quantity") or 0)
         if use_vbr_exits and smart_plan is not None:
-            sl = float(smart_plan.sl or 0)
-            tp = float(smart_plan.tp or 0)
+            # Prefer post-fill triggers from broker (true 1.5R from avg fill)
+            sl = float(result.get("sl_trigger") or smart_plan.sl or 0)
+            tp = float(result.get("tp_trigger") or smart_plan.tp or 0)
+            if result.get("fill_price"):
+                use_mark = float(result["fill_price"])
             exit_mode = "vbr_structure_exits"
         elif use_smart and smart_plan is not None:
             sl = float(smart_plan.sl or 0)
@@ -1625,18 +1628,22 @@ class BotHub:
         use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart and not use_vbr_exits
         smart_plan = None
         if use_vbr_exits:
+            from futures_ai_bot.execution.live import _tp_from_fill_and_sl
+
             sl = float(vbr["sl"])
-            tp = float(vbr["tp"])
+            rr = float(settings.rr_tp or vbr.get("r_multiple") or 1.5)
+            rebuilt = _tp_from_fill_and_sl(side=side, fill=float(px), sl=sl, rr=rr)
+            tp = float(rebuilt if rebuilt is not None else vbr["tp"])
             exit_mode = "vbr_structure_exits"
             smart_plan = type("VbrExit", (), {})()
-            smart_plan.r_multiple = vbr.get("r_multiple")
-            smart_plan.risk_usd = None
+            smart_plan.r_multiple = rr
+            smart_plan.risk_usd = abs(float(px) - sl) * float(qty) if qty else None
             smart_plan.as_dict = lambda: {
                 "ok": True,
                 "sl": sl,
                 "tp": tp,
-                "r_multiple": vbr.get("r_multiple"),
-                "risk_pct": vbr.get("risk_pct"),
+                "r_multiple": rr,
+                "risk_pct": round(abs(float(px) - sl) / float(px) * 100, 3) if px else None,
                 "reason": "vbr_structure_exits",
             }
         elif use_smart:
