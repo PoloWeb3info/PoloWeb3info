@@ -197,10 +197,12 @@
       regression_no_channel_hit: {
         icon: "R",
         cls: "wait",
-        text: "Waiting 4h Reg up/down or strong base BO/BD",
+        text: "Waiting 4h Reg up/down, strong base BO/BD, or base-touch continue",
       },
       reg_base_breakout: { icon: "R", cls: "ok", text: "4h Reg base breakout — BUY arm" },
       reg_base_breakdown: { icon: "R", cls: "ok", text: "4h Reg base breakdown — SELL arm" },
+      reg_base_touch_buy: { icon: "R", cls: "ok", text: "4h Reg base touch → continue above — BUY arm" },
+      reg_base_touch_sell: { icon: "R", cls: "ok", text: "4h Reg base touch → continue below — SELL arm" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
       regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch path" },
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+1h zone + 30m Stoch path" },
@@ -723,6 +725,7 @@
         <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>
         <span class="meta-pill"><span class="reason-ico">↑</span>Up ${counts.reg_up ?? 0}</span>
         <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>Touch↑ ${counts.reg_base_touch_buy ?? 0}/↓ ${counts.reg_base_touch_sell ?? 0}</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["4h", "1h", "30m"]).join(" + ")}</span>

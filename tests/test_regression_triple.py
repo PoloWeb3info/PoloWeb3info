@@ -93,12 +93,13 @@ def test_reg_band_touch_only_does_not_signal() -> None:
     from futures_ai_bot.analysis.regression import _classify_bar_hit
 
     # Wick touches upper but close stays below → no reg_up
+    # (keep clear of Base so this case isolates band wick-only)
     hit, side = _classify_bar_hit(
-        open_=101.0,
+        open_=102.5,
         high=104.05,
-        low=100.0,
-        close=102.0,
-        prev_close=101.0,
+        low=102.0,
+        close=103.0,
+        prev_close=102.2,
         base=100.0,
         upper=104.0,
         lower=96.0,
@@ -110,11 +111,11 @@ def test_reg_band_touch_only_does_not_signal() -> None:
 
     # Wick touches lower but close stays above → no reg_down
     hit, side = _classify_bar_hit(
-        open_=99.0,
-        high=100.0,
+        open_=97.5,
+        high=98.0,
         low=95.95,
-        close=98.0,
-        prev_close=99.0,
+        close=97.0,
+        prev_close=97.8,
         base=100.0,
         upper=104.0,
         lower=96.0,
@@ -194,7 +195,7 @@ def test_reg_base_breakout_and_breakdown_rules() -> None:
     )
     assert hit == "reg_base_breakdown" and side == "SELL"
 
-    # Weak doji-like poke through base must NOT arm
+    # Weak doji-like poke: not strong BO, but Base touch + close above → BUY arm
     hit, side = _classify_bar_hit(
         open_=99.95,
         high=100.6,
@@ -208,7 +209,75 @@ def test_reg_base_breakout_and_breakdown_rules() -> None:
         use_lower=True,
         touch_eps=0.01,
     )
+    assert hit == "reg_base_touch_buy" and side == "BUY"
+
+
+def test_reg_base_touch_continue_rules() -> None:
+    from futures_ai_bot.analysis.regression import _classify_bar_hit
+
+    # Touch Base then continue/close below → SELL
+    hit, side = _classify_bar_hit(
+        open_=100.05,
+        high=100.4,
+        low=99.5,
+        close=99.7,
+        prev_close=100.1,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit == "reg_base_touch_sell" and side == "SELL"
+
+    # Touch but close sits on Base → no continue arm
+    hit, side = _classify_bar_hit(
+        open_=100.0,
+        high=100.2,
+        low=99.8,
+        close=100.0,
+        prev_close=100.05,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
     assert hit is None and side is None
+
+    # No Base touch → no base arm (even if close is above)
+    hit, side = _classify_bar_hit(
+        open_=101.0,
+        high=101.5,
+        low=100.5,
+        close=101.2,
+        prev_close=100.8,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit is None and side is None
+
+    # Up break still wins over Base-touch when both could apply
+    hit, side = _classify_bar_hit(
+        open_=103.5,
+        high=105.0,
+        low=103.0,
+        close=104.8,
+        prev_close=103.8,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+    )
+    assert hit == "reg_up" and side == "SELL"
 
 
 def test_triple_aligns_when_channel_buy_matches_bos() -> None:

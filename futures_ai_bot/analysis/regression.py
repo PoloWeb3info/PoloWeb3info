@@ -1,10 +1,12 @@
 """TradingView-style Regression Trend channel (linear fit + std-dev bands).
 
-Channel break signals (user rules — close must break the line, not mere touch):
+Channel break / arm signals (4h):
 - Reg Up line break   → SELL
 - Reg Down line break → BUY
 - Strong one-candle Reg base breakout (close above base)  → BUY arm
 - Strong one-candle Reg base breakdown (close below base) → SELL arm
+- Base touch then continue/close above → BUY arm (``reg_base_touch_buy``)
+- Base touch then continue/close below → SELL arm (``reg_base_touch_sell``)
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ ChannelHit = Literal[
     "reg_up",
     "reg_base_breakout",
     "reg_base_breakdown",
+    "reg_base_touch_buy",
+    "reg_base_touch_sell",
 ]
 ChannelSide = Literal["BUY", "SELL"]
 
@@ -98,6 +102,8 @@ def _empty_counts() -> dict[str, int]:
         "reg_up": 0,
         "reg_base_breakout": 0,
         "reg_base_breakdown": 0,
+        "reg_base_touch_buy": 0,
+        "reg_base_touch_sell": 0,
     }
 
 
@@ -168,10 +174,12 @@ def _classify_bar_hit(
     use_lower: bool,
     touch_eps: float,
 ) -> tuple[ChannelHit | None, ChannelSide | None]:
-    """Map one bar to channel break + side (close must cross the line).
+    """Map one bar to channel break / base arm + side.
 
-    Priority: extreme band breaks first, then strong one-candle base BO/BD.
-    Touch-only (wick to the line without close-through) does NOT signal.
+    Priority: extreme band breaks → strong one-candle base BO/BD → base touch
+    continue (close above/below after touching Base). Up/Down breaks win when
+    they fire; base-touch-continue is an added arm source when strong BO/BD
+    does not qualify.
     """
     if prev_close is None:
         return None, None
@@ -194,23 +202,28 @@ def _classify_bar_hit(
     ):
         return "reg_down", "BUY"
 
-    # Strong one-candle Reg base breakout / breakdown
-    # Candle must trade through the base and close clearly on the far side.
+    # Candle must trade/touch the base for any base arm
     spans_base = low <= base + touch_eps and high >= base - touch_eps
     if not spans_base:
         return None, None
-    if not _strong_one_candle(
+
+    # Strong one-candle Reg base breakout / breakdown (decisive body)
+    if _strong_one_candle(
         open_=open_, high=high, low=low, close=close, min_break=min_break
     ):
-        return None, None
+        started_below = open_ <= base + touch_eps or prev_close <= base + touch_eps
+        started_above = open_ >= base - touch_eps or prev_close >= base - touch_eps
+        if started_below and close >= base + min_break:
+            return "reg_base_breakout", "BUY"
+        if started_above and close <= base - min_break:
+            return "reg_base_breakdown", "SELL"
 
-    # Prefer open-side → close-side on the same candle; also allow prev_close gate
-    started_below = open_ <= base + touch_eps or prev_close <= base + touch_eps
-    started_above = open_ >= base - touch_eps or prev_close >= base - touch_eps
-    if started_below and close >= base + min_break:
-        return "reg_base_breakout", "BUY"
-    if started_above and close <= base - min_break:
-        return "reg_base_breakdown", "SELL"
+    # Base touch → continue/close direction (softer arm; added alongside strong BO/BD)
+    # Close must leave the base line, not sit on it.
+    if close >= base + touch_eps:
+        return "reg_base_touch_buy", "BUY"
+    if close <= base - touch_eps:
+        return "reg_base_touch_sell", "SELL"
     return None, None
 
 
