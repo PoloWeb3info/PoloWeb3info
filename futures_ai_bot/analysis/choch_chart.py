@@ -117,48 +117,67 @@ def choch_confirms_vbr_side(
                 "direction": active.get("direction"),
                 "level": active.get("price"),
                 "open_time": active.get("time"),
+                "side": active.get("side"),
             }
         ]
 
-    same: list[dict[str, Any]] = []
+    ranked: list[dict[str, Any]] = []
     for e in events:
-        if str(e.get("event_type") or "CHoCH").upper() not in {"CHOCH", "CHoCH"}:
-            # events from overlay are already CHoCH-only
-            pass
         direction = str(e.get("direction") or "").lower()
         e_side = e.get("side")
-        if e_side in {"BUY", "SELL"}:
-            ok_side = e_side == want_side
-        else:
-            ok_side = direction == want
-        if not ok_side:
+        if e_side not in {"BUY", "SELL"}:
+            e_side = "BUY" if direction == "bullish" else "SELL" if direction == "bearish" else None
+        if e_side not in {"BUY", "SELL"}:
             continue
         t = _t_sec(e.get("open_time") or e.get("time"))
-        same.append({**e, "_t": t, "level": float(e.get("level") or e.get("price") or 0)})
+        ranked.append(
+            {
+                **e,
+                "_t": t,
+                "_side": e_side,
+                "level": float(e.get("level") or e.get("price") or 0),
+                "direction": "bullish" if e_side == "BUY" else "bearish",
+            }
+        )
 
-    if not same:
-        # Opposite CHoCH present?
-        against = False
-        for e in events:
-            direction = str(e.get("direction") or "").lower()
-            e_side = e.get("side")
-            if e_side in {"BUY", "SELL"}:
-                against = e_side != want_side
-            else:
-                against = direction in {"bullish", "bearish"} and direction != want
-            if against:
-                break
+    if not ranked and active and active.get("price") is not None:
+        direction = str(active.get("direction") or "").lower()
+        e_side = active.get("side")
+        if e_side not in {"BUY", "SELL"}:
+            e_side = "BUY" if direction == "bullish" else "SELL" if direction == "bearish" else None
+        if e_side in {"BUY", "SELL"}:
+            ranked.append(
+                {
+                    "_t": _t_sec(active.get("time")),
+                    "_side": e_side,
+                    "level": float(active.get("price") or 0),
+                    "direction": "bullish" if e_side == "BUY" else "bearish",
+                }
+            )
+
+    if not ranked:
         return {
             "ok": False,
-            "reason": "choch_against_side" if against and events else "missing_choch_confirm",
+            "reason": "missing_choch_confirm",
             "want": want,
             "level": None,
             "time": None,
         }
 
-    # Prefer newest same-side CHoCH
-    best = max(same, key=lambda x: int(x.get("_t") or 0))
+    # Newest CHoCH only — older opposite prints must not confirm
+    best = max(ranked, key=lambda x: int(x.get("_t") or 0))
     t = int(best.get("_t") or 0)
+    if best.get("_side") != want_side:
+        return {
+            "ok": False,
+            "reason": "choch_against_side",
+            "want": want,
+            "level": float(best.get("level") or 0) or None,
+            "time": t if t > 0 else None,
+            "direction": best.get("direction"),
+            "side": best.get("_side"),
+        }
+
     if max_age_sec is not None and now_ts is not None and t > 0:
         if float(now_ts) - float(t) > float(max_age_sec):
             return {
@@ -168,10 +187,8 @@ def choch_confirms_vbr_side(
                 "level": float(best.get("level") or 0) or None,
                 "time": t,
             }
-    # If VBR break time known, reject CHoCH that is wildly after break without being the flip into side
     if break_time is not None and t > 0:
         br = _t_sec(break_time)
-        # Allow CHoCH up to 6 structure bars after break on 1h (~6h) via caller max; here soft: not > 2d after
         if t > br + 2 * 86400:
             return {
                 "ok": False,

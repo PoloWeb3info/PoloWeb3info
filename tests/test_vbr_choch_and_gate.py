@@ -44,6 +44,23 @@ def test_choch_rejects_against_side() -> None:
     assert got["reason"] == "choch_against_side"
 
 
+def test_newest_choch_wins_not_older_same_side() -> None:
+    """Older bearish must not confirm SELL if newest CHoCH is bullish."""
+    overlay = {
+        "events": [
+            {"event_type": "CHoCH", "direction": "bearish", "level": 1.0, "open_time": 1_700_000_000},
+            {"event_type": "CHoCH", "direction": "bullish", "level": 1.2, "open_time": 1_700_000_500},
+        ],
+        "active": {"price": 1.2, "direction": "bullish", "side": "BUY", "time": 1_700_000_500},
+    }
+    sell = choch_confirms_vbr_side(overlay, side="SELL", now_ts=1_700_000_600, max_age_sec=72 * 3600)
+    assert sell["ok"] is False
+    assert sell["reason"] == "choch_against_side"
+    buy = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_600, max_age_sec=72 * 3600)
+    assert buy["ok"] is True
+    assert buy["level"] == 1.2
+
+
 def test_decide_requires_choch_when_enabled() -> None:
     settings = FuturesSettings(vbr_require_choch=True, min_signal_score=80)
     rejected = decide_from_vbr(_vbr_ok("BUY"), settings=settings, choch_overlay={"events": []}, now_ts=1_700_001_000)
