@@ -83,8 +83,8 @@ def create_app() -> FastAPI:
 
         settings = load_settings()
         HUB.controls.trading_enabled = True
-        HUB.controls.stop_loss_pct = float(getattr(settings, "stop_loss_pct", 2.0) or 2.0)
-        HUB.controls.take_profit_pct = float(getattr(settings, "take_profit_pct", 5.0) or 5.0)
+        HUB.controls.stop_loss_pct = float(getattr(settings, "stop_loss_pct", 1.5) or 1.5)
+        HUB.controls.take_profit_pct = float(getattr(settings, "take_profit_pct", 3.0) or 3.0)
         try:
             await HUB.refresh_top_watchlist(force=True)
         except Exception:

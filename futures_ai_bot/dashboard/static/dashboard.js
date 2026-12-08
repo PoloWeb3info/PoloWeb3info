@@ -1237,9 +1237,9 @@
     }
     $("interval").value = c.interval || "1h";
     $("chart-source").value = c.chart_source || "live";
-    $("sl-pct").value = c.stop_loss_pct ?? 2.0;
+    $("sl-pct").value = c.stop_loss_pct ?? 1.5;
     if ($("tp-pct")) {
-      $("tp-pct").value = c.take_profit_pct ?? 5.0;
+      $("tp-pct").value = c.take_profit_pct ?? 3.0;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value =
@@ -2599,7 +2599,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.value) || 5.0,
+        take_profit_pct: Number($("tp-pct")?.value) || 3.0,
         trigger_type: $("trigger-type").value,
         mode,
       }),

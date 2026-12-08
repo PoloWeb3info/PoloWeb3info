@@ -85,8 +85,8 @@ class DashboardControls:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "1h"
-    stop_loss_pct: float = 2.0
-    take_profit_pct: float = 5.0
+    stop_loss_pct: float = 1.5
+    take_profit_pct: float = 3.0
     chart_source: str = "live"  # live public fapi | demo
     kill_switch: bool = False
     trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE
@@ -679,6 +679,33 @@ class BotHub:
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),
         )
+        # Fixed % exits (user: SL 1.5% / TP 3%) when structure exits off
+        if (
+            not bool(getattr(settings, "vbr_structure_exits", False))
+            and vbr.ok
+            and vbr.side in {"BUY", "SELL"}
+        ):
+            from dataclasses import replace as dc_replace
+
+            mark_px = float((candles_s[-1] or {}).get("close") or 0)
+            sl_pct = max(0.1, float(self.controls.stop_loss_pct)) / 100.0
+            tp_pct = max(0.1, float(self.controls.take_profit_pct)) / 100.0
+            if mark_px > 0:
+                if vbr.side == "BUY":
+                    sl_px = mark_px * (1.0 - sl_pct)
+                    tp_px = mark_px * (1.0 + tp_pct)
+                else:
+                    sl_px = mark_px * (1.0 + sl_pct)
+                    tp_px = mark_px * (1.0 - tp_pct)
+                vbr = dc_replace(
+                    vbr,
+                    sl=round(sl_px, 8),
+                    tp=round(tp_px, 8),
+                    r_multiple=round(tp_pct / sl_pct, 3),
+                    risk_pct=round(sl_pct * 100.0, 3),
+                    notes=tuple(vbr.notes)
+                    + (f"fixed_sl={sl_pct * 100:.2f}%", f"fixed_tp={tp_pct * 100:.2f}%"),
+                )
         decision = decide_from_vbr(
             vbr, settings=settings, choch_overlay=choch_overlay, now_ts=time.time()
         )
@@ -805,8 +832,16 @@ class BotHub:
                 "tp": vbr.tp,
                 "r_multiple": vbr.r_multiple,
                 "risk_pct": vbr.risk_pct,
-                "reason": "vbr_structure_exits",
-                "tp_source": "vbr_rr",
+                "reason": (
+                    "fixed_pct_exits"
+                    if not bool(getattr(settings, "vbr_structure_exits", False))
+                    else "vbr_structure_exits"
+                ),
+                "tp_source": (
+                    "fixed_pct"
+                    if not bool(getattr(settings, "vbr_structure_exits", False))
+                    else "vbr_rr"
+                ),
             }
 
         payload: dict[str, Any] = {
