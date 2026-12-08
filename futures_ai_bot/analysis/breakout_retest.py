@@ -341,6 +341,7 @@ def compute_breakout_retest(
     min_swing_atr: float = 1.0,
     level_mode: str = "extreme",
     allow_break_entry: bool = True,
+    allow_retest_entry: bool = False,  # retouch/retest place off — strong-break only
     break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
     break_sl_atr: float = 0.15,
     entry_zone_atr: float = 0.45,  # place only inside level ± this; outside = miss
@@ -686,6 +687,31 @@ def compute_breakout_retest(
                 chart_lines=lines,
                 markers=markers,
             )
+
+    # Retouch/retest place disabled — only forming strong-break can ENTRY
+    if not allow_retest_entry:
+        return VbrSnapshot(
+            ok=False,
+            state="BREAK_WATCH",
+            side=side,
+            reason="vbr_retest_disabled",
+            rejects=["retest_entry_off", "strong_break_only"],
+            notes=("break_ok", "retest_disabled", f"vol={vol_r:.2f}", f"age_bars={age}"),
+            level=level,
+            zone_low=zone_low,
+            zone_high=zone_high,
+            break_time=break_t,
+            break_index=break_i,
+            break_volume_ratio=round(vol_r, 3),
+            atr=atr,
+            htf_ok=htf_ok,
+            signal_id=f"{side}:vbr_break:{break_t}",
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers,
+        )
 
     # Retest touch on structure TF after break
     touch_i: int | None = None

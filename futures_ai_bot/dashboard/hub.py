@@ -669,6 +669,7 @@ class BotHub:
             min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
             level_mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
             allow_break_entry=bool(getattr(settings, "vbr_allow_break_entry", True)),
+            allow_retest_entry=bool(getattr(settings, "vbr_allow_retest_entry", False)),
             break_entry_max_age_bars=int(getattr(settings, "vbr_break_entry_max_age_bars", 2)),
             break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
             entry_zone_atr=float(getattr(settings, "vbr_entry_zone_atr", 0.45)),

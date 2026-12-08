@@ -114,10 +114,35 @@ def test_next_candle_after_break_has_no_strong_signal() -> None:
         level_mode="latest",
         vol_mult=1.5,
         allow_break_entry=True,
+        allow_retest_entry=False,
     )
     assert snap.reason != "vbr_strong_break"
     assert snap.ok is False
-    assert snap.reason in {"vbr_waiting_retest", "vbr_late_pump", "vbr_setup_invalidated"}
+    assert snap.reason in {
+        "vbr_waiting_retest",
+        "vbr_retest_disabled",
+        "vbr_late_pump",
+        "vbr_setup_invalidated",
+        "vbr_entry_zone_missed",
+    }
+
+
+def test_retest_place_disabled_by_default() -> None:
+    rows = _base_with_resistance()
+    rows.append(_c(40, 98, 100.5, 97.8, 100.4, v=350))
+    rows.append(_c(41, 100.2, 100.3, 99.9, 100.0, v=120))  # retest-ish next bar
+    snap = compute_breakout_retest(
+        rows,
+        require_htf=False,
+        pivot_n=5,
+        min_swing_atr=0.0,
+        level_mode="latest",
+        vol_mult=1.5,
+        allow_break_entry=False,
+        allow_retest_entry=False,
+    )
+    assert snap.ok is False
+    assert snap.reason == "vbr_retest_disabled"
 
 
 def test_break_entry_disabled_no_forming_entry() -> None:

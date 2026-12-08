@@ -59,6 +59,7 @@ def test_vbr_entry_on_retest_hold() -> None:
         pivot_n=3,
         min_swing_atr=0.0,
         level_mode="latest",
+        allow_retest_entry=True,
     )
     assert snap.state in {"ENTRY_SIGNAL", "RETEST_TOUCH", "BREAK_WATCH", "IDLE"}
     # With synthetic path we expect entry or at least break watch
@@ -114,6 +115,7 @@ def test_no_chase_without_retest() -> None:
     assert snap.ok is False
     assert snap.reason in {
         "vbr_waiting_retest",
+        "vbr_retest_disabled",
         "vbr_late_pump",
         "vbr_retest_timeout",
         "vbr_waiting_break",

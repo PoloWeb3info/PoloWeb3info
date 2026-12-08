@@ -248,6 +248,14 @@
       vbr_ok_waiting_choch: { icon: "C", cls: "wait", text: "Need CHoCH with VBR before place" },
       vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
       vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
+      vbr_retest_disabled: {
+        icon: "VB",
+        cls: "skip",
+        text: "Retouch/retest place OFF — strong-break only",
+      },
+      retest_disabled: { icon: "VB", cls: "skip", text: "Retest entry disabled" },
+      retest_entry_off: { icon: "VB", cls: "skip", text: "No retouch trades" },
+      strong_break_only: { icon: "VB", cls: "ok", text: "Place path: strong-break only" },
       vbr_strong_break: {
         icon: "VB",
         cls: "ok",

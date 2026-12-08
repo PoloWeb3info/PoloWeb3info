@@ -89,6 +89,8 @@ class FuturesSettings:
     vbr_choch_max_age_sec: int = 72 * 3600  # 72h on 1h structure
     # Strong-break entry: forming break candle only + CHoCH (no next-bar signal)
     vbr_allow_break_entry: bool = True
+    # Retouch/retest place — off by default (strong-break only)
+    vbr_allow_retest_entry: bool = False
     vbr_break_entry_max_age_bars: int = 0  # unused when same-candle-only; kept for env compat
     vbr_break_sl_atr: float = 0.15  # pad beyond break level
     vbr_max_risk_atr: float = 0.75  # ATR clamp (also capped by $ risk below)
@@ -319,6 +321,7 @@ def load_settings() -> FuturesSettings:
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
+        vbr_allow_retest_entry=_env_bool("VBR_ALLOW_RETEST_ENTRY", False),
         vbr_break_entry_max_age_bars=max(0, _env_int("VBR_BREAK_ENTRY_MAX_AGE_BARS", 0)),
         vbr_break_sl_atr=max(0.05, _env_float("VBR_BREAK_SL_ATR", 0.15)),
         vbr_max_risk_atr=max(0.25, _env_float("VBR_MAX_RISK_ATR", 0.75)),

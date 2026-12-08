@@ -41,6 +41,7 @@ def test_sell_setup_invalidated_when_forming_reclaims_zone() -> None:
         level_mode="latest",
         vol_mult=1.5,
         late_pump_atr=3.0,
+        allow_retest_entry=True,
     )
     assert snap.ok is False
     assert snap.reason in {"vbr_setup_invalidated", "vbr_retest_failed", "vbr_waiting_break"}
