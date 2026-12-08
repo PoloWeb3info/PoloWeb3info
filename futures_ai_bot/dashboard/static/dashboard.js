@@ -831,7 +831,7 @@
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">◎</span>State ${state}</span>
-        <span class="meta-pill"><span class="reason-ico">═</span>${levelTxt}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>${levelTxt}${level.mode ? ` · ${level.mode}` : ""}</span>
         <span class="meta-pill"><span class="reason-ico">↕</span>Side ${vbr.side || "—"}</span>
         <span class="meta-pill"><span class="reason-ico">V</span>Vol ${vbr.break_volume_ratio ?? a.volume_ratio ?? "—"}</span>
       </div>

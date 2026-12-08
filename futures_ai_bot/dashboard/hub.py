@@ -607,6 +607,8 @@ class BotHub:
             max_wait_bars=int(settings.vbr_max_wait_bars),
             late_pump_atr=float(settings.vbr_late_pump_atr),
             min_break_atr=float(settings.vbr_min_break_atr),
+            min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
+            level_mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
             rr_tp=float(settings.rr_tp),
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),

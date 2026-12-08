@@ -87,44 +87,141 @@ def _pivot_highs_lows(
     return highs, lows
 
 
-def find_resistance_level(
-    candles: list[dict[str, Any]], *, pivot_n: int = 3, lookback: int = 40
-) -> dict[str, Any] | None:
-    """Most recent swing high in lookback (closed bars) as resistance."""
-    closed = candles[:-1] if len(candles) > 1 else list(candles)
-    highs, _ = _pivot_highs_lows(candles, n=pivot_n)
-    if not highs:
+def _pivot_prominence(
+    closed: list[dict[str, Any]],
+    index: int,
+    *,
+    kind: Literal["resistance", "support"],
+    pivot_n: int,
+) -> float:
+    """How far the pivot sticks out vs nearby bars (clean swing vs mid-chop)."""
+    n = max(2, int(pivot_n))
+    lo = max(0, index - n * 2)
+    hi = min(len(closed), index + n * 2 + 1)
+    window = closed[lo:hi]
+    if not window:
+        return 0.0
+    px = float(closed[index].get("high" if kind == "resistance" else "low") or 0)
+    if kind == "resistance":
+        base = min(float(c.get("low") or 0) for c in window)
+        return max(0.0, px - base)
+    base = max(float(c.get("high") or 0) for c in window)
+    return max(0.0, base - px)
+
+
+def _select_clean_pivot(
+    closed: list[dict[str, Any]],
+    pivots: list[tuple[int, float]],
+    *,
+    kind: Literal["resistance", "support"],
+    pivot_n: int,
+    lookback: int,
+    atr: float | None = None,
+    min_swing_atr: float = 1.0,
+    mode: str = "extreme",
+) -> tuple[int, float] | None:
+    """Pick a clean structural pivot — prefer extreme swing, not newest mid-trend tick."""
+    if not pivots:
         return None
     start = max(0, len(closed) - lookback)
-    recent = [(i, p) for i, p in highs if i >= start]
+    recent = [(i, p) for i, p in pivots if i >= start]
     if not recent:
         return None
-    i, price = recent[-1]
+
+    scored: list[tuple[int, float, float]] = []
+    need = max(0.0, float(min_swing_atr)) * float(atr or 0.0)
+    for i, price in recent:
+        prom = _pivot_prominence(closed, i, kind=kind, pivot_n=pivot_n)
+        if atr and atr > 0 and need > 0 and prom + 1e-12 < need:
+            continue
+        scored.append((i, float(price), prom))
+
+    # If ATR filter wiped everything, keep the strongest prominence pivots (still not "latest only")
+    if not scored:
+        for i, price in recent:
+            prom = _pivot_prominence(closed, i, kind=kind, pivot_n=pivot_n)
+            scored.append((i, float(price), prom))
+
+    mode_l = str(mode or "extreme").lower()
+    if mode_l == "latest":
+        # legacy: newest pivot that passed filter
+        i, price, _ = max(scored, key=lambda x: x[0])
+        return i, price
+
+    # extreme (default): resistance = highest clean swing; support = lowest
+    if kind == "resistance":
+        # highest price, then higher prominence, then newer
+        i, price, _ = max(scored, key=lambda x: (x[1], x[2], x[0]))
+    else:
+        i, price, _ = min(scored, key=lambda x: (x[1], -x[2], -x[0]))
+    return i, price
+
+
+def find_resistance_level(
+    candles: list[dict[str, Any]],
+    *,
+    pivot_n: int = 5,
+    lookback: int = 40,
+    atr: float | None = None,
+    min_swing_atr: float = 1.0,
+    mode: str = "extreme",
+) -> dict[str, Any] | None:
+    """Clean swing high in lookback as resistance (extreme + ATR prominence)."""
+    closed = candles[:-1] if len(candles) > 1 else list(candles)
+    highs, _ = _pivot_highs_lows(candles, n=pivot_n)
+    picked = _select_clean_pivot(
+        closed,
+        highs,
+        kind="resistance",
+        pivot_n=pivot_n,
+        lookback=lookback,
+        atr=atr,
+        min_swing_atr=min_swing_atr,
+        mode=mode,
+    )
+    if picked is None:
+        return None
+    i, price = picked
     return {
         "kind": "resistance",
         "price": float(price),
         "index": int(i),
         "time": _t_sec(closed[i].get("open_time")),
+        "mode": str(mode or "extreme"),
     }
 
 
 def find_support_level(
-    candles: list[dict[str, Any]], *, pivot_n: int = 3, lookback: int = 40
+    candles: list[dict[str, Any]],
+    *,
+    pivot_n: int = 5,
+    lookback: int = 40,
+    atr: float | None = None,
+    min_swing_atr: float = 1.0,
+    mode: str = "extreme",
 ) -> dict[str, Any] | None:
+    """Clean swing low in lookback as support (extreme + ATR prominence)."""
     closed = candles[:-1] if len(candles) > 1 else list(candles)
     _, lows = _pivot_highs_lows(candles, n=pivot_n)
-    if not lows:
+    picked = _select_clean_pivot(
+        closed,
+        lows,
+        kind="support",
+        pivot_n=pivot_n,
+        lookback=lookback,
+        atr=atr,
+        min_swing_atr=min_swing_atr,
+        mode=mode,
+    )
+    if picked is None:
         return None
-    start = max(0, len(closed) - lookback)
-    recent = [(i, p) for i, p in lows if i >= start]
-    if not recent:
-        return None
-    i, price = recent[-1]
+    i, price = picked
     return {
         "kind": "support",
         "price": float(price),
         "index": int(i),
         "time": _t_sec(closed[i].get("open_time")),
+        "mode": str(mode or "extreme"),
     }
 
 
@@ -234,13 +331,15 @@ def compute_breakout_retest(
     structure_tf: str = "15m",
     confirm_tf: str = "5m",
     htf_tf: str = "1h",
-    pivot_n: int = 3,
+    pivot_n: int = 5,
     level_lookback: int = 40,
     vol_mult: float = 1.5,
     zone_atr_k: float = 0.2,
     max_wait_bars: int = 12,
     late_pump_atr: float = 1.0,
     min_break_atr: float = 0.1,
+    min_swing_atr: float = 1.0,
+    level_mode: str = "extreme",
     rr_tp: float = 1.5,
     atr_length: int = 14,
     require_htf: bool = True,
@@ -274,9 +373,21 @@ def compute_breakout_retest(
         )
 
     resistance = find_resistance_level(
-        structure_candles, pivot_n=pivot_n, lookback=level_lookback
+        structure_candles,
+        pivot_n=pivot_n,
+        lookback=level_lookback,
+        atr=atr,
+        min_swing_atr=min_swing_atr,
+        mode=level_mode,
     )
-    support = find_support_level(structure_candles, pivot_n=pivot_n, lookback=level_lookback)
+    support = find_support_level(
+        structure_candles,
+        pivot_n=pivot_n,
+        lookback=level_lookback,
+        atr=atr,
+        min_swing_atr=min_swing_atr,
+        mode=level_mode,
+    )
 
     # Scan newest closed bars for a fresh break within max_wait_bars window end
     buy_break = _scan_break(

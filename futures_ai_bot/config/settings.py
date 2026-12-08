@@ -68,13 +68,16 @@ class FuturesSettings:
     vbr_structure_timeframe: str = "1h"
     vbr_confirm_timeframe: str = "1h"
     vbr_htf_timeframe: str = "1h"
-    vbr_pivot_n: int = 3
+    vbr_pivot_n: int = 5
     vbr_level_lookback: int = 40
     vbr_volume_mult: float = 1.5
     vbr_zone_atr_k: float = 0.2
     vbr_max_wait_bars: int = 12
     vbr_late_pump_atr: float = 1.0
     vbr_min_break_atr: float = 0.1
+    # Clean LVL: wider pivot + extreme swing with ATR prominence (not mid-trend tick)
+    vbr_min_swing_atr: float = 1.0
+    vbr_level_mode: str = "extreme"  # extreme|latest
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
     vbr_structure_exits: bool = True
@@ -291,13 +294,15 @@ def load_settings() -> FuturesSettings:
         vbr_structure_timeframe=(os.getenv("VBR_STRUCTURE_TF") or "1h").strip(),
         vbr_confirm_timeframe=(os.getenv("VBR_CONFIRM_TF") or "1h").strip(),
         vbr_htf_timeframe=(os.getenv("VBR_HTF_TF") or "1h").strip(),
-        vbr_pivot_n=max(2, _env_int("VBR_PIVOT_N", 3)),
+        vbr_pivot_n=max(2, _env_int("VBR_PIVOT_N", 5)),
         vbr_level_lookback=max(10, _env_int("VBR_LEVEL_LOOKBACK", 40)),
         vbr_volume_mult=max(1.0, _env_float("VBR_VOLUME_MULT", 1.5)),
         vbr_zone_atr_k=max(0.05, _env_float("VBR_ZONE_ATR_K", 0.2)),
         vbr_max_wait_bars=max(3, _env_int("VBR_MAX_WAIT_BARS", 12)),
         vbr_late_pump_atr=max(0.2, _env_float("VBR_LATE_PUMP_ATR", 1.0)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
+        vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
+        vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
