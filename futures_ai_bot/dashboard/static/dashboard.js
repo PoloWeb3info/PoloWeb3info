@@ -734,7 +734,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip on"><span class="dot"></span>TP ${fmtNum(c.take_profit_pct ?? 1.5, 1)}% + flip on reverse</span>
+      <span class="status-chip on"><span class="dot"></span>Smart SL/TP · flip on reverse</span>
       <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
@@ -820,10 +820,22 @@
     const whyText = humanReason(d.reason);
     const detail = a.why_place || a.why_reject || "";
     const rejects = (d.rejects || []).map((r) => reasonChip(r)).join(" ") || `<span class="muted">none</span>`;
+    const se = a.smart_exits || {};
+    const smartLine =
+      se && se.ok && se.sl != null && se.tp != null
+        ? `<div class="muted">Smart SL ${fmtNum(se.sl, 6)} · TP ${fmtNum(se.tp, 6)}` +
+          `${se.r_multiple != null ? ` · ${fmtNum(se.r_multiple, 2)}R` : ""}` +
+          `${se.risk_usd != null ? ` · risk≈$${fmtNum(se.risk_usd, 3)}` : ""}` +
+          `${se.clamped ? " · clamped" : ""}` +
+          `${se.tp_source ? ` · ${se.tp_source}` : ""}</div>`
+        : se && se.reason
+          ? `<div class="muted">Smart SL/TP: ${se.reason}</div>`
+          : "";
     whyEl.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top"><strong class="why-title ${place ? "ok" : "no"}">${place ? "✓" : "✕"} ${whyTitle}</strong></div>
       <div class="reason-line">${reasonChip(d.reason)}</div>
       <div class="muted">${detail}</div>
+      ${smartLine}
       <div class="reject-row"><span class="muted">Rejects:</span> ${rejects}</div>
     </div>`;
     banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
@@ -861,7 +873,11 @@
         <div class="levels">
           <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
           <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
-          <span class="lvl tp">${t.use_fixed_tp && t.tp != null ? `◎ TP ${fmtNum(t.tp, 4)}` : "⇄ Hold until flip"}</span>
+          <span class="lvl tp">${
+            t.tp != null
+              ? `◎ TP ${fmtNum(t.tp, 6)}${t.r_multiple != null ? ` · ${fmtNum(t.r_multiple, 2)}R` : ""}`
+              : "⇄ Hold until flip"
+          }</span>
         </div>
         <div class="size-line">
           <span class="meta-pill">Qty ${fmtNum(t.quantity, 6)}</span>

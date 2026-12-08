@@ -635,7 +635,7 @@ class BotHub:
                 f"{arm_txt}; {hit_txt}; {stoch_txt}; "
                 f"{cool_txt}; {count_txt}; score={decision.score:.1f}"
             )
-        return {
+        payload: dict[str, Any] = {
             "ts": time.time(),
             "symbol": sym,
             "status": "ok",
@@ -701,7 +701,34 @@ class BotHub:
             "volume_ratio": round(ratio, 3),
             "mark": mark,
             "last": mark,
+            "smart_exits": None,
         }
+        # Preview Smart SL/TP when a side is known (cheap; place-time recomputes)
+        preview_side = None
+        if decision.ok and decision.side in {"BUY", "SELL"}:
+            preview_side = decision.side
+        elif armed is not None and getattr(armed, "side", None) in {"BUY", "SELL"}:
+            preview_side = str(armed.side)
+        if preview_side and mark > 0 and bool(settings.smart_sl_tp):
+            from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
+
+            plan = compute_smart_sl_tp(
+                side=preview_side,  # type: ignore[arg-type]
+                entry=float(mark),
+                margin_usdt=float(self.controls.margin_per_trade_usdt),
+                leverage=float(self.controls.leverage),
+                last_base=float(regression.last_base or 0) or None,
+                last_upper=float(regression.last_upper or 0) or None,
+                last_lower=float(regression.last_lower or 0) or None,
+                candles=candles_confirm,
+                max_sl_usd=float(settings.max_sl_usd),
+                rr_tp=float(settings.rr_tp),
+                atr_length=int(settings.smart_sl_atr_length),
+                atr_buffer=float(settings.smart_sl_atr_buffer),
+                swing_lookback=int(settings.smart_sl_swing_lookback),
+            )
+            payload["smart_exits"] = plan.as_dict()
+        return payload
 
     async def refresh_analysis(self, symbol: str | None = None) -> None:
         """Analyze chart focus symbol (and keep analyses map in sync)."""
@@ -1447,7 +1474,8 @@ class BotHub:
         # Apply dashboard sizing overrides into env-backed settings via replace
         from dataclasses import replace
 
-        use_fixed_tp = bool(settings.use_fixed_take_profit)
+        use_smart = bool(settings.smart_sl_tp)
+        use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart
         settings = replace(
             settings,
             margin_per_trade_usdt=float(self.controls.margin_per_trade_usdt),
@@ -1473,6 +1501,59 @@ class BotHub:
                 level="error",
             )
             return {"ok": False, "reason": "qty_below_exchange_filters"}
+
+        smart_plan = None
+        sl_override = None
+        tp_override = None
+        if use_smart:
+            from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
+
+            analysis = self.analyses.get(sym) or {}
+            reg = analysis.get("regression") or analysis.get("reg_channel") or {}
+            # Prefer 1h confirm candles already on payload lines; recompute via public if needed
+            candles_for_sl = None
+            try:
+                tf_confirm = str(
+                    analysis.get("regression_confirm_tf")
+                    or getattr(load_settings(), "regression_confirm_timeframe", "1h")
+                    or "1h"
+                )
+                rows = await asyncio.to_thread(self._public.klines, sym, tf_confirm, limit=80)
+                candles_for_sl = parse_kline_rows(rows)
+            except Exception:
+                candles_for_sl = None
+            smart_plan = compute_smart_sl_tp(
+                side=side.upper(),  # type: ignore[arg-type]
+                entry=float(use_mark),
+                margin_usdt=float(self.controls.margin_per_trade_usdt),
+                leverage=float(self.controls.leverage),
+                last_base=float(reg.get("last_base") or 0) or None,
+                last_upper=float(reg.get("last_upper") or 0) or None,
+                last_lower=float(reg.get("last_lower") or 0) or None,
+                candles=candles_for_sl,
+                max_sl_usd=float(settings.max_sl_usd),
+                rr_tp=float(settings.rr_tp),
+                atr_length=int(settings.smart_sl_atr_length),
+                atr_buffer=float(settings.smart_sl_atr_buffer),
+                swing_lookback=int(settings.smart_sl_swing_lookback),
+                quantity=float(qty),
+            )
+            if not smart_plan.ok or smart_plan.sl is None or smart_plan.tp is None:
+                await self.log_activity(
+                    f"{label} entry blocked — smart SL/TP invalid: {smart_plan.reason} "
+                    f"notes={list(smart_plan.notes)}",
+                    level="error",
+                    extra=smart_plan.as_dict(),
+                )
+                return {
+                    "ok": False,
+                    "reason": "smart_sl_tp_invalid",
+                    "rejects": [smart_plan.reason, *list(smart_plan.notes)],
+                    "smart_exits": smart_plan.as_dict(),
+                }
+            sl_override = float(smart_plan.sl)
+            tp_override = float(smart_plan.tp)
+
         result = await asyncio.to_thread(
             lambda: broker.open_entry(
                 symbol=sym,
@@ -1481,7 +1562,9 @@ class BotHub:
                 quantity=qty,
                 structure_type=structure,
                 score=score,
-                require_tp=use_fixed_tp,
+                require_tp=True if use_smart else use_fixed_tp,
+                sl_price=sl_override,
+                tp_price=tp_override,
             )
         )
         if not result.get("ok"):
@@ -1493,21 +1576,26 @@ class BotHub:
             return result
 
         qty = float(result.get("quantity") or 0)
-        sl_pct = float(self.controls.stop_loss_pct)
-        tp_pct = float(self.controls.take_profit_pct)
-        if side == "BUY":
-            sl = use_mark * (1 - sl_pct / 100)
-            tp = use_mark * (1 + tp_pct / 100) if use_fixed_tp else None
+        if use_smart and smart_plan is not None:
+            sl = float(smart_plan.sl or 0)
+            tp = float(smart_plan.tp or 0)
+            exit_mode = "smart_sl_tp"
         else:
-            sl = use_mark * (1 + sl_pct / 100)
-            tp = use_mark * (1 - tp_pct / 100) if use_fixed_tp else None
+            sl_pct = float(self.controls.stop_loss_pct)
+            tp_pct = float(self.controls.take_profit_pct)
+            if side == "BUY":
+                sl = use_mark * (1 - sl_pct / 100)
+                tp = use_mark * (1 + tp_pct / 100) if use_fixed_tp else None
+            else:
+                sl = use_mark * (1 + sl_pct / 100)
+                tp = use_mark * (1 - tp_pct / 100) if use_fixed_tp else None
+            exit_mode = "fixed_tp" if use_fixed_tp else "opposite_signal"
         why_text = why or f"{label} {side} · {reason} · {structure}"
         lev = int(self.controls.leverage)
         requested_margin = float(self.controls.margin_per_trade_usdt)
         requested_notional = requested_margin * float(lev)
         actual_notional = float(qty) * float(use_mark)
         actual_margin = actual_notional / float(lev) if lev else actual_notional
-        exit_mode = "fixed_tp" if use_fixed_tp else "opposite_signal"
         trade_mode = "public_lead"
         trade = {
             "position_id": f"{trade_mode}-{result.get('entry', {}).get('orderId') or uuid.uuid4().hex[:8]}",
@@ -1524,8 +1612,12 @@ class BotHub:
             "size_bumped": actual_notional > requested_notional * 1.01,
             "sl": sl,
             "tp": tp,
-            "use_fixed_tp": use_fixed_tp,
+            "use_fixed_tp": bool(tp is not None) and not use_smart,
+            "use_smart_sl_tp": use_smart,
             "exit_mode": exit_mode,
+            "r_multiple": (smart_plan.r_multiple if smart_plan else None),
+            "risk_usd": (smart_plan.risk_usd if smart_plan else None),
+            "smart_exits": (smart_plan.as_dict() if smart_plan else None),
             "score": score,
             "structure_type": structure,
             "reason": reason,
@@ -1545,11 +1637,18 @@ class BotHub:
             if trade.get("size_bumped")
             else ""
         )
-        tp_txt = f"TP={tp:.4f}" if tp else "TP=hold-until-flip"
+        if use_smart and smart_plan is not None:
+            tp_txt = (
+                f"TP={tp:.6f} ({smart_plan.tp_source} R={smart_plan.r_multiple}) "
+                f"risk≈${smart_plan.risk_usd:.3f}"
+                f"{' clamped' if smart_plan.clamped else ''}"
+            )
+        else:
+            tp_txt = f"TP={tp:.4f}" if tp else "TP=hold-until-flip"
         await self.log_activity(
             f"{label} trade placed {side} {trade['symbol']} qty={qty} "
             f"size=${actual_notional:.2f} margin≈${actual_margin:.2f} @ {use_mark:.4f} "
-            f"SL={sl:.4f} {tp_txt}{bump_note} WHY: {why_text}",
+            f"SL={sl:.6f} {tp_txt}{bump_note} WHY: {why_text}",
             level="trade",
             extra=trade,
         )
@@ -1577,15 +1676,51 @@ class BotHub:
         qty = notional / px if px > 0 else 0.0
         from futures_ai_bot.config import load_settings as _load_settings
 
-        use_fixed_tp = bool(_load_settings().use_fixed_take_profit)
-        sl_pct = float(self.controls.stop_loss_pct)
-        tp_pct = float(self.controls.take_profit_pct)
-        if side == "BUY":
-            sl = px * (1 - sl_pct / 100)
-            tp = px * (1 + tp_pct / 100) if use_fixed_tp else None
+        settings = _load_settings()
+        use_smart = bool(settings.smart_sl_tp)
+        use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart
+        smart_plan = None
+        if use_smart:
+            from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
+
+            analysis = self.analyses.get(sym) or {}
+            reg = analysis.get("regression") or analysis.get("reg_channel") or {}
+            smart_plan = compute_smart_sl_tp(
+                side=side.upper(),  # type: ignore[arg-type]
+                entry=float(px),
+                margin_usdt=float(margin),
+                leverage=float(lev),
+                last_base=float(reg.get("last_base") or 0) or None,
+                last_upper=float(reg.get("last_upper") or 0) or None,
+                last_lower=float(reg.get("last_lower") or 0) or None,
+                candles=None,
+                max_sl_usd=float(settings.max_sl_usd),
+                rr_tp=float(settings.rr_tp),
+                atr_length=int(settings.smart_sl_atr_length),
+                atr_buffer=float(settings.smart_sl_atr_buffer),
+                swing_lookback=int(settings.smart_sl_swing_lookback),
+                quantity=float(qty) if qty else None,
+            )
+            if not smart_plan.ok:
+                await self.log_activity(
+                    f"Paper entry blocked — smart SL/TP invalid: {smart_plan.reason}",
+                    level="error",
+                    extra=smart_plan.as_dict(),
+                )
+                return {"ok": False, "reason": "smart_sl_tp_invalid", "smart_exits": smart_plan.as_dict()}
+            sl = float(smart_plan.sl or 0)
+            tp = float(smart_plan.tp or 0)
+            exit_mode = "smart_sl_tp"
         else:
-            sl = px * (1 + sl_pct / 100)
-            tp = px * (1 - tp_pct / 100) if use_fixed_tp else None
+            sl_pct = float(self.controls.stop_loss_pct)
+            tp_pct = float(self.controls.take_profit_pct)
+            if side == "BUY":
+                sl = px * (1 - sl_pct / 100)
+                tp = px * (1 + tp_pct / 100) if use_fixed_tp else None
+            else:
+                sl = px * (1 + sl_pct / 100)
+                tp = px * (1 - tp_pct / 100) if use_fixed_tp else None
+            exit_mode = "fixed_tp" if use_fixed_tp else "opposite_signal"
         why_text = why or f"{side} @ score {score} · {reason} · {structure}"
         trade = {
             "position_id": f"pos-{uuid.uuid4().hex[:8]}",
@@ -1599,8 +1734,12 @@ class BotHub:
             "notional_usdt": notional,
             "sl": sl,
             "tp": tp,
-            "use_fixed_tp": use_fixed_tp,
-            "exit_mode": "fixed_tp" if use_fixed_tp else "opposite_signal",
+            "use_fixed_tp": bool(tp is not None) and not use_smart,
+            "use_smart_sl_tp": use_smart,
+            "exit_mode": exit_mode,
+            "r_multiple": (smart_plan.r_multiple if smart_plan else None),
+            "risk_usd": (smart_plan.risk_usd if smart_plan else None),
+            "smart_exits": (smart_plan.as_dict() if smart_plan else None),
             "score": score,
             "structure_type": structure,
             "reason": reason,

@@ -123,7 +123,15 @@ class FuturesSettings:
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
     # True = place fixed % TP algo on every Public Lead/paper entry (still flip on opposite)
+    # When smart_sl_tp is on, fixed % path is bypassed at place time.
     use_fixed_take_profit: bool = True
+    # Chart-based Smart SL/TP (Reg base/swing + ATR buffer; cash-risk cap; 1.5R/band TP)
+    smart_sl_tp: bool = True
+    max_sl_usd: float = 0.5
+    rr_tp: float = 1.5
+    smart_sl_atr_buffer: float = 0.25
+    smart_sl_atr_length: int = 14
+    smart_sl_swing_lookback: int = 12
     exit_on_opposite_signal: bool = True
 
     # Capital protection stubs (wired fully in Step 5)
@@ -306,6 +314,12 @@ def load_settings() -> FuturesSettings:
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),
         take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
+        smart_sl_tp=_env_bool("SMART_SL_TP", True),
+        max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 0.5)),
+        rr_tp=max(0.5, _env_float("RR_TP", 1.5)),
+        smart_sl_atr_buffer=max(0.0, _env_float("SMART_SL_ATR_BUFFER", 0.25)),
+        smart_sl_atr_length=max(5, _env_int("SMART_SL_ATR_LENGTH", 14)),
+        smart_sl_swing_lookback=max(3, _env_int("SMART_SL_SWING_LOOKBACK", 12)),
         exit_on_opposite_signal=_env_bool("EXIT_ON_OPPOSITE_SIGNAL", True),
         risk_per_trade_pct=_env_float("RISK_PER_TRADE_PCT", 0.25),
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 1.0),

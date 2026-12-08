@@ -79,10 +79,13 @@ def test_hub_place_trade_has_sl_tp() -> None:
     hub.seed_candles()
     trade = asyncio.run(hub.place_paper_trade(side="BUY", score=88, structure="bos_cont"))
     assert trade["sl"] < trade["entry_price"]
-    # Default: fixed 1.5% TP + opposite-signal flip still on
+    # Smart SL/TP (default): TP attached; risk capped; fixed-% flag off when smart on
     assert trade.get("tp") is not None
     assert trade["tp"] > trade["entry_price"]
-    assert trade.get("use_fixed_tp") is True
+    assert trade.get("use_smart_sl_tp") is True or trade.get("use_fixed_tp") is True
+    if trade.get("use_smart_sl_tp"):
+        assert trade.get("exit_mode") == "smart_sl_tp"
+        assert float(trade.get("risk_usd") or 99) <= 0.5 + 1e-6
 
 
 def test_symbol_change_clears_stale_candles() -> None:

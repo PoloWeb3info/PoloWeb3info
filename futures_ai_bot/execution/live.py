@@ -39,10 +39,16 @@ class LiveBroker:
         score: float = 0.0,
         now_ts: float | None = None,
         require_tp: bool | None = None,
+        sl_price: float | None = None,
+        tp_price: float | None = None,
     ) -> dict[str, Any]:
         now = float(time.time() if now_ts is None else now_ts)
         if require_tp is None:
-            require_tp = bool(getattr(self.settings, "use_fixed_take_profit", False))
+            # Smart SL/TP always attaches a TP; else honor fixed-% flag
+            if sl_price is not None and tp_price is not None:
+                require_tp = True
+            else:
+                require_tp = bool(getattr(self.settings, "use_fixed_take_profit", False))
         # Hard arming gate — default config fails here (paper / not live-armed).
         try:
             assert_orders_allowed(self.settings, live=True, kill_switch_path=self.kill_switch_path)
@@ -107,24 +113,48 @@ class LiveBroker:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": "entry_failed", "rejects": [str(exc)[:300]]}
 
-        sl_pct = float(self.settings.stop_loss_pct)
-        tp_pct = float(self.settings.take_profit_pct)
-        if side_u == "BUY":
-            sl_trigger = mark_price * (1.0 - sl_pct / 100.0)
-            tp_trigger = mark_price * (1.0 + tp_pct / 100.0)
+        if sl_price is not None and tp_price is not None:
+            sl_trigger = float(sl_price)
+            tp_trigger = float(tp_price)
         else:
-            sl_trigger = mark_price * (1.0 + sl_pct / 100.0)
-            tp_trigger = mark_price * (1.0 - tp_pct / 100.0)
+            sl_pct = float(self.settings.stop_loss_pct)
+            tp_pct = float(self.settings.take_profit_pct)
+            if side_u == "BUY":
+                sl_trigger = mark_price * (1.0 - sl_pct / 100.0)
+                tp_trigger = mark_price * (1.0 + tp_pct / 100.0)
+            else:
+                sl_trigger = mark_price * (1.0 + sl_pct / 100.0)
+                tp_trigger = mark_price * (1.0 - tp_pct / 100.0)
 
         # Round triggerPrice to PRICE_FILTER tick (avoids Binance -1111)
-        try:
-            from futures_ai_bot.market_data.filters import round_to_step
+        from futures_ai_bot.market_data.filters import round_to_step
 
+        try:
             sl_trigger = round_to_step(float(sl_trigger), tick_size, mode="round")
             tp_trigger = round_to_step(float(tp_trigger), tick_size, mode="round")
         except Exception:
             sl_trigger = float(f"{float(sl_trigger):.2f}")
             tp_trigger = float(f"{float(tp_trigger):.2f}")
+
+        # Guard: rounded SL/TP must stay on the correct side of mark
+        def _nudge(px: float, *, above: bool) -> float:
+            try:
+                step = float(tick_size) if tick_size else 0.0
+                if step > 0:
+                    return round_to_step(px + (step if above else -step), step, mode="round")
+            except Exception:
+                pass
+            return px * (1.001 if above else 0.999)
+
+        if side_u == "BUY" and sl_trigger >= mark_price:
+            sl_trigger = _nudge(mark_price, above=False)
+        if side_u == "SELL" and sl_trigger <= mark_price:
+            sl_trigger = _nudge(mark_price, above=True)
+        if require_tp:
+            if side_u == "BUY" and tp_trigger <= mark_price:
+                tp_trigger = _nudge(mark_price, above=True)
+            if side_u == "SELL" and tp_trigger >= mark_price:
+                tp_trigger = _nudge(mark_price, above=False)
 
         sl_resp: Any = None
         tp_resp: Any = None
