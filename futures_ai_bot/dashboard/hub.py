@@ -35,7 +35,7 @@ DEFAULT_WATCHLIST = (
 @dataclass
 class DashboardControls:
     trading_enabled: bool = True  # always auto — signal-driven only
-    margin_per_trade_usdt: float = 5.0
+    margin_per_trade_usdt: float = 6.0
     leverage: int = 5
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
     symbol: str = "BTCUSDT"  # chart focus symbol
