@@ -78,7 +78,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 1h Reg arm per symbol (wait for 30m Stoch + anti-chase; no time limit)
+    # Legacy Reg arm slot (unused on VBR path; cleared in analyze_symbol)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
     _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
