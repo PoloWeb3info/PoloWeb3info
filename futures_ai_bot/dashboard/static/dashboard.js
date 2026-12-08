@@ -35,7 +35,8 @@
   let lastRegSig = "";
   let lastStochSig = "";
   let historyTab = "live"; // live | tp | sl | all
-  let gateTab = "live"; // live | choch | vbr | vol | miss | fail | rate
+  let gateTab = "live"; // open | live | choch | vbr | vol | miss | fail | rate
+  let appTab = "trade"; // trade | opens | settings
   let pairSearch = "";
   let pairIconCache = new Map(); // SYMBOL -> { src } | { letter, base }
   let lastPairStripSig = "";
@@ -601,6 +602,13 @@
     const opens = realPositions(state?.open_trades || state?.exchange_positions || []);
     const openSyms = new Set(opens.map((t) => String(t.symbol || "").toUpperCase()).filter(Boolean));
     const tabs = {
+      open: {
+        id: "open",
+        ico: "◆",
+        label: "Open Trade",
+        mean: "Pairs with an open position — click to open chart",
+        rows: [],
+      },
       live: {
         id: "live",
         ico: "●",
@@ -652,6 +660,24 @@
       },
     };
 
+    opens.forEach((t) => {
+      const sym = String(t.symbol || "").toUpperCase();
+      if (!sym) return;
+      const side = String(t.side || "").toUpperCase();
+      const pnl = tradePnlUsdt(t);
+      tabs.open.rows.push({
+        sym,
+        extra: [
+          side,
+          t.trail_status || "OPEN",
+          pnl != null ? `uPnL ${fmtNum(pnl, 2)}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        side,
+      });
+    });
+
     pairs.forEach((sym) => {
       const hit = classifyPipelineStep(analyses[sym]);
       const bucket = tabs[hit.step] || tabs.vol;
@@ -663,7 +689,7 @@
       });
     });
 
-    const order = ["live", "choch", "vbr", "vol", "miss", "fail", "rate"];
+    const order = ["open", "live", "choch", "vbr", "vol", "miss", "fail", "rate"];
     if (!order.includes(gateTab)) gateTab = "live";
     const active = tabs[gateTab] || tabs.live;
 
@@ -1279,17 +1305,50 @@
   }
 
   function renderOpens(rows) {
-    const scoped = realPositions(forChartSymbol(rows));
-    $("opens").innerHTML =
-      scoped
-        .map((t) => {
-          const bumped = !!t.size_bumped;
-          const reqN = t.requested_notional_usdt;
-          const actN = t.notional_usdt;
-          const reqM = t.requested_margin_usdt;
-          return `<div class="signal-card place">
+    const el = $("opens");
+    if (!el) return;
+    // Open Trade tab shows EVERY pair (not only the chart focus)
+    let live = realPositions(rows);
+    if (!live.length && (state?.exchange_positions || []).length) {
+      live = realPositions(state.exchange_positions || []).map((p) => ({
+        symbol: p.symbol,
+        side: p.side,
+        entry_price: p.entry_price,
+        quantity: p.size ?? p.quantity,
+        mark_price: p.mark_price,
+        unrealized_pnl: p.unrealized_pnl,
+        opened_at: null,
+        reason: "exchange",
+        trail_status: "OPEN",
+        mode: "live",
+        leverage: p.leverage,
+        margin_type: p.margin_type,
+        notional_usdt: p.notional_usdt,
+      }));
+    }
+    const focus = chartSymbol();
+    let upnlSum = 0;
+    let upnlN = 0;
+    const cards = live
+      .slice()
+      .sort((a, b) => Number(b.opened_at || 0) - Number(a.opened_at || 0))
+      .map((t) => {
+        const bumped = !!t.size_bumped;
+        const reqN = t.requested_notional_usdt;
+        const actN = t.notional_usdt;
+        const reqM = t.requested_margin_usdt;
+        const sym = String(t.symbol || "").toUpperCase();
+        const pnl = tradePnlUsdt(t);
+        if (pnl != null) {
+          upnlSum += pnl;
+          upnlN += 1;
+        }
+        const onFocus = sym === focus ? " focus-pair" : "";
+        return `<div class="signal-card place open-trade-card${onFocus}" data-pair="${sym}">
         <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
-          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
+          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · <b>${sym}</b></span>
+          ${pnl != null ? `<span class="meta-pill ${pnl >= 0 ? "pnl-up" : "pnl-down"}">uPnL $${fmtNum(pnl, 2)}</span>` : ""}
+        </div></div>
         <div class="levels">
           <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 6)}</span>
           <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 6)}</span>
@@ -1307,10 +1366,29 @@
           ${bumped ? `<span class="meta-pill bump">Set $${fmtNum(reqM, 2)} → min size raised from $${fmtNum(reqN, 2)}</span>` : ""}
         </div>
         <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${t.why}</span>` : ""}</div>
-        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score}</div>
+        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score ?? "—"} · tap card → chart</div>
       </div>`;
-        })
-        .join("") || `<div class="muted">No open trades on ${chartSymbol()}</div>`;
+      });
+    el.innerHTML = cards.join("") || `<div class="muted">No open trades</div>`;
+    el.querySelectorAll(".open-trade-card[data-pair]").forEach((card) => {
+      card.onclick = () => {
+        const sym = card.getAttribute("data-pair");
+        showTab("trade");
+        switchChartPair(sym);
+      };
+    });
+    const nEl = $("opens-n");
+    const uEl = $("opens-upnl");
+    const hEl = $("opens-hint");
+    const topN = $("top-n-opens");
+    if (nEl) nEl.textContent = String(live.length);
+    if (topN) topN.textContent = String(live.length);
+    if (uEl) uEl.textContent = upnlN ? `$${fmtNum(upnlSum, 2)}` : "—";
+    if (hEl) {
+      hEl.textContent = live.length
+        ? `${live.map((t) => String(t.symbol || "").replace("USDT", "")).join(" · ")}`
+        : "No open positions";
+    }
   }
 
   function updateSizeHint() {
@@ -1346,36 +1424,48 @@
   }
 
   function renderExPos(rows) {
-    const scoped = realPositions(forChartSymbol(rows));
-    $("ex-pos").innerHTML =
-      scoped
+    const el = $("ex-pos");
+    if (!el) return;
+    const all = realPositions(rows);
+    el.innerHTML =
+      all
         .map(
-          (t) => `<div class="signal-card place">
-        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div></div>
-        <div>Size ${fmtNum(t.size, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
+          (t) => `<div class="signal-card place open-trade-card" data-pair="${String(t.symbol || "").toUpperCase()}">
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted"><b>${t.symbol}</b></span></div></div>
+        <div>Size ${fmtNum(t.size ?? t.quantity, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
         <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${t.leverage || ""}x</div>
       </div>`
         )
-        .join("") || `<div class="muted">No live exchange position on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No live exchange positions</div>`;
+    el.querySelectorAll(".open-trade-card[data-pair]").forEach((card) => {
+      card.onclick = () => {
+        showTab("trade");
+        switchChartPair(card.getAttribute("data-pair"));
+      };
+    });
   }
 
   function renderOrders(rows) {
-    const scoped = forChartSymbol(rows).filter((o) => o && (o.price != null || o.orig_qty != null || o.type));
-    $("orders").innerHTML =
+    const el = $("orders");
+    if (!el) return;
+    const scoped = (rows || []).filter((o) => o && (o.price != null || o.orig_qty != null || o.type || o.triggerPrice));
+    el.innerHTML =
       scoped
         .map((o) => {
-          const typ = String(o.type || "").toUpperCase();
+          const typ = String(o.type || o.orderType || "").toUpperCase();
           const isSl = typ.includes("STOP");
           const isTp = typ.includes("TAKE_PROFIT") || typ.includes("PROFIT");
-          const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || "ORDER";
+          const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || o.orderType || "ORDER";
           const cls = isSl ? "sl" : isTp ? "tp" : "ok";
+          const px = o.price ?? o.triggerPrice ?? o.trigger_price ?? "—";
+          const qty = o.orig_qty ?? o.quantity ?? "—";
           return `<div class="signal-card">
         <div class="top"><div class="badge-row">${sideBadge(o.side)} <span class="badge badge-${cls === "ok" ? "ok" : cls === "sl" ? "short" : "long"}">${label}</span>
-          <span class="muted">${o.kind || ""} ${o.symbol || ""}</span></div></div>
-        <div class="muted">Trigger ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
+          <span class="muted">${o.kind || o.algoType || ""} <b>${o.symbol || ""}</b></span></div></div>
+        <div class="muted">Trigger ${px} · Qty ${qty} · ${o.status || o.algoStatus || ""}</div>
       </div>`;
         })
-        .join("") || `<div class="muted">No open SL/TP on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No open SL/TP algos</div>`;
   }
 
   function renderActivity(acts, closed) {
@@ -2828,11 +2918,22 @@
   }
 
   function showTab(which) {
-    const trade = which === "trade";
-    $("trade-view").hidden = !trade;
-    $("settings-view").hidden = trade;
-    $("btn-tab-trade").classList.toggle("active-tab", trade);
-    $("btn-tab-settings").classList.toggle("active-tab", !trade);
+    appTab = which === "opens" || which === "settings" || which === "trade" ? which : "trade";
+    const trade = appTab === "trade";
+    const opens = appTab === "opens";
+    const settings = appTab === "settings";
+    if ($("trade-view")) $("trade-view").hidden = !trade;
+    if ($("opens-view")) $("opens-view").hidden = !opens;
+    if ($("settings-view")) $("settings-view").hidden = !settings;
+    if ($("btn-tab-trade")) $("btn-tab-trade").classList.toggle("active-tab", trade);
+    if ($("btn-tab-opens")) $("btn-tab-opens").classList.toggle("active-tab", opens);
+    if ($("btn-tab-settings")) $("btn-tab-settings").classList.toggle("active-tab", settings);
+    if (opens) {
+      renderOpens(state?.open_trades || []);
+      renderExPos(state?.exchange_positions || []);
+      renderOrders(state?.open_orders || []);
+      renderGateMeter();
+    }
   }
 
   $("login-form").addEventListener("submit", async (e) => {
@@ -2866,6 +2967,13 @@
   });
 
   $("btn-tab-trade").addEventListener("click", () => showTab("trade"));
+  if ($("btn-tab-opens")) {
+    $("btn-tab-opens").addEventListener("click", () => {
+      historyTab = "live";
+      showTab("opens");
+      renderTradeHistory();
+    });
+  }
   $("btn-tab-settings").addEventListener("click", () => showTab("settings"));
   $("btn-follow-live").addEventListener("click", () => unlockFollowLive());
   document.querySelectorAll(".history-tab").forEach((btn) => {
