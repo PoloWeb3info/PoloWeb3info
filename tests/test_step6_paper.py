@@ -30,8 +30,8 @@ def _bull_mtf():
 
 
 def test_paper_open_requires_sl_and_lists_algo_orders() -> None:
-    # Default: SL only — hold until opposite signal (no fixed TP)
-    settings = FuturesSettings()
+    # SL-only path: fixed TP off — hold until opposite signal
+    settings = FuturesSettings(use_fixed_take_profit=False)
     broker = PaperBroker(
         settings=settings,
         state=AccountRiskState(wallet_balance_usdt=100, available_balance_usdt=100, equity_usdt=100),
