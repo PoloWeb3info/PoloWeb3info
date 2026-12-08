@@ -131,9 +131,14 @@ class BotHub:
     _trail_last_amend: dict[str, float] = field(default_factory=dict)
     # Binance public REST pacing (top-200 scan must not 418 the droplet IP)
     _binance_ban_until: float = 0.0
-    _public_call_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _public_call_lock: asyncio.Lock | None = None
     _last_public_call_ts: float = 0.0
     _watchlist_scan_offset: int = 0
+
+    def _get_public_lock(self) -> asyncio.Lock:
+        if self._public_call_lock is None:
+            self._public_call_lock = asyncio.Lock()
+        return self._public_call_lock
 
     def ensure_consumed_loaded(self) -> None:
         """Load durable consumed ledger once (merge with any in-memory)."""
@@ -1012,7 +1017,7 @@ class BotHub:
         if now < float(self._binance_ban_until or 0):
             wait = max(0.0, float(self._binance_ban_until) - now)
             raise RuntimeError(f"binance_ip_ban_wait:{wait:.0f}s")
-        async with self._public_call_lock:
+        async with self._get_public_lock():
             gap = now - float(self._last_public_call_ts or 0)
             if gap < 0.12:
                 await asyncio.sleep(0.12 - gap)
