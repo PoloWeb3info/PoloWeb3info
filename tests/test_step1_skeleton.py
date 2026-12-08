@@ -161,9 +161,11 @@ def test_live_validate_requires_flags() -> None:
         ).validate()
 
 
-def test_isolated_margin_rejected_in_step1() -> None:
-    with pytest.raises(ValueError, match="CROSSED"):
-        FuturesSettings(margin_type="ISOLATED").validate()
+def test_isolated_or_cross_margin_allowed() -> None:
+    FuturesSettings(margin_type="ISOLATED").validate()
+    FuturesSettings(margin_type="CROSSED").validate()
+    with pytest.raises(ValueError, match="CROSSED|ISOLATED"):
+        FuturesSettings(margin_type="WEIRD").validate()
 
 
 def test_honesty_note_present() -> None:

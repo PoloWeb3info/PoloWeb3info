@@ -51,13 +51,17 @@ class PaperBroker:
         structure_type: str = "unknown",
         score: float = 0.0,
         now_ts: float | None = None,
-        require_tp: bool = True,
+        require_tp: bool | None = None,
     ) -> dict[str, Any]:
-        """Open paper position with exchange-side-style conditional SL (+ TP).
+        """Open paper position with exchange-side-style conditional SL (+ optional TP).
 
         Returns ok=False if risk gates fail or protection cannot be attached.
+        Default: no fixed TP when settings.use_fixed_take_profit is False
+        (hold until opposite signal / flip-close).
         """
         now = float(time.time() if now_ts is None else now_ts)
+        if require_tp is None:
+            require_tp = bool(getattr(self.settings, "use_fixed_take_profit", False))
         # Sync open count into risk state
         self.state.open_positions = len(self.open_positions)
         self.state.open_margin_usdt = sum(p.margin_usdt for p in self.open_positions.values())

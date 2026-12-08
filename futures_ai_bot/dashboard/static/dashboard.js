@@ -1,0 +1,2310 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const loginView = $("login-view");
+  const appView = $("app-view");
+  let ws = null;
+  let state = null;
+  let tvChart = null;
+  let candleSeries = null;
+  let volumeSeries = null;
+  let regBaseSeries = null;
+  let regUpSeries = null;
+  let regDownSeries = null;
+  let reg30BaseSeries = null;
+  let reg30UpSeries = null;
+  let reg30DownSeries = null;
+  let stochKSeries = null;
+  let stochDSeries = null;
+  let priceLines = [];
+  let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
+  let ignoreRangeEvent = false;
+  let chartBootstrapped = false;
+  // Manual pair lock: picking a pair must not be overwritten by WS state/controls
+  let manualPairLock = false;
+  let lockedPair = null;
+  let lockResyncAt = 0;
+  let pairSwitchGen = 0; // drop stale switchChartPair HTTP responses on rapid clicks
+  let lastChartInterval = null;
+  let lastChartSymbol = null;
+  let lastCandleSig = "";
+  let lastMarkerSig = "";
+  let lastRegSig = "";
+  let lastStochSig = "";
+  let markPriceLine = null;
+  // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
+  const STOCH_K_LEN = 10;
+  const STOCH_K_SMOOTH = 4;
+  const STOCH_D_SMOOTH = 4;
+  let wsRetryTimer = null;
+  let pingTimer = null;
+  const TF_OPTIONS = ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"];
+  // Fallback only — live watchlist comes from server (Binance top 100)
+  const PAIR_OPTIONS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "DOTUSDT",
+  ];
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data.detail;
+      const msg =
+        typeof detail === "string"
+          ? detail
+          : Array.isArray(detail)
+            ? detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+            : res.statusText || "request_failed";
+      throw new Error(msg === "invalid_password" ? "Wrong password" : msg);
+    }
+    return data;
+  }
+
+  function showApp(on) {
+    loginView.hidden = on;
+    appView.hidden = !on;
+    if (on) {
+      requestAnimationFrame(() => {
+        ensureTvChart();
+        if (tvChart) {
+          const el = $("tv-chart");
+          tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 480 });
+        }
+        if (state && state.chart) drawChart(state.chart);
+      });
+    }
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts < 2e10 ? ts * 1000 : ts);
+    return d.toLocaleString();
+  }
+
+  function fmtNum(n, d = 2) {
+    const x = Number(n);
+    if (!Number.isFinite(x)) return "—";
+    return x.toLocaleString(undefined, { maximumFractionDigits: d });
+  }
+
+  function fundingEta(ms) {
+    if (!ms) return "—";
+    const left = Math.max(0, ms - Date.now());
+    const s = Math.floor(left / 1000);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+
+  function renderTicker(m, account) {
+    m = m || {};
+    $("t-last").textContent = fmtNum(m.last ?? state?.last_price, 4);
+    $("t-mark").textContent = fmtNum(m.mark ?? state?.mark_price, 4);
+    const chg = Number(m.change_pct_24h);
+    const el = $("t-chg");
+    el.textContent = Number.isFinite(chg) ? `${chg.toFixed(2)}%` : "—";
+    el.className = chg >= 0 ? "buy" : "sell";
+    const fr = Number(m.funding_rate);
+    $("t-fund").textContent = Number.isFinite(fr) ? `${(fr * 100).toFixed(4)}%` : "—";
+    $("t-fund-eta").textContent = fundingEta(m.next_funding_time);
+    const w = account?.available_balance ?? account?.wallet_balance;
+    const lead = account?.lead || {};
+    const labelEl = $("t-wallet-label");
+    if (labelEl) {
+      labelEl.textContent = account?.wallet_label || (lead.is_lead_trader ? "Lead Wallet" : "Wallet");
+    }
+    if (account?.configured && lead.checked && !lead.is_lead_trader && (state?.controls?.mode === "public_lead" || state?.controls?.mode === "live")) {
+      $("t-wallet").textContent = "need Lead API";
+      $("t-wallet").title = lead.note || "Save Copy Trading Lead portfolio API key to show Lead Wallet";
+    } else {
+      $("t-wallet").textContent = w != null ? fmtNum(w, 2) : account?.configured ? "…" : "no API";
+      $("t-wallet").title = account?.wallet_label || "";
+    }
+    updateSizeHint();
+  }
+
+  function reasonMeta(code) {
+    const map = {
+      structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
+      regression_signal_ok: { icon: "R", cls: "ok", text: "1h Regression signal — trade allowed" },
+      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch agree — trade allowed" },
+      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch agree — place" },
+      reg_arm_confirmed: {
+        icon: "RS",
+        cls: "ok",
+        text: "1h armed + 30m Stoch + cool-down — place",
+      },
+      reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "1h armed + 30m Stoch — place" },
+      reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "1h armed + 30m Stoch — place" },
+      reg_mtf_confirmed: { icon: "R", cls: "ok", text: "1h Reg arm confirmed — trade allowed" },
+      bos_choch_regression_aligned: { icon: "☰", cls: "ok", text: "Legacy triple align (disabled)" },
+      mtf_structure_aligned: { icon: "⇅", cls: "ok", text: "Structure clear (optional)" },
+      tf_not_aligned: { icon: "≠", cls: "wait", text: "Structure unclear — wait" },
+      reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "Legacy Reg TF disagree (unused)" },
+      reg_tf_not_ready: { icon: "R", cls: "wait", text: "Legacy 1h confirm wait (unused)" },
+      waiting_30m_confirm: { icon: "R", cls: "wait", text: "Legacy confirm-Reg wait (unused)" },
+      waiting_reg_confirm: {
+        icon: "R",
+        cls: "wait",
+        text: "Legacy zone wait (removed — 1h Reg → 30m Stoch)",
+      },
+      waiting_cool_down: {
+        icon: "❄",
+        cls: "wait",
+        text: "Reg+Stoch OK — waiting momentum cool-down (anti-chase)",
+      },
+      anti_chase: {
+        icon: "❄",
+        cls: "wait",
+        text: "Anti-chase — mid-pump/dump, wait pullback",
+      },
+      signal_confirm_timeout: { icon: "⏱", cls: "skip", text: "Confirm window expired — signal discarded" },
+      signal_already_placed: {
+        icon: "1",
+        cls: "skip",
+        text: "Already placed on this 1h signal_id — wait for a new arm",
+      },
+      signal_discarded: {
+        icon: "⊘",
+        cls: "skip",
+        text: "Already placed on this 1h signal_id — wait for a new arm",
+      },
+      waiting_recheck: {
+        icon: "↻",
+        cls: "wait",
+        text: "Legacy soft recheck (off when hard one-place is on)",
+      },
+      one_place_per_signal: {
+        icon: "1",
+        cls: "skip",
+        text: "Hard one-place per 1h signal_id (no soft re-entry)",
+      },
+      structure_sl_too_wide: {
+        icon: "SL",
+        cls: "skip",
+        text: "Structure SL too wide vs $0.50 cap — skip extreme clamp",
+      },
+      no_usable_structure_sl: {
+        icon: "SL",
+        cls: "skip",
+        text: "No usable Reg/swing SL on protective side — skip",
+      },
+      no_clear_structure: { icon: "⬚", cls: "wait", text: "No clear structure — wait" },
+      confirmation_unclear: { icon: "?", cls: "wait", text: "Confirmation unclear — wait" },
+      direction_unclear: { icon: "?", cls: "wait", text: "Direction unclear — wait" },
+      triple_not_aligned: { icon: "↯", cls: "wait", text: "Triple not aligned (disabled path)" },
+      missing_bos: { icon: "B", cls: "wait", text: "BOS unused — Reg + Stoch" },
+      missing_choch: { icon: "C", cls: "wait", text: "CHoCH unused — Reg + Stoch" },
+      regression_not_ready: { icon: "R", cls: "wait", text: "1h Regression not ready" },
+      regression_no_channel_hit: {
+        icon: "R",
+        cls: "wait",
+        text: "Waiting 1h Reg Up/Down break or same-bar Base BO/BD",
+      },
+      reg_base_breakout: { icon: "R", cls: "ok", text: "1h uptrend Base BO + green — BUY arm" },
+      reg_base_breakdown: { icon: "R", cls: "ok", text: "1h downtrend Base BD + red — SELL arm" },
+      reg_base_touch_buy: {
+        icon: "R",
+        cls: "skip",
+        text: "Legacy Base touch→next BUY (disabled)",
+      },
+      reg_base_touch_sell: {
+        icon: "R",
+        cls: "skip",
+        text: "Legacy Base touch→next SELL (disabled)",
+      },
+      regression_only: { icon: "R", cls: "ok", text: "Regression path" },
+      regression_stoch: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch path" },
+      regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
+      regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
+      regression_arm_stoch: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch → cool-down" },
+      stoch_not_ready: { icon: "S", cls: "wait", text: "30m Stochastic not ready — wait" },
+      stoch_not_confirming: { icon: "S", cls: "wait", text: "1h armed — waiting 30m Stoch same side" },
+      htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
+      htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
+      htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
+      score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
+      signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
+      side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
+      volume_ratio_below: { icon: "░", cls: "skip", text: "Volume too weak — skip" },
+      live_not_armed: { icon: "🔒", cls: "skip", text: "Live / Public Lead lock still ON" },
+      missing_credentials: { icon: "🔑", cls: "skip", text: "API key missing" },
+      public_lead_not_ready: { icon: "L", cls: "skip", text: "Public Lead key/status not ready" },
+      public_lead_check_failed: { icon: "L", cls: "skip", text: "Public Lead status check failed" },
+      qty_below_exchange_filters: { icon: "▭", cls: "skip", text: "Size too small for this symbol" },
+      protection_failed_flattened: { icon: "⚠", cls: "skip", text: "SL/TP failed — position flattened" },
+      live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL + TP 1.5% (flip still on)" },
+      signal_flip: { icon: "⇄", cls: "ok", text: "Closed on opposite direction signal" },
+      manual_live: { icon: "▶", cls: "ok", text: "Manual live order" },
+      manual: { icon: "▶", cls: "ok", text: "Manual order" },
+    };
+    return map[code] || { icon: "•", cls: "wait", text: code || "—" };
+  }
+
+  function humanReason(code) {
+    return reasonMeta(code).text;
+  }
+
+  function reasonChip(code) {
+    const m = reasonMeta(code);
+    return `<span class="reason-chip ${m.cls}"><span class="reason-ico">${m.icon}</span>${m.text}</span>`;
+  }
+
+  function sideBadge(side) {
+    const s = String(side || "").toUpperCase();
+    if (s === "BUY" || s === "LONG") {
+      return `<span class="badge badge-long"><span class="icon-tri up"></span> LONG</span>`;
+    }
+    if (s === "SELL" || s === "SHORT") {
+      return `<span class="badge badge-short"><span class="icon-tri down"></span> SHORT</span>`;
+    }
+    return `<span class="badge badge-wait"><span class="icon-pause"></span> WAIT</span>`;
+  }
+
+  function gateBucketMeta(code) {
+    const map = {
+      place_ready: { label: "Place ready", mean: "সব confirm মিলেছে — place হতে পারে", cls: "ok" },
+      waiting_30m_confirm: {
+        label: "waiting_reg_confirm",
+        mean: "Legacy 1h wait (removed from place path)",
+        cls: "wait",
+      },
+      waiting_reg_confirm: {
+        label: "waiting_reg_confirm",
+        mean: "Legacy — zone gate removed; place is 1h Reg → 30m Stoch → cool-down",
+        cls: "wait",
+      },
+      waiting_cool_down: {
+        label: "waiting_cool_down",
+        mean: "Momentum Cool-Down (Option A) — Reg+Stoch OK but stretch/RSI/volume still extended; wait pullback",
+        cls: "wait",
+      },
+      anti_chase: {
+        label: "waiting_cool_down",
+        mean: "Momentum Cool-Down (Option A) — Reg+Stoch OK but stretch/RSI/volume still extended; wait pullback",
+        cls: "wait",
+      },
+      cool_down_ok: {
+        label: "cool_down_ok",
+        mean: "Momentum Cool-Down cleared (not extended / pullback+RSI ok)",
+        cls: "ok",
+      },
+      stoch_not_confirming: {
+        label: "stoch_not_confirming",
+        mean: "1h arm আছে, 30m Stoch opposite",
+        cls: "wait",
+      },
+      stoch_not_ready: {
+        label: "stoch_not_ready",
+        mean: "30m Stochastic ready না",
+        cls: "wait",
+      },
+      score_below_floor: {
+        label: "score_below_floor",
+        mean: "প্রায় ready, score 80-এর নিচে",
+        cls: "skip",
+      },
+      regression_no_channel_hit: {
+        label: "regression_no_channel_hit",
+        mean: "1h Reg up/down/base BO-BD নেই → arm হয় না",
+        cls: "mute",
+      },
+      signal_already_placed: {
+        label: "signal_already_placed",
+        mean: "এই 1h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
+        cls: "skip",
+      },
+      signal_discarded: {
+        label: "signal_already_placed",
+        mean: "এই 1h signal_id-তে place হয়েছে — নতুন arm ছাড়া আর place নয় (hard one-place)",
+        cls: "skip",
+      },
+      waiting_recheck: {
+        label: "waiting_recheck",
+        mean: "Legacy soft recheck (HARD_ONE_PLACE_PER_SIGNAL=1 এ বন্ধ)",
+        cls: "wait",
+      },
+      one_place_per_signal: {
+        label: "one_place_per_signal",
+        mean: "Hard one-place per signal_id — soft 10m re-entry off",
+        cls: "skip",
+      },
+      structure_sl_too_wide: {
+        label: "structure_sl_too_wide",
+        mean: "Structure SL >> $0.50 cap (clamp ratio high) → place skip",
+        cls: "skip",
+      },
+      no_usable_structure_sl: {
+        label: "no_usable_structure_sl",
+        mean: "Protective Reg/swing SL নেই → place skip",
+        cls: "skip",
+      },
+      warming: { label: "warming", mean: "candle কম / analysis চলছে", cls: "mute" },
+      error: { label: "error", mean: "analysis error", cls: "bad" },
+    };
+    return (
+      map[code] || {
+        label: code || "other",
+        mean: humanReason(code),
+        cls: "wait",
+      }
+    );
+  }
+
+  function shortPair(sym) {
+    return String(sym || "").replace(/USDT$/i, "");
+  }
+
+  function coolDownPayload(a) {
+    return a?.cool_down || a?.decision?.cool_down || {};
+  }
+
+  /** Option A flags: stretch / RSI / volume climax — for gate chips + tooltips */
+  function coolDownSummary(a) {
+    const cool = coolDownPayload(a);
+    if (!cool || (!cool.reason && !(cool.metrics && Object.keys(cool.metrics).length))) return "";
+    const m = cool.metrics || {};
+    const bits = [];
+    if (cool.reason) bits.push(String(cool.reason));
+    if (m.stretch != null && Number.isFinite(Number(m.stretch))) {
+      bits.push(`stretch=${Number(m.stretch).toFixed(2)}`);
+    }
+    if (m.stretch_up != null && Number.isFinite(Number(m.stretch_up))) {
+      bits.push(`up=${Number(m.stretch_up).toFixed(2)}`);
+    }
+    if (m.stretch_down != null && Number.isFinite(Number(m.stretch_down))) {
+      bits.push(`dn=${Number(m.stretch_down).toFixed(2)}`);
+    }
+    if (m.rsi != null && Number.isFinite(Number(m.rsi))) {
+      bits.push(`RSI=${Number(m.rsi).toFixed(0)}`);
+    }
+    if (m.rsi_extreme) bits.push("RSI_ext");
+    if (m.adverse_stretch) bits.push("adverse");
+    if (m.consecutive) bits.push(`consec=${m.consecutive}`);
+    if (m.climax_follow_through) bits.push("vol_climax");
+    else if (m.extended && cool.ok === false) bits.push("extended");
+    if (m.pullback_ok === true) bits.push("pullback_ok");
+    else if (m.pullback_ok === false && cool.ok === false) bits.push("no_pullback");
+    if (m.rsi_cool_ok === true) bits.push("RSI_cool");
+    else if (m.rsi_cool_ok === false && cool.ok === false && m.extended) bits.push("RSI_hot");
+    if (m.near_extreme_ok === true) bits.push("near_ext");
+    if (m.adverse_chase && m.pullback_ok && cool.ok === false) bits.push("need_rsi_cool");
+    (cool.rejects || []).forEach((r) => {
+      const s = String(r || "");
+      if (!s || s === "anti_chase" || s === "waiting_cool_down") return;
+      if (bits.some((b) => b.includes(s.split("=")[0]))) return;
+      if (
+        /stretch|consecutive|volume|still_extended|climax|adverse_need|rsi_extreme/i.test(s)
+      ) {
+        bits.push(s);
+      }
+    });
+    return bits.slice(0, 7).join(" · ");
+  }
+
+  function normalizeGateReason(reason) {
+    const r = String(reason || "");
+    if (r === "anti_chase") return "waiting_cool_down";
+    return r || "unknown";
+  }
+
+  function renderGateMeter() {
+    const el = $("gate-meter");
+    if (!el) return;
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
+    const analyses = state?.analyses || {};
+    const buckets = new Map();
+
+    const push = (code, sym, extra) => {
+      if (!buckets.has(code)) buckets.set(code, []);
+      buckets.get(code).push({ sym, extra: extra || "" });
+    };
+
+    pairs.forEach((sym) => {
+      const a = analyses[sym];
+      if (!a || !Object.keys(a).length) {
+        push("warming", sym, "");
+        return;
+      }
+      if (a.status === "error") {
+        push("error", sym, a.why || "");
+        return;
+      }
+      if (a.status === "warming") {
+        push("warming", sym, a.why || "");
+        return;
+      }
+      const d = a.decision || {};
+      const coolBits = coolDownSummary(a);
+      const consume = a.consume || {};
+      const rem =
+        consume.block_remaining_sec != null && Number(consume.block_remaining_sec) > 0
+          ? `${Math.ceil(Number(consume.block_remaining_sec) / 60)}m left`
+          : "";
+      if (d.ok) {
+        const side = d.side || "";
+        const extra = [side, coolBits || "cool_down_ok"].filter(Boolean).join(" · ");
+        push("place_ready", sym, extra);
+        return;
+      }
+      const reason = normalizeGateReason(d.reason);
+      const armed = a.armed || {};
+      const base = [
+        armed.side ? `arm ${armed.side}` : "",
+        d.side && !armed.side ? d.side : "",
+        d.score != null && reason === "score_below_floor" ? `score ${fmtNum(d.score, 0)}` : "",
+      ];
+      if (reason === "waiting_cool_down") {
+        push(reason, sym, [d.side || armed.side || "", coolBits].filter(Boolean).join(" · "));
+        return;
+      }
+      if (reason === "signal_already_placed" || reason === "signal_discarded") {
+        push(
+          "signal_already_placed",
+          sym,
+          [d.side || "", rem || "in 10m window", coolBits].filter(Boolean).join(" · ")
+        );
+        return;
+      }
+      if (reason === "waiting_recheck") {
+        push(
+          reason,
+          sym,
+          [d.side || armed.side || "", "soft recheck", coolBits || d.reason].filter(Boolean).join(" · ")
+        );
+        return;
+      }
+      const extra = [...base, reason === "waiting_reg_confirm" ? "" : coolBits]
+        .filter(Boolean)
+        .join(" · ");
+      push(reason, sym, extra);
+    });
+
+    const order = [
+      "place_ready",
+      "waiting_cool_down",
+      "cool_down_ok",
+      "anti_chase",
+      "waiting_reg_confirm",
+      "waiting_30m_confirm",
+      "stoch_not_confirming",
+      "stoch_not_ready",
+      "score_below_floor",
+      "waiting_recheck",
+      "signal_already_placed",
+      "signal_discarded",
+      "one_place_per_signal",
+      "regression_no_channel_hit",
+      "warming",
+      "error",
+    ];
+    const codes = [
+      ...order.filter((c) => buckets.has(c)),
+      ...[...buckets.keys()].filter((c) => !order.includes(c)).sort(),
+    ];
+
+    if (!codes.length) {
+      el.innerHTML = `<div class="muted">No watchlist analysis yet</div>`;
+      return;
+    }
+
+    const coolPending = buckets.get("waiting_cool_down") || [];
+    const coolHead =
+      coolPending.length > 0
+        ? `<div class="cool-gate-banner wait">Momentum Cool-Down Gate (Option A) — <b>${coolPending.length}</b> pair(s) waiting: stretch / RSI / volume flags on chips</div>`
+        : `<div class="cool-gate-banner ok">Momentum Cool-Down Gate (Option A) — no pairs blocked on cool-down right now</div>`;
+
+    el.innerHTML = `${coolHead}<table class="gate-table">
+      <thead><tr><th>অবস্থা</th><th>কয়টা</th><th>মানে + pending pairs (+ cool flags)</th></tr></thead>
+      <tbody>
+        ${codes
+          .map((code) => {
+            const meta = gateBucketMeta(code);
+            const rows = buckets.get(code) || [];
+            const chips = rows
+              .map((r) => {
+                const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
+                return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${
+                  r.extra ? `<span class="gate-extra">${r.extra}</span>` : ""
+                }</button>`;
+              })
+              .join("");
+            return `<tr class="gate-row ${meta.cls}${code === "waiting_cool_down" ? " cool-row" : ""}">
+              <td><code>${meta.label}</code></td>
+              <td class="gate-count">${rows.length}</td>
+              <td><div class="gate-mean">${meta.mean}</div><div class="gate-pairs">${chips || "—"}</div></td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>`;
+
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+    });
+  }
+
+  function renderPairStrip() {
+    const el = $("pair-strip");
+    if (!el) return;
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
+    const analyses = state?.analyses || {};
+    const focus = state?.controls?.symbol || $("symbol")?.value || "BTCUSDT";
+    el.innerHTML = pairs
+      .map((sym) => {
+        const a = analyses[sym] || {};
+        const d = a.decision || {};
+        const ok = !!d.ok;
+        const side = d.side || "";
+        const reason = normalizeGateReason(d.reason);
+        const coolWait = !ok && reason === "waiting_cool_down";
+        const coolBits = coolDownSummary(a);
+        const cls = ok ? "on" : a.status === "error" ? "off" : coolWait ? "cool" : "warn";
+        const label = ok
+          ? side
+          : coolWait
+            ? `❄${side || ""}`
+            : a.bias || "…";
+        const tip = coolBits ? ` title="${String(coolBits).replace(/"/g, "&quot;")}"` : "";
+        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}"${tip}>
+          <span class="dot"></span>${sym.replace("USDT", "")} ${label}
+        </button>`;
+      })
+      .join("");
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+    });
+    renderPairTabs(focus);
+    renderGateMeter();
+  }
+
+  function renderPairTabs(active) {
+    const el = $("pair-tabs");
+    if (!el) return;
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
+    const cur = active || $("symbol")?.value || "BTCUSDT";
+    el.innerHTML = pairs
+      .map(
+        (sym) =>
+          `<button type="button" data-pair="${sym}" class="${sym === cur ? "active" : ""}">${sym.replace("USDT", "")}</button>`
+      )
+      .join("");
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+    });
+  }
+
+  function chartSymbol() {
+    return String($("symbol")?.value || state?.controls?.symbol || "BTCUSDT").toUpperCase();
+  }
+
+  function forChartSymbol(rows) {
+    const sym = chartSymbol();
+    return (rows || []).filter((r) => String(r?.symbol || "").toUpperCase() === sym);
+  }
+
+  function realPositions(rows) {
+    return (rows || []).filter((r) => {
+      const size = Number(r.size ?? r.quantity ?? 0);
+      const entry = Number(r.entry_price ?? 0);
+      return Number.isFinite(size) && size > 0 && Number.isFinite(entry) && entry > 0;
+    });
+  }
+
+  function clearChartSeries() {
+    try {
+      if (candleSeries) {
+        candleSeries.setData([]);
+        candleSeries.setMarkers([]);
+      }
+      if (volumeSeries) volumeSeries.setData([]);
+      if (stochKSeries) stochKSeries.setData([]);
+      if (stochDSeries) stochDSeries.setData([]);
+      [regBaseSeries, regUpSeries, regDownSeries, reg30BaseSeries, reg30UpSeries, reg30DownSeries].forEach(
+        (s) => {
+          try {
+            if (s) s.setData([]);
+          } catch (_) {}
+        }
+      );
+      const legend = $("tv-legend");
+      if (legend) legend.textContent = "Loading…";
+      const why = $("chart-why");
+      if (why) why.textContent = "";
+    } catch (_) {}
+  }
+
+  function lockChartPair(sym) {
+    const s = String(sym || "").replace("/", "").toUpperCase();
+    if (!s) return;
+    manualPairLock = true;
+    lockedPair = s;
+  }
+
+  function focusPairOrLocked() {
+    if (manualPairLock && lockedPair) return lockedPair;
+    return String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+  }
+
+  async function resyncLockedPairIfDrifted(serverSym) {
+    if (!manualPairLock || !lockedPair) return;
+    const srv = String(serverSym || "").toUpperCase();
+    if (!srv || srv === lockedPair) return;
+    const now = Date.now();
+    if (now - lockResyncAt < 2500) return;
+    lockResyncAt = now;
+    try {
+      await api("/api/controls", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: lockedPair,
+          interval: $("interval").value || "1h",
+          chart_source: $("chart-source").value || "live",
+        }),
+      });
+    } catch (_) {}
+  }
+
+  async function switchChartPair(symbol) {
+    if (!symbol) return;
+    const sym = String(symbol).replace("/", "").toUpperCase();
+    const gen = ++pairSwitchGen;
+    lockChartPair(sym);
+    $("symbol").value = sym;
+    // Optimistic focus — reject WS ticks for the prior pair while /api/controls is in flight
+    if (!state) state = {};
+    state.controls = { ...(state.controls || {}), symbol: sym };
+    if (state.chart && String(state.chart.symbol || "").toUpperCase() !== sym) {
+      state.chart = { symbol: sym, interval: state.controls.interval || "1h", candles: [], markers: [] };
+    }
+    userPinnedView = false;
+    chartBootstrapped = false;
+    // Force next drawChart to treat this as a new context (same 4h times ≠ same pair)
+    lastChartSymbol = null;
+    lastCandleSig = "";
+    lastMarkerSig = "";
+    lastRegSig = "";
+    lastStochSig = "";
+    updateFollowBtn();
+    clearPriceLines();
+    clearChartSeries();
+    const title = $("chart-title");
+    if (title) title.textContent = `Chart · ${sym}`;
+    renderPairTabs(sym);
+    try {
+      const st = await api("/api/controls", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: sym,
+          interval: $("interval").value || "1h",
+          chart_source: $("chart-source").value || "live",
+        }),
+      });
+      // Rapid clicks: a slower prior POST must not re-lock / redraw the old pair
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      applyControls(st.controls, { allowSymbol: true });
+      if (st.analyses) state.analyses = st.analyses;
+      // Prefer chart from controls response (fresh klines); fall back to full state
+      if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
+        const chartSym = String(st.chart.symbol || "").toUpperCase();
+        if (chartSym && chartSym !== sym) return;
+        if (!state) state = {};
+        state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
+        state.chart = { ...st.chart, symbol: sym };
+        drawChart(state.chart);
+      }
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      const snap = await api("/api/state");
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      ingest(snap);
+      // Re-render lists scoped to this pair only
+      renderOpens(realPositions(forChartSymbol(snap.open_trades)));
+      renderExPos(realPositions(forChartSymbol(snap.exchange_positions)));
+      renderOrders(forChartSymbol(snap.open_orders));
+    } catch (err) {
+      if (gen === pairSwitchGen) console.warn("switchChartPair", err);
+    }
+  }
+
+  function renderBotStatus() {
+    const el = $("bot-status");
+    if (!el) return;
+    const c = state?.controls || {};
+    const a = state?.account || {};
+    const d = state?.analysis?.decision || {};
+    const live = c.mode === "live" || c.mode === "public_lead";
+    const started = !!c.trading_enabled;
+    const armedHint = live ? "Public Lead" : "Paper mode";
+    const startHint = started ? "AUTO ON" : "AUTO OFF";
+    const sigHint = d.ok
+      ? `Signal ${d.side || ""} score ${fmtNum(d.score, 0)}`
+      : `Wait (${humanReason(d.reason)})`;
+    const bal = a.available_balance ?? a.wallet_balance;
+    const lead = a.lead || {};
+    const walletChip =
+      live && lead.checked && !lead.is_lead_trader
+        ? "Lead Wallet · need Lead API key"
+        : `${a.wallet_label || (live ? "Lead Wallet" : "Wallet")} ${bal != null ? fmtNum(bal, 2) : "—"} USDT`;
+    el.innerHTML = `
+      <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
+      <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
+      <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
+      <span class="status-chip on"><span class="dot"></span>Fixed 0.8% SL / 1.5% TP · flip on reverse</span>
+      <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
+    `;
+    renderPairStrip();
+  }
+
+  function renderAnalysis(a) {
+    const el = $("analysis");
+    const whyEl = $("why");
+    const banner = $("chart-why");
+    renderBotStatus();
+    if (!a || !Object.keys(a).length) {
+      el.innerHTML = `<div class="muted">Waiting for live analysis…</div>`;
+      whyEl.innerHTML = `<div class="muted">—</div>`;
+      return;
+    }
+    const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    const aSym = String(a.symbol || "").toUpperCase();
+    if (aSym && focus && aSym !== focus) {
+      // Stale analysis for another pair — keep UI scoped to the chart focus
+      return;
+    }
+    const d = a.decision || {};
+    const place = !!d.ok;
+    const tri = a.triple || d.triple || {};
+    const reg = a.regression || {};
+    const st = a.stochastic || d.stochastic || {};
+    const ch = a.reg_channel || {};
+    const counts = ch.counts || reg.signal_counts || {};
+    const hit = ch.hit || reg.channel_hit;
+    const chSig = ch.signal || reg.channel_signal;
+    const hitLabel = hit
+      ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
+      : "no hit";
+    const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "4h";
+    const confirmZone = ch.confirm_zone || ch.confirm_hit || "";
+    const confirmMode = ch.confirm_mode || "display_only";
+    const confirmHit =
+      confirmMode === "display_only"
+        ? `chart only${confirmZone ? ` · ${String(confirmZone).replace(/_/g, " ")}` : ""}`
+        : confirmZone
+          ? String(confirmZone).replace(/_/g, " ")
+          : "—";
+    const stochMove = st.move || "—";
+    const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
+    const armed = a.armed || {};
+    const armPill = armed.side
+      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait Stoch)`
+      : "No 1h arm";
+    el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
+      <div class="top">
+        <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
+          <span class="badge badge-score">Score ${fmtNum(d.score, 0)}</span>
+          <span class="badge badge-ok">${a.symbol || ""}</span>
+        </div>
+        <span class="muted">${fmtTime(a.ts)}</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">⏱</span>${armPill}</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>${a.regression_tf || "1h"}</span>
+        <span class="meta-pill"><span class="reason-ico">${confirmTf}</span>${confirmTf} ${confirmHit}</span>
+        <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
+        <span class="meta-pill"><span class="reason-ico">S</span>${a.stochastic_tf || st.timeframe || "30m"} K ${stochK}</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">↕</span>Break ${hitLabel}</span>
+        <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${counts.buy ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${counts.sell ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">↑</span>Up ${counts.reg_up ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>Touch→next off</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["1h", "30m"]).join(" + ")}</span>
+        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
+      </div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_arm_stoch")} ${place ? reasonChip(d.reason || "reg_arm_confirmed") : ""}</div>
+    </div>`;
+    const whyTitle = place ? "Why place trade" : "Why no trade";
+    const whyText = humanReason(d.reason);
+    const detail = a.why_place || a.why_reject || "";
+    const rejects = (d.rejects || []).map((r) => reasonChip(r)).join(" ") || `<span class="muted">none</span>`;
+    const se = a.smart_exits || {};
+    const smartLine =
+      se && se.ok && se.sl != null && se.tp != null
+        ? `<div class="muted">Smart SL ${fmtNum(se.sl, 6)} · TP ${fmtNum(se.tp, 6)}` +
+          `${se.r_multiple != null ? ` · ${fmtNum(se.r_multiple, 2)}R` : ""}` +
+          `${se.risk_usd != null ? ` · risk≈$${fmtNum(se.risk_usd, 3)}` : ""}` +
+          `${se.clamped ? " · clamped" : ""}` +
+          `${se.tp_source ? ` · ${se.tp_source}` : ""}</div>`
+        : se && se.reason
+          ? `<div class="muted">Smart SL/TP skip: ${se.reason}${
+              se.metrics && se.metrics.clamp_ratio != null
+                ? ` · clamp_ratio=${fmtNum(se.metrics.clamp_ratio, 2)}`
+                : ""
+            }</div>`
+          : "";
+    whyEl.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
+      <div class="top"><strong class="why-title ${place ? "ok" : "no"}">${place ? "✓" : "✕"} ${whyTitle}</strong></div>
+      <div class="reason-line">${reasonChip(d.reason)}</div>
+      <div class="muted">${detail}</div>
+      ${smartLine}
+      <div class="reject-row"><span class="muted">Rejects:</span> ${rejects}</div>
+    </div>`;
+    banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
+    banner.className = "why-banner " + (place ? "ok" : "no");
+  }
+
+  function renderSignals(rows) {
+    $("signals").innerHTML =
+      (rows || [])
+        .slice()
+        .reverse()
+        .map(
+          (s) => `<div class="signal-card">
+        <div class="top"><div class="badge-row">${sideBadge(s.side)} <span class="badge badge-score">${s.score ?? "—"}</span> <span class="badge badge-ok">${s.symbol || ""}</span></div>
+          <span class="muted">${s.when || fmtTime(s.ts)}</span></div>
+        <div class="reason-line">${reasonChip(s.reason)} ${s.structure ? `<span class="meta-pill">${s.structure}</span>` : ""}</div>
+        <div class="muted">${s.why || ""} ${s.tf ? "· " + s.tf : ""}</div>
+      </div>`
+        )
+        .join("") || `<div class="muted">No signals yet — press Start when ready</div>`;
+  }
+
+  function renderOpens(rows) {
+    const scoped = realPositions(forChartSymbol(rows));
+    $("opens").innerHTML =
+      scoped
+        .map((t) => {
+          const bumped = !!t.size_bumped;
+          const reqN = t.requested_notional_usdt;
+          const actN = t.notional_usdt;
+          const reqM = t.requested_margin_usdt;
+          return `<div class="signal-card place">
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
+          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
+        <div class="levels">
+          <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
+          <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
+          <span class="lvl tp">${
+            t.tp != null
+              ? `◎ TP ${fmtNum(t.tp, 6)}${t.r_multiple != null ? ` · ${fmtNum(t.r_multiple, 2)}R` : ""}`
+              : "⇄ Hold until flip"
+          }</span>
+        </div>
+        <div class="size-line">
+          <span class="meta-pill">Qty ${fmtNum(t.quantity, 6)}</span>
+          <span class="meta-pill">Size $${fmtNum(actN, 2)}</span>
+          <span class="meta-pill">Margin used $${fmtNum(t.margin_usdt, 2)}</span>
+          ${bumped ? `<span class="meta-pill bump">Set $${fmtNum(reqM, 2)} → min size raised from $${fmtNum(reqN, 2)}</span>` : ""}
+        </div>
+        <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${t.why}</span>` : ""}</div>
+        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score}</div>
+      </div>`;
+        })
+        .join("") || `<div class="muted">No open trades on ${chartSymbol()}</div>`;
+  }
+
+  function updateSizeHint() {
+    const el = $("size-hint");
+    if (!el) return;
+    const margin = Number($("amount")?.value);
+    const lev = Number($("leverage")?.value) || 1;
+    const mark = Number(state?.mark_price || state?.last_price || 0);
+    const sym = String($("symbol")?.value || state?.controls?.symbol || "BTCUSDT").toUpperCase();
+    if (!Number.isFinite(margin) || margin <= 0) {
+      el.textContent = "Set margin — size = margin × leverage";
+      return;
+    }
+    const planned = margin * lev;
+    // BTCUSDT futures min notional is typically 50; show bump estimate when mark known
+    let minN = 5;
+    if (sym.includes("BTC")) minN = 50;
+    else if (sym.includes("ETH")) minN = 20;
+    const actual = Math.max(planned, minN);
+    // rough step bump for BTC 0.001
+    let shown = actual;
+    if (mark > 0 && sym.includes("BTC")) {
+      const step = 0.001;
+      const qty = Math.ceil(actual / mark / step - 1e-12) * step;
+      shown = qty * mark;
+    }
+    const needMargin = shown / lev;
+    if (shown > planned * 1.01) {
+      el.innerHTML = `You set <b>$${fmtNum(margin, 2)}</b> margin × ${lev}x = <b>$${fmtNum(planned, 2)}</b> size.<br>Exchange min for ${sym} raises entry size to ~<b>$${fmtNum(shown, 2)}</b> (needs ~$${fmtNum(needMargin, 2)} margin). <b>Entry</b> below = price, not this amount.`;
+    } else {
+      el.innerHTML = `Entry size ≈ <b>$${fmtNum(shown, 2)}</b> ($${fmtNum(margin, 2)} × ${lev}x). <b>Entry</b> in trade card = price, not USDT amount.`;
+    }
+  }
+
+  function renderExPos(rows) {
+    const scoped = realPositions(forChartSymbol(rows));
+    $("ex-pos").innerHTML =
+      scoped
+        .map(
+          (t) => `<div class="signal-card place">
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div></div>
+        <div>Size ${fmtNum(t.size, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
+        <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${t.leverage || ""}x</div>
+      </div>`
+        )
+        .join("") || `<div class="muted">No live exchange position on ${chartSymbol()}</div>`;
+  }
+
+  function renderOrders(rows) {
+    const scoped = forChartSymbol(rows).filter((o) => o && (o.price != null || o.orig_qty != null || o.type));
+    $("orders").innerHTML =
+      scoped
+        .map((o) => {
+          const typ = String(o.type || "").toUpperCase();
+          const isSl = typ.includes("STOP");
+          const isTp = typ.includes("TAKE_PROFIT") || typ.includes("PROFIT");
+          const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || "ORDER";
+          const cls = isSl ? "sl" : isTp ? "tp" : "ok";
+          return `<div class="signal-card">
+        <div class="top"><div class="badge-row">${sideBadge(o.side)} <span class="badge badge-${cls === "ok" ? "ok" : cls === "sl" ? "short" : "long"}">${label}</span>
+          <span class="muted">${o.kind || ""} ${o.symbol || ""}</span></div></div>
+        <div class="muted">Trigger ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
+      </div>`;
+        })
+        .join("") || `<div class="muted">No open SL/TP on ${chartSymbol()}</div>`;
+  }
+
+  function renderActivity(acts, closed) {
+    const items = [];
+    forChartSymbol(closed || [])
+      .slice()
+      .reverse()
+      .forEach((t) => {
+      items.push({
+        ts: t.closed_at,
+        html: `<div class="signal-card"><div class="top">${sideBadge(t.side)} <span class="badge badge-wait">CLOSED ${t.exit_reason || ""}</span>
+          <span class="muted">${t.symbol || ""}</span></div>
+          <div class="muted">exit ${fmtNum(t.exit_price, 4)} · ${fmtTime(t.closed_at)}</div></div>`,
+      });
+    });
+    (acts || []).slice().reverse().forEach((a) => {
+      items.push({
+        ts: a.ts,
+        html: `<div class="signal-card"><div class="top"><span class="badge badge-ok">${a.level || "info"}</span><span class="muted">${fmtTime(a.ts)}</span></div>
+          <div class="reason-line">${a.text || ""}</div></div>`,
+      });
+    });
+    items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    $("activity").innerHTML =
+      items
+        .slice(0, 40)
+        .map((i) => i.html)
+        .join("") || `<div class="muted">No activity</div>`;
+  }
+
+  function applyControls(c, opts = {}) {
+    if (!c) return;
+    $("amount").value = c.margin_per_trade_usdt;
+    $("leverage").value = c.leverage;
+    $("margin-type").value = c.margin_type === "ISOLATED" ? "ISOLATED" : "CROSSED";
+    // Respect manual pair lock — WS state/controls must not yank the chart pair
+    const allowSymbol = opts.allowSymbol === true || !manualPairLock;
+    let focusSym = String(c.symbol || "BTCUSDT").toUpperCase();
+    if (!allowSymbol && lockedPair) {
+      focusSym = lockedPair;
+    } else if (allowSymbol && c.symbol) {
+      focusSym = String(c.symbol).toUpperCase();
+      // Only (re)lock when this matches the active lock / user intent — never
+      // let a stale switch response relock to a prior pair.
+      if (opts.allowSymbol === true && (!lockedPair || lockedPair === focusSym)) {
+        lockChartPair(focusSym);
+      }
+    }
+    $("symbol").value = focusSym;
+    if (state && state.controls) {
+      state.controls = { ...state.controls, ...c, symbol: focusSym };
+    }
+    $("interval").value = c.interval || "1h";
+    $("chart-source").value = c.chart_source || "live";
+    $("sl-pct").value = c.stop_loss_pct ?? 0.8;
+    if ($("tp-pct")) {
+      $("tp-pct").value = c.take_profit_pct ?? 1.5;
+    }
+    $("trigger-type").value = c.trigger_type || "MARK_PRICE";
+    $("trade-mode").value =
+      c.mode === "live" ? "public_lead" : c.mode === "public_lead" ? "public_lead" : "paper";
+    $("mode-pill").textContent = c.mode || "paper";
+    const title = $("chart-title");
+    if (title) title.textContent = `Chart · ${focusSym}`;
+    renderPairTabs(focusSym);
+    renderBotStatus();
+    const kill = !!c.kill_switch;
+    $("kill-pill").hidden = !kill;
+    if (kill) $("kill-pill").classList.add("kill");
+    $("btn-kill").textContent = kill ? "Clear kill" : "Arm kill";
+    const btn = $("btn-start");
+    if (c.trading_enabled) {
+      btn.textContent = "Stop";
+      btn.classList.add("danger");
+      btn.classList.remove("primary");
+    } else {
+      btn.textContent = "Start";
+      btn.classList.add("primary");
+      btn.classList.remove("danger");
+    }
+    updateSizeHint();
+  }
+
+  function renderApiStatus(api) {
+    if (!api) return;
+    $("api-status").textContent = api.configured
+      ? `configured · ${api.api_key_hint}`
+      : "not configured";
+  }
+
+  function sma(values, period) {
+    const out = new Array(values.length).fill(null);
+    if (period < 1) return out;
+    for (let i = period - 1; i < values.length; i++) {
+      let sum = 0;
+      let ok = true;
+      for (let j = i - period + 1; j <= i; j++) {
+        const v = values[j];
+        if (v == null || !Number.isFinite(v)) {
+          ok = false;
+          break;
+        }
+        sum += v;
+      }
+      if (ok) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  function computeStochastic(ohlc, kLen = STOCH_K_LEN, kSmooth = STOCH_K_SMOOTH, dSmooth = STOCH_D_SMOOTH) {
+    // TradingView Stoch: raw %K → SMA(%K Smoothing) → %D = SMA(%K, %D Smoothing)
+    // Chart TF + wait-for-close: use bars as provided (closed history + current forming bar).
+    const raw = new Array(ohlc.length).fill(null);
+    for (let i = 0; i < ohlc.length; i++) {
+      if (i + 1 < kLen) continue;
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let j = i - kLen + 1; j <= i; j++) {
+        const h = Number(ohlc[j].high);
+        const l = Number(ohlc[j].low);
+        if (h > hi) hi = h;
+        if (l < lo) lo = l;
+      }
+      const range = hi - lo;
+      const close = Number(ohlc[i].close);
+      raw[i] = range > 0 ? (100 * (close - lo)) / range : 50;
+    }
+    const k = sma(raw, kSmooth);
+    const d = sma(k, dSmooth);
+    const kLine = [];
+    const dLine = [];
+    for (let i = 0; i < ohlc.length; i++) {
+      const t = ohlc[i].time;
+      if (k[i] != null && Number.isFinite(k[i])) kLine.push({ time: t, value: k[i] });
+      if (d[i] != null && Number.isFinite(d[i])) dLine.push({ time: t, value: d[i] });
+    }
+    return { k: kLine, d: dLine };
+  }
+
+  function ensureTvChart() {
+    if (tvChart || typeof LightweightCharts === "undefined") return;
+    const el = $("tv-chart");
+    if (!el || el.clientWidth < 40) return;
+    tvChart = LightweightCharts.createChart(el, {
+      layout: {
+        background: { color: "#0c1117" },
+        textColor: "#9db0c7",
+        fontFamily: "IBM Plex Sans, Segoe UI, sans-serif",
+      },
+      grid: {
+        vertLines: { color: "#1c2633" },
+        horzLines: { color: "#1c2633" },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: { borderColor: "#2a3542" },
+      leftPriceScale: {
+        visible: true,
+        borderColor: "#2a3542",
+        scaleMargins: { top: 0.72, bottom: 0.02 },
+      },
+      timeScale: {
+        borderColor: "#2a3542",
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      width: el.clientWidth,
+      height: el.clientHeight || 480,
+    });
+    // All pairs: force 6 decimal places on the right price axis / last-value tags
+    const PRICE_6DP = { type: "price", precision: 6, minMove: 0.000001 };
+    // Reg overlays must NOT drive right-scale autoscaling — extended 4h/1h bands
+    // otherwise squash candles (Y spans whole channel while bars look flat).
+    const REG_OVERLAY = {
+      priceFormat: PRICE_6DP,
+      autoscaleInfoProvider: () => null,
+    };
+    candleSeries = tvChart.addCandlestickSeries({
+      upColor: "#3ecf8e",
+      downColor: "#f07178",
+      borderUpColor: "#3ecf8e",
+      borderDownColor: "#f07178",
+      wickUpColor: "#3ecf8e",
+      wickDownColor: "#f07178",
+      priceFormat: PRICE_6DP,
+    });
+    regBaseSeries = tvChart.addLineSeries({
+      color: "#e6c07b",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "1h Reg base",
+      ...REG_OVERLAY,
+    });
+    regUpSeries = tvChart.addLineSeries({
+      color: "#3ecf8e",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "1h Reg up",
+      ...REG_OVERLAY,
+    });
+    regDownSeries = tvChart.addLineSeries({
+      color: "#f07178",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "1h Reg down",
+      ...REG_OVERLAY,
+    });
+    // HTF Reg channel (default 4h display-only; thinner / cooler colors)
+    reg30BaseSeries = tvChart.addLineSeries({
+      color: "#61afef",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "4h Reg base",
+      ...REG_OVERLAY,
+    });
+    reg30UpSeries = tvChart.addLineSeries({
+      color: "#56b6c2",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "4h Reg up",
+      ...REG_OVERLAY,
+    });
+    reg30DownSeries = tvChart.addLineSeries({
+      color: "#c678dd",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: false,
+      title: "4h Reg down",
+      ...REG_OVERLAY,
+    });
+    // Stoch overlay inside same chart (left 0–100 scale) — display only
+    const stochScaleOpts = {
+      priceScaleId: "left",
+      autoscaleInfoProvider: () => ({
+        priceRange: { minValue: 0, maxValue: 100 },
+      }),
+    };
+    stochKSeries = tvChart.addLineSeries({
+      color: "#2962ff",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: true,
+      title: "Stoch %K",
+      ...stochScaleOpts,
+    });
+    stochDSeries = tvChart.addLineSeries({
+      color: "#ff6d00",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      crosshairMarkerVisible: true,
+      title: "Stoch %D",
+      ...stochScaleOpts,
+    });
+    [80, 50, 20].forEach((lvl) => {
+      stochKSeries.createPriceLine({
+        price: lvl,
+        color: lvl === 50 ? "#3a4554" : "#2a3542",
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible: lvl !== 50,
+        title: "",
+      });
+    });
+    volumeSeries = tvChart.addHistogramSeries({
+      priceFormat: { type: "volume" },
+      priceScaleId: "",
+      color: "#3d9cfd55",
+    });
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.88, bottom: 0 },
+    });
+    candleSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.05, bottom: 0.3 },
+    });
+    tvChart.subscribeCrosshairMove((param) => {
+      const legend = $("tv-legend");
+      if (!legend) return;
+      if (!param || !param.time || !param.seriesData) {
+        return;
+      }
+      const bar = param.seriesData.get(candleSeries);
+      if (!bar) return;
+      const k = stochKSeries ? param.seriesData.get(stochKSeries) : null;
+      const d = stochDSeries ? param.seriesData.get(stochDSeries) : null;
+      let extra = "";
+      if (k && k.value != null) extra += `  %K ${fmtNum(k.value, 2)}`;
+      if (d && d.value != null) extra += `  %D ${fmtNum(d.value, 2)}`;
+      legend.textContent = `O ${fmtNum(bar.open, 6)}  H ${fmtNum(bar.high, 6)}  L ${fmtNum(bar.low, 6)}  C ${fmtNum(bar.close, 6)}${extra}`;
+    });
+    // If user pans/zooms, lock viewport until they click Follow live / change TF / reload
+    tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      if (ignoreRangeEvent || !chartBootstrapped) return;
+      userPinnedView = true;
+      updateFollowBtn();
+    });
+  }
+
+  // Lightweight Charts shares ONE time scale across all series. Any overlay time
+  // that is not on the candle grid invents an extra logical slot (dense/gappy bars).
+  // Stoch: sample onto every candle. Reg/markers: snap endpoints to nearest candle.
+  function alignOverlayToCandleTimes(rows, candleTimes) {
+    if (!candleTimes || !candleTimes.length || !rows || !rows.length) return [];
+    const pts = rows
+      .map((p) => {
+        const time = toTvTime(p.time);
+        if (time == null || !Number.isFinite(Number(p.value))) return null;
+        return { time, value: Number(p.value) };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.time - b.time);
+    if (!pts.length) return [];
+    const out = [];
+    let j = 0;
+    for (const ct of candleTimes) {
+      while (j + 1 < pts.length && pts[j + 1].time <= ct) j += 1;
+      if (pts[j].time <= ct) out.push({ time: ct, value: pts[j].value });
+    }
+    return out;
+  }
+
+  function nearestCandleTime(t, candleTimes) {
+    if (!candleTimes || !candleTimes.length || t == null) return null;
+    let best = candleTimes[0];
+    let bestD = Math.abs(t - best);
+    // candleTimes are sorted ascending in drawChart
+    for (let i = 0; i < candleTimes.length; i++) {
+      const ct = candleTimes[i];
+      const d = Math.abs(t - ct);
+      if (d < bestD) {
+        best = ct;
+        bestD = d;
+      }
+      if (ct > t && d >= bestD) break;
+    }
+    return best;
+  }
+
+  function snapOverlayPointsToCandles(rows, candleTimes) {
+    if (!candleTimes || !candleTimes.length || !rows || !rows.length) return [];
+    const m = new Map();
+    rows.forEach((p) => {
+      const time = toTvTime(p.time);
+      if (time == null || !Number.isFinite(Number(p.value))) return;
+      const snapped = nearestCandleTime(time, candleTimes);
+      if (snapped == null) return;
+      m.set(snapped, { time: snapped, value: Number(p.value) });
+    });
+    return [...m.values()].sort((a, b) => a.time - b.time);
+  }
+
+  function updateStochSeries(ohlcData, sig) {
+    if (!stochKSeries || !stochDSeries) return;
+    // Prefer server signal-TF Stoch series (default 30m); fallback = chart TF compute
+    const lines = state?.analysis?.stochastic_lines || {};
+    const kLine = Array.isArray(lines.k) ? lines.k : [];
+    const dLine = Array.isArray(lines.d) ? lines.d : [];
+    const tf = state?.analysis?.stochastic_tf || "30m";
+    const candleTimes = (ohlcData || [])
+      .map((c) => toTvTime(c.time))
+      .filter((t) => t != null && t > 0);
+    let stochSig = sig || "";
+    if (kLine.length && dLine.length) {
+      const lastK = kLine[kLine.length - 1] || {};
+      stochSig = `sig:${tf}:${kLine.length}:${lastK.time}:${lastK.value}:aligned:${candleTimes.length}`;
+      if (stochSig === lastStochSig) return;
+      // Snap finer-TF Stoch onto candle grid — never feed raw 30m times into the axis
+      if (candleTimes.length >= 2) {
+        stochKSeries.setData(alignOverlayToCandleTimes(kLine, candleTimes));
+        stochDSeries.setData(alignOverlayToCandleTimes(dLine, candleTimes));
+      } else {
+        stochKSeries.setData([]);
+        stochDSeries.setData([]);
+      }
+      stochKSeries.applyOptions({ title: `Stoch %K ${tf}` });
+      stochDSeries.applyOptions({ title: `Stoch %D ${tf}` });
+      lastStochSig = stochSig;
+      return;
+    }
+    if (!ohlcData || !ohlcData.length) return;
+    if (sig && sig === lastStochSig) return;
+    const closed = ohlcData.length > 1 ? ohlcData.slice(0, -1) : ohlcData;
+    const stoch = computeStochastic(closed, STOCH_K_LEN, STOCH_K_SMOOTH, STOCH_D_SMOOTH);
+    stochKSeries.setData(stoch.k);
+    stochDSeries.setData(stoch.d);
+    lastStochSig = sig || "";
+  }
+
+  function fitChartContent() {
+    if (!tvChart || !candleSeries) return;
+    ignoreRangeEvent = true;
+    try {
+      // Fit TIME to candles only — fitContent() also includes Reg/Stoch overlays
+      // that can extend past the last bar and squash/gap the candle axis.
+      const data =
+        typeof candleSeries.data === "function" ? candleSeries.data() : null;
+      if (data && data.length >= 2) {
+        const from = data[0].time;
+        const to = data[data.length - 1].time;
+        if (from != null && to != null && to > from) {
+          tvChart.timeScale().setVisibleRange({ from, to });
+        } else {
+          tvChart.timeScale().fitContent();
+        }
+      } else {
+        tvChart.timeScale().fitContent();
+      }
+    } catch (_) {
+      try {
+        tvChart.timeScale().fitContent();
+      } catch (_) {}
+    }
+    requestAnimationFrame(() => {
+      ignoreRangeEvent = false;
+    });
+  }
+
+  function unlockFollowLive() {
+    userPinnedView = false;
+    updateFollowBtn();
+    fitChartContent();
+  }
+
+  function updateFollowBtn() {
+    const btn = $("btn-follow-live");
+    if (!btn) return;
+    if (userPinnedView) {
+      btn.hidden = false;
+      btn.textContent = "Follow live";
+    } else {
+      btn.hidden = true;
+    }
+  }
+
+  function clearPriceLines() {
+    if (!candleSeries) return;
+    priceLines.forEach((line) => {
+      try {
+        candleSeries.removePriceLine(line);
+      } catch (_) {}
+    });
+    priceLines = [];
+    markPriceLine = null;
+  }
+
+  function toTvTime(t) {
+    const n = Number(t);
+    if (!Number.isFinite(n)) return null;
+    return Math.floor(n < 2e10 ? n : n / 1000);
+  }
+
+  function syncMarkLine(price) {
+    if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) return;
+    const px = Number(price);
+    if (markPriceLine) {
+      try {
+        markPriceLine.applyOptions({ price: px });
+        return;
+      } catch (_) {
+        markPriceLine = null;
+      }
+    }
+    markPriceLine = candleSeries.createPriceLine({
+      price: px,
+      color: "#e6c07b",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dotted,
+      axisLabelVisible: true,
+      title: "MARK",
+    });
+  }
+
+  function structureStyle(m, sell) {
+    const tag = `${m.label || ""} ${m.reason || ""}`.toUpperCase();
+    const isBos = tag.includes("BOS");
+    // Icon only — no chart text for BOS / CHoCH
+    if (isBos) {
+      return {
+        shape: sell ? "arrowDown" : "arrowUp",
+        color: sell ? "#f07178" : "#3ecf8e",
+        position: sell ? "aboveBar" : "belowBar",
+        text: "",
+      };
+    }
+    // CHoCH (or other structure)
+    return {
+      shape: "circle",
+      color: sell ? "#c084fc" : "#22d3ee",
+      position: sell ? "aboveBar" : "belowBar",
+      text: "",
+    };
+  }
+
+  function drawChart(chart, opts = {}) {
+    ensureTvChart();
+    if (!tvChart || !candleSeries) return;
+    const light = !!opts.light;
+    const candles = (chart && chart.candles) || [];
+    // Prefer DOM selection (user intent) over possibly-stale state.controls mid-switch
+    const wantSym = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    const chartSym = chart?.symbol != null && chart.symbol !== ""
+      ? String(chart.symbol).toUpperCase()
+      : "";
+    // Drop stale WS/state chart payloads for a different pair
+    if (chartSym && wantSym && chartSym !== wantSym) return;
+    const focus = wantSym || chartSym;
+    const markers = ((chart && chart.markers) || []).filter((m) => {
+      const ms = String(m.symbol || focus).toUpperCase();
+      return ms === focus && m.price != null && Number(m.price) > 0;
+    });
+    const interval = chart?.interval || state?.controls?.interval || "1h";
+    const symbol = focus;
+    if (!light) {
+      $("chart-meta").textContent = `${chart?.source || "live"} · ${interval}`;
+      renderTfBar(interval);
+    }
+
+    // New symbol/TF => allow auto view again (like a fresh chart load)
+    const contextChanged = interval !== lastChartInterval || symbol !== lastChartSymbol;
+    if (contextChanged) {
+      lastChartInterval = interval;
+      lastChartSymbol = symbol;
+      lastCandleSig = "";
+      lastMarkerSig = "";
+      lastRegSig = "";
+      lastStochSig = "";
+      userPinnedView = false;
+      chartBootstrapped = false;
+      updateFollowBtn();
+      clearPriceLines();
+    }
+
+    if (!candles.length) return;
+
+    // Deduplicate / sort ascending; drop non-monotonic / mixed-TF junk bars
+    const byTime = new Map();
+    candles.forEach((c) => {
+      const time = toTvTime(c.time);
+      if (time == null || time <= 0) return;
+      byTime.set(time, {
+        time,
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+      });
+    });
+    let data = [...byTime.values()].sort((a, b) => a.time - b.time);
+    // Keep dominant bar step (e.g. 4h=14400) — reject stray TF-mixed points
+    if (data.length >= 4) {
+      const steps = [];
+      for (let i = 1; i < data.length; i++) steps.push(data[i].time - data[i - 1].time);
+      const freq = new Map();
+      steps.forEach((s) => freq.set(s, (freq.get(s) || 0) + 1));
+      let dom = steps[0];
+      let best = 0;
+      freq.forEach((n, s) => {
+        if (n > best) {
+          best = n;
+          dom = s;
+        }
+      });
+      if (dom > 0) {
+        const filtered = [data[0]];
+        for (let i = 1; i < data.length; i++) {
+          const dlt = data[i].time - filtered[filtered.length - 1].time;
+          // allow 1× or 2× step (one missing bar); drop wild gaps/mixes
+          if (dlt === dom || dlt === dom * 2) filtered.push(data[i]);
+          else if (dlt > 0 && dlt < dom * 0.25) continue; // denser TF noise
+          else if (dlt > dom * 2 && dlt <= dom * 6) filtered.push(data[i]); // weekend/gap
+          // else skip outlier
+        }
+        if (filtered.length >= Math.max(10, Math.floor(data.length * 0.5))) data = filtered;
+      }
+    }
+    const last = data[data.length - 1];
+    const mid = data[Math.floor(data.length / 2)] || last;
+    const first = data[0];
+    // Include first/mid closes so pair switches (same 4h grid, different OHLC) force setData.
+    // Live ticks only move the last bar → seriesId stays stable → update(last) is safe.
+    const seriesId = last
+      ? `${symbol}:${interval}:${data.length}:${first.time}:${last.time}:${first.close}:${mid.close}`
+      : "";
+    const candleSig = last
+      ? `${seriesId}:${last.open}:${last.high}:${last.low}:${last.close}`
+      : "";
+
+    // Full setData on pair/TF/history change; light path may update only the last bar
+    if (!light || contextChanged || candleSig !== lastCandleSig) {
+      const prevSeriesId = lastCandleSig ? lastCandleSig.split(":").slice(0, 7).join(":") : "";
+      const sameSeries = !!prevSeriesId && prevSeriesId === seriesId;
+      if (contextChanged || !lastCandleSig || !sameSeries || !light) {
+        candleSeries.setData(data);
+        const vols = candles
+          .map((c) => {
+            const time = toTvTime(c.time);
+            if (time == null) return null;
+            const up = Number(c.close) >= Number(c.open);
+            return {
+              time,
+              value: Number(c.volume) || 0,
+              color: up ? "rgba(62,207,142,0.35)" : "rgba(240,113,120,0.35)",
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.time - b.time);
+        if (volumeSeries) volumeSeries.setData(vols);
+        updateStochSeries(data, candleSig);
+      } else if (last) {
+        try {
+          candleSeries.update(last);
+          if (volumeSeries) {
+            const c = candles[candles.length - 1];
+            const time = toTvTime(c?.time);
+            if (time != null) {
+              volumeSeries.update({
+                time,
+                value: Number(c.volume) || 0,
+                color:
+                  Number(c.close) >= Number(c.open)
+                    ? "rgba(62,207,142,0.35)"
+                    : "rgba(240,113,120,0.35)",
+              });
+            }
+          }
+          updateStochSeries(data, candleSig);
+        } catch (_) {
+          candleSeries.setData(data);
+          updateStochSeries(data, candleSig);
+        }
+      }
+      lastCandleSig = candleSig;
+    }
+
+    if (last) {
+      $("tv-legend").textContent = `${symbol}  O ${fmtNum(last.open, 6)}  H ${fmtNum(last.high, 6)}  L ${fmtNum(last.low, 6)}  C ${fmtNum(last.close, 6)}`;
+    }
+
+    // Markers: BOS/CHoCH icon-only; skip heavy rebuild on light ticks if unchanged
+    const markerSig = markers
+      .map((m) => `${m.kind}:${m.time}:${m.price}:${m.side}:${m.label || m.reason || ""}`)
+      .join("|");
+    if (!light || contextChanged || markerSig !== lastMarkerSig) {
+      const tvMarkers = [];
+      markers.forEach((m) => {
+        const time = toTvTime(m.time) || (last && last.time);
+        if (time == null || !m.price) return;
+        const sell = String(m.side || "").toUpperCase() === "SELL" || m.kind === "reject";
+        let shape = "circle";
+        let position = sell ? "aboveBar" : "belowBar";
+        let color = sell ? "#f07178" : "#3ecf8e";
+        let text = "";
+        if (m.kind === "entry") {
+          shape = sell ? "arrowDown" : "arrowUp";
+          color = "#3d9cfd";
+        } else if (m.kind === "exit") {
+          shape = "square";
+          color = "#e6c07b";
+        } else if (m.kind === "structure") {
+          const st = structureStyle(m, sell);
+          shape = st.shape;
+          color = st.color;
+          position = st.position;
+          text = "";
+        } else if (m.kind === "signal") {
+          shape = sell ? "arrowDown" : "arrowUp";
+        } else if (m.kind === "reject") {
+          // skip reject text noise on chart
+          return;
+        }
+        tvMarkers.push({ time, position, color, shape, text });
+      });
+      const candleTimes = data.map((c) => c.time);
+      const clamped = tvMarkers
+        .map((m) => {
+          const snapped = nearestCandleTime(m.time, candleTimes);
+          return snapped == null ? null : { ...m, time: snapped };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.time - b.time);
+      candleSeries.setMarkers(clamped);
+
+      // Rebuild trade lines only when markers change (not every tick)
+      priceLines.forEach((line) => {
+        if (line === markPriceLine) return;
+        try {
+          candleSeries.removePriceLine(line);
+        } catch (_) {}
+      });
+      priceLines = markPriceLine ? [markPriceLine] : [];
+      markers
+        .filter((m) => m.kind === "entry")
+        .forEach((m) => {
+          if (m.sl) {
+            priceLines.push(
+              candleSeries.createPriceLine({
+                price: Number(m.sl),
+                color: "#f07178",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "SL",
+              })
+            );
+          }
+          if (m.tp) {
+            priceLines.push(
+              candleSeries.createPriceLine({
+                price: Number(m.tp),
+                color: "#3ecf8e",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "TP",
+              })
+            );
+          }
+          if (m.price) {
+            priceLines.push(
+              candleSeries.createPriceLine({
+                price: Number(m.price),
+                color: "#3d9cfd",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.SparseDotted,
+                axisLabelVisible: true,
+                title: "ENTRY",
+              })
+            );
+          }
+        });
+      lastMarkerSig = markerSig;
+    }
+
+    // Mark line: cheap update every tick
+    const markPx =
+      focus === String(state?.controls?.symbol || "").toUpperCase()
+        ? state?.mark_price
+        : state?.analyses?.[focus]?.mark || state?.mark_price;
+    syncMarkLine(markPx);
+
+    // Regression: 1h place + HTF display channels — redraw when either changes
+    const regLines = state?.analysis?.regression_lines || {};
+    const regLinesConfirm =
+      state?.analysis?.regression_lines_confirm || state?.analysis?.regression_lines_30m || {};
+    const reg = state?.analysis?.regression;
+    const regConfirm = state?.analysis?.regression_confirm || state?.analysis?.regression_30m;
+    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "4h";
+    const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
+    if (!light || contextChanged || regSig !== lastRegSig) {
+      const candleTimes = data.map((c) => c.time);
+      const setRegNamed = (series, pts, label) => {
+        if (!series) return;
+        // Snap Reg times onto the chart candle grid (4h overlay times on a 1h/2h/1d
+        // chart otherwise insert one extra logical slot → ratio-2 gap).
+        const line = snapOverlayPointsToCandles(pts || [], candleTimes);
+        series.setData(line);
+        const lastPt = line.length ? line[line.length - 1].value : null;
+        const px = lastPt != null ? fmtNum(lastPt, 6) : "—";
+        series.applyOptions({
+          title: `${label} ${px}`,
+          lastValueVisible: lastPt != null,
+          priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
+          autoscaleInfoProvider: () => null,
+        });
+      };
+      setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
+      setRegNamed(regUpSeries, regLines.up, "1h Reg up");
+      setRegNamed(regDownSeries, regLines.down, "1h Reg down");
+      setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${confirmTfLabel} Reg base`);
+      setRegNamed(reg30UpSeries, regLinesConfirm.up, `${confirmTfLabel} Reg up`);
+      setRegNamed(reg30DownSeries, regLinesConfirm.down, `${confirmTfLabel} Reg down`);
+      lastRegSig = regSig;
+    }
+
+    // Auto-fit only on first paint / TF-symbol change — never while user has panned
+    if (!userPinnedView && (!chartBootstrapped || contextChanged)) {
+      fitChartContent();
+      chartBootstrapped = true;
+    }
+    updateFollowBtn();
+  }
+
+  function renderTfBar(active) {
+    const bar = $("tf-bar");
+    if (!bar) return;
+    const existing = bar.querySelectorAll("button[data-tf]");
+    if (existing.length === TF_OPTIONS.length) {
+      existing.forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-tf") === active);
+      });
+      return; // avoid wiping listeners every WS tick
+    }
+    bar.innerHTML = TF_OPTIONS.map(
+      (tf) => `<button type="button" data-tf="${tf}" class="${tf === active ? "active" : ""}">${tf}</button>`
+    ).join("");
+    bar.querySelectorAll("button[data-tf]").forEach((btn) => {
+      btn.onclick = async () => {
+        const interval = btn.getAttribute("data-tf");
+        $("interval").value = interval;
+        userPinnedView = false;
+        chartBootstrapped = false;
+        lastCandleSig = "";
+        lastRegSig = "";
+        lastStochSig = "";
+        lastMarkerSig = "";
+        lastChartInterval = null;
+        lastChartSymbol = null;
+        updateFollowBtn();
+        // Clear stale TF bars immediately so prior interval cannot flash mid-fetch
+        clearChartSeries();
+        bar.querySelectorAll("button[data-tf]").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-tf") === interval);
+        });
+        const st = await api("/api/controls", {
+          method: "POST",
+          body: JSON.stringify({
+            interval,
+            symbol: $("symbol").value,
+            chart_source: $("chart-source").value || "live",
+          }),
+        });
+        applyControls(st.controls, { allowSymbol: true });
+        if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
+          if (!state) state = {};
+          state.controls = st.controls || state.controls;
+          state.chart = st.chart;
+          drawChart(st.chart);
+        }
+        ingest(await api("/api/state"));
+      };
+    });
+  }
+
+  function ingest(msg) {
+    if (!msg) return;
+    if (msg.type === "state") {
+      const keepPair = manualPairLock ? lockedPair || chartSymbol() : null;
+      state = msg;
+      applyControls(msg.controls, { allowSymbol: !manualPairLock });
+      if (keepPair) {
+        state.controls = { ...(state.controls || {}), symbol: keepPair };
+        $("symbol").value = keepPair;
+        const title = $("chart-title");
+        if (title) title.textContent = `Chart · ${keepPair}`;
+        void resyncLockedPairIfDrifted(msg.controls?.symbol);
+      }
+      renderApiStatus(msg.api_keys);
+      renderTicker(msg.market, msg.account);
+      const focus = focusPairOrLocked();
+      const focusAnalysis =
+        (state.analyses && state.analyses[focus]) ||
+        (String(msg.analysis?.symbol || "").toUpperCase() === focus ? msg.analysis : null) ||
+        msg.analysis;
+      if (focusAnalysis) renderAnalysis(focusAnalysis);
+      renderPairStrip();
+      renderSignals(msg.signals);
+      renderOpens(msg.open_trades);
+      renderExPos(msg.exchange_positions);
+      renderOrders(msg.open_orders);
+      renderActivity(msg.activities, msg.closed_trades);
+      const chartSym = String(msg.chart?.symbol || "").toUpperCase();
+      if (!keepPair || !chartSym || chartSym === keepPair) {
+        drawChart(msg.chart);
+      }
+      return;
+    }
+    if (msg.type === "analysis") {
+      if (!state) state = {};
+      if (msg.analyses) state.analyses = msg.analyses;
+      const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+      const incoming = msg.analysis || {};
+      const aSym = String(incoming.symbol || "").toUpperCase();
+      if (!aSym || !focus || aSym === focus) {
+        state.analysis = incoming;
+        renderAnalysis(incoming);
+      } else if (state.analyses && state.analyses[focus]) {
+        state.analysis = state.analyses[focus];
+        renderAnalysis(state.analysis);
+      }
+      renderPairStrip();
+      if (state.chart) drawChart({ ...state.chart, markers: state.chart.markers });
+      return;
+    }
+    if (msg.type === "price") {
+      if (!state) state = {};
+      state.last_price = msg.price;
+      state.mark_price = msg.mark_price;
+      state.market = msg.market;
+      state.account = msg.account || state.account;
+      if (msg.analyses) state.analyses = msg.analyses;
+      const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+      const priceSym = String(msg.symbol || msg.market?.symbol || msg.analysis?.symbol || "").toUpperCase();
+      if (msg.analysis && (!priceSym || !focus || priceSym === focus || String(msg.analysis.symbol || "").toUpperCase() === focus)) {
+        state.analysis = msg.analysis;
+      } else if (focus && state.analyses && state.analyses[focus]) {
+        state.analysis = state.analyses[focus];
+      }
+      state.exchange_positions = msg.exchange_positions || state.exchange_positions;
+      state.open_orders = msg.open_orders || state.open_orders;
+      if (!priceSym || !focus || priceSym === focus) {
+        renderTicker(msg.market, state.account);
+      }
+      if (state.analysis) renderAnalysis(state.analysis);
+      if (msg.analyses) renderPairStrip();
+      if (msg.exchange_positions) renderExPos(msg.exchange_positions);
+      if (msg.open_orders) renderOrders(msg.open_orders);
+      if (msg.chart) {
+        const focus = focusPairOrLocked();
+        const incoming = String(msg.chart.symbol || msg.symbol || "").toUpperCase();
+        const incomingCandles = msg.chart.candles;
+        // Require explicit symbol when locked — never stamp focus onto foreign OHLC
+        if (manualPairLock && !incoming) {
+          // drop unscope chart tick
+        } else if (incoming && focus && incoming !== focus) {
+          // Stale tick for a different pair — keep current chart
+        } else if (!incoming || incoming === focus) {
+          if (Array.isArray(incomingCandles) && incomingCandles.length === 0) {
+            // keep existing series until fresh klines arrive
+          } else {
+            state.chart = {
+              ...(state.chart || {}),
+              ...msg.chart,
+              symbol: incoming || focus,
+            };
+            drawChart(state.chart, { light: true });
+          }
+        }
+      } else {
+        syncMarkLine(state.mark_price);
+      }
+      return;
+    }
+    if (msg.type === "controls") {
+      applyControls(msg.controls, { allowSymbol: !manualPairLock });
+      if (manualPairLock && lockedPair) {
+        void resyncLockedPairIfDrifted(msg.controls?.symbol);
+      }
+      return;
+    }
+    if (msg.type === "signal") {
+      if (!state) state = { signals: [] };
+      state.signals = [...(state.signals || []), msg.signal].slice(-30);
+      renderSignals(state.signals);
+      return;
+    }
+    if (msg.type === "chart") {
+      if (!state) state = {};
+      if (msg.open_trades) state.open_trades = msg.open_trades;
+      if (msg.closed_trades) state.closed_trades = msg.closed_trades;
+      if (msg.exchange_positions) state.exchange_positions = msg.exchange_positions;
+      if (msg.open_orders) state.open_orders = msg.open_orders;
+      if (msg.chart) {
+        const focus = focusPairOrLocked();
+        const incoming = String(msg.chart.symbol || "").toUpperCase();
+        if (manualPairLock && !incoming) {
+          // drop unscope chart push
+        } else if (!incoming || !focus || incoming === focus) {
+          const incomingCandles = msg.chart.candles;
+          if (Array.isArray(incomingCandles) && incomingCandles.length === 0) {
+            // mid-refresh empty — wait for filled chart
+          } else {
+            state.chart = {
+              ...(state.chart || {}),
+              ...msg.chart,
+              symbol: incoming || focus,
+            };
+            drawChart(state.chart);
+          }
+        }
+      }
+      renderOpens(state.open_trades);
+      renderExPos(state.exchange_positions);
+      renderOrders(state.open_orders);
+      renderActivity(state.activities, state.closed_trades);
+      return;
+    }
+    if (msg.type === "trade") {
+      if (!state) state = { open_trades: [], closed_trades: [] };
+      if (msg.event === "opened") {
+        state.open_trades = [...(state.open_trades || []), msg.trade];
+      } else if (msg.event === "closed") {
+        state.open_trades = (state.open_trades || []).filter((t) => t.position_id !== msg.trade.position_id);
+        state.closed_trades = [...(state.closed_trades || []), msg.trade].slice(-30);
+      }
+      renderOpens(state.open_trades);
+      renderExPos(state.exchange_positions);
+      renderActivity(state.activities, state.closed_trades);
+      if (state.chart) {
+        // Rebuild markers client-side for active pair after open/close
+        const focus = chartSymbol();
+        const marks = [];
+        realPositions(forChartSymbol(state.open_trades)).forEach((t) => {
+          marks.push({
+            time: t.opened_at,
+            price: t.entry_price,
+            side: t.side,
+            kind: "entry",
+            symbol: focus,
+            sl: t.sl,
+            tp: t.tp,
+            label: `ENTRY ${t.side}`,
+          });
+        });
+        forChartSymbol(state.closed_trades)
+          .slice(-20)
+          .forEach((t) => {
+            if (!t.exit_price && !t.entry_price) return;
+            marks.push({
+              time: t.closed_at || t.opened_at,
+              price: t.exit_price || t.entry_price,
+              side: t.side,
+              kind: "exit",
+              symbol: focus,
+              exit_reason: t.exit_reason,
+              label: `EXIT ${t.exit_reason || "closed"}`,
+            });
+          });
+        state.chart = { ...state.chart, markers: marks, symbol: focus };
+        drawChart(state.chart);
+      }
+      return;
+    }
+    if (msg.type === "activity") {
+      if (!state) state = { activities: [] };
+      state.activities = [...(state.activities || []), msg.activity].slice(-50);
+      renderActivity(state.activities, state.closed_trades);
+    }
+  }
+
+  let wsFailCount = 0;
+
+  async function refreshWsToken() {
+    try {
+      const s = await api("/api/session");
+      if (s && s.authenticated && s.token) {
+        sessionStorage.setItem("fab_token", s.token);
+        return s.token;
+      }
+    } catch (_) {}
+    sessionStorage.removeItem("fab_token");
+    return "";
+  }
+
+  async function connectWs() {
+    if (wsRetryTimer) {
+      clearTimeout(wsRetryTimer);
+      wsRetryTimer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    try {
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    } catch (_) {}
+
+    // After restart, refresh durable cookie/token before reconnect (stops 403 loops)
+    let token = sessionStorage.getItem("fab_token") || "";
+    if (wsFailCount > 0 || !token) {
+      token = await refreshWsToken();
+    }
+    if (!token) {
+      const pill = $("conn");
+      pill.textContent = "WS offline";
+      pill.classList.add("off");
+      pill.classList.remove("on");
+      showApp(false);
+      return;
+    }
+
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const q = `?token=${encodeURIComponent(token)}`;
+    ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
+    const pill = $("conn");
+    ws.onopen = () => {
+      wsFailCount = 0;
+      pill.textContent = "WS live";
+      pill.classList.add("on");
+      pill.classList.remove("off");
+    };
+    ws.onclose = () => {
+      wsFailCount += 1;
+      pill.textContent = "WS offline";
+      pill.classList.add("off");
+      pill.classList.remove("on");
+      const delay = Math.min(10000, 800 * Math.pow(1.6, Math.min(wsFailCount, 6)));
+      wsRetryTimer = setTimeout(() => {
+        connectWs();
+      }, delay);
+    };
+    ws.onmessage = (ev) => {
+      try {
+        ingest(JSON.parse(ev.data));
+      } catch (_) {}
+    };
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === 1) ws.send("ping");
+    }, 15000);
+  }
+
+  function showTab(which) {
+    const trade = which === "trade";
+    $("trade-view").hidden = !trade;
+    $("settings-view").hidden = trade;
+    $("btn-tab-trade").classList.toggle("active-tab", trade);
+    $("btn-tab-settings").classList.toggle("active-tab", !trade);
+  }
+
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("login-error").hidden = true;
+    try {
+      await completeLogin($("password").value);
+    } catch (err) {
+      $("login-error").hidden = false;
+      $("login-error").textContent = String(err.message || err);
+    }
+  });
+
+  $("logout").addEventListener("click", async () => {
+    try {
+      await api("/api/logout", { method: "POST", body: "{}" });
+    } catch (_) {}
+    sessionStorage.removeItem("fab_token");
+    wsFailCount = 0;
+    if (wsRetryTimer) {
+      clearTimeout(wsRetryTimer);
+      wsRetryTimer = null;
+    }
+    try {
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    } catch (_) {}
+    showApp(false);
+  });
+
+  $("btn-tab-trade").addEventListener("click", () => showTab("trade"));
+  $("btn-tab-settings").addEventListener("click", () => showTab("settings"));
+  $("btn-follow-live").addEventListener("click", () => unlockFollowLive());
+
+  $("btn-start").addEventListener("click", async () => {
+    const enabled = $("btn-start").textContent === "Start";
+    const st = await api("/api/controls", {
+      method: "POST",
+      body: JSON.stringify({ trading_enabled: enabled }),
+    });
+    applyControls(st.controls); // keep locked pair
+  });
+
+  $("btn-kill").addEventListener("click", async () => {
+    const arm = $("btn-kill").textContent === "Arm kill";
+    const st = await api("/api/controls", {
+      method: "POST",
+      body: JSON.stringify({ kill_switch: arm, trading_enabled: arm ? false : undefined }),
+    });
+    applyControls(st.controls); // keep locked pair
+  });
+
+  ["amount", "leverage", "symbol"].forEach((id) => {
+    const node = $(id);
+    if (!node) return;
+    node.addEventListener("input", updateSizeHint);
+    node.addEventListener("change", () => {
+      updateSizeHint();
+      if (id === "symbol" && node.value) lockChartPair(node.value);
+    });
+  });
+  updateSizeHint();
+
+  $("btn-apply").addEventListener("click", async () => {
+    let mode = $("trade-mode").value;
+    if (mode === "live") mode = "public_lead";
+    const wantedLead = mode === "public_lead";
+    if ($("symbol").value) lockChartPair($("symbol").value);
+    const st = await api("/api/controls", {
+      method: "POST",
+      body: JSON.stringify({
+        margin_per_trade_usdt: Number($("amount").value),
+        leverage: Number($("leverage").value),
+        margin_type: $("margin-type").value,
+        symbol: $("symbol").value,
+        interval: $("interval").value,
+        chart_source: $("chart-source").value,
+        stop_loss_pct: Number($("sl-pct").value),
+        take_profit_pct: Number($("tp-pct")?.value) || 1.5,
+        trigger_type: $("trigger-type").value,
+        mode,
+      }),
+    });
+    applyControls(st.controls, { allowSymbol: true });
+    if (wantedLead && st.live_block) {
+      alert(
+        (st.live_block.message || "Public Lead blocked") +
+          "\n\nNeed:\n- " +
+          (st.live_block.need || []).join("\n- ") +
+          "\n\nReasons: " +
+          (st.live_block.reasons || []).join(", ")
+      );
+    }
+  });
+
+  // Manual Long/Short removed — bot auto-places only on signal when Start is ON.
+
+  $("btn-save-keys").addEventListener("click", async () => {
+    $("api-msg").textContent = "Saving…";
+    try {
+      const res = await api("/api/settings/api-keys", {
+        method: "POST",
+        body: JSON.stringify({ api_key: $("api-key").value, api_secret: $("api-secret").value }),
+      });
+      $("api-secret").value = "";
+      $("api-key").value = "";
+      renderApiStatus(res);
+      $("api-msg").textContent = `Saved ${res.api_key_hint}. Keep Withdrawals OFF.`;
+    } catch (err) {
+      $("api-msg").textContent = String(err.message || err);
+    }
+  });
+
+  $("btn-test-keys").addEventListener("click", async () => {
+    $("api-msg").textContent = "Testing…";
+    try {
+      const res = await api("/api/settings/api-keys/test", { method: "POST", body: "{}" });
+      const warn = (res.warnings || []).join("; ");
+      $("api-msg").textContent = `OK · wallet ${res.wallet_balance} · avail ${res.available_balance}${warn ? " · " + warn : ""}`;
+    } catch (err) {
+      $("api-msg").textContent = String(err.message || err);
+    }
+  });
+
+  $("btn-clear-keys").addEventListener("click", async () => {
+    if (!confirm("Clear stored API keys from this server?")) return;
+    const res = await api("/api/settings/api-keys", { method: "DELETE" });
+    renderApiStatus(res);
+    $("api-msg").textContent = "Keys cleared";
+  });
+
+  async function completeLogin(password) {
+    const login = await api("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    });
+    if (login.token) sessionStorage.setItem("fab_token", login.token);
+    showApp(true);
+    connectWs();
+    const st = await api("/api/state");
+    ingest(st);
+    ensureTvChart();
+    renderPairTabs(st?.controls?.symbol || "BTCUSDT");
+    requestAnimationFrame(() => {
+      if (tvChart) {
+        const el = $("tv-chart");
+        tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 520 });
+      }
+    });
+  }
+
+  // Prefer form login; if password was pasted into the URL, one-shot login then strip it
+  let bootPassword = "";
+  try {
+    const u = new URL(location.href);
+    bootPassword = u.searchParams.get("password") || "";
+    if (u.searchParams.has("password") || u.searchParams.has("totp")) {
+      u.searchParams.delete("password");
+      u.searchParams.delete("totp");
+      history.replaceState({}, "", u.pathname + (u.search || "") + u.hash);
+    }
+  } catch (_) {}
+
+  const boot = bootPassword
+    ? completeLogin(bootPassword).catch((err) => {
+        $("login-error").hidden = false;
+        $("login-error").textContent = String(err.message || err);
+        showApp(false);
+      })
+    : api("/api/session")
+        .then((s) => {
+          if (s.authenticated) {
+            if (s.token) sessionStorage.setItem("fab_token", s.token);
+            showApp(true);
+            connectWs();
+            return api("/api/state").then((st) => {
+              ingest(st);
+              ensureTvChart();
+              renderPairTabs(st?.controls?.symbol || "BTCUSDT");
+            });
+          }
+          sessionStorage.removeItem("fab_token");
+          showApp(false);
+        })
+        .catch(() => showApp(false));
+  void boot;
+
+  window.addEventListener("resize", () => {
+    if (tvChart) {
+      const el = $("tv-chart");
+      tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight || 480 });
+    }
+    if (state && state.chart) drawChart(state.chart);
+  });
+})();

@@ -6,7 +6,14 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 Side = Literal["BUY", "SELL"]
-ExitReason = Literal["tp", "sl", "manual", "flatten_unprotected", "funding_stop"]
+ExitReason = Literal[
+    "tp",
+    "sl",
+    "manual",
+    "flatten_unprotected",
+    "funding_stop",
+    "signal_flip",
+]
 
 
 @dataclass
