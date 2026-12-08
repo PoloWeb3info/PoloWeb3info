@@ -47,11 +47,11 @@ class FuturesSettings:
     dashboard_watchlist_size: int = 100
     min_quote_volume_24h: float = 1_000_000.0
 
-    # Sizing — $3 margin × 10x ≈ $30 notional
-    margin_per_trade_usdt: float = 3.0
-    default_leverage: int = 10
+    # Sizing — $5 margin × 5x ≈ $25 notional
+    margin_per_trade_usdt: float = 5.0
+    default_leverage: int = 5
     max_leverage: int = 10
-    max_position_notional_usdt: float = 30.0
+    max_position_notional_usdt: float = 25.0
     margin_type: str = "CROSSED"
     position_mode: str = "ONE_WAY"
     max_simultaneous_positions: int = 3
@@ -228,8 +228,8 @@ def load_settings() -> FuturesSettings:
     else:
         mode = "paper"
 
-    margin = _env_float("FUTURES_MARGIN_PER_TRADE_USDT", 3.0)
-    leverage = max(1, min(10, _env_int("FUTURES_LEVERAGE", 10)))
+    margin = _env_float("FUTURES_MARGIN_PER_TRADE_USDT", 5.0)
+    leverage = max(1, min(10, _env_int("FUTURES_LEVERAGE", 5)))
     max_lev = max(leverage, min(10, _env_int("FUTURES_MAX_LEVERAGE", 10)))
     leverage = min(leverage, max_lev)
 
