@@ -6,9 +6,11 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+from dataclasses import replace as dc_replace
+
 from futures_ai_bot.analysis.cool_down import evaluate_anti_chase
 from futures_ai_bot.analysis.decision import decide_trade
-from futures_ai_bot.analysis.regression import compute_regression_trend
+from futures_ai_bot.analysis.regression import compute_regression_trend, zone_confirms_side
 from futures_ai_bot.analysis.scoring import SoftContext
 from futures_ai_bot.analysis.stochastic import summarize_stochastic
 from futures_ai_bot.config.settings import FuturesSettings
@@ -161,14 +163,22 @@ def test_evaluate_allows_after_pullback_near_extreme() -> None:
     assert cool.reason == "cool_down_ok"
 
 
+def _zone_buy(reg):
+    px = (float(reg.last_base) + float(reg.last_lower)) / 2.0
+    out = dc_replace(reg, last_price=px, channel_hit=None, channel_signal=None)
+    assert zone_confirms_side(out, "BUY")
+    return out
+
+
 def test_decide_waits_cool_down_on_pump() -> None:
     buy = _channel_buy_reg()
+    confirm = _zone_buy(buy)
     decision = decide_trade(
         None,
         settings=_settings(),
         soft=SoftContext(rsi=72, ema_trend="bullish"),
         regression=buy,
-        regression_confirm=buy,
+        regression_confirm=confirm,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=5.0,
@@ -180,29 +190,31 @@ def test_decide_waits_cool_down_on_pump() -> None:
     assert decision.cool_down.get("reason") == "waiting_cool_down"
 
 
-def test_decide_places_when_cooled_or_gate_off() -> None:
+def test_decide_places_when_anti_chase_clears() -> None:
     buy = _channel_buy_reg()
-    off = decide_trade(
+    confirm = _zone_buy(buy)
+    # Anti-chase always on: pump candles still block even if someone tries to disable
+    blocked = decide_trade(
         None,
-        settings=_settings(require_anti_chase=False),
+        settings=_settings(require_anti_chase=False),  # ignored — gate always runs
         soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
-        regression_confirm=buy,
+        regression_confirm=confirm,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=5.0,
         cool_down_candles=_pump_candles(),
     )
-    assert off.ok is True
-    assert off.reason == "reg_arm_confirmed"
+    assert blocked.ok is False
+    assert blocked.reason == "waiting_cool_down"
 
-    # No candles → skip gate (unit-test path)
+    # No candles → unit-test skip path only (hub always passes 1h candles)
     skipped = decide_trade(
         None,
         settings=_settings(),
         soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
-        regression_confirm=buy,
+        regression_confirm=confirm,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=5.0,

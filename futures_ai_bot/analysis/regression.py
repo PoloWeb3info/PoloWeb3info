@@ -427,6 +427,41 @@ def compute_regression_trend(
     )
 
 
+def zone_confirms_side(
+    trend: RegressionTrend | None,
+    side: ChannelSide,
+    *,
+    price: float | None = None,
+) -> bool:
+    """1h zone-only confirm (no Up/Down/Base touch/break).
+
+    4h BUY → price between Base and Down.
+    4h SELL → price between Base and Up.
+    Inclusive of the band edges (exact Base counts for either side).
+    """
+    if trend is None or side not in {"BUY", "SELL"}:
+        return False
+    px = float(price if price is not None else trend.last_price)
+    base = float(trend.last_base)
+    up = float(trend.last_upper)
+    down = float(trend.last_lower)
+    if not all(map(math.isfinite, (px, base, up, down))) or px <= 0:
+        return False
+    if side == "BUY":
+        lo, hi = (down, base) if down <= base else (base, down)
+        return lo <= px <= hi
+    lo, hi = (base, up) if base <= up else (up, base)
+    return lo <= px <= hi
+
+
+def zone_confirm_label(side: ChannelSide | None) -> str:
+    if side == "BUY":
+        return "zone_base_down"
+    if side == "SELL":
+        return "zone_base_up"
+    return "zone_none"
+
+
 def align_regression_timeframes(
     *trends: RegressionTrend | None,
 ) -> tuple[Bias, ChannelSide | None, ChannelHit | None, tuple[str, ...]]:

@@ -6,8 +6,10 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+from dataclasses import replace as dc_replace
+
 from futures_ai_bot.analysis.decision import decide_trade
-from futures_ai_bot.analysis.regression import compute_regression_trend
+from futures_ai_bot.analysis.regression import compute_regression_trend, zone_confirms_side
 from futures_ai_bot.analysis.scoring import SoftContext
 from futures_ai_bot.analysis.signal_arm import clear_armed_after_place, sync_armed_signal
 from futures_ai_bot.analysis.stochastic import summarize_stochastic
@@ -60,9 +62,21 @@ def _settings(**kwargs) -> FuturesSettings:
         require_stochastic_confirm=True,
         require_regression_mtf_agree=True,
         regression_confirm_window_sec=0,
+        require_anti_chase=True,
     )
     base.update(kwargs)
     return replace(FuturesSettings(), **base)
+
+
+def _zone_confirm(reg, *, side: str):
+    """1h zone confirm: BUY = mid Base–Down; SELL = mid Base–Up (no line break)."""
+    if side == "BUY":
+        px = (float(reg.last_base) + float(reg.last_lower)) / 2.0
+    else:
+        px = (float(reg.last_base) + float(reg.last_upper)) / 2.0
+    out = dc_replace(reg, last_price=px, channel_hit=None, channel_signal=None)
+    assert zone_confirms_side(out, side)  # type: ignore[arg-type]
+    return out
 
 
 def _stoch_candles(*, rising: bool, n: int = 80) -> list[dict]:
@@ -106,29 +120,32 @@ def test_sync_arms_on_4h_break() -> None:
 
 def test_wait_for_1h_while_armed() -> None:
     buy = _channel_buy_reg()
-    sell = _channel_sell_reg()
+    # Price in SELL zone (Base–Up) while armed BUY → still waiting
+    wrong_zone = _zone_confirm(buy, side="SELL")
     decision = decide_trade(
         None,
         settings=_settings(),
         soft=SoftContext(rsi=55),
         regression=buy,
-        regression_confirm=sell,
+        regression_confirm=wrong_zone,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=10.0,
     )
     assert decision.ok is False
     assert decision.reason == "waiting_reg_confirm"
+    assert "reg_confirm_zone_miss" in decision.rejects
 
 
 def test_arm_plus_1h_plus_stoch_places() -> None:
     buy = _channel_buy_reg()
+    confirm = _zone_confirm(buy, side="BUY")
     ok = decide_trade(
         None,
         settings=_settings(),
         soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
-        regression_confirm=buy,
+        regression_confirm=confirm,
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=5.0,
@@ -166,7 +183,7 @@ def test_arm_never_expires_without_window() -> None:
         settings=_settings(),
         soft=SoftContext(rsi=55, ema_trend="bullish"),
         regression=buy,
-        regression_confirm=buy,
+        regression_confirm=_zone_confirm(buy, side="BUY"),
         stochastic=summarize_stochastic(_stoch_candles(rising=True)),
         armed_side="BUY",
         armed_age_sec=50_000.0,

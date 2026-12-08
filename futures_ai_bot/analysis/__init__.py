@@ -2,7 +2,12 @@
 
 from futures_ai_bot.analysis.cool_down import CoolDownResult, evaluate_anti_chase
 from futures_ai_bot.analysis.decision import TradeDecision, decide_trade
-from futures_ai_bot.analysis.regression import RegressionTrend, compute_regression_trend
+from futures_ai_bot.analysis.regression import (
+    RegressionTrend,
+    compute_regression_trend,
+    zone_confirm_label,
+    zone_confirms_side,
+)
 from futures_ai_bot.analysis.scoring import SoftContext, ScoreBreakdown, score_structure_side
 from futures_ai_bot.analysis.stochastic import StochasticSignal, summarize_stochastic
 from futures_ai_bot.analysis.triple import TripleAlign, align_bos_choch_regression
@@ -21,4 +26,6 @@ __all__ = [
     "evaluate_anti_chase",
     "score_structure_side",
     "summarize_stochastic",
+    "zone_confirm_label",
+    "zone_confirms_side",
 ]

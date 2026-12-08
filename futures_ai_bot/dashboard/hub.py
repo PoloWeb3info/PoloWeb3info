@@ -483,13 +483,24 @@ class BotHub:
         triple = decision.triple or {}
         mark = float(candles_4h[-1].get("close") or 0)
         counts = dict(regression.signal_counts or {})
+        from futures_ai_bot.analysis.regression import zone_confirm_label, zone_confirms_side
+
         hit = regression.channel_hit
         ch_sig = regression.channel_signal
-        hit_c = regression_confirm.channel_hit
-        ch_c = regression_confirm.channel_signal
         hit_txt = f"4h {hit}→{ch_sig}" if hit and ch_sig else "4h no break"
+        zone_side = armed.side if armed is not None else None
+        zone_ok = (
+            zone_confirms_side(regression_confirm, zone_side)  # type: ignore[arg-type]
+            if zone_side in {"BUY", "SELL"}
+            else False
+        )
+        zone_name = zone_confirm_label(zone_side) if zone_side else "zone_none"  # type: ignore[arg-type]
         hit_c_txt = (
-            f"{tf_reg_confirm} {hit_c}→{ch_c}" if hit_c and ch_c else f"{tf_reg_confirm} no break"
+            f"{tf_reg_confirm} {zone_name}={'ok' if zone_ok else 'wait'} "
+            f"px={regression_confirm.last_price:.6g} "
+            f"base={regression_confirm.last_base:.6g} "
+            f"up={regression_confirm.last_upper:.6g} "
+            f"down={regression_confirm.last_lower:.6g}"
         )
         count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
         stoch_txt = f"2h Stoch {stoch.move}"
@@ -573,8 +584,15 @@ class BotHub:
                 "last_lower": regression.last_lower,
                 "timeframe": tf_reg,
                 "confirm_tf": tf_reg_confirm,
-                "confirm_hit": hit_c,
-                "confirm_signal": ch_c,
+                "confirm_mode": "zone",
+                "confirm_zone": zone_name,
+                "confirm_zone_ok": zone_ok,
+                "confirm_hit": zone_name if zone_ok else None,
+                "confirm_signal": zone_side if zone_ok else None,
+                "confirm_last_base": regression_confirm.last_base,
+                "confirm_last_upper": regression_confirm.last_upper,
+                "confirm_last_lower": regression_confirm.last_lower,
+                "confirm_last_price": regression_confirm.last_price,
             },
             "stochastic": stoch.as_dict(),
             "cool_down": cool,

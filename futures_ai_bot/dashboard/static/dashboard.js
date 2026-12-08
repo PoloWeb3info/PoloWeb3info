@@ -137,7 +137,11 @@
       regression_signal_ok: { icon: "R", cls: "ok", text: "4h Regression signal — trade allowed" },
       reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h Reg + 2h Stoch agree — trade allowed" },
       reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "4h+1h Reg + 2h Stoch agree — place" },
-      reg_arm_confirmed: { icon: "RS", cls: "ok", text: "4h armed + 1h + 2h Stoch confirmed — place" },
+      reg_arm_confirmed: {
+        icon: "RS",
+        cls: "ok",
+        text: "4h armed + 1h zone + 2h Stoch + cool-down — place",
+      },
       reg_arm_30m_confirmed: { icon: "R", cls: "ok", text: "4h armed + confirm Reg — place" },
       reg_arm_confirm_ok: { icon: "R", cls: "ok", text: "4h armed + 1h Reg confirmed — place" },
       reg_mtf_confirmed: { icon: "R", cls: "ok", text: "4h+1h Reg agree — trade allowed" },
@@ -147,7 +151,11 @@
       reg_tf_not_aligned: { icon: "≠", cls: "wait", text: "4h & 1h Reg disagree — wait" },
       reg_tf_not_ready: { icon: "R", cls: "wait", text: "Waiting 1h Reg line break confirm" },
       waiting_30m_confirm: { icon: "R", cls: "wait", text: "4h armed — waiting confirm Reg same side" },
-      waiting_reg_confirm: { icon: "R", cls: "wait", text: "4h armed — waiting 1h Reg same side" },
+      waiting_reg_confirm: {
+        icon: "R",
+        cls: "wait",
+        text: "4h armed — waiting 1h price in zone (BUY: Base–Down / SELL: Base–Up)",
+      },
       waiting_cool_down: {
         icon: "❄",
         cls: "wait",
@@ -231,7 +239,7 @@
       },
       waiting_reg_confirm: {
         label: "waiting_reg_confirm",
-        mean: "4h arm আছে, 1h same side এখনো নেই",
+        mean: "4h arm আছে — 1h zone (BUY Base–Down / SELL Base–Up) এখনো নেই",
         cls: "wait",
       },
       waiting_cool_down: {
@@ -537,14 +545,14 @@
       ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
       : "no hit";
     const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "1h";
-    const confirmSig =
-      ch.confirm_signal ||
-      (a.regression_confirm || a.regression_30m || {}).channel_signal;
-    const confirmHitRaw =
-      ch.confirm_hit || (a.regression_confirm || a.regression_30m || {}).channel_hit;
-    const confirmHit = confirmHitRaw
-      ? `${String(confirmHitRaw).replace(/reg_/g, "").replace(/_/g, " ")}→${confirmSig || "—"}`
-      : "no break";
+    const confirmSig = ch.confirm_signal || "";
+    const confirmZone = ch.confirm_zone || ch.confirm_hit || "";
+    const confirmZoneOk = !!ch.confirm_zone_ok;
+    const confirmHit = confirmZoneOk
+      ? `${String(confirmZone).replace(/_/g, " ")}→${confirmSig || "—"}`
+      : confirmZone
+        ? `waiting ${String(confirmZone).replace(/_/g, " ")}`
+        : "waiting zone";
     const stochMove = st.move || "—";
     const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
     const armed = a.armed || {};

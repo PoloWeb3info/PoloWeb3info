@@ -75,8 +75,10 @@ class FuturesSettings:
     htf_2h_timeframe: str = "2h"
     htf_4h_timeframe: str = "4h"
     require_htf_align: bool = False
-    # 4h Reg arms first; 1h Reg must later confirm same side
+    # 4h Reg arms first; 1h Reg zone-only confirm (Base–Down / Base–Up), not line break
     require_regression_mtf_agree: bool = True
+    # zone = price in band (default); break = legacy channel_signal match (unused live)
+    regression_confirm_mode: str = "zone"
     # Structure / BOS / CHoCH off the live signal path
     require_structure_align: bool = False
     structure_pivot_n: int = 5
@@ -198,6 +200,11 @@ class FuturesSettings:
             raise ValueError("live requires PAPER_LIMITS_VALIDATED_FOR_LIVE=1 after paper gates")
         if self.live_armed() and self.trading_mode != "live":
             raise ValueError("internal arming inconsistency")
+        if not self.require_anti_chase:
+            raise ValueError("require_anti_chase must remain True (cool-down before every place)")
+        mode = (self.regression_confirm_mode or "zone").strip().lower()
+        if mode not in {"zone", "break"}:
+            raise ValueError("regression_confirm_mode must be zone|break")
 
 
 def load_settings() -> FuturesSettings:
@@ -257,6 +264,10 @@ def load_settings() -> FuturesSettings:
         htf_4h_timeframe=(os.getenv("MTF_4H_TIMEFRAME") or "4h").strip(),
         require_htf_align=_env_bool("REQUIRE_HTF_ALIGN", False),
         require_regression_mtf_agree=_env_bool("REQUIRE_REGRESSION_MTF_AGREE", True),
+        regression_confirm_mode=(
+            os.getenv("REGRESSION_CONFIRM_MODE") or "zone"
+        ).strip().lower()
+        or "zone",
         require_structure_align=_env_bool("REQUIRE_STRUCTURE_ALIGN", False),
         structure_pivot_n=max(2, _env_int("STRUCTURE_PIVOT_N", 5)),
         structure_min_break_pct=max(0.0, _env_float("STRUCTURE_MIN_BREAK_PCT", 0.0008)),
@@ -273,7 +284,8 @@ def load_settings() -> FuturesSettings:
         stoch_d_smooth=max(1, _env_int("STOCH_D_SMOOTH", 4)),
         require_volume_spike=_env_bool("FUTURES_REQUIRE_VOLUME_SPIKE", False),
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
-        require_anti_chase=_env_bool("REQUIRE_ANTI_CHASE", True),
+        # Always on — cool-down before every place (env cannot disable)
+        require_anti_chase=True,
         anti_chase_atr_length=max(5, _env_int("ANTI_CHASE_ATR_LENGTH", 14)),
         anti_chase_atr_stretch=max(0.5, _env_float("ANTI_CHASE_ATR_STRETCH", 1.75)),
         anti_chase_consecutive_bars=max(2, _env_int("ANTI_CHASE_CONSECUTIVE_BARS", 3)),
