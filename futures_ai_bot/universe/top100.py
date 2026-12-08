@@ -27,6 +27,7 @@ def fetch_top100_usdtm_symbols(
     client = client or BinanceFuturesPublicClient()
     tradable = iter_tradable_perpetuals(client.exchange_info())
 
+    floor = float(settings.min_quote_volume_24h)
     rows: list[dict[str, Any]] = []
     for t in client.ticker_24hr():
         sym = normalize_fapi_symbol(str(t.get("symbol") or ""))
@@ -38,7 +39,7 @@ def fetch_top100_usdtm_symbols(
             last = float(t.get("lastPrice") or 0)
         except (TypeError, ValueError):
             continue
-        if qv < float(settings.min_quote_volume_24h):
+        if qv <= 0:
             continue
         rows.append(
             {
@@ -53,8 +54,15 @@ def fetch_top100_usdtm_symbols(
         )
 
     rows.sort(key=lambda r: (-float(r["quote_volume_24h"]), str(r["symbol"])))
-    n = max(1, min(100, int(size if size is not None else settings.universe_size)))
-    trimmed = rows[:n]
+    n = max(1, min(300, int(size if size is not None else settings.universe_size)))
+    # Prefer pairs above liquidity floor; if short of N, fill next by volume
+    primary = [r for r in rows if float(r["quote_volume_24h"]) >= floor]
+    if len(primary) >= n:
+        trimmed = primary[:n]
+    else:
+        seen = {str(r["symbol"]) for r in primary}
+        fill = [r for r in rows if str(r["symbol"]) not in seen]
+        trimmed = (primary + fill)[:n]
     for i, row in enumerate(trimmed, start=1):
         row["rank"] = i
     return trimmed

@@ -42,9 +42,9 @@ class FuturesSettings:
 
     # Universe
     quote_asset: str = "USDT"
-    universe_size: int = 100
+    universe_size: int = 200
     # Dashboard auto-watchlist = top N USDT-M by 24h quote volume
-    dashboard_watchlist_size: int = 100
+    dashboard_watchlist_size: int = 200
     min_quote_volume_24h: float = 1_000_000.0
 
     # Sizing — $6 margin × 5x ≈ $30 notional
@@ -233,8 +233,8 @@ class FuturesSettings:
             raise ValueError("max_position_notional_usdt must be positive")
         if self.min_signal_score < 80.0:
             raise ValueError("min_signal_score must be >= 80")
-        if self.universe_size < 1 or self.universe_size > 100:
-            raise ValueError("universe_size must be 1..100")
+        if self.universe_size < 1 or self.universe_size > 300:
+            raise ValueError("universe_size must be 1..300")
         if not self.block_spot_orders:
             raise ValueError("block_spot_orders must remain True (spot live removed)")
         if self.allow_withdraw:
@@ -286,9 +286,9 @@ def load_settings() -> FuturesSettings:
     settings = FuturesSettings(
         market_type=market_type,
         trading_mode=mode,
-        universe_size=min(100, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 100))),
+        universe_size=min(300, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 200))),
         dashboard_watchlist_size=min(
-            100, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 100))
+            300, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 200))
         ),
         min_quote_volume_24h=_env_float("FUTURES_MIN_QUOTE_VOLUME_24H", 1_000_000.0),
         margin_per_trade_usdt=margin,
