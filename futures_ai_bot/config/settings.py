@@ -80,7 +80,8 @@ class FuturesSettings:
     vbr_level_mode: str = "extreme"  # extreme|latest
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
-    vbr_structure_exits: bool = True
+    # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 2% / 5%)
+    vbr_structure_exits: bool = False
     # AND gate: VBR signal + same-side CHoCH level
     vbr_require_choch: bool = True
     vbr_choch_max_age_sec: int = 72 * 3600  # 72h on 1h structure
@@ -153,8 +154,8 @@ class FuturesSettings:
     anti_chase_lookback: int = 12
 
     # Protective exits — VBR structure SL/TP preferred; fixed % fallback
-    stop_loss_pct: float = 0.8
-    take_profit_pct: float = 1.5
+    stop_loss_pct: float = 2.0
+    take_profit_pct: float = 5.0
     use_fixed_take_profit: bool = True
     smart_sl_tp: bool = False
     max_sl_usd: float = 1.0
@@ -311,7 +312,7 @@ def load_settings() -> FuturesSettings:
         vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
-        vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", True),
+        vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", False),
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
@@ -389,8 +390,8 @@ def load_settings() -> FuturesSettings:
             0.2, _env_float("ANTI_CHASE_NEAR_EXTREME_ATR", 0.75)
         ),
         anti_chase_lookback=max(6, _env_int("ANTI_CHASE_LOOKBACK", 12)),
-        stop_loss_pct=_env_float("STOP_LOSS_PCT", 0.8),
-        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
+        stop_loss_pct=_env_float("STOP_LOSS_PCT", 2.0),
+        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 5.0),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
         smart_sl_tp=_env_bool("SMART_SL_TP", False),
         max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 1.0)),

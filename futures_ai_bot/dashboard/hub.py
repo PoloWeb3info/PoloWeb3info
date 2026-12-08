@@ -85,8 +85,8 @@ class DashboardControls:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "1h"
-    stop_loss_pct: float = 0.8
-    take_profit_pct: float = 1.5
+    stop_loss_pct: float = 2.0
+    take_profit_pct: float = 5.0
     chart_source: str = "live"  # live public fapi | demo
     kill_switch: bool = False
     trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE
@@ -1902,7 +1902,7 @@ class BotHub:
         analysis = self.analyses.get(sym) or {}
         vbr = analysis.get("vbr") or {}
         use_vbr_exits = bool(
-            getattr(load_settings(), "vbr_structure_exits", True)
+            getattr(load_settings(), "vbr_structure_exits", False)
             and vbr.get("sl") is not None
             and vbr.get("tp") is not None
         )
