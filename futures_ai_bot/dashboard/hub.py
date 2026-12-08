@@ -225,22 +225,38 @@ class BotHub:
             )
         if analysis.get("decision"):
             d = analysis["decision"]
-            marks.append(
-                {
-                    "time": analysis.get("ts") or time.time(),
-                    "price": analysis.get("mark") or analysis.get("last") or self.last_price,
-                    "side": d.get("side") or "BUY",
-                    "kind": "signal" if d.get("ok") else "reject",
-                    "symbol": sym,
-                    "reason": d.get("reason"),
-                    "score": d.get("score"),
-                    "label": (
-                        f"SIGNAL {d.get('side')} score={d.get('score')} · {d.get('reason')}"
-                        if d.get("ok")
-                        else f"NO TRADE · {d.get('reason')}"
-                    ),
-                }
+            # Do not paint a fresh SIGNAL arrow on the latest candle — that looks like
+            # a new entry without retest. Pin to VBR ENTRY/retest time, or skip if ENTRY exists.
+            has_entry_marker = any(
+                str(vm.get("text") or "").upper() == "ENTRY"
+                for vm in list(analysis.get("chart_markers") or [])
             )
+            if d.get("ok") and has_entry_marker:
+                pass  # ENTRY marker already shows the place candle
+            else:
+                vbr = analysis.get("vbr") or {}
+                sig_t = (
+                    vbr.get("confirm_time")
+                    or vbr.get("retest_time")
+                    or vbr.get("break_time")
+                    or analysis.get("ts")
+                )
+                marks.append(
+                    {
+                        "time": sig_t,
+                        "price": analysis.get("mark") or analysis.get("last") or self.last_price,
+                        "side": d.get("side") or "BUY",
+                        "kind": "signal" if d.get("ok") else "reject",
+                        "symbol": sym,
+                        "reason": d.get("reason"),
+                        "score": d.get("score"),
+                        "label": (
+                            f"SIGNAL {d.get('side')} score={d.get('score')} · {d.get('reason')}"
+                            if d.get("ok")
+                            else f"NO TRADE · {d.get('reason')}"
+                        ),
+                    }
+                )
         return marks
 
     def session_trade_stats(self) -> dict[str, Any]:

@@ -587,6 +587,57 @@ def compute_breakout_retest(
                 markers=markers,
             )
 
+    # Forming bar already reclaimed zone → setup invalid (don't keep ENTRY alive)
+    forming_early = structure_candles[-1] if structure_candles else None
+    if forming_early is not None:
+        fc = float(forming_early.get("close") or 0)
+        fh = float(forming_early.get("high") or 0)
+        fl = float(forming_early.get("low") or 0)
+        if side == "BUY" and (fc < zone_low or fl < zone_low - 0.1 * atr):
+            return VbrSnapshot(
+                ok=False,
+                state="INVALID",
+                side=side,
+                reason="vbr_setup_invalidated",
+                rejects=["zone_reclaimed_after_signal", "no_new_retest"],
+                level=level,
+                zone_low=zone_low,
+                zone_high=zone_high,
+                break_time=break_t,
+                break_index=break_i,
+                break_volume_ratio=round(vol_r, 3),
+                atr=atr,
+                htf_ok=htf_ok,
+                signal_id=f"{side}:vbr_break:{break_t}",
+                structure_tf=structure_tf,
+                confirm_tf=confirm_tf,
+                htf_tf=htf_tf,
+                chart_lines=lines,
+                markers=markers,
+            )
+        if side == "SELL" and (fc > zone_high or fh > zone_high + 0.1 * atr):
+            return VbrSnapshot(
+                ok=False,
+                state="INVALID",
+                side=side,
+                reason="vbr_setup_invalidated",
+                rejects=["zone_reclaimed_after_signal", "no_new_retest"],
+                level=level,
+                zone_low=zone_low,
+                zone_high=zone_high,
+                break_time=break_t,
+                break_index=break_i,
+                break_volume_ratio=round(vol_r, 3),
+                atr=atr,
+                htf_ok=htf_ok,
+                signal_id=f"{side}:vbr_break:{break_t}",
+                structure_tf=structure_tf,
+                confirm_tf=confirm_tf,
+                htf_tf=htf_tf,
+                chart_lines=lines,
+                markers=markers,
+            )
+
     # Retest touch on structure TF after break
     touch_i: int | None = None
     for j in range(break_i + 1, len(closed)):
@@ -670,8 +721,52 @@ def compute_breakout_retest(
             markers=markers,
         )
 
-    # Late pump: mark too far beyond level
+    # Live invalidate: forming bar reclaims through zone (no fresh retest — setup dead)
+    forming = structure_candles[-1] if structure_candles else None
+    if forming is not None and zone_low is not None and zone_high is not None:
+        f_close = float(forming.get("close") or 0)
+        f_high = float(forming.get("high") or 0)
+        f_low = float(forming.get("low") or 0)
+        reclaim = False
+        if side == "SELL" and (
+            f_close > float(zone_high) or f_high > float(zone_high) + 0.1 * atr
+        ):
+            reclaim = True
+        if side == "BUY" and (
+            f_close < float(zone_low) or f_low < float(zone_low) - 0.1 * atr
+        ):
+            reclaim = True
+        if reclaim:
+            return VbrSnapshot(
+                ok=False,
+                state="INVALID",
+                side=side,
+                reason="vbr_setup_invalidated",
+                rejects=["zone_reclaimed_after_signal", "no_new_retest"],
+                notes=("break_ok", "retest_hold_was_ok", "price_ran_through_zone"),
+                level=level,
+                zone_low=zone_low,
+                zone_high=zone_high,
+                break_time=break_t,
+                break_index=break_i,
+                break_volume_ratio=round(vol_r, 3),
+                retest_time=touch_t,
+                retest_index=touch_i,
+                confirm_time=confirm_t,
+                atr=atr,
+                htf_ok=htf_ok,
+                signal_id=f"{side}:vbr_break:{break_t}",
+                structure_tf=structure_tf,
+                confirm_tf=confirm_tf,
+                htf_tf=htf_tf,
+                chart_lines=lines,
+                markers=markers,
+            )
+
+    # Late pump: mark too far beyond level (chase)
     mark = float(closed[-1].get("close") or 0)
+    if forming is not None:
+        mark = float(forming.get("close") or mark)
     late = False
     if side == "BUY" and mark > level_px + late_pump_atr * atr:
         late = True

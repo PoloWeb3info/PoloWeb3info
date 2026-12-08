@@ -252,7 +252,18 @@
       vbr_late_pump: { icon: "VB", cls: "wait", text: "Late pump — no chase" },
       vbr_htf_against: { icon: "VB", cls: "wait", text: "1h trend against break" },
       vbr_retest_failed: { icon: "VB", cls: "wait", text: "Retest failed — cancelled" },
+      vbr_setup_invalidated: {
+        icon: "VB",
+        cls: "wait",
+        text: "Price reclaimed zone — old signal cancelled (need new retest)",
+      },
       vbr_retest_timeout: { icon: "VB", cls: "wait", text: "Retest timeout" },
+      zone_reclaimed_after_signal: {
+        icon: "VB",
+        cls: "wait",
+        text: "Breakout ran through zone — no place without new retest",
+      },
+      no_new_retest: { icon: "VB", cls: "wait", text: "No retouch yet — wait" },
       stoch_not_ready: { icon: "S", cls: "wait", text: "Legacy Stoch (disabled)" },
       stoch_not_confirming: { icon: "S", cls: "wait", text: "Legacy Stoch (disabled)" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
