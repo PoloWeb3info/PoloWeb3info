@@ -1769,6 +1769,9 @@
       wickUpColor: "#3ecf8e",
       wickDownColor: "#f07178",
       priceFormat: PRICE_6DP,
+      // MARK price line owns the live tag — hide series last-value to avoid a double tag
+      lastValueVisible: false,
+      priceLineVisible: false,
     });
     regBaseSeries = tvChart.addLineSeries({
       color: "#e6c07b",
@@ -2437,55 +2440,17 @@
         .sort((a, b) => a.time - b.time);
       candleSeries.setMarkers(clamped);
 
-      // Rebuild trade lines only when markers change (not every tick)
+      // Rebuild structure lines only — ENTRY/SL/TP axis labels come solely from
+      // position HUD (renderPositionHud). Drawing them again here doubled every tag.
       priceLines.forEach((line) => {
         if (line === markPriceLine) return;
+        if (line === hudEntryLine || line === hudSlLine || line === hudTpLine) return;
         try {
           candleSeries.removePriceLine(line);
         } catch (_) {}
       });
-      priceLines = markPriceLine ? [markPriceLine] : [];
-      markers
-        .filter((m) => m.kind === "entry")
-        .forEach((m) => {
-          if (m.sl) {
-            priceLines.push(
-              candleSeries.createPriceLine({
-                price: Number(m.sl),
-                color: "#f07178",
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.Dashed,
-                axisLabelVisible: true,
-                title: "SL",
-              })
-            );
-          }
-          if (m.tp) {
-            priceLines.push(
-              candleSeries.createPriceLine({
-                price: Number(m.tp),
-                color: "#3ecf8e",
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.Dashed,
-                axisLabelVisible: true,
-                title: "TP",
-              })
-            );
-          }
-          if (m.price) {
-            priceLines.push(
-              candleSeries.createPriceLine({
-                price: Number(m.price),
-                color: "#3d9cfd",
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.SparseDotted,
-                axisLabelVisible: true,
-                title: "ENTRY",
-              })
-            );
-          }
-        });
-      // Chart-only CHoCH levels (last 2) — does not place trades
+      priceLines = [markPriceLine, hudEntryLine, hudSlLine, hudTpLine].filter(Boolean);
+      // Chart-only CHoCH levels (dedupe by price) — does not place trades
       const chochLevels = [];
       const seenChoch = new Set();
       markers
@@ -2504,6 +2469,7 @@
         if (!seenChoch.has(key)) {
           chochLevels.push({
             price: activeChoch.price,
+            side: activeChoch.side,
             color: String(activeChoch.side || "").toUpperCase() === "SELL" ? "#c084fc" : "#22d3ee",
           });
         }
@@ -2541,7 +2507,13 @@
     const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const candleTimes = data.map((c) => c.time);
-      const setRegNamed = (series, pts, label) => {
+      // Open-trade HUD already owns ENTRY/SL/TP axis tags — hide VBR Level/Zone
+      // last-value labels so they don't stack on the same price (e.g. SL == Level).
+      const hudOpen =
+        state?.position_overlay &&
+        String(state.position_overlay.symbol || "").toUpperCase() === focus &&
+        (state.position_overlay.entry != null || state.position_overlay.sl != null);
+      const setRegNamed = (series, pts, label, { axisTag = true } = {}) => {
         if (!series) return;
         // Snap Reg times onto the chart candle grid (4h overlay times on a 1h/2h/1d
         // chart otherwise insert one extra logical slot → ratio-2 gap).
@@ -2550,20 +2522,20 @@
         const lastPt = line.length ? line[line.length - 1].value : null;
         const px = lastPt != null ? fmtNum(lastPt, 6) : "—";
         series.applyOptions({
-          title: `${label} ${px}`,
-          lastValueVisible: lastPt != null,
+          title: axisTag && lastPt != null ? `${label} ${px}` : label,
+          lastValueVisible: !!(axisTag && lastPt != null),
           priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
           autoscaleInfoProvider: () => null,
         });
       };
       const isVbr = (state?.analysis?.strategy || "vbr") === "vbr";
       if (isVbr) {
-        setRegNamed(regBaseSeries, regLines.base, "Level");
-        setRegNamed(regUpSeries, regLines.up, "Zone high");
-        setRegNamed(regDownSeries, regLines.down, "Zone low");
-        setRegNamed(reg30BaseSeries, [], "—");
-        setRegNamed(reg30UpSeries, [], "—");
-        setRegNamed(reg30DownSeries, [], "—");
+        setRegNamed(regBaseSeries, regLines.base, "Level", { axisTag: !hudOpen });
+        setRegNamed(regUpSeries, regLines.up, "Zone high", { axisTag: !hudOpen });
+        setRegNamed(regDownSeries, regLines.down, "Zone low", { axisTag: !hudOpen });
+        setRegNamed(reg30BaseSeries, [], "—", { axisTag: false });
+        setRegNamed(reg30UpSeries, [], "—", { axisTag: false });
+        setRegNamed(reg30DownSeries, [], "—", { axisTag: false });
       } else {
         setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
         setRegNamed(regUpSeries, regLines.up, "1h Reg up");
