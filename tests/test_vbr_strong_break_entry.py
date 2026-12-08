@@ -57,6 +57,28 @@ def test_strong_break_on_forming_candle_only() -> None:
     assert float(snap.tp) - 101.5 <= 1.5 * risk + 1e-6
 
 
+def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
+    """$0.55 on $30 notional ≈ 1.83% — must beat wide ATR-only SL."""
+    rows = _base_with_resistance()
+    rows.append(_c(40, 98, 110, 97.8, 108.0, v=400))  # big pump on break
+    snap = compute_breakout_retest(
+        rows,
+        require_htf=False,
+        pivot_n=5,
+        min_swing_atr=0.0,
+        level_mode="latest",
+        vol_mult=1.5,
+        allow_break_entry=True,
+        max_risk_atr=5.0,  # deliberately loose ATR
+        max_risk_pct=0.55 / 30.0,  # ~$0.55 / $30
+        rr_tp=1.5,
+    )
+    assert snap.ok is True
+    assert snap.sl is not None
+    risk_pct = (108.0 - float(snap.sl)) / 108.0 * 100.0
+    assert risk_pct <= 1.85 + 0.05
+
+
 def test_next_candle_after_break_has_no_strong_signal() -> None:
     rows = _base_with_resistance()
     rows.append(_c(40, 98, 102, 97.8, 101.5, v=350))  # closed break

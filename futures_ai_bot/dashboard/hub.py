@@ -17,6 +17,49 @@ from futures_ai_bot.market_data.binance_futures_public import (
 )
 
 
+def _vbr_max_risk_pct(settings: Any, controls: DashboardControls | None = None) -> float | None:
+    """$ risk cap → % of entry: e.g. $0.55 / ($6×5) ≈ 1.83%."""
+    max_usd = float(getattr(settings, "vbr_max_risk_usdt", 0.55) or 0)
+    if max_usd <= 0:
+        return None
+    margin = float(
+        (controls.margin_per_trade_usdt if controls else None)
+        or getattr(settings, "margin_per_trade_usdt", 6.0)
+        or 6.0
+    )
+    lev = float(
+        (controls.leverage if controls else None) or getattr(settings, "default_leverage", 5) or 5
+    )
+    notional = max(1e-9, margin * lev)
+    return max_usd / notional
+
+
+def _clamp_sl_tp_to_usdt_risk(
+    *,
+    side: str,
+    entry: float,
+    sl: float,
+    tp: float,
+    qty: float,
+    max_risk_usdt: float,
+    rr_tp: float,
+) -> tuple[float, float, float]:
+    """Pull SL/TP so qty×|entry−sl| ≤ max_risk_usdt. Returns sl, tp, risk_usd."""
+    if entry <= 0 or qty <= 0 or max_risk_usdt <= 0:
+        return sl, tp, abs(entry - sl) * qty if entry and qty else 0.0
+    risk_usd = abs(entry - sl) * qty
+    if risk_usd <= max_risk_usdt + 1e-9:
+        return sl, tp, risk_usd
+    max_px = max_risk_usdt / qty
+    if str(side).upper() == "BUY":
+        sl = entry - max_px
+        tp = entry + float(rr_tp) * max_px
+    else:
+        sl = entry + max_px
+        tp = entry - float(rr_tp) * max_px
+    return sl, tp, max_risk_usdt
+
+
 # Fallback if Binance top-N fetch fails (seed majors only)
 DEFAULT_WATCHLIST = (
     "BTCUSDT",
@@ -629,6 +672,7 @@ class BotHub:
             break_entry_max_age_bars=int(getattr(settings, "vbr_break_entry_max_age_bars", 2)),
             break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
             max_risk_atr=float(getattr(settings, "vbr_max_risk_atr", 0.75)),
+            max_risk_pct=_vbr_max_risk_pct(settings, self.controls),
             rr_tp=float(settings.rr_tp),
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),
@@ -1865,20 +1909,33 @@ class BotHub:
         if use_vbr_exits:
             sl_override = float(vbr["sl"])
             tp_override = float(vbr["tp"])
+            max_risk_usd = float(getattr(load_settings(), "vbr_max_risk_usdt", 0.55) or 0.55)
+            sl_override, tp_override, risk_usd = _clamp_sl_tp_to_usdt_risk(
+                side=str(side),
+                entry=float(use_mark),
+                sl=sl_override,
+                tp=tp_override,
+                qty=float(qty),
+                max_risk_usdt=max_risk_usd,
+                rr_tp=float(getattr(settings, "rr_tp", 1.5) or 1.5),
+            )
             smart_plan = type("VbrExit", (), {})()  # lightweight namespace
             smart_plan.ok = True
             smart_plan.sl = sl_override
             smart_plan.tp = tp_override
             smart_plan.r_multiple = vbr.get("r_multiple")
-            smart_plan.risk_usd = None
+            smart_plan.risk_usd = risk_usd
             smart_plan.reason = "vbr_structure_exits"
-            smart_plan.notes = tuple(vbr.get("notes") or ())
+            smart_plan.notes = tuple(vbr.get("notes") or ()) + (f"risk_usd~{risk_usd:.2f}",)
             smart_plan.as_dict = lambda: {
                 "ok": True,
                 "sl": sl_override,
                 "tp": tp_override,
                 "r_multiple": vbr.get("r_multiple"),
-                "risk_pct": vbr.get("risk_pct"),
+                "risk_pct": (abs(float(use_mark) - float(sl_override)) / float(use_mark) * 100.0)
+                if use_mark
+                else vbr.get("risk_pct"),
+                "risk_usd": risk_usd,
                 "reason": "vbr_structure_exits",
             }
             use_smart = True  # force algo SL/TP prices path

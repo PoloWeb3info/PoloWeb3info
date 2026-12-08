@@ -344,6 +344,7 @@ def compute_breakout_retest(
     break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
     break_sl_atr: float = 0.15,
     max_risk_atr: float = 0.75,
+    max_risk_pct: float | None = None,  # e.g. $0.55 / $30 notional ≈ 1.83%
     rr_tp: float = 1.5,
     atr_length: int = 14,
     require_htf: bool = True,
@@ -427,6 +428,7 @@ def compute_breakout_retest(
                     zone_atr_k=zone_atr_k,
                     break_sl_atr=break_sl_atr,
                     max_risk_atr=max_risk_atr,
+                    max_risk_pct=max_risk_pct,
                     rr_tp=rr_tp,
                     structure_tf=structure_tf,
                     confirm_tf=confirm_tf,
@@ -859,6 +861,7 @@ def compute_breakout_retest(
         atr=atr,
         rr_tp=rr_tp,
         max_risk_atr=max_risk_atr,
+        max_risk_pct=max_risk_pct,
     )
     if risk <= 0 or tp is None:
         return VbrSnapshot(
@@ -982,13 +985,19 @@ def _tight_sl_tp(
     atr: float,
     rr_tp: float,
     max_risk_atr: float = 0.75,
+    max_risk_pct: float | None = None,
     min_risk_atr: float = 0.12,
 ) -> tuple[float, float | None, float]:
-    """Keep SL near entry with ATR cap so 1.5R TP is not absurdly far."""
+    """Cap SL by ATR and optional % of price (from target $ risk / notional)."""
     if mark <= 0 or atr <= 0:
         return raw_sl, None, 0.0
     max_risk = max(0.2, float(max_risk_atr)) * atr
+    if max_risk_pct is not None and float(max_risk_pct) > 0:
+        max_risk = min(max_risk, float(max_risk_pct) * mark)
     min_risk = max(0.05, float(min_risk_atr)) * atr
+    # Don't force min_risk above the dollar/% cap
+    if min_risk > max_risk:
+        min_risk = max_risk * 0.5
     if side == "BUY":
         sl = float(raw_sl)
         risk = mark - sl
@@ -1020,11 +1029,12 @@ def _strong_break_snapshot(
     zone_atr_k: float,
     break_sl_atr: float,
     max_risk_atr: float,
-    rr_tp: float,
-    structure_tf: str,
-    confirm_tf: str,
-    htf_tf: str,
-    htf_ok: bool,
+    max_risk_pct: float | None = None,
+    rr_tp: float = 1.5,
+    structure_tf: str = "1h",
+    confirm_tf: str = "1h",
+    htf_tf: str = "1h",
+    htf_ok: bool = True,
 ) -> VbrSnapshot:
     side: Side = br["side"]  # type: ignore[assignment]
     level = br["level"]
@@ -1050,6 +1060,7 @@ def _strong_break_snapshot(
         atr=atr,
         rr_tp=rr_tp,
         max_risk_atr=max_risk_atr,
+        max_risk_pct=max_risk_pct,
     )
     lines = _chart_level_lines(
         level=level_px,

@@ -88,7 +88,9 @@ class FuturesSettings:
     vbr_allow_break_entry: bool = True
     vbr_break_entry_max_age_bars: int = 0  # unused when same-candle-only; kept for env compat
     vbr_break_sl_atr: float = 0.15  # pad beyond break level
-    vbr_max_risk_atr: float = 0.75  # clamp SL distance so TP (1.5R) stays tight
+    vbr_max_risk_atr: float = 0.75  # ATR clamp (also capped by $ risk below)
+    # Target $ stop risk on $6×5x (~$30) book — user wants ~$0.50–$0.60
+    vbr_max_risk_usdt: float = 0.55
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -316,6 +318,7 @@ def load_settings() -> FuturesSettings:
         vbr_break_entry_max_age_bars=max(0, _env_int("VBR_BREAK_ENTRY_MAX_AGE_BARS", 0)),
         vbr_break_sl_atr=max(0.05, _env_float("VBR_BREAK_SL_ATR", 0.15)),
         vbr_max_risk_atr=max(0.25, _env_float("VBR_MAX_RISK_ATR", 0.75)),
+        vbr_max_risk_usdt=max(0.2, _env_float("VBR_MAX_RISK_USDT", 0.55)),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
         trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),
