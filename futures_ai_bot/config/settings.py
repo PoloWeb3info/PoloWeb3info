@@ -54,7 +54,7 @@ class FuturesSettings:
     max_position_notional_usdt: float = 25.0
     margin_type: str = "CROSSED"
     position_mode: str = "ONE_WAY"
-    max_simultaneous_positions: int = 3
+    max_simultaneous_positions: int = 5
 
     # Direction + signal floor
     allow_long: bool = True
@@ -259,7 +259,7 @@ def load_settings() -> FuturesSettings:
         max_leverage=max_lev,
         max_position_notional_usdt=notional,
         margin_type=margin_type if margin_type in {"CROSSED", "ISOLATED"} else "CROSSED",
-        max_simultaneous_positions=_env_int("FUTURES_MAX_POSITIONS", 3),
+        max_simultaneous_positions=_env_int("FUTURES_MAX_POSITIONS", 5),
         allow_long=_env_bool("FUTURES_ALLOW_LONG", True),
         allow_short=_env_bool("FUTURES_ALLOW_SHORT", True),
         min_signal_score=max(80.0, _env_float("SIGNAL_QUALIFIED_MIN", 80.0)),
