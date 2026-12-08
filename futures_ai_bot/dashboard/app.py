@@ -109,14 +109,7 @@ def create_app() -> FastAPI:
                 f"AUTO ON · PAPER — watching Binance {watch_txt} "
                 "(Public Lead / live not armed).",
             )
-        # Do not block uvicorn startup on top-200 paced scan — loop picks it up.
-        async def _kick_scan() -> None:
-            try:
-                await HUB.refresh_watchlist_analysis()
-            except Exception:
-                pass
-
-        asyncio.create_task(_kick_scan())
+        # Top-200 paced scan runs from hub loop (non-blocking startup).
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:

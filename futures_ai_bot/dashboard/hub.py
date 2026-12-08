@@ -134,6 +134,7 @@ class BotHub:
     _public_call_lock: asyncio.Lock | None = None
     _last_public_call_ts: float = 0.0
     _watchlist_scan_offset: int = 0
+    _watchlist_scan_busy: bool = False
 
     def _get_public_lock(self) -> asyncio.Lock:
         if self._public_call_lock is None:
@@ -1023,6 +1024,9 @@ class BotHub:
                 await asyncio.sleep(0.12 - gap)
             try:
                 rows = await asyncio.to_thread(self._public.klines, sym, interval, limit=limit)
+                # Successful call → clear stale cool-down
+                if time.time() >= float(self._binance_ban_until or 0):
+                    self._binance_ban_until = 0.0
             except Exception as exc:  # noqa: BLE001
                 msg = str(exc)
                 if "http_418" in msg or "Way too many requests" in msg or "-1003" in msg:
@@ -1048,41 +1052,51 @@ class BotHub:
 
     async def refresh_watchlist_analysis(self) -> None:
         """Analyze watchlist in paced batches (top-200 safe for Binance weight)."""
+        if self._watchlist_scan_busy:
+            return
         now = time.time()
         if now < float(self._binance_ban_until or 0):
             wait = float(self._binance_ban_until) - now
-            await self.log_activity(
-                f"Binance IP cool-down — skip scan {wait:.0f}s (was rate-limited)",
-                level="warn",
-            )
+            if int(wait) % 30 < 2:
+                await self.log_activity(
+                    f"Binance IP cool-down — skip scan {wait:.0f}s (was rate-limited)",
+                    level="warn",
+                )
             self._last_analysis_fetch = now
             return
 
         pairs = list(self.controls.watchlist) or list(DEFAULT_WATCHLIST)
         if not pairs:
             return
-        # Rotate ~40 pairs/cycle so 200-universe stays under REST weight
-        batch = min(40, len(pairs))
-        off = int(self._watchlist_scan_offset or 0) % len(pairs)
-        chunk = [pairs[(off + i) % len(pairs)] for i in range(batch)]
-        self._watchlist_scan_offset = (off + batch) % len(pairs)
-        # Always refresh chart focus symbol each cycle
-        focus = self.controls.symbol
-        if focus and focus not in chunk:
-            chunk = [focus, *chunk[:-1]] if chunk else [focus]
+        self._watchlist_scan_busy = True
+        try:
+            # Rotate ~25 pairs/cycle (~2–4 min full 200 pass)
+            batch = min(25, len(pairs))
+            off = int(self._watchlist_scan_offset or 0) % len(pairs)
+            chunk = [pairs[(off + i) % len(pairs)] for i in range(batch)]
+            self._watchlist_scan_offset = (off + batch) % len(pairs)
+            focus = self.controls.symbol
+            if focus and focus not in chunk:
+                chunk = [focus, *chunk[:-1]] if chunk else [focus]
 
-        sem = asyncio.Semaphore(2)
-
-        async def _one(sym: str) -> tuple[str, dict[str, Any]]:
-            async with sem:
+            async def _one(sym: str) -> tuple[str, dict[str, Any]]:
                 try:
                     return sym, await self.analyze_symbol(sym)
                 except Exception as exc:  # noqa: BLE001
                     msg = str(exc)[:220]
                     if "http_418" in msg or "binance_ip_ban_wait" in msg or "-1003" in msg:
                         until = self._parse_binance_ban_until(msg)
-                        self._binance_ban_until = max(float(self._binance_ban_until or 0), until)
-                    await self.log_activity(f"analysis_error {sym}: {msg}", level="warn")
+                        # Don't treat our own wait string as a fresh +10m ban
+                        if "banned until" in msg.lower():
+                            self._binance_ban_until = max(
+                                float(self._binance_ban_until or 0), until
+                            )
+                        elif "binance_ip_ban_wait" in msg:
+                            pass
+                        else:
+                            self._binance_ban_until = max(
+                                float(self._binance_ban_until or 0), until
+                            )
                     return sym, {
                         "ts": time.time(),
                         "symbol": sym,
@@ -1090,24 +1104,30 @@ class BotHub:
                         "why": msg[:180],
                     }
 
-        results = await asyncio.gather(*[_one(sym) for sym in chunk])
-        for sym, payload in results:
-            self.analyses[sym] = payload
-        # Drop analyses for symbols no longer on the list
-        keep = set(pairs)
-        for old in list(self.analyses.keys()):
-            if old not in keep:
-                self.analyses.pop(old, None)
-        if focus in self.analyses:
-            self.analysis = self.analyses[focus]
-        self._last_analysis_fetch = time.time()
-        await self.broadcast(
-            {
-                "type": "analysis",
-                "analysis": self.analysis,
-                "analyses": dict(self.analyses),
-            }
-        )
+            # Sequential paced calls (lock already spaces REST) — safer than bursts
+            results: list[tuple[str, dict[str, Any]]] = []
+            for sym in chunk:
+                if time.time() < float(self._binance_ban_until or 0):
+                    break
+                results.append(await _one(sym))
+            for sym, payload in results:
+                self.analyses[sym] = payload
+            keep = set(pairs)
+            for old in list(self.analyses.keys()):
+                if old not in keep:
+                    self.analyses.pop(old, None)
+            if focus in self.analyses:
+                self.analysis = self.analyses[focus]
+            await self.broadcast(
+                {
+                    "type": "analysis",
+                    "analysis": self.analysis,
+                    "analyses": dict(self.analyses),
+                }
+            )
+        finally:
+            self._watchlist_scan_busy = False
+            self._last_analysis_fetch = time.time()
 
     async def refresh_account_readonly(self) -> None:
         key, secret = load_api_credentials()
@@ -1369,8 +1389,12 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Top-200 paced batches (~40/cycle, TF-deduped klines); 25s interval.
-                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 25:
+                # Top-200 paced batches (~25/cycle); 20s interval between batches.
+                if (
+                    self.controls.chart_source == "live"
+                    and not self._watchlist_scan_busy
+                    and now - self._last_analysis_fetch > 20
+                ):
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
                 if now - self._last_trail_manage > 20:
