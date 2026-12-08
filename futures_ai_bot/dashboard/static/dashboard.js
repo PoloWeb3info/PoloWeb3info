@@ -177,7 +177,7 @@
       public_lead_check_failed: { icon: "L", cls: "skip", text: "Public Lead status check failed" },
       qty_below_exchange_filters: { icon: "▭", cls: "skip", text: "Size too small for this symbol" },
       protection_failed_flattened: { icon: "⚠", cls: "skip", text: "SL/TP failed — position flattened" },
-      live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL (hold until flip)" },
+      live_opened_protected: { icon: "🛡", cls: "ok", text: "Live entry + SL + TP 1.5% (flip still on)" },
       signal_flip: { icon: "⇄", cls: "ok", text: "Closed on opposite direction signal" },
       manual_live: { icon: "▶", cls: "ok", text: "Manual live order" },
       manual: { icon: "▶", cls: "ok", text: "Manual order" },
@@ -480,7 +480,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip"><span class="dot"></span>Flip close on reverse</span>
+      <span class="status-chip on"><span class="dot"></span>TP ${fmtNum(c.take_profit_pct ?? 1.5, 1)}% + flip on reverse</span>
       <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
@@ -717,7 +717,7 @@
     $("interval").value = c.interval || "4h";
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 1;
-    if ($("tp-pct") && $("tp-pct").type !== "text") {
+    if ($("tp-pct")) {
       $("tp-pct").value = c.take_profit_pct ?? 1.5;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
@@ -1642,7 +1642,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.type === "text" ? 1.5 : $("tp-pct").value) || 1.5,
+        take_profit_pct: Number($("tp-pct")?.value) || 1.5,
         trigger_type: $("trigger-type").value,
         mode,
       }),

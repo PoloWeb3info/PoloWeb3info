@@ -104,8 +104,8 @@ class FuturesSettings:
     # Protective exits (paper/live)
     stop_loss_pct: float = 1.0
     take_profit_pct: float = 1.5
-    # False = hold until opposite AI signal (flip-close); no fixed % TP order
-    use_fixed_take_profit: bool = False
+    # True = place fixed % TP algo on every Public Lead/paper entry (still flip on opposite)
+    use_fixed_take_profit: bool = True
     exit_on_opposite_signal: bool = True
 
     # Capital protection stubs (wired fully in Step 5)
@@ -259,7 +259,7 @@ def load_settings() -> FuturesSettings:
         min_volume_ratio=_env_float("FUTURES_MIN_VOLUME_RATIO", 1.5),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 1.0),
         take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.5),
-        use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", False),
+        use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
         exit_on_opposite_signal=_env_bool("EXIT_ON_OPPOSITE_SIGNAL", True),
         risk_per_trade_pct=_env_float("RISK_PER_TRADE_PCT", 0.25),
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 1.0),
