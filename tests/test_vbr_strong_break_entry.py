@@ -33,8 +33,8 @@ def _base_with_resistance() -> list[dict]:
 
 def test_strong_break_on_forming_candle_only() -> None:
     rows = _base_with_resistance()
-    # Forming candle IS the break (volume 1.5x+)
-    rows.append(_c(40, 98, 102, 97.8, 101.5, v=350))
+    # Forming candle IS the break (volume 1.5x+) — stay inside small entry zone
+    rows.append(_c(40, 98, 100.6, 97.8, 100.35, v=350))
     snap = compute_breakout_retest(
         rows,
         require_htf=False,
@@ -44,23 +44,26 @@ def test_strong_break_on_forming_candle_only() -> None:
         vol_mult=1.5,
         allow_break_entry=True,
         break_sl_atr=0.15,
+        entry_zone_atr=0.45,
         max_risk_atr=0.75,
     )
     assert snap.ok is True
     assert snap.reason == "vbr_strong_break"
     assert snap.side == "BUY"
     assert "same_candle_only" in snap.notes
+    assert "entry_zone_ok" in snap.notes
     assert any(m.get("text") == "ENTRY" for m in snap.markers)
     assert snap.atr is not None and snap.sl is not None and snap.tp is not None
-    risk = 101.5 - float(snap.sl)
+    mark = 100.35
+    risk = mark - float(snap.sl)
     assert risk <= 0.75 * float(snap.atr) + 1e-6
-    assert float(snap.tp) - 101.5 <= 1.5 * risk + 1e-6
+    assert float(snap.tp) - mark <= 1.5 * risk + 1e-6
 
 
-def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
-    """$0.55 on $30 notional ≈ 1.83% — must beat wide ATR-only SL."""
+def test_entry_zone_miss_when_price_runs_away() -> None:
     rows = _base_with_resistance()
-    rows.append(_c(40, 98, 110, 97.8, 108.0, v=400))  # big pump on break
+    # Break + huge extension beyond 0.45 ATR entry zone
+    rows.append(_c(40, 98, 120, 97.8, 118.0, v=400))
     snap = compute_breakout_retest(
         rows,
         require_htf=False,
@@ -69,13 +72,33 @@ def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
         level_mode="latest",
         vol_mult=1.5,
         allow_break_entry=True,
+        entry_zone_atr=0.45,
+    )
+    assert snap.ok is False
+    assert snap.reason == "vbr_entry_zone_missed"
+    assert snap.signal_id is not None
+
+
+def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
+    """$0.55 on $30 notional ≈ 1.83% — must beat wide ATR-only SL."""
+    rows = _base_with_resistance()
+    rows.append(_c(40, 98, 100.5, 97.8, 100.4, v=400))  # in-zone break
+    snap = compute_breakout_retest(
+        rows,
+        require_htf=False,
+        pivot_n=5,
+        min_swing_atr=0.0,
+        level_mode="latest",
+        vol_mult=1.5,
+        allow_break_entry=True,
+        entry_zone_atr=0.8,
         max_risk_atr=5.0,  # deliberately loose ATR
         max_risk_pct=0.55 / 30.0,  # ~$0.55 / $30
         rr_tp=1.5,
     )
     assert snap.ok is True
     assert snap.sl is not None
-    risk_pct = (108.0 - float(snap.sl)) / 108.0 * 100.0
+    risk_pct = (100.4 - float(snap.sl)) / 100.4 * 100.0
     assert risk_pct <= 1.85 + 0.05
 
 

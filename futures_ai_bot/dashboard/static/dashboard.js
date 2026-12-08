@@ -264,6 +264,28 @@
         cls: "ok",
         text: "Signal only on breakout candle (not next bar)",
       },
+      one_signal_one_trade: {
+        icon: "1",
+        cls: "ok",
+        text: "One signal → one trade (no re-place)",
+      },
+      entry_zone_ok: {
+        icon: "EZ",
+        cls: "ok",
+        text: "Price still inside small breakout entry zone",
+      },
+      entry_zone_miss: {
+        icon: "EZ",
+        cls: "bad",
+        text: "Left entry zone — trade missed",
+      },
+      vbr_entry_zone_missed: {
+        icon: "EZ",
+        cls: "bad",
+        text: "Breakout left small range — miss (no chase)",
+      },
+      left_entry_zone: { icon: "EZ", cls: "bad", text: "Price left entry zone" },
+      trade_missed: { icon: "MS", cls: "bad", text: "Trade missed for this signal" },
       no_retest: { icon: "VB", cls: "ok", text: "Placed without retest (strong break)" },
       tight_sl: { icon: "SL", cls: "ok", text: "Tight SL at level + ATR risk cap" },
       vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },

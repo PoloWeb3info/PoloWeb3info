@@ -73,8 +73,10 @@ class FuturesSettings:
     vbr_volume_mult: float = 1.5
     vbr_zone_atr_k: float = 0.2
     vbr_max_wait_bars: int = 12
-    vbr_late_pump_atr: float = 1.0
+    vbr_late_pump_atr: float = 0.5  # retest path: too far from level = miss
     vbr_min_break_atr: float = 0.1
+    # After breakout: place only inside level±this ATR; leave zone → miss that signal
+    vbr_entry_zone_atr: float = 0.45
     # Clean LVL: wider pivot + extreme swing with ATR prominence (not mid-trend tick)
     vbr_min_swing_atr: float = 1.0
     vbr_level_mode: str = "extreme"  # extreme|latest
@@ -307,8 +309,9 @@ def load_settings() -> FuturesSettings:
         vbr_volume_mult=max(1.0, _env_float("VBR_VOLUME_MULT", 1.5)),
         vbr_zone_atr_k=max(0.05, _env_float("VBR_ZONE_ATR_K", 0.2)),
         vbr_max_wait_bars=max(3, _env_int("VBR_MAX_WAIT_BARS", 12)),
-        vbr_late_pump_atr=max(0.2, _env_float("VBR_LATE_PUMP_ATR", 1.0)),
+        vbr_late_pump_atr=max(0.15, _env_float("VBR_LATE_PUMP_ATR", 0.5)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
+        vbr_entry_zone_atr=max(0.15, _env_float("VBR_ENTRY_ZONE_ATR", 0.45)),
         vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),

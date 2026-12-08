@@ -343,6 +343,7 @@ def compute_breakout_retest(
     allow_break_entry: bool = True,
     break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
     break_sl_atr: float = 0.15,
+    entry_zone_atr: float = 0.45,  # place only inside level ± this; outside = miss
     max_risk_atr: float = 0.75,
     max_risk_pct: float | None = None,  # e.g. $0.55 / $30 notional ≈ 1.83%
     rr_tp: float = 1.5,
@@ -427,6 +428,7 @@ def compute_breakout_retest(
                     atr=atr,
                     zone_atr_k=zone_atr_k,
                     break_sl_atr=break_sl_atr,
+                    entry_zone_atr=entry_zone_atr,
                     max_risk_atr=max_risk_atr,
                     max_risk_pct=max_risk_pct,
                     rr_tp=rr_tp,
@@ -1028,7 +1030,8 @@ def _strong_break_snapshot(
     atr: float,
     zone_atr_k: float,
     break_sl_atr: float,
-    max_risk_atr: float,
+    entry_zone_atr: float = 0.45,
+    max_risk_atr: float = 0.75,
     max_risk_pct: float | None = None,
     rr_tp: float = 1.5,
     structure_tf: str = "1h",
@@ -1045,27 +1048,20 @@ def _strong_break_snapshot(
     zpad = zone_atr_k * atr
     zone_low = level_px - zpad
     zone_high = level_px + zpad
+    ez = max(0.15, float(entry_zone_atr)) * atr
+    # Small place window beyond break level (leave it → miss this signal)
+    if side == "BUY":
+        entry_lo = level_px
+        entry_hi = level_px + ez
+    else:
+        entry_lo = level_px - ez
+        entry_hi = level_px
     bar = structure_candles[break_i]
     mark = float(bar.get("close") or 0)
-    pad = max(0.05, float(break_sl_atr)) * atr
-    # Tight: just beyond break level (ignore deep wick / far zone low)
-    if side == "BUY":
-        raw_sl = level_px - pad
-    else:
-        raw_sl = level_px + pad
-    sl, tp, risk = _tight_sl_tp(
-        side=side,
-        mark=mark,
-        raw_sl=raw_sl,
-        atr=atr,
-        rr_tp=rr_tp,
-        max_risk_atr=max_risk_atr,
-        max_risk_pct=max_risk_pct,
-    )
     lines = _chart_level_lines(
         level=level_px,
-        zone_low=zone_low,
-        zone_high=zone_high,
+        zone_low=entry_lo,
+        zone_high=entry_hi,
         candles=structure_candles,
         from_index=int(level["index"]),
     )
@@ -1084,14 +1080,85 @@ def _strong_break_snapshot(
             "shape": "arrowUp" if side == "BUY" else "arrowDown",
             "text": "BREAK",
         },
+    ]
+    sid = f"{side}:vbr_break:{break_t}"
+    if mark <= 0:
+        return VbrSnapshot(
+            ok=False,
+            state="INVALID",
+            side=side,
+            reason="vbr_entry_zone_missed",
+            rejects=["bad_mark"],
+            notes=("break_ok", "entry_zone_miss"),
+            level=level,
+            zone_low=entry_lo,
+            zone_high=entry_hi,
+            break_time=break_t,
+            break_index=break_i,
+            break_volume_ratio=round(vol_r, 3),
+            atr=atr,
+            htf_ok=htf_ok,
+            signal_id=sid,
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers,
+        )
+    outside = mark > entry_hi + 1e-12 if side == "BUY" else mark < entry_lo - 1e-12
+    if outside:
+        return VbrSnapshot(
+            ok=False,
+            state="INVALID",
+            side=side,
+            reason="vbr_entry_zone_missed",
+            rejects=["left_entry_zone", "trade_missed"],
+            notes=(
+                "break_ok",
+                "entry_zone_miss",
+                f"vol={vol_r:.2f}",
+                f"entry_zone_atr={float(entry_zone_atr):.2f}",
+            ),
+            level=level,
+            zone_low=entry_lo,
+            zone_high=entry_hi,
+            break_time=break_t,
+            break_index=break_i,
+            break_volume_ratio=round(vol_r, 3),
+            atr=atr,
+            htf_ok=htf_ok,
+            late_pump=True,
+            signal_id=sid,
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers,
+        )
+    pad = max(0.05, float(break_sl_atr)) * atr
+    # Tight: just beyond break level (ignore deep wick / far zone low)
+    if side == "BUY":
+        raw_sl = level_px - pad
+    else:
+        raw_sl = level_px + pad
+    sl, tp, risk = _tight_sl_tp(
+        side=side,
+        mark=mark,
+        raw_sl=raw_sl,
+        atr=atr,
+        rr_tp=rr_tp,
+        max_risk_atr=max_risk_atr,
+        max_risk_pct=max_risk_pct,
+    )
+    markers.append(
         {
             "time": break_t,
             "position": "belowBar" if side == "BUY" else "aboveBar",
             "color": "#3ecf8e" if side == "BUY" else "#f07178",
             "shape": "arrowUp" if side == "BUY" else "arrowDown",
             "text": "ENTRY",
-        },
-    ]
+        }
+    )
     if risk <= 0 or tp is None or mark <= 0:
         return VbrSnapshot(
             ok=False,
@@ -1101,14 +1168,14 @@ def _strong_break_snapshot(
             rejects=["invalid_risk_on_break"],
             notes=("break_ok", "strong_break_skipped", f"vol={vol_r:.2f}"),
             level=level,
-            zone_low=zone_low,
-            zone_high=zone_high,
+            zone_low=entry_lo,
+            zone_high=entry_hi,
             break_time=break_t,
             break_index=break_i,
             break_volume_ratio=round(vol_r, 3),
             atr=atr,
             htf_ok=htf_ok,
-            signal_id=f"{side}:vbr_break:{break_t}",
+            signal_id=sid,
             structure_tf=structure_tf,
             confirm_tf=confirm_tf,
             htf_tf=htf_tf,
@@ -1131,17 +1198,18 @@ def _strong_break_snapshot(
             "break_ok",
             "strong_break_entry",
             "same_candle_only",
+            "one_signal_one_trade",
+            "entry_zone_ok",
             "no_retest",
             f"vol={vol_r:.2f}",
             "age_bars=0",
-            "tight_sl",
-            f"max_risk_atr={float(max_risk_atr):.2f}",
+            f"entry_zone_atr={float(entry_zone_atr):.2f}",
         ),
         score=round(min(96.0, score), 1),
-        signal_id=f"{side}:vbr_break:{break_t}",
+        signal_id=sid,
         level=level,
-        zone_low=zone_low,
-        zone_high=zone_high,
+        zone_low=entry_lo,
+        zone_high=entry_hi,
         break_time=break_t,
         break_index=break_i,
         break_volume_ratio=round(vol_r, 3),
