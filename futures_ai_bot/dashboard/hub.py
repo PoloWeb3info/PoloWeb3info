@@ -790,7 +790,7 @@ class BotHub:
             return list(self.controls.watchlist)
 
         settings = load_settings()
-        n = int(settings.dashboard_watchlist_size or 50)
+        n = int(settings.dashboard_watchlist_size or 100)
         try:
             rows = await asyncio.to_thread(
                 fetch_top100_usdtm_symbols, settings=settings, client=self._public, size=n
