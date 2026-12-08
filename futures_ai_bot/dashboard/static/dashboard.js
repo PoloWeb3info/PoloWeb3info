@@ -197,12 +197,12 @@
       regression_no_channel_hit: {
         icon: "R",
         cls: "wait",
-        text: "Waiting 4h Reg up/down, strong base BO/BD, or base-touch continue",
+        text: "Waiting 4h Reg up/down or trend Base BO/BD / touch→next",
       },
-      reg_base_breakout: { icon: "R", cls: "ok", text: "4h Reg base breakout — BUY arm" },
-      reg_base_breakdown: { icon: "R", cls: "ok", text: "4h Reg base breakdown — SELL arm" },
-      reg_base_touch_buy: { icon: "R", cls: "ok", text: "4h Reg base touch → continue above — BUY arm" },
-      reg_base_touch_sell: { icon: "R", cls: "ok", text: "4h Reg base touch → continue below — SELL arm" },
+      reg_base_breakout: { icon: "R", cls: "ok", text: "4h uptrend Base BO + green — BUY arm" },
+      reg_base_breakdown: { icon: "R", cls: "ok", text: "4h downtrend Base BD + red — SELL arm" },
+      reg_base_touch_buy: { icon: "R", cls: "ok", text: "4h downtrend Base touch → next bullish — BUY arm" },
+      reg_base_touch_sell: { icon: "R", cls: "ok", text: "4h uptrend Base touch → next bearish — SELL arm" },
       regression_only: { icon: "R", cls: "ok", text: "Regression path" },
       regression_stoch: { icon: "RS", cls: "ok", text: "4h Reg + 30m Stoch path" },
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "4h+1h zone + 30m Stoch path" },
@@ -606,6 +606,10 @@
           } catch (_) {}
         }
       );
+      const legend = $("tv-legend");
+      if (legend) legend.textContent = "Loading…";
+      const why = $("chart-why");
+      if (why) why.textContent = "";
     } catch (_) {}
   }
 

@@ -89,193 +89,201 @@ def test_reg_up_break_is_sell() -> None:
     assert reg.signal_counts["sell"] >= 1
 
 
-def test_reg_band_touch_only_does_not_signal() -> None:
+def _hit(**kwargs):
     from futures_ai_bot.analysis.regression import _classify_bar_hit
 
+    base = dict(
+        prev_open=100.0,
+        prev_high=100.2,
+        prev_low=99.8,
+        prev_close=100.0,
+        base=100.0,
+        upper=104.0,
+        lower=96.0,
+        use_upper=True,
+        use_lower=True,
+        touch_eps=0.01,
+        trend_bias="neutral",
+    )
+    base.update(kwargs)
+    return _classify_bar_hit(**base)
+
+
+def test_reg_band_touch_only_does_not_signal() -> None:
     # Wick touches upper but close stays below → no reg_up
-    # (keep clear of Base so this case isolates band wick-only)
-    hit, side = _classify_bar_hit(
+    hit, side = _hit(
         open_=102.5,
         high=104.05,
         low=102.0,
         close=103.0,
         prev_close=102.2,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=102.5,
+        prev_low=101.8,
+        trend_bias="bullish",
     )
     assert hit is None and side is None
 
     # Wick touches lower but close stays above → no reg_down
-    hit, side = _classify_bar_hit(
+    hit, side = _hit(
         open_=97.5,
         high=98.0,
         low=95.95,
         close=97.0,
         prev_close=97.8,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=98.2,
+        prev_low=97.0,
+        trend_bias="bearish",
     )
     assert hit is None and side is None
 
 
 def test_reg_up_down_close_break_rules() -> None:
-    from futures_ai_bot.analysis.regression import _classify_bar_hit
-
-    hit, side = _classify_bar_hit(
+    hit, side = _hit(
         open_=103.2,
         high=106.0,
         low=103.0,
         close=105.5,
         prev_close=103.5,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=103.8,
+        prev_low=102.5,
+        trend_bias="bullish",
     )
     assert hit == "reg_up" and side == "SELL"
 
-    hit, side = _classify_bar_hit(
+    hit, side = _hit(
         open_=96.8,
         high=97.0,
         low=94.0,
         close=94.5,
         prev_close=96.5,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=97.0,
+        prev_low=96.0,
+        trend_bias="bearish",
     )
     assert hit == "reg_down" and side == "BUY"
 
 
 def test_reg_base_breakout_and_breakdown_rules() -> None:
-    from futures_ai_bot.analysis.regression import _classify_bar_hit
-
-    # Strong one-candle BO: open below base, close well above, fat body
-    hit, side = _classify_bar_hit(
+    # Uptrend: Base breakout up + continue green → BUY
+    hit, side = _hit(
         open_=99.7,
         high=101.4,
         low=99.5,
         close=101.2,
         prev_close=99.8,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=100.0,
+        prev_low=99.4,
+        trend_bias="bullish",
     )
     assert hit == "reg_base_breakout" and side == "BUY"
 
-    # Strong one-candle BD: open above base, close well below, fat body
-    hit, side = _classify_bar_hit(
+    # Same green BO in downtrend must NOT arm as breakout
+    hit, side = _hit(
+        open_=99.7,
+        high=101.4,
+        low=99.5,
+        close=101.2,
+        prev_close=99.8,
+        prev_high=100.0,
+        prev_low=99.4,
+        trend_bias="bearish",
+    )
+    assert hit != "reg_base_breakout"
+
+    # Downtrend: Base breakout down + continue red → SELL
+    hit, side = _hit(
         open_=100.3,
         high=100.5,
         low=98.6,
         close=98.8,
         prev_close=100.2,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=100.5,
+        prev_low=99.9,
+        trend_bias="bearish",
     )
     assert hit == "reg_base_breakdown" and side == "SELL"
 
-    # Weak doji-like poke: not strong BO, but Base touch + close above → BUY arm
-    hit, side = _classify_bar_hit(
-        open_=99.95,
-        high=100.6,
-        low=99.4,
-        close=100.55,
+    # Same red BD in uptrend must NOT arm as breakdown
+    hit, side = _hit(
+        open_=100.3,
+        high=100.5,
+        low=98.6,
+        close=98.8,
+        prev_close=100.2,
+        prev_high=100.5,
+        prev_low=99.9,
+        trend_bias="bullish",
+    )
+    assert hit != "reg_base_breakdown"
+
+
+def test_reg_base_touch_next_candle_rules() -> None:
+    # Downtrend: after Base touch, next candle bullish → BUY
+    hit, side = _hit(
+        open_=99.8,
+        high=100.8,
+        low=99.6,
+        close=100.5,  # green
+        prev_open=100.1,
+        prev_high=100.3,
+        prev_low=99.7,  # prev touched base
         prev_close=99.9,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        trend_bias="bearish",
     )
     assert hit == "reg_base_touch_buy" and side == "BUY"
 
-
-def test_reg_base_touch_continue_rules() -> None:
-    from futures_ai_bot.analysis.regression import _classify_bar_hit
-
-    # Touch Base then continue/close below → SELL
-    hit, side = _classify_bar_hit(
-        open_=100.05,
+    # Uptrend: after Base touch, next candle bearish → SELL
+    hit, side = _hit(
+        open_=100.2,
         high=100.4,
-        low=99.5,
-        close=99.7,
+        low=99.2,
+        close=99.5,  # red
+        prev_open=99.9,
+        prev_high=100.4,
+        prev_low=99.8,  # prev touched base
         prev_close=100.1,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        trend_bias="bullish",
     )
     assert hit == "reg_base_touch_sell" and side == "SELL"
 
-    # Touch but close sits on Base → no continue arm
-    hit, side = _classify_bar_hit(
-        open_=100.0,
-        high=100.2,
-        low=99.8,
-        close=100.0,
-        prev_close=100.05,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+    # Prev did not touch Base → no touch-next arm
+    hit, side = _hit(
+        open_=99.8,
+        high=100.8,
+        low=99.6,
+        close=100.5,
+        prev_open=101.0,
+        prev_high=101.5,
+        prev_low=100.5,
+        prev_close=101.2,
+        trend_bias="bearish",
     )
     assert hit is None and side is None
 
-    # No Base touch → no base arm (even if close is above)
-    hit, side = _classify_bar_hit(
-        open_=101.0,
-        high=101.5,
-        low=100.5,
-        close=101.2,
-        prev_close=100.8,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+    # Wrong color for trend → no touch-next (weak red, not a strong BD either)
+    hit, side = _hit(
+        open_=100.05,
+        high=100.15,
+        low=99.85,
+        close=99.95,  # small red — wrong for downtrend touch-next BUY
+        prev_open=100.1,
+        prev_high=100.3,
+        prev_low=99.7,
+        prev_close=99.9,
+        trend_bias="bearish",
     )
     assert hit is None and side is None
 
-    # Up break still wins over Base-touch when both could apply
-    hit, side = _classify_bar_hit(
+    # Up break still wins over Base arms
+    hit, side = _hit(
         open_=103.5,
         high=105.0,
         low=103.0,
         close=104.8,
         prev_close=103.8,
-        base=100.0,
-        upper=104.0,
-        lower=96.0,
-        use_upper=True,
-        use_lower=True,
-        touch_eps=0.01,
+        prev_high=104.0,
+        prev_low=103.0,
+        trend_bias="bullish",
     )
     assert hit == "reg_up" and side == "SELL"
 

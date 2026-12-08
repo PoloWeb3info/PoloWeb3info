@@ -3,10 +3,10 @@
 Channel break / arm signals (4h):
 - Reg Up line break   → SELL
 - Reg Down line break → BUY
-- Strong one-candle Reg base breakout (close above base)  → BUY arm
-- Strong one-candle Reg base breakdown (close below base) → SELL arm
-- Base touch then continue/close above → BUY arm (``reg_base_touch_buy``)
-- Base touch then continue/close below → SELL arm (``reg_base_touch_sell``)
+- Uptrend: Base breakout up + continue green → BUY (``reg_base_breakout``)
+- Downtrend: Base breakout down + continue red → SELL (``reg_base_breakdown``)
+- Downtrend: after Base touch, next candle bullish → BUY (``reg_base_touch_buy``)
+- Uptrend: after Base touch, next candle bearish → SELL (``reg_base_touch_sell``)
 """
 
 from __future__ import annotations
@@ -160,12 +160,19 @@ def _strong_one_candle(*, open_: float, high: float, low: float, close: float, m
     return body >= max(min_break, rng * 0.55)
 
 
+def _spans_base(high: float, low: float, base: float, touch_eps: float) -> bool:
+    return low <= base + touch_eps and high >= base - touch_eps
+
+
 def _classify_bar_hit(
     *,
     open_: float,
     high: float,
     low: float,
     close: float,
+    prev_open: float | None,
+    prev_high: float | None,
+    prev_low: float | None,
     prev_close: float | None,
     base: float,
     upper: float,
@@ -173,19 +180,20 @@ def _classify_bar_hit(
     use_upper: bool,
     use_lower: bool,
     touch_eps: float,
+    trend_bias: Bias = "neutral",
 ) -> tuple[ChannelHit | None, ChannelSide | None]:
     """Map one bar to channel break / base arm + side.
 
-    Priority: extreme band breaks → strong one-candle base BO/BD → base touch
-    continue (close above/below after touching Base). Up/Down breaks win when
-    they fire; base-touch-continue is an added arm source when strong BO/BD
-    does not qualify.
+    Priority: extreme band breaks → trend-gated strong Base BO/BD →
+    Base-touch then next-candle color (trend-gated). Up/Down breaks win first.
     """
     if prev_close is None:
         return None, None
 
     band_half = max(abs(upper - base), abs(base - lower), touch_eps)
     min_break = max(touch_eps, band_half * 0.12)
+    bullish = close > open_
+    bearish = close < open_
 
     # Reg Up line BREAK (close crosses above upper) → SELL
     if (
@@ -202,28 +210,45 @@ def _classify_bar_hit(
     ):
         return "reg_down", "BUY"
 
-    # Candle must trade/touch the base for any base arm
-    spans_base = low <= base + touch_eps and high >= base - touch_eps
-    if not spans_base:
-        return None, None
+    spans_base = _spans_base(high, low, base, touch_eps)
+    prev_touched = (
+        prev_high is not None
+        and prev_low is not None
+        and _spans_base(prev_high, prev_low, base, touch_eps)
+    )
 
-    # Strong one-candle Reg base breakout / breakdown (decisive body)
-    if _strong_one_candle(
+    # Trend-gated strong Base breakout / breakdown (decisive body + continue color)
+    if spans_base and _strong_one_candle(
         open_=open_, high=high, low=low, close=close, min_break=min_break
     ):
         started_below = open_ <= base + touch_eps or prev_close <= base + touch_eps
         started_above = open_ >= base - touch_eps or prev_close >= base - touch_eps
-        if started_below and close >= base + min_break:
+        # Uptrend: Base breakout up + continue green → BUY
+        if (
+            trend_bias == "bullish"
+            and bullish
+            and started_below
+            and close >= base + min_break
+        ):
             return "reg_base_breakout", "BUY"
-        if started_above and close <= base - min_break:
+        # Downtrend: Base breakout down + continue red → SELL
+        if (
+            trend_bias == "bearish"
+            and bearish
+            and started_above
+            and close <= base - min_break
+        ):
             return "reg_base_breakdown", "SELL"
 
-    # Base touch → continue/close direction (softer arm; added alongside strong BO/BD)
-    # Close must leave the base line, not sit on it.
-    if close >= base + touch_eps:
-        return "reg_base_touch_buy", "BUY"
-    if close <= base - touch_eps:
-        return "reg_base_touch_sell", "SELL"
+    # After Base touch on prior bar, next candle color arms (softer than BO/BD)
+    if prev_touched:
+        # Downtrend: next candle bullish → BUY
+        if trend_bias == "bearish" and bullish:
+            return "reg_base_touch_buy", "BUY"
+        # Uptrend: next candle bearish → SELL
+        if trend_bias == "bullish" and bearish:
+            return "reg_base_touch_sell", "SELL"
+
     return None, None
 
 
@@ -331,6 +356,9 @@ def compute_regression_trend(
     # --- Channel hit scan across window ---
     counts = _empty_counts()
     hits: list[dict[str, Any]] = []
+    prev_open: float | None = None
+    prev_high: float | None = None
+    prev_low: float | None = None
     prev_close: float | None = None
     for i, row in enumerate(window):
         _o, high, low, close = _ohlc(row)
@@ -348,6 +376,9 @@ def compute_regression_trend(
             high=high,
             low=low,
             close=close,
+            prev_open=prev_open,
+            prev_high=prev_high,
+            prev_low=prev_low,
             prev_close=prev_close,
             base=base_i,
             upper=up_i,
@@ -355,6 +386,7 @@ def compute_regression_trend(
             use_upper=use_upper,
             use_lower=use_lower,
             touch_eps=touch_eps,
+            trend_bias=slope_bias,
         )
         if hit and side:
             counts[hit] = int(counts.get(hit, 0)) + 1
@@ -374,7 +406,7 @@ def compute_regression_trend(
                     "close": round(close, 8),
                 }
             )
-        prev_close = close
+        prev_open, prev_high, prev_low, prev_close = _o, high, low, close
 
     # Active signal = newest hit within hit_lookback bars (else none → neutral)
     active_hit: ChannelHit | None = None
