@@ -868,6 +868,12 @@
     });
     // All pairs: force 6 decimal places on the right price axis / last-value tags
     const PRICE_6DP = { type: "price", precision: 6, minMove: 0.000001 };
+    // Reg overlays must NOT drive right-scale autoscaling — extended 4h/1h bands
+    // otherwise squash candles (Y spans whole channel while bars look flat).
+    const REG_OVERLAY = {
+      priceFormat: PRICE_6DP,
+      autoscaleInfoProvider: () => null,
+    };
     candleSeries = tvChart.addCandlestickSeries({
       upColor: "#3ecf8e",
       downColor: "#f07178",
@@ -884,7 +890,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg base",
-      priceFormat: PRICE_6DP,
+      ...REG_OVERLAY,
     });
     regUpSeries = tvChart.addLineSeries({
       color: "#3ecf8e",
@@ -894,7 +900,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg up",
-      priceFormat: PRICE_6DP,
+      ...REG_OVERLAY,
     });
     regDownSeries = tvChart.addLineSeries({
       color: "#f07178",
@@ -904,7 +910,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "4h Reg down",
-      priceFormat: PRICE_6DP,
+      ...REG_OVERLAY,
     });
     // Confirm-TF Reg channel (default 1h; thinner / cooler colors)
     reg30BaseSeries = tvChart.addLineSeries({
@@ -914,7 +920,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "1h Reg base",
-      priceFormat: PRICE_6DP,
+      ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
       color: "#56b6c2",
@@ -924,7 +930,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "1h Reg up",
-      priceFormat: PRICE_6DP,
+      ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
       color: "#c678dd",
@@ -934,7 +940,7 @@
       lastValueVisible: true,
       crosshairMarkerVisible: false,
       title: "1h Reg down",
-      priceFormat: PRICE_6DP,
+      ...REG_OVERLAY,
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
     const stochScaleOpts = {
