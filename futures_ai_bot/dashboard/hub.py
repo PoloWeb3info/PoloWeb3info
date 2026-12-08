@@ -138,6 +138,8 @@ class BotHub:
     _binance_ban_until: float = 0.0
     _public_call_lock: asyncio.Lock | None = None
     _last_public_call_ts: float = 0.0
+    _kline_cache: dict[str, tuple[float, list[Any]]] = field(default_factory=dict)
+    _kline_cache_ttl_sec: float = 8.0
     _watchlist_scan_offset: int = 0
     _watchlist_scan_busy: bool = False
 
@@ -632,7 +634,7 @@ class BotHub:
         sym = str(symbol or self.controls.symbol or "").upper()
         iv = str(interval or self.controls.interval or "1h")
         try:
-            rows = await asyncio.to_thread(self._public.klines, sym, iv, limit=120)
+            rows = await self._paced_public_klines(sym, iv, limit=99)
             parsed = parse_kline_rows(rows)
             candles = [
                 {
@@ -707,7 +709,7 @@ class BotHub:
         # Same TF (all 1h) → one REST call, reuse candles (avoids 3× rate burn)
         rows_by_tf: dict[str, list[Any]] = {}
         for tf in dict.fromkeys([tf_struct, tf_confirm, tf_htf]):
-            rows_by_tf[tf] = await self._paced_public_klines(sym, tf, limit=120)
+            rows_by_tf[tf] = await self._paced_public_klines(sym, tf, limit=99)
         candles_s = parse_kline_rows(rows_by_tf[tf_struct])
         candles_c = parse_kline_rows(rows_by_tf[tf_confirm])
         candles_h = parse_kline_rows(rows_by_tf[tf_htf])
@@ -1074,30 +1076,47 @@ class BotHub:
             await self.log_activity(f"top_watchlist_refresh_failed: {exc}", level="warn")
             return list(self.controls.watchlist)
 
-    async def _paced_public_klines(self, sym: str, interval: str, *, limit: int = 120) -> list[Any]:
-        """Serialize+pace public kline GETs; honor IP ban cool-down."""
+    async def _paced_public_klines(self, sym: str, interval: str, *, limit: int = 99) -> list[Any]:
+        """Pace public kline GETs with short TTL cache; honor IP ban cool-down.
+
+        Slot spacing (~40ms) is reserved under the lock; HTTP runs outside so a
+        small concurrent burst can cover ~200 pairs in ~15–25s without 418s.
+        limit default 99 → Binance weight 1 (120 was weight 2).
+        """
+        sym_u = str(sym or "").upper()
+        key = f"{sym_u}:{interval}:{int(limit)}"
         now = time.time()
+        cached = self._kline_cache.get(key)
+        if cached and (now - float(cached[0])) < float(self._kline_cache_ttl_sec):
+            return cached[1]
         if now < float(self._binance_ban_until or 0):
             wait = max(0.0, float(self._binance_ban_until) - now)
             raise RuntimeError(f"binance_ip_ban_wait:{wait:.0f}s")
+        # Reserve a rate-limit slot, then fetch concurrently with other waiters
         async with self._get_public_lock():
+            now = time.time()
             gap = now - float(self._last_public_call_ts or 0)
-            if gap < 0.12:
-                await asyncio.sleep(0.12 - gap)
-            try:
-                rows = await asyncio.to_thread(self._public.klines, sym, interval, limit=limit)
-                # Successful call → clear stale cool-down
-                if time.time() >= float(self._binance_ban_until or 0):
-                    self._binance_ban_until = 0.0
-            except Exception as exc:  # noqa: BLE001
-                msg = str(exc)
-                if "http_418" in msg or "Way too many requests" in msg or "-1003" in msg:
-                    until = self._parse_binance_ban_until(msg)
-                    self._binance_ban_until = max(float(self._binance_ban_until or 0), until)
-                raise
-            finally:
-                self._last_public_call_ts = time.time()
+            min_gap = 0.04
+            if gap < min_gap:
+                await asyncio.sleep(min_gap - gap)
+            self._last_public_call_ts = time.time()
+        try:
+            rows = await asyncio.to_thread(self._public.klines, sym_u, interval, limit=limit)
+            if time.time() >= float(self._binance_ban_until or 0):
+                self._binance_ban_until = 0.0
+            self._kline_cache[key] = (time.time(), rows)
+            # Bound cache size (200 pairs × a few TFs)
+            if len(self._kline_cache) > 400:
+                oldest = sorted(self._kline_cache.items(), key=lambda kv: kv[1][0])[:80]
+                for k, _ in oldest:
+                    self._kline_cache.pop(k, None)
             return rows
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            if "http_418" in msg or "Way too many requests" in msg or "-1003" in msg:
+                until = self._parse_binance_ban_until(msg)
+                self._binance_ban_until = max(float(self._binance_ban_until or 0), until)
+            raise
 
     @staticmethod
     def _parse_binance_ban_until(msg: str) -> float:
@@ -1113,7 +1132,7 @@ class BotHub:
         return time.time() + 600.0
 
     async def refresh_watchlist_analysis(self) -> None:
-        """Analyze watchlist in paced batches (top-200 safe for Binance weight)."""
+        """Analyze watchlist in fast concurrent batches (~15–25s full 200 pass)."""
         if self._watchlist_scan_busy:
             return
         now = time.time()
@@ -1132,53 +1151,58 @@ class BotHub:
             return
         self._watchlist_scan_busy = True
         try:
-            # Rotate ~25 pairs/cycle (~2–4 min full 200 pass)
-            batch = min(25, len(pairs))
+            # Larger rotating chunk + concurrency (slot-paced REST)
+            batch = min(50, len(pairs))
             off = int(self._watchlist_scan_offset or 0) % len(pairs)
             chunk = [pairs[(off + i) % len(pairs)] for i in range(batch)]
             self._watchlist_scan_offset = (off + batch) % len(pairs)
-            focus = self.controls.symbol
+            focus = str(self.controls.symbol or "").upper()
             if focus and focus not in chunk:
                 chunk = [focus, *chunk[:-1]] if chunk else [focus]
 
-            async def _one(sym: str) -> tuple[str, dict[str, Any]]:
-                try:
-                    return sym, await self.analyze_symbol(sym)
-                except Exception as exc:  # noqa: BLE001
-                    msg = str(exc)[:220]
-                    if "http_418" in msg or "binance_ip_ban_wait" in msg or "-1003" in msg:
-                        until = self._parse_binance_ban_until(msg)
-                        # Don't treat our own wait string as a fresh +10m ban
-                        if "banned until" in msg.lower():
-                            self._binance_ban_until = max(
-                                float(self._binance_ban_until or 0), until
-                            )
-                        elif "binance_ip_ban_wait" in msg:
-                            pass
-                        else:
-                            self._binance_ban_until = max(
-                                float(self._binance_ban_until or 0), until
-                            )
-                    return sym, {
-                        "ts": time.time(),
-                        "symbol": sym,
-                        "status": "error",
-                        "why": msg[:180],
-                    }
+            sem = asyncio.Semaphore(5)
 
-            # Sequential paced calls (lock already spaces REST) — safer than bursts
-            results: list[tuple[str, dict[str, Any]]] = []
-            for sym in chunk:
-                if time.time() < float(self._binance_ban_until or 0):
-                    break
-                results.append(await _one(sym))
+            async def _one(sym: str) -> tuple[str, dict[str, Any]]:
+                async with sem:
+                    if time.time() < float(self._binance_ban_until or 0):
+                        return sym, {
+                            "ts": time.time(),
+                            "symbol": sym,
+                            "status": "error",
+                            "why": "binance_ip_ban_wait",
+                        }
+                    try:
+                        return sym, await self.analyze_symbol(sym)
+                    except Exception as exc:  # noqa: BLE001
+                        msg = str(exc)[:220]
+                        if "http_418" in msg or "binance_ip_ban_wait" in msg or "-1003" in msg:
+                            until = self._parse_binance_ban_until(msg)
+                            if "banned until" in msg.lower():
+                                self._binance_ban_until = max(
+                                    float(self._binance_ban_until or 0), until
+                                )
+                            elif "binance_ip_ban_wait" not in msg:
+                                self._binance_ban_until = max(
+                                    float(self._binance_ban_until or 0), until
+                                )
+                        return sym, {
+                            "ts": time.time(),
+                            "symbol": sym,
+                            "status": "error",
+                            "why": msg[:180],
+                        }
+
+            results = list(await asyncio.gather(*[_one(sym) for sym in chunk]))
+            live_hits = 0
             for sym, payload in results:
                 self.analyses[sym] = payload
+                if (payload.get("decision") or {}).get("ok"):
+                    live_hits += 1
             keep = set(pairs)
             for old in list(self.analyses.keys()):
                 if old not in keep:
                     self.analyses.pop(old, None)
-            if focus in self.analyses:
+            if focus and focus in self.analyses:
                 self.analysis = self.analyses[focus]
             await self.broadcast(
                 {
@@ -1187,6 +1211,9 @@ class BotHub:
                     "analyses": dict(self.analyses),
                 }
             )
+            # Place as soon as a Live decision appears in this chunk (don't wait full 200)
+            if live_hits:
+                await self.maybe_auto_trade_watchlist()
         finally:
             self._watchlist_scan_busy = False
             self._last_analysis_fetch = time.time()
@@ -1451,11 +1478,11 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Top-200 paced batches (~25/cycle); 20s interval between batches.
+                # Top-200 fast batches (~50×5 concurrent); ~2s between batches → ~20–30s/full pass
                 if (
                     self.controls.chart_source == "live"
                     and not self._watchlist_scan_busy
-                    and now - self._last_analysis_fetch > 20
+                    and now - self._last_analysis_fetch > 2
                 ):
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
