@@ -242,6 +242,10 @@ class BotHub:
             side = str(t.get("side") or "").upper()
             if entry <= 0 or exit_px <= 0 or qty <= 0:
                 continue
+            # Drop phantom book rows (e.g. focus-pair mark used as alt exit)
+            ratio = exit_px / entry
+            if ratio > 2.0 or ratio < 0.5:
+                continue
             if side == "BUY":
                 pnl = (exit_px - entry) * qty
             else:
@@ -1168,10 +1172,13 @@ class BotHub:
                     }
                 )
 
-                # Manage paper open trades: SL always; fixed TP only if armed on the trade
-                ref = self.mark_price if self.controls.trigger_type == "MARK_PRICE" else self.last_price
+                # Paper SL/TP only — live/Lead exits are exchange algos (never use focus mark)
                 still_open: list[dict[str, Any]] = []
                 for t in self.open_trades:
+                    mode = str(t.get("mode") or "").lower()
+                    if mode in {"live", "public_lead"}:
+                        still_open.append(t)
+                        continue
                     side = t.get("side")
                     sl = float(t.get("sl") or 0)
                     # tp=None / 0 / exit_mode=opposite_signal → hold until flip signal
@@ -1179,9 +1186,18 @@ class BotHub:
                     use_tp = bool(t.get("use_fixed_tp")) and raw_tp not in (None, "", 0, 0.0)
                     tp = float(raw_tp or 0) if use_tp else 0.0
                     hit = None
-                    t_ref = float(
-                        (self.analyses.get(str(t.get("symbol") or "")) or {}).get("mark") or ref
-                    )
+                    sym = str(t.get("symbol") or "").upper()
+                    mark_sym = (self.analyses.get(sym) or {}).get("mark")
+                    if mark_sym is None:
+                        for p in self.exchange_positions:
+                            if str(p.get("symbol") or "").upper() == sym:
+                                mark_sym = p.get("mark_price")
+                                break
+                    if mark_sym is None:
+                        # No same-symbol mark yet — skip (do not fall back to chart pair)
+                        still_open.append(t)
+                        continue
+                    t_ref = float(mark_sym)
                     if side == "BUY":
                         if sl and t_ref <= sl:
                             hit = "sl"
