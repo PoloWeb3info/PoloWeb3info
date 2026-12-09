@@ -759,13 +759,16 @@ class BotHub:
         tf_confirm = settings.vbr_confirm_timeframe or "1h"
         tf_htf = settings.vbr_htf_timeframe or "1h"
 
-        # Same TF (all 1h) → one REST call, reuse candles (avoids 3× rate burn)
+        # Same TF (all 1h) → one REST call, reuse candles (avoids 3× rate burn).
+        # Extra 4h only for chart-only Regression Trend overlay (not place path).
+        reg_chart_tf = "4h"
         rows_by_tf: dict[str, list[Any]] = {}
-        for tf in dict.fromkeys([tf_struct, tf_confirm, tf_htf]):
+        for tf in dict.fromkeys([tf_struct, tf_confirm, tf_htf, reg_chart_tf]):
             rows_by_tf[tf] = await self._paced_public_klines(sym, tf, limit=99)
         candles_s = parse_kline_rows(rows_by_tf[tf_struct])
         candles_c = parse_kline_rows(rows_by_tf[tf_confirm])
         candles_h = parse_kline_rows(rows_by_tf[tf_htf])
+        candles_reg4h = parse_kline_rows(rows_by_tf[reg_chart_tf])
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
@@ -951,13 +954,25 @@ class BotHub:
             )
 
         lines = vbr.chart_lines or {}
-        # Map VBR lines onto legacy chart keys so UI can draw without Reg/Stoch
+        # Map VBR lines onto legacy chart keys so UI can draw Level/Zone
         regression_lines = {
             "base": lines.get("level") or [],
             "up": lines.get("zone_high") or [],
             "down": lines.get("zone_low") or [],
         }
-        empty_lines = {"base": [], "upper": [], "lower": []}
+        empty_lines = {"base": [], "up": [], "down": []}
+        # Chart-only 4h Regression Trend (same fit as legacy Reg — not used for place)
+        from futures_ai_bot.analysis.regression import compute_regression_trend
+
+        reg4h = None
+        reg4h_lines = dict(empty_lines)
+        try:
+            if len(candles_reg4h) >= 25:
+                reg4h = compute_regression_trend(candles_reg4h, lookback=40)
+                reg4h_lines = reg4h.chart_lines()
+        except Exception:  # noqa: BLE001
+            reg4h = None
+            reg4h_lines = dict(empty_lines)
 
         smart_exits = None
         if vbr.sl is not None and vbr.tp is not None and mark > 0:
@@ -1001,14 +1016,15 @@ class BotHub:
             "confirm_tf": tf_confirm,
             "htf_tf": tf_htf,
             "regression_tf": None,
-            "regression_confirm_tf": None,
+            "regression_confirm_tf": reg_chart_tf,
+            "regression_chart_only": True,
             "stochastic_tf": None,
             "direction_tf": tf_struct,
             "confirmation_tf": tf_confirm,
             "direction_character": state,
             "confirmation_character": vbr.reason,
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
-            "tf_4h_character": None,
+            "tf_4h_character": (reg4h.bias if reg4h is not None else None),
             "tf_confirm_character": None,
             "last_event": {
                 "event_type": state,
@@ -1023,12 +1039,12 @@ class BotHub:
             "vbr_require_choch": require_choch,
             "vbr": vbr.as_dict(),
             "regression": {},
-            "regression_confirm": {},
+            "regression_confirm": (reg4h.as_dict() if reg4h is not None else {}),
             "regression_30m": {},
-            "regression_by_tf": {},
+            "regression_by_tf": {reg_chart_tf: (reg4h.as_dict() if reg4h is not None else {})},
             "regression_lines": regression_lines,
-            "regression_lines_confirm": empty_lines,
-            "regression_lines_30m": empty_lines,
+            "regression_lines_confirm": reg4h_lines,
+            "regression_lines_30m": reg4h_lines,
             "reg_channel": {
                 "hit": "vbr_break" if vbr.break_time else None,
                 "signal": vbr.side,

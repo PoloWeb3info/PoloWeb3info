@@ -1340,6 +1340,9 @@
         <span class="meta-pill"><span class="reason-ico">1h</span>Confirm ${a.confirm_tf || "1h"}</span>
         <span class="meta-pill"><span class="reason-ico">1h</span>HTF ${a.htf_tf || "1h"} ${vbr.htf_ok == null ? "" : (vbr.htf_ok ? "ok" : "against")}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>4h Reg chart-only ${
+          (a.regression_confirm && a.regression_confirm.slope_bias) || a.tf_4h_character || "—"
+        }</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">🛡</span>SL ${vbr.sl != null ? fmtNum(vbr.sl, 6) : "—"}</span>
@@ -1901,14 +1904,14 @@
       title: "Zone low",
       ...REG_OVERLAY,
     });
-    // HTF Reg channel (default 4h display-only; thinner / cooler colors)
+    // Chart-only 4h Regression Trend (cooler colors; not place path)
     reg30BaseSeries = tvChart.addLineSeries({
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "—",
+      title: "4h Reg base",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
@@ -1918,7 +1921,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "—",
+      title: "4h Reg up",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -1928,7 +1931,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "—",
+      title: "4h Reg down",
       ...REG_OVERLAY,
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
@@ -2636,12 +2639,14 @@
       };
       const isVbr = (state?.analysis?.strategy || "vbr") === "vbr";
       if (isVbr) {
+        // VBR Level/Zone (place path) + chart-only 4h Regression Trend overlay
         setRegNamed(regBaseSeries, regLines.base, "Level", { axisTag: !hudOpen });
         setRegNamed(regUpSeries, regLines.up, "Zone high", { axisTag: !hudOpen });
         setRegNamed(regDownSeries, regLines.down, "Zone low", { axisTag: !hudOpen });
-        setRegNamed(reg30BaseSeries, [], "—", { axisTag: false });
-        setRegNamed(reg30UpSeries, [], "—", { axisTag: false });
-        setRegNamed(reg30DownSeries, [], "—", { axisTag: false });
+        const regTf = confirmTfLabel || "4h";
+        setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${regTf} Reg base`);
+        setRegNamed(reg30UpSeries, regLinesConfirm.up, `${regTf} Reg up`);
+        setRegNamed(reg30DownSeries, regLinesConfirm.down, `${regTf} Reg down`);
       } else {
         setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
         setRegNamed(regUpSeries, regLines.up, "1h Reg up");
