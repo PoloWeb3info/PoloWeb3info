@@ -350,10 +350,21 @@ class CoreOrchestrator:
             },
         )
         # Seed pair list immediately so Market UI is never blank while first deep scan runs
-        try:
-            self.seed_watchlist_from_ticker(trigger="orchestrator_start")
-        except Exception as exc:  # noqa: BLE001
-            self.audit.log_action("watchlist_seed_error", {"error": str(exc)})
+        def _boot_seed() -> None:
+            for attempt in range(4):
+                try:
+                    out = self.seed_watchlist_from_ticker(
+                        trigger=f"orchestrator_start:{attempt}"
+                    )
+                    if out.get("ok") and (out.get("watchlist_size") or 0) > 0:
+                        return
+                except Exception as exc:  # noqa: BLE001
+                    self.audit.log_action(
+                        "watchlist_seed_error", {"error": str(exc), "attempt": attempt}
+                    )
+                time.sleep(1.5 * (attempt + 1))
+
+        threading.Thread(target=_boot_seed, name="afp-boot-seed", daemon=True).start()
         self._thread = threading.Thread(target=self._loop, name="afp-core", daemon=True)
         self._thread.start()
 
