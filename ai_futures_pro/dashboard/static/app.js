@@ -919,7 +919,13 @@ function renderAdminAuth(state) {
   if ($("authSessions")) $("authSessions").textContent = String(sess.active_sessions ?? "—");
   if ($("authTtl")) {
     const ttl = sess.ttl_sec;
-    $("authTtl").textContent = ttl != null ? `${Math.round(ttl / 3600)}h` : "—";
+    if (ttl != null) {
+      const days = ttl / 86400;
+      $("authTtl").textContent =
+        days >= 1 ? `${Math.round(days * 10) / 10}d` : `${Math.round(ttl / 3600)}h`;
+    } else {
+      $("authTtl").textContent = "—";
+    }
   }
   if ($("authMeta")) {
     $("authMeta").textContent = page.note

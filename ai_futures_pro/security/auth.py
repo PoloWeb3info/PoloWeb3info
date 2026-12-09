@@ -111,7 +111,7 @@ class AdminAuth:
         *,
         data_dir: Path | None = None,
         password_hash: str | None = None,
-        ttl_sec: int = 28800,
+        ttl_sec: int = 259200,  # 3 days default
         max_attempts: int = 5,
         window_sec: int = 900,
         lockout_sec: int = 900,
@@ -124,6 +124,7 @@ class AdminAuth:
         self.data_dir = Path(data_dir) if data_dir else Path(".")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.auth_path = self.data_dir / "admin_auth.json"
+        self.sessions_path = self.data_dir / "admin_sessions.json"
         self.env_path = Path(env_path) if env_path else None
         self.audit_fn = audit_fn
 
@@ -140,6 +141,7 @@ class AdminAuth:
         self._totp_sealed: str | None = None
         self._bootstrap_source: str = "none"
         self._load_or_bootstrap(password=password, password_hash=password_hash)
+        self._load_sessions()
 
     # ---- persistence ----------------------------------------------------
 
@@ -273,6 +275,7 @@ class AdminAuth:
             # Invalidate all sessions on password change
             self._sessions.clear()
             self._pending_2fa.clear()
+        self._persist_sessions()
         self._audit(
             "admin_password_changed",
             {
@@ -296,6 +299,50 @@ class AdminAuth:
 
     # ---- sessions -------------------------------------------------------
 
+    def _load_sessions(self) -> None:
+        """Restore sessions from disk so restarts do not force instant logout."""
+        if not self.sessions_path.exists():
+            return
+        try:
+            raw = json.loads(self.sessions_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        now = time.time()
+        kept: dict[str, dict[str, Any]] = {}
+        for tok, meta in raw.items():
+            if not isinstance(tok, str) or not isinstance(meta, dict):
+                continue
+            try:
+                exp = float(meta.get("exp") or 0)
+            except (TypeError, ValueError):
+                continue
+            if exp <= now:
+                continue
+            kept[tok] = meta
+        with self._lock:
+            self._sessions = kept
+        if len(kept) != len(raw):
+            self._persist_sessions()
+
+    def _persist_sessions(self) -> None:
+        with self._lock:
+            payload = dict(self._sessions)
+        tmp = self.sessions_path.with_suffix(".tmp")
+        try:
+            tmp.write_text(
+                json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(self.sessions_path)
+            try:
+                os.chmod(self.sessions_path, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
     def issue(
         self,
         *,
@@ -318,6 +365,7 @@ class AdminAuth:
                 "ip": ip,
                 "user_agent": (user_agent or "")[:240],
             }
+        self._persist_sessions()
         return full
 
     def valid(self, token: str | None) -> bool:
@@ -335,16 +383,25 @@ class AdminAuth:
                 return False
             if time.time() > float(meta["exp"]):
                 self._sessions.pop(token, None)
-                return False
-            # sliding expiration
-            meta["exp"] = time.time() + self.ttl
-            return True
+                dirty = True
+                ok = False
+            else:
+                # sliding expiration — activity extends the 3-day window
+                meta["exp"] = time.time() + self.ttl
+                dirty = True
+                ok = True
+        if dirty:
+            self._persist_sessions()
+        return ok
 
     def revoke(self, token: str | None) -> bool:
         if not token:
             return False
         with self._lock:
-            return self._sessions.pop(token, None) is not None
+            removed = self._sessions.pop(token, None) is not None
+        if removed:
+            self._persist_sessions()
+        return removed
 
     def session_info(self, token: str | None) -> dict[str, Any] | None:
         if not token:
@@ -622,10 +679,12 @@ class AdminAuth:
             "env_hash_preferred": True,
             "session": {
                 "ttl_sec": self.ttl,
+                "ttl_days": round(self.ttl / 86400.0, 2),
                 "active_sessions": sessions,
                 "pending_2fa": pending,
                 "secure": True,
                 "sliding_expiration": True,
+                "persisted": True,
             },
             "two_factor": self.totp_status(),
             "rate_limit": {

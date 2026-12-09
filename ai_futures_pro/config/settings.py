@@ -99,8 +99,8 @@ def load_settings() -> Settings:
         admin_password=(os.getenv("BOT_ADMIN_PASSWORD") or "changeme").strip(),
         admin_password_hash=(os.getenv("BOT_ADMIN_PASSWORD_HASH") or "").strip(),
         session_secret=(os.getenv("BOT_SESSION_SECRET") or "dev-session-secret").strip(),
-        # Step 8.1 — session expiration (default 8h)
-        session_ttl_sec=max(300, _int("BOT_SESSION_TTL_SEC", 28800)),
+        # Step 8.1 — session expiration (default 3 days, sliding)
+        session_ttl_sec=max(300, _int("BOT_SESSION_TTL_SEC", 259200)),
         login_max_attempts=max(3, min(20, _int("BOT_LOGIN_MAX_ATTEMPTS", 5))),
         login_window_sec=max(60, _int("BOT_LOGIN_WINDOW_SEC", 900)),
         login_lockout_sec=max(60, _int("BOT_LOGIN_LOCKOUT_SEC", 900)),
