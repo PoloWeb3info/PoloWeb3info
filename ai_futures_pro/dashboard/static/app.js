@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 6.4 · Stop Loss (structural · ATR · protective · BE · trail · emergency · sync)", 12, 18);
+  ctx.fillText("Step 6.5 · Execution Safety (margin · mode · lev · tick/lot · slip · confirm)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -535,6 +535,33 @@ function renderDetail(state) {
     $("slNote").textContent = slm.note
       || "Step 6.4 · Multi-SL = management rules · single synced protective stop · no double-close";
   }
+  const safe = d.execution_safety || {};
+  const safeChecks = safe.checks || safe.checks_passed || [];
+  if ($("safeBox")) {
+    const rows = [
+      ["Confirm required?", safe.confirmation_required !== false ? "YES" : "no"],
+      ["Assumed success?", safe.assumed_success ? "YES" : "NO"],
+      ["Confirmed", safe.confirmed ? "YES" : (safe.confirmed === false ? "NO" : "—")],
+      ["Preflight", safe.preflight_ok || safe.ok ? "ok" : (safe.failed ? "blocked" : "—")],
+    ];
+    const checkNames = Array.isArray(safeChecks)
+      ? safeChecks
+      : Object.keys(safe.checks || {});
+    if (safe.checks && !Array.isArray(safe.checks)) {
+      Object.entries(safe.checks).forEach(([k, v]) => {
+        rows.push([k, v && v.ok ? "PASS" : (v && v.error) || "—"]);
+      });
+    } else {
+      checkNames.forEach((k) => rows.push([k, "gated"]));
+    }
+    $("safeBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("safeNote")) {
+    $("safeNote").textContent = safe.note
+      || "Step 6.5 · Preflight 9 checks · no success without exchange confirmation";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -578,6 +605,7 @@ function renderDetail(state) {
       next_entry: nextE,
       multi_tp: mtp,
       stop_mgmt: slm,
+      execution_safety: safe,
       plan: d.plan,
       rules: r.rules,
     },
@@ -629,7 +657,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 6} · step 6.4 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 6} · step 6.5 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);

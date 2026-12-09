@@ -19,6 +19,7 @@ from ai_futures_pro.engine.position_plan import build_scaled_plan
 from ai_futures_pro.execution.engine import ExecutionEngine
 from ai_futures_pro.execution.multi_entry import MultiEntryEngine
 from ai_futures_pro.execution.multi_tp import MultiTPEngine
+from ai_futures_pro.execution.safety import TradeExecutionSafety, SAFETY_CHECKS
 from ai_futures_pro.execution.stop_loss import StopLossManager
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
@@ -37,7 +38,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.6.3"
+    VERSION = "0.6.4"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -86,8 +87,15 @@ class CoreOrchestrator:
             capital=settings.initial_capital_usdt,
             trading_enabled=settings.trading_enabled,
             paper_mode=settings.paper_mode,
+            position_mode="ONE_WAY",
+            leverage=settings.position_leverage,
         )
-        self.execution = ExecutionEngine(self.broker, live_armed=settings.live_armed)
+        self.execution_safety = TradeExecutionSafety()
+        self.execution = ExecutionEngine(
+            self.broker,
+            live_armed=settings.live_armed,
+            safety=self.execution_safety,
+        )
         self.multi_entry = MultiEntryEngine()
         self.multi_tp = MultiTPEngine()
         self.stop_loss_mgr = StopLossManager()
@@ -97,6 +105,11 @@ class CoreOrchestrator:
             multi_tp=self.multi_tp,
             stop_loss=self.stop_loss_mgr,
         )
+        # Best-effort warm of exchange filters (paper still uses defaults on failure)
+        try:
+            self.execution.set_exchange_info(self.client.exchange_info())
+        except Exception:  # noqa: BLE001
+            pass
         self.audit = AuditEngine(self.store)
 
         self.watchlist: list[dict[str, Any]] = []
@@ -150,6 +163,7 @@ class CoreOrchestrator:
             "Multi-Entry Engine 6.2": self.multi_entry.name,
             "Multi-TP Engine 6.3": self.multi_tp.name,
             "Stop Loss Management 6.4": self.stop_loss_mgr.name,
+            "Trade Execution Safety 6.5": self.execution_safety.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -366,6 +380,14 @@ class CoreOrchestrator:
             "next_entry": next_entry,
             "multi_tp": multi_tp,
             "stop_mgmt": stop_mgmt,
+            "execution_safety": {
+                "step": "6.5",
+                "engine": self.execution_safety.name,
+                "checks": list(SAFETY_CHECKS),
+                "confirmation_required": True,
+                "assumed_success": False,
+                "rule": "preflight_all_checks_then_await_exchange_confirmation",
+            },
             "trade_decision": trade_decision.get("output") or trade_decision,
             "engine": report.get("engine"),
             "trigger": trigger,
@@ -508,9 +530,20 @@ class CoreOrchestrator:
                 stop=float(sl_plan.get("effective_stop") or plan["stop_loss"]),
                 tps=list(plan["take_profits"]),
                 notional=notional,
+                qty=qty,
+                mark_price=float(rep["last_close"]),
                 multi_tp=tp_plan,
                 stop_mgmt=sl_plan,
+                leverage=self.settings.position_leverage,
             )
+            self.detail["execution_safety"] = result.get("safety") or result.get("confirmation")
+            if not result.get("ok"):
+                # Never assume fill without confirmation / safety pass
+                return {
+                    **result,
+                    "assumed_success": False,
+                    "confirmed": bool(result.get("confirmed")),
+                }
             if result.get("ok"):
                 filled = self.multi_entry.apply_fill(
                     next_leg.get("plan") or me_plan or {},
@@ -574,6 +607,14 @@ class CoreOrchestrator:
                     "rules": sl_plan.get("rules"),
                     "protective_order": sl_plan.get("protective_order"),
                     "order_sync_required": True,
+                }
+                result["execution_safety"] = {
+                    "step": "6.5",
+                    "preflight_ok": True,
+                    "confirmed": True,
+                    "assumed_success": False,
+                    "order_id": result.get("order_id"),
+                    "checks_passed": list(SAFETY_CHECKS),
                 }
         if result.get("ok") and result.get("position"):
             pos = result["position"]

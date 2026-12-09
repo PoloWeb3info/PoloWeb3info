@@ -34,7 +34,10 @@ class PaperBroker:
     capital: float
     trading_enabled: bool = False
     paper_mode: bool = True
+    position_mode: str = "ONE_WAY"
+    leverage: float = 5.0
     positions: list[PaperPosition] = field(default_factory=list)
+    open_orders: list[dict[str, Any]] = field(default_factory=list)
     journal: list[dict[str, Any]] = field(default_factory=list)
 
     def snapshot(self) -> dict[str, Any]:
@@ -42,9 +45,36 @@ class PaperBroker:
             "capital": self.capital,
             "paper_mode": self.paper_mode,
             "trading_enabled": self.trading_enabled,
+            "position_mode": self.position_mode,
+            "leverage": self.leverage,
+            "available_margin": self.available_margin(),
             "open_positions": [asdict(p) for p in self.positions if p.status == "open"],
+            "open_orders": list(self.open_orders),
             "journal_tail": self.journal[-20:],
         }
+
+    def available_margin(self) -> float:
+        used = 0.0
+        lev = max(1.0, float(self.leverage or 1.0))
+        for p in self.positions:
+            if p.status != "open":
+                continue
+            used += abs(p.qty * p.entry) / lev
+        return max(0.0, float(self.capital) - used)
+
+    def open_positions_dicts(self) -> list[dict[str, Any]]:
+        return [asdict(p) for p in self.positions if p.status == "open"]
+
+    def working_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        out = []
+        for o in self.open_orders:
+            st = str(o.get("status") or "NEW").upper()
+            if st not in {"NEW", "PARTIALLY_FILLED", "PENDING", "WORKING"}:
+                continue
+            if symbol and str(o.get("symbol") or "").upper() != symbol.upper():
+                continue
+            out.append(o)
+        return out
 
     def open_paper(
         self,
@@ -54,31 +84,83 @@ class PaperBroker:
         stop: float,
         tps: list[dict],
         notional: float = 25.0,
+        qty: float | None = None,
         multi_tp: dict[str, Any] | None = None,
         stop_mgmt: dict[str, Any] | None = None,
+        *,
+        confirm: bool = True,
     ) -> dict[str, Any]:
         if self.trading_enabled and not self.paper_mode:
-            return {"ok": False, "error": "live_blocked_until_phase8"}
+            return {
+                "ok": False,
+                "error": "live_blocked_until_phase8",
+                "confirmation": {"confirmed": False, "error": "live_blocked"},
+            }
         if not self.paper_mode:
-            return {"ok": False, "error": "paper_mode_required"}
-        qty = notional / entry if entry else 0.0
+            return {
+                "ok": False,
+                "error": "paper_mode_required",
+                "confirmation": {"confirmed": False, "error": "paper_mode_required"},
+            }
+        fill_qty = float(qty) if qty is not None else (notional / entry if entry else 0.0)
+        order_id = f"paper-{uuid.uuid4().hex[:12]}"
+        if not confirm:
+            # Submitted but not confirmed — caller must not treat as success
+            pending = {
+                "order_id": order_id,
+                "symbol": symbol,
+                "side": side,
+                "price": entry,
+                "qty": fill_qty,
+                "status": "PENDING",
+            }
+            self.open_orders.append(pending)
+            self.journal.append({"event": "paper_submit_unconfirmed", "order": pending})
+            return {
+                "ok": False,
+                "error": "awaiting_exchange_confirmation",
+                "confirmation": {
+                    "confirmed": False,
+                    "order_id": order_id,
+                    "status": "PENDING",
+                },
+            }
         pos = PaperPosition(
             id=str(uuid.uuid4())[:8],
             symbol=symbol,
             side=side,
-            qty=qty,
+            qty=fill_qty,
             entry=entry,
             stop=stop,
             tps=tps,
             opened_at=time.time(),
-            initial_qty=qty,
+            initial_qty=fill_qty,
             multi_tp=multi_tp,
             stop_mgmt=stop_mgmt,
         )
         self.positions.append(pos)
-        rec = {"event": "paper_open", "position": asdict(pos)}
+        confirmation = {
+            "confirmed": True,
+            "order_id": order_id,
+            "orderId": order_id,
+            "status": "FILLED",
+            "symbol": symbol,
+            "side": side,
+            "price": entry,
+            "qty": fill_qty,
+            "source": "paper_exchange_simulator",
+        }
+        rec = {
+            "event": "paper_open",
+            "position": asdict(pos),
+            "confirmation": confirmation,
+        }
         self.journal.append(rec)
-        return {"ok": True, "position": asdict(pos)}
+        return {
+            "ok": True,
+            "position": asdict(pos),
+            "confirmation": confirmation,
+        }
 
     def apply_partial_close(
         self,
