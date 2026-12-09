@@ -3,6 +3,8 @@
 from ai_futures_pro.execution.safety import (
     SAFETY_CHECKS,
     TradeExecutionSafety,
+    format_to_step,
+    parse_symbol_filters,
     round_down_to_step,
 )
 from ai_futures_pro.execution.engine import ExecutionEngine
@@ -202,3 +204,62 @@ def test_unconfirmed_paper_submit_not_success():
 def test_round_down_to_step():
     assert round_down_to_step(1.239, 0.01) == 1.23
     assert abs(round_down_to_step(0.0019, 0.001) - 0.001) < 1e-12
+    assert round_down_to_step(92.77, 1.0) == 92.0
+
+
+def test_format_to_step_integer_qty():
+    assert format_to_step(92.77, 1.0, precision=0) == "92"
+    assert format_to_step(0.1434, 0.0001, precision=7) == "0.1434"
+
+
+def test_parse_symbol_filters_market_lot_integer():
+    info = {
+        "symbols": [
+            {
+                "symbol": "PONSUSDT",
+                "status": "TRADING",
+                "quantityPrecision": 0,
+                "pricePrecision": 7,
+                "filters": [
+                    {
+                        "filterType": "PRICE_FILTER",
+                        "tickSize": "0.0001000",
+                        "minPrice": "0.0001000",
+                        "maxPrice": "200",
+                    },
+                    {
+                        "filterType": "LOT_SIZE",
+                        "stepSize": "1",
+                        "minQty": "1",
+                        "maxQty": "5000000",
+                    },
+                    {
+                        "filterType": "MARKET_LOT_SIZE",
+                        "stepSize": "1",
+                        "minQty": "1",
+                        "maxQty": "400000",
+                    },
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                ],
+            }
+        ]
+    }
+    filt = parse_symbol_filters(info, "PONSUSDT")
+    assert filt["source"] == "exchangeInfo"
+    assert filt["step_size"] == 1.0
+    assert filt["market_step_size"] == 1.0
+    assert filt["quantity_precision"] == 0
+    eng = TradeExecutionSafety()
+    out = eng.preflight(
+        **_base_kwargs(
+            symbol="PONSUSDT",
+            price=0.1434,
+            qty=92.77036224,
+            notional=13.3,
+            mark_price=0.1434,
+            filters=filt,
+        )
+    )
+    assert out["ok"] is True
+    assert out["quantized"]["qty"] == 92.0
+    assert out["quantized"]["qty_str"] == "92"

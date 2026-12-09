@@ -168,6 +168,7 @@ class CoreOrchestrator:
             user_live_yes=settings.user_live_yes or self.launch.user_live_yes,
             private_client=self.private,
             safety=self.execution_safety,
+            exchange_info_fn=self.client.exchange_info,
         )
         self.multi_entry = MultiEntryEngine()
         self.multi_tp = MultiTPEngine()
@@ -1340,9 +1341,18 @@ class CoreOrchestrator:
             trades.append(
                 {
                     "symbol": slim.get("symbol"),
-                    "decision": slim.get("decision"),
-                    "priority": slim.get("priority"),
-                    "classification": slim.get("classification"),
+                    "decision": slim.get("decision") or w.get("decision"),
+                    "score": slim.get("score") or w.get("score") or w.get("setup_score"),
+                    "direction": w.get("decision") or slim.get("decision"),
+                    "should_trade": bool(
+                        slim.get("should_trade") or w.get("should_trade")
+                    ),
+                    "priority": slim.get("priority") or w.get("priority"),
+                    "classification": slim.get("classification")
+                    or w.get("classification_label")
+                    or w.get("classification"),
+                    "strategy_id": w.get("strategy_id")
+                    or ((w.get("strategy_match") or {}).get("strategy_id")),
                 }
             )
         by_decision: dict[str, int] = {}

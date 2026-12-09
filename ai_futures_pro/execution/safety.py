@@ -17,7 +17,7 @@ Bot কোনো Order সফল হয়েছে বলে ধরে নেব�
 
 from __future__ import annotations
 
-from math import floor
+from decimal import Decimal, ROUND_DOWN
 from typing import Any
 
 
@@ -37,9 +37,12 @@ SAFETY_CHECKS = (
 DEFAULT_FILTERS = {
     "tick_size": 0.01,
     "step_size": 0.001,
+    "market_step_size": 0.001,
     "min_qty": 0.001,
     "min_notional": 5.0,
     "max_leverage": 20.0,
+    "quantity_precision": None,
+    "price_precision": None,
 }
 
 
@@ -61,10 +64,37 @@ def round_down_to_step(value: float, step: float) -> float:
     step = _f(step)
     if step <= 0:
         return _f(value)
-    # Avoid float drift
-    scaled = floor((_f(value) / step) + 1e-12) * step
+    # Avoid float drift via Decimal (float*step can leave extra precision)
+    q = Decimal(str(_f(value)))
+    s = Decimal(str(step))
+    scaled = (q / s).to_integral_value(rounding=ROUND_DOWN) * s
     d = _decimals(step)
-    return round(scaled, d)
+    return float(scaled if d == 0 else scaled.quantize(Decimal(10) ** -d, rounding=ROUND_DOWN))
+
+
+def format_to_step(
+    value: float,
+    step: float,
+    *,
+    precision: int | None = None,
+) -> str:
+    """Binance-safe quantity/price string on the exchange step grid."""
+    step = _f(step)
+    raw = Decimal(str(_f(value)))
+    if step > 0:
+        s = Decimal(str(step))
+        raw = (raw / s).to_integral_value(rounding=ROUND_DOWN) * s
+    if precision is not None and precision >= 0:
+        raw = raw.quantize(Decimal(10) ** -int(precision), rounding=ROUND_DOWN)
+    elif step > 0:
+        d = _decimals(step)
+        raw = raw.quantize(Decimal(10) ** -d, rounding=ROUND_DOWN) if d > 0 else raw.to_integral_value(
+            rounding=ROUND_DOWN
+        )
+    text = format(raw, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def parse_symbol_filters(exchange_info: dict[str, Any] | None, symbol: str) -> dict[str, Any]:
@@ -79,6 +109,16 @@ def parse_symbol_filters(exchange_info: dict[str, Any] | None, symbol: str) -> d
             continue
         out["source"] = "exchangeInfo"
         out["status"] = sym.get("status")
+        if sym.get("quantityPrecision") is not None:
+            try:
+                out["quantity_precision"] = int(sym.get("quantityPrecision"))
+            except (TypeError, ValueError):
+                pass
+        if sym.get("pricePrecision") is not None:
+            try:
+                out["price_precision"] = int(sym.get("pricePrecision"))
+            except (TypeError, ValueError):
+                pass
         for filt in sym.get("filters") or []:
             ft = filt.get("filterType")
             if ft == "PRICE_FILTER":
@@ -86,10 +126,18 @@ def parse_symbol_filters(exchange_info: dict[str, Any] | None, symbol: str) -> d
             elif ft == "LOT_SIZE":
                 out["step_size"] = _f(filt.get("stepSize"), out["step_size"])
                 out["min_qty"] = _f(filt.get("minQty"), out["min_qty"])
+            elif ft == "MARKET_LOT_SIZE":
+                out["market_step_size"] = _f(filt.get("stepSize"), out["market_step_size"])
+                mmin = _f(filt.get("minQty"), 0.0)
+                if mmin > 0:
+                    out["min_qty"] = max(_f(out.get("min_qty"), 0.0), mmin)
             elif ft in {"MIN_NOTIONAL", "NOTIONAL"}:
                 out["min_notional"] = _f(
                     filt.get("notional") or filt.get("minNotional"), out["min_notional"]
                 )
+        # Market orders must obey MARKET_LOT_SIZE when present
+        if _f(out.get("market_step_size"), 0.0) <= 0:
+            out["market_step_size"] = out["step_size"]
         return out
     return out
 
@@ -145,9 +193,14 @@ class TradeExecutionSafety:
         if filters:
             filt.update(filters)
         tick = _f(filt.get("tick_size"), DEFAULT_FILTERS["tick_size"])
-        step = _f(filt.get("step_size"), DEFAULT_FILTERS["step_size"])
+        lot_step = _f(filt.get("step_size"), DEFAULT_FILTERS["step_size"])
+        market_step = _f(filt.get("market_step_size"), lot_step)
+        # Live path uses MARKET orders — obey MARKET_LOT_SIZE when present
+        step = market_step if market_step > 0 else lot_step
         min_qty = _f(filt.get("min_qty"), DEFAULT_FILTERS["min_qty"])
         min_notional = _f(filt.get("min_notional"), DEFAULT_FILTERS["min_notional"])
+        qty_precision = filt.get("quantity_precision")
+        price_precision = filt.get("price_precision")
         max_lev = _f(max_leverage if max_leverage is not None else filt.get("max_leverage"), 20.0)
         slip_lim = _f(
             max_slippage_pct if max_slippage_pct is not None else self.max_slippage_pct
@@ -161,6 +214,24 @@ class TradeExecutionSafety:
             # Prefer nearest tick without exceeding precision — round to nearest
             q_price = round(round(raw_price / tick) * tick, _decimals(tick))
         q_qty = round_down_to_step(raw_qty, step) if step > 0 else raw_qty
+        qty_str = format_to_step(
+            q_qty,
+            step if step > 0 else 1.0,
+            precision=int(qty_precision) if qty_precision is not None else None,
+        )
+        try:
+            q_qty = float(qty_str)
+        except ValueError:
+            q_qty = 0.0
+        price_str = format_to_step(
+            q_price,
+            tick if tick > 0 else 0.01,
+            precision=int(price_precision) if price_precision is not None else None,
+        )
+        try:
+            q_price = float(price_str)
+        except ValueError:
+            q_price = 0.0
         use_notional = _f(notional) if notional is not None else q_price * q_qty
         if use_notional <= 0 and q_price > 0 and q_qty > 0:
             use_notional = q_price * q_qty
@@ -324,13 +395,18 @@ class TradeExecutionSafety:
             "quantized": {
                 "price": q_price,
                 "qty": q_qty,
+                "price_str": price_str,
+                "qty_str": qty_str,
                 "notional": round(q_price * q_qty, 6),
             },
             "filters": {
                 "tick_size": tick,
-                "step_size": step,
+                "step_size": lot_step,
+                "market_step_size": step,
                 "min_qty": min_qty,
                 "min_notional": min_notional,
+                "quantity_precision": qty_precision,
+                "price_precision": price_precision,
                 "source": filt.get("source") or "defaults",
             },
             "rule": "preflight_all_checks_then_await_exchange_confirmation",

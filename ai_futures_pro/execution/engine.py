@@ -8,6 +8,7 @@ from ai_futures_pro.engine.paper_broker import PaperBroker
 from ai_futures_pro.execution.safety import (
     DEFAULT_FILTERS,
     TradeExecutionSafety,
+    format_to_step,
     parse_symbol_filters,
 )
 from ai_futures_pro.market_data.binance_private import BinancePrivateClient
@@ -26,6 +27,7 @@ class ExecutionEngine:
         private_client: BinancePrivateClient | None = None,
         safety: TradeExecutionSafety | None = None,
         symbol_filters: dict[str, dict[str, Any]] | None = None,
+        exchange_info_fn: Any | None = None,
     ):
         self.broker = broker
         self.live_armed = live_armed
@@ -34,6 +36,7 @@ class ExecutionEngine:
         self.private = private_client
         self.safety = safety or TradeExecutionSafety()
         self.symbol_filters = symbol_filters or {}
+        self.exchange_info_fn = exchange_info_fn
 
     def set_exchange_info(self, exchange_info: dict[str, Any]) -> None:
         """Cache per-symbol filters from Binance exchangeInfo."""
@@ -41,10 +44,30 @@ class ExecutionEngine:
             name = str(sym.get("symbol") or "")
             if not name:
                 continue
-            self.symbol_filters[name] = parse_symbol_filters(exchange_info, name)
+            self.symbol_filters[name.upper()] = parse_symbol_filters(exchange_info, name)
 
-    def filters_for(self, symbol: str) -> dict[str, Any]:
-        cached = self.symbol_filters.get(symbol.upper()) or self.symbol_filters.get(symbol)
+    def refresh_exchange_filters(self) -> bool:
+        """Best-effort reload of exchangeInfo into the filter cache."""
+        if not callable(self.exchange_info_fn):
+            return False
+        try:
+            info = self.exchange_info_fn() or {}
+        except Exception:  # noqa: BLE001
+            return False
+        if not (info.get("symbols") or []):
+            return False
+        self.set_exchange_info(info)
+        return True
+
+    def filters_for(self, symbol: str, *, require_exchange: bool = False) -> dict[str, Any]:
+        key = symbol.upper()
+        cached = self.symbol_filters.get(key) or self.symbol_filters.get(symbol)
+        if cached and cached.get("source") == "exchangeInfo":
+            return cached
+        # Cold cache / startup during fapi ban — refresh once before live place
+        if require_exchange or not cached or cached.get("source") != "exchangeInfo":
+            if self.refresh_exchange_filters():
+                cached = self.symbol_filters.get(key) or self.symbol_filters.get(symbol)
         if cached:
             return cached
         return parse_symbol_filters(None, symbol)
@@ -86,7 +109,17 @@ class ExecutionEngine:
             }
 
         lev = float(leverage if leverage is not None else self.broker.leverage or 5.0)
-        filt = self.filters_for(symbol)
+        filt = self.filters_for(symbol, require_exchange=live_now)
+        if live_now and filt.get("source") != "exchangeInfo":
+            return {
+                "ok": False,
+                "error": "exchange_filters_unavailable",
+                "engine": self.name,
+                "mode": "live",
+                "confirmed": False,
+                "assumed_success": False,
+                "note": "Refuse live place on default tick/lot — prevents precision rejects",
+            }
         fill_qty = float(qty) if qty is not None else (notional / entry if entry else 0.0)
         required_margin = abs(entry * fill_qty) / max(1.0, lev)
         avail = (
@@ -162,6 +195,18 @@ class ExecutionEngine:
         use_price = float(q.get("price") or entry)
         use_qty = float(q.get("qty") or fill_qty)
         use_notional = use_price * use_qty
+        qty_str = str(
+            q.get("qty_str")
+            or format_to_step(
+                use_qty,
+                float(filt.get("market_step_size") or filt.get("step_size") or 0.001),
+                precision=(
+                    int(filt["quantity_precision"])
+                    if filt.get("quantity_precision") is not None
+                    else None
+                ),
+            )
+        )
 
         if live_now:
             order_side = "BUY" if str(side).upper() == "LONG" else "SELL"
@@ -170,7 +215,7 @@ class ExecutionEngine:
                     symbol=symbol.upper(),
                     side=order_side,
                     type="MARKET",
-                    quantity=use_qty,
+                    quantity=qty_str,
                     newOrderRespType="RESULT",
                 )
             except Exception as exc:  # noqa: BLE001
