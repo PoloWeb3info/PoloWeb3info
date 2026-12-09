@@ -67,7 +67,7 @@ class SelectiveScanner:
     ):
         self.client = client
         self.universe_size = universe_size
-        self.watchlist_size = max(5, min(10, watchlist_size))
+        self.watchlist_size = max(5, min(50, watchlist_size))
         self.min_quote = min_quote
         self.min_confirmations = min_confirmations
         self.timeframe = timeframe

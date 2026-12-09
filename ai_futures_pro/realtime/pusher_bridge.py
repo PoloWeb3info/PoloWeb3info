@@ -23,12 +23,17 @@ class PusherBridge:
         secret: str = "",
         cluster: str = "mt1",
     ):
-        self.app_id = (app_id or os.getenv("app_id") or os.getenv("PUSHER_APP_ID") or "").strip()
-        self.key = (key or os.getenv("key") or os.getenv("PUSHER_KEY") or "").strip()
-        self.secret = (secret or os.getenv("secret") or os.getenv("PUSHER_SECRET") or "").strip()
-        self.cluster = (
-            cluster or os.getenv("cluster") or os.getenv("PUSHER_CLUSTER") or "mt1"
-        ).strip()
+        def _env(*names: str) -> str:
+            for n in names:
+                raw = (os.getenv(n) or "").strip().strip('"').strip("'")
+                if raw:
+                    return raw
+            return ""
+
+        self.app_id = (app_id or _env("app_id", "PUSHER_APP_ID")).strip()
+        self.key = (key or _env("key", "PUSHER_KEY")).strip()
+        self.secret = (secret or _env("secret", "PUSHER_SECRET")).strip()
+        self.cluster = (cluster or _env("cluster", "PUSHER_CLUSTER") or "mt1").strip()
         self._last: dict[str, Any] | None = None
 
     @property
