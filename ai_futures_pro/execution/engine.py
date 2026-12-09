@@ -72,6 +72,124 @@ class ExecutionEngine:
             return cached
         return parse_symbol_filters(None, symbol)
 
+    def place_live_brackets(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        qty: float,
+        stop: float,
+        tps: list[dict[str, Any]] | None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Attach reduce-only SL + TP ladder via Binance Algo Order API."""
+        if self.private is None or not self.private.configured:
+            return {"ok": False, "error": "private_client_missing", "orders": []}
+        filt = filters or self.filters_for(symbol, require_exchange=True)
+        tick = float(filt.get("tick_size") or DEFAULT_FILTERS["tick_size"])
+        step = float(
+            filt.get("market_step_size")
+            or filt.get("step_size")
+            or DEFAULT_FILTERS["step_size"]
+        )
+        qp = filt.get("quantity_precision")
+        pp = filt.get("price_precision")
+        close_side = "SELL" if str(side).upper() == "LONG" else "BUY"
+        qty_total = float(
+            format_to_step(
+                qty,
+                step,
+                precision=int(qp) if qp is not None else None,
+            )
+        )
+        placed: list[dict[str, Any]] = []
+        errors: list[str] = []
+
+        def _algo(order_type: str, trigger: float, quantity: float) -> dict[str, Any]:
+            return self.private.place_algo_order(
+                algoType="CONDITIONAL",
+                symbol=symbol.upper(),
+                side=close_side,
+                type=order_type,
+                triggerPrice=format_to_step(
+                    trigger,
+                    tick,
+                    precision=int(pp) if pp is not None else None,
+                ),
+                quantity=format_to_step(
+                    quantity,
+                    step,
+                    precision=int(qp) if qp is not None else None,
+                ),
+                reduceOnly="true",
+                workingType="MARK_PRICE",
+            )
+
+        if stop and qty_total > 0:
+            try:
+                sl = _algo("STOP_MARKET", float(stop), qty_total)
+                placed.append(
+                    {
+                        "kind": "stop",
+                        "algoId": sl.get("algoId"),
+                        "triggerPrice": sl.get("triggerPrice"),
+                        "quantity": sl.get("quantity"),
+                        "orderType": sl.get("orderType") or "STOP_MARKET",
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"stop:{exc}")
+
+        remain = qty_total
+        tp_rows = list(tps or [])
+        for i, row in enumerate(tp_rows):
+            px = float(row.get("price") or 0)
+            pct = float(row.get("close_pct") or row.get("exit_pct") or 0)
+            if px <= 0 or pct <= 0 or remain <= 0:
+                continue
+            if i == len(tp_rows) - 1:
+                q = remain
+            else:
+                q = float(
+                    format_to_step(
+                        qty_total * (pct / 100.0),
+                        step,
+                        precision=int(qp) if qp is not None else None,
+                    )
+                )
+                remain = float(
+                    format_to_step(
+                        max(0.0, remain - q),
+                        step,
+                        precision=int(qp) if qp is not None else None,
+                    )
+                )
+            if q <= 0:
+                continue
+            try:
+                tp = _algo("TAKE_PROFIT_MARKET", px, q)
+                placed.append(
+                    {
+                        "kind": "take_profit",
+                        "label": row.get("label"),
+                        "algoId": tp.get("algoId"),
+                        "triggerPrice": tp.get("triggerPrice"),
+                        "quantity": tp.get("quantity"),
+                        "orderType": tp.get("orderType") or "TAKE_PROFIT_MARKET",
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"tp:{row.get('label') or i}:{exc}")
+
+        return {
+            "ok": bool(placed) and not errors,
+            "partial_ok": bool(placed),
+            "orders": placed,
+            "errors": errors,
+            "endpoint": "/fapi/v1/algoOrder",
+            "rule": "live_sl_tp_via_algo_conditional_orders",
+        }
+
     def place(
         self,
         *,
@@ -228,17 +346,48 @@ class ExecutionEngine:
                     "assumed_success": False,
                     "confirmed": False,
                 }
+            status = str(exchange_order.get("status") or "").upper()
+            filled_qty = float(exchange_order.get("executedQty") or 0)
+            live_confirmed = status in {"FILLED", "PARTIALLY_FILLED"} and (
+                filled_qty > 0 or bool(exchange_order.get("orderId"))
+            )
+            avg_px = float(exchange_order.get("avgPrice") or 0) or use_price
+            if live_confirmed and filled_qty <= 0:
+                filled_qty = use_qty
             ack = self.safety.acknowledge(
                 preflight=preflight,
                 exchange_response={
                     "ok": True,
+                    "confirmed": live_confirmed,
                     "orderId": exchange_order.get("orderId"),
+                    "order_id": exchange_order.get("orderId"),
                     "status": exchange_order.get("status"),
                     "avgPrice": exchange_order.get("avgPrice"),
                     "executedQty": exchange_order.get("executedQty"),
                     "raw": exchange_order,
                 },
             )
+            brackets: dict[str, Any] = {"ok": False, "skipped": True}
+            if ack.get("ok") and live_confirmed:
+                brackets = self.place_live_brackets(
+                    symbol=symbol,
+                    side=side,
+                    qty=filled_qty or use_qty,
+                    stop=float(stop),
+                    tps=list(tps or []),
+                    filters=filt,
+                )
+            position = {
+                "id": f"live-{exchange_order.get('orderId')}",
+                "symbol": symbol.upper(),
+                "side": str(side).upper(),
+                "qty": filled_qty or use_qty,
+                "entry": avg_px,
+                "stop": float(stop),
+                "status": "open" if live_confirmed else "unknown",
+                "mode": "live",
+                "order_id": exchange_order.get("orderId"),
+            }
             return {
                 "engine": self.name,
                 "mode": "live",
@@ -257,6 +406,8 @@ class ExecutionEngine:
                     "symbol": exchange_order.get("symbol"),
                     "side": exchange_order.get("side"),
                 },
+                "position": position if live_confirmed else None,
+                "live_brackets": brackets,
                 "stop": stop,
                 "take_profits": tps,
                 "multi_tp": multi_tp,

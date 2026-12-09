@@ -137,6 +137,20 @@ class BinancePrivateClient:
         data = self._request("POST", "/fapi/v1/order", params)
         return data if isinstance(data, dict) else {"raw": data}
 
+    def place_algo_order(self, **params: Any) -> dict[str, Any]:
+        """Conditional TP/SL via POST /fapi/v1/algoOrder (Binance Futures migration)."""
+        body = dict(params)
+        body.setdefault("algoType", "CONDITIONAL")
+        data = self._request("POST", "/fapi/v1/algoOrder", body)
+        return data if isinstance(data, dict) else {"raw": data}
+
+    def open_algo_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if symbol:
+            params["symbol"] = symbol.upper()
+        data = self._request("GET", "/fapi/v1/openAlgoOrders", params)
+        return data if isinstance(data, list) else []
+
     def connectivity_test(self) -> dict[str, Any]:
         """Signed smoke test — no orders placed."""
         out: dict[str, Any] = {

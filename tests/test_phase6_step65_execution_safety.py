@@ -263,3 +263,52 @@ def test_parse_symbol_filters_market_lot_integer():
     assert out["ok"] is True
     assert out["quantized"]["qty"] == 92.0
     assert out["quantized"]["qty_str"] == "92"
+
+
+class _FakeAlgoPrivate:
+    configured = True
+
+    def __init__(self):
+        self.calls = []
+
+    def place_algo_order(self, **params):
+        self.calls.append(params)
+        return {
+            "algoId": len(self.calls),
+            "orderType": params.get("type"),
+            "triggerPrice": params.get("triggerPrice"),
+            "quantity": params.get("quantity"),
+        }
+
+
+def test_place_live_brackets_uses_algo_api():
+    broker = PaperBroker(capital=300.0, paper_mode=True, leverage=5.0)
+    private = _FakeAlgoPrivate()
+    engine = ExecutionEngine(broker, private_client=private)
+    out = engine.place_live_brackets(
+        symbol="PONSUSDT",
+        side="LONG",
+        qty=92,
+        stop=0.1397,
+        tps=[
+            {"label": "TP1", "price": 0.1479, "close_pct": 30},
+            {"label": "TP2", "price": 0.1502, "close_pct": 30},
+            {"label": "TP3", "price": 0.1525, "close_pct": 25},
+            {"label": "TP4", "price": 0.1547, "close_pct": 15},
+        ],
+        filters={
+            "tick_size": 0.0001,
+            "step_size": 1.0,
+            "market_step_size": 1.0,
+            "quantity_precision": 0,
+            "price_precision": 7,
+            "source": "exchangeInfo",
+        },
+    )
+    assert out["partial_ok"] is True
+    assert len(private.calls) == 5
+    assert private.calls[0]["type"] == "STOP_MARKET"
+    assert private.calls[0]["algoType"] == "CONDITIONAL"
+    assert private.calls[0]["quantity"] == "92"
+    assert private.calls[1]["type"] == "TAKE_PROFIT_MARKET"
+    assert sum(int(float(c["quantity"])) for c in private.calls[1:]) == 92
