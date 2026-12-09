@@ -47,14 +47,15 @@ class FuturesSettings:
     dashboard_watchlist_size: int = 100
     min_quote_volume_24h: float = 1_000_000.0
 
-    # Sizing — $6 margin × 5x ≈ $30 notional
-    margin_per_trade_usdt: float = 6.0
+    # Sizing — fee ∝ notional (margin×leverage), not win rate.
+    # Default $5 × 5x ≈ $25 notional keeps absolute fees low with up to 5 concurrent.
+    margin_per_trade_usdt: float = 5.0
     default_leverage: int = 5
     max_leverage: int = 10
-    max_position_notional_usdt: float = 30.0
+    max_position_notional_usdt: float = 25.0
     margin_type: str = "CROSSED"
     position_mode: str = "ONE_WAY"
-    max_simultaneous_positions: int = 3
+    max_simultaneous_positions: int = 5
 
     # Direction + signal floor
     allow_long: bool = True
@@ -314,7 +315,9 @@ def load_settings() -> FuturesSettings:
     else:
         mode = "paper"
 
-    margin = _env_float("FUTURES_MARGIN_PER_TRADE_USDT", 6.0)
+    # Fee-aware default: $5 margin × 5x. Smaller margin ⇒ lower absolute commission;
+    # fee rate vs TP/SL % is unchanged by size — churn still dominates fee bleed.
+    margin = _env_float("FUTURES_MARGIN_PER_TRADE_USDT", 5.0)
     leverage = max(1, min(10, _env_int("FUTURES_LEVERAGE", 5)))
     max_lev = max(leverage, min(10, _env_int("FUTURES_MAX_LEVERAGE", 10)))
     leverage = min(leverage, max_lev)
@@ -343,8 +346,8 @@ def load_settings() -> FuturesSettings:
         max_leverage=max_lev,
         max_position_notional_usdt=notional,
         margin_type=margin_type if margin_type in {"CROSSED", "ISOLATED"} else "CROSSED",
-        max_simultaneous_positions=_env_int(
-            "FUTURES_MAX_POSITIONS", 3 if strategy in {"vbr", "smart"} else 5
+        max_simultaneous_positions=max(
+            1, min(10, _env_int("FUTURES_MAX_POSITIONS", 5))
         ),
         allow_long=_env_bool("FUTURES_ALLOW_LONG", True),
         allow_short=_env_bool("FUTURES_ALLOW_SHORT", True),
