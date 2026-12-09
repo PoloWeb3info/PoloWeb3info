@@ -27,22 +27,44 @@ function showPage(page) {
   localStorage.setItem("afp_page", id);
   if (id === "market") {
     // TradingView needs visible container to size correctly
-    setTimeout(() => mountTradingView(tvSymbol || "BTCUSDT"), 40);
+    const base = window.__afpSelected || fromTvSymbol(tvSymbol) || "BTCUSDT";
+    setTimeout(() => mountTradingView(base), 40);
   }
 }
 
+/** Normalize any coin / TV symbol → bare USDT-M pair e.g. BTCUSDT */
+function toBinancePair(symbol) {
+  let s = String(symbol || "BTCUSDT").trim().toUpperCase();
+  // Strip TV forms: BINANCE:BTCUSDT.P · BINANCE:BTCUSDTPERP · already-converted garbage
+  s = s.replace(/^BINANCE:/, "");
+  s = s.replace(/\.P$/, "").replace(/PERP$/, "");
+  s = s.replace(/[^A-Z0-9]/g, "");
+  // Undo mangled remount: BINANCEBTCUSDTP / BINANCEBTCUSDTPUSDT
+  s = s.replace(/^BINANCE/, "");
+  if (s.endsWith("PUSDT")) s = s.slice(0, -5) + "USDT"; // XXXPUSDT → XXXUSDT
+  else if (s.endsWith("USDTP")) s = s.slice(0, -1); // BTCUSDTP → BTCUSDT
+  if (!s.endsWith("USDT")) s = `${s}USDT`;
+  if (!/^[A-Z0-9]+USDT$/.test(s) || s === "USDT") s = "BTCUSDT";
+  return s;
+}
+
 function toTvSymbol(symbol) {
-  const raw = String(symbol || "BTCUSDT").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const base = raw.endsWith("USDT") ? raw : `${raw}USDT`;
-  return `BINANCE:${base}.P`;
+  return `BINANCE:${toBinancePair(symbol)}.P`;
+}
+
+function fromTvSymbol(symbol) {
+  if (!symbol) return "";
+  return toBinancePair(symbol);
 }
 
 function mountTradingView(symbol) {
   const host = $("tvChart");
   if (!host || typeof TradingView === "undefined") return;
-  const sym = toTvSymbol(symbol);
+  const pair = toBinancePair(symbol);
+  const sym = `BINANCE:${pair}.P`;
   if (tvWidget && tvSymbol === sym && host.querySelector("iframe")) return;
   tvSymbol = sym;
+  window.__afpSelected = pair;
   host.innerHTML = "";
   tvWidget = new TradingView.widget({
     container_id: "tvChart",
@@ -1633,7 +1655,7 @@ async function refresh() {
   const cc = state.control_center || {};
   $("bal").textContent = money(cc.total_account_balance != null ? cc.total_account_balance : state.capital);
   $("openN").textContent = String(cc.active_positions != null ? cc.active_positions : (state.broker.open_positions || []).length);
-  $("mode").textContent = state.paper_mode ? "PAPER" : "LIVE?";
+  $("mode").textContent = state.paper_mode ? "PAPER" : state.live_armed ? "LIVE" : "LIVE*";
   const riskSt = (cc.current_risk_status || {}).status;
   $("risk").textContent = riskSt || (state.trading_enabled ? "Armed" : "Safe");
   const ls = state.last_scan || {};
