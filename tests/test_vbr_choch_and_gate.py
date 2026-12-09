@@ -28,7 +28,9 @@ def test_choch_confirms_same_side() -> None:
         ],
         "active": {"price": 1.25, "direction": "bullish", "side": "BUY", "time": 1_700_000_100},
     }
-    got = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_200, max_age_sec=72 * 3600)
+    got = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_200, max_age_sec=72 * 3600,
+        require_hh_ll=False,
+    )
     assert got["ok"] is True
     assert got["level"] == 1.25
 
@@ -39,7 +41,9 @@ def test_choch_rejects_against_side() -> None:
             {"event_type": "CHoCH", "direction": "bearish", "level": 1.1, "open_time": 1_700_000_100}
         ]
     }
-    got = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_200, max_age_sec=72 * 3600)
+    got = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_200, max_age_sec=72 * 3600,
+        require_hh_ll=False,
+    )
     assert got["ok"] is False
     assert got["reason"] == "choch_against_side"
 
@@ -53,16 +57,20 @@ def test_newest_choch_wins_not_older_same_side() -> None:
         ],
         "active": {"price": 1.2, "direction": "bullish", "side": "BUY", "time": 1_700_000_500},
     }
-    sell = choch_confirms_vbr_side(overlay, side="SELL", now_ts=1_700_000_600, max_age_sec=72 * 3600)
+    sell = choch_confirms_vbr_side(overlay, side="SELL", now_ts=1_700_000_600, max_age_sec=72 * 3600,
+        require_hh_ll=False,
+    )
     assert sell["ok"] is False
     assert sell["reason"] == "choch_against_side"
-    buy = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_600, max_age_sec=72 * 3600)
+    buy = choch_confirms_vbr_side(overlay, side="BUY", now_ts=1_700_000_600, max_age_sec=72 * 3600,
+        require_hh_ll=False,
+    )
     assert buy["ok"] is True
     assert buy["level"] == 1.2
 
 
 def test_decide_requires_choch_when_enabled() -> None:
-    settings = FuturesSettings(vbr_require_choch=True, min_signal_score=80)
+    settings = FuturesSettings(vbr_require_choch=True, vbr_require_hh_ll=False, min_signal_score=80)
     rejected = decide_from_vbr(_vbr_ok("BUY"), settings=settings, choch_overlay={"events": []}, now_ts=1_700_001_000)
     assert rejected.ok is False
     assert rejected.reason == "missing_choch_confirm"

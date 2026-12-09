@@ -249,7 +249,17 @@
       choch_against_side: { icon: "C", cls: "wait", text: "CHoCH against VBR side — no place" },
       choch_confirm_stale: { icon: "C", cls: "wait", text: "CHoCH too old — need fresh confirm" },
       choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH chart-only — not in place path" },
-      choch_level_confirmed: { icon: "C", cls: "ok", text: "CHoCH level confirms VBR side" },
+      choch_level_confirmed: { icon: "C", cls: "ok", text: "CHoCH on HH/LL confirms VBR side" },
+      choch_level_not_hh: {
+        icon: "HH",
+        cls: "bad",
+        text: "CHoCH not on HH — no BUY place",
+      },
+      choch_level_not_ll: {
+        icon: "LL",
+        cls: "bad",
+        text: "CHoCH not on LL — no SELL place",
+      },
       vbr_ok_waiting_choch: { icon: "C", cls: "wait", text: "Need CHoCH with VBR before place" },
       vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
       vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
@@ -595,6 +605,8 @@
       "choch_against_side",
       "choch_confirm_stale",
       "vbr_ok_waiting_choch",
+      "choch_level_not_hh",
+      "choch_level_not_ll",
     ]);
     if (chochReasons.has(reason) || vReason === "vbr_strong_break" || vReason === "vbr_retest_hold") {
       return { step: "choch", side, note: note(side, volTxt, reason || vReason) };
@@ -651,7 +663,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "Ready to place (HH/LL break + vol 1.5× + same-side CHoCH)",
+        mean: "HH/LL strong-break + vol≥1.5× + CHoCH on HH/LL",
         rows: [],
         group: "action",
       },
@@ -659,7 +671,7 @@
         id: "choch",
         ico: "⇄",
         label: "CHoCH",
-        mean: "Break ok — waiting same-side CHoCH confirm",
+        mean: "Break ok — waiting same-side CHoCH on HH (buy) / LL (sell)",
         rows: [],
         group: "action",
       },
@@ -1726,9 +1738,9 @@
     }
     $("interval").value = c.interval || "1h";
     $("chart-source").value = c.chart_source || "live";
-    $("sl-pct").value = c.stop_loss_pct ?? 1.5;
+    $("sl-pct").value = c.stop_loss_pct ?? 0.7;
     if ($("tp-pct")) {
-      $("tp-pct").value = c.take_profit_pct ?? 1.5;
+      $("tp-pct").value = c.take_profit_pct ?? 1.2;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value =
@@ -2513,11 +2525,11 @@
           position = m.position || position;
           text = m.text || m.label || "";
         } else if (m.kind === "choch") {
-          // Chart-only CHoCH — visible label so user can compare vs VBR
+          // CHoCH + HH/LL label (same structure series as VBR place gate)
           shape = m.shape || (sell ? "arrowDown" : "arrowUp");
           color = m.color || (sell ? "#c084fc" : "#22d3ee");
           position = m.position || position;
-          text = "CHoCH";
+          text = m.text || (m.structure_label ? `CHoCH ${m.structure_label}` : "CHoCH");
         } else if (m.kind === "reject") {
           // skip reject text noise on chart
           return;
@@ -3113,7 +3125,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.value) || 1.5,
+        take_profit_pct: Number($("tp-pct")?.value) || 1.2,
         trigger_type: $("trigger-type").value,
         mode,
       }),

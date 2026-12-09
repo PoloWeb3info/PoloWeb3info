@@ -113,6 +113,7 @@ def decide_from_vbr(
             break_time=vbr_dict.get("break_time"),
             max_age_sec=max_age,
             now_ts=float(now_ts if now_ts is not None else _time.time()),
+            require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
         )
         choch_meta.update(confirm)
         if not confirm.get("ok"):

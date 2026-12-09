@@ -11,6 +11,7 @@ from futures_ai_bot.structure.types import (
     StructureCharacter,
     StructureEvent,
     StructureSnapshot,
+    SwingLabel,
     SwingPoint,
 )
 
@@ -57,6 +58,24 @@ def _character_from_labels(swings: list[SwingPoint]) -> StructureCharacter:
     return "chop"
 
 
+def _swing_label_at(
+    swings: list[SwingPoint],
+    price: float,
+    *,
+    kind: str | None = None,
+) -> SwingLabel | None:
+    """Newest swing label matching price (and optional high/low kind)."""
+    label: SwingLabel | None = None
+    px = float(price)
+    tol = max(abs(px) * 1e-9, 1e-12)
+    for s in swings:
+        if kind is not None and s.kind != kind:
+            continue
+        if abs(float(s.price) - px) <= tol:
+            label = s.label
+    return label
+
+
 def analyze_structure(
     candles: list[Candle] | list[dict[str, Any]],
     *,
@@ -96,8 +115,10 @@ def analyze_structure(
     character: StructureCharacter = "unknown"
     last_high: float | None = None
     last_low: float | None = None
-    last_hl: float | None = None  # last higher-low price (bull invalidation)
-    last_lh: float | None = None  # last lower-high price (bear invalidation)
+    last_hl: float | None = None  # last higher-low price
+    last_lh: float | None = None  # last lower-high price
+    last_hh: float | None = None  # last higher-high (preferred CHoCH/VBR align)
+    last_ll: float | None = None  # last lower-low
     # BOS arming: only one BOS per swing level until a new pivot refreshes it
     bos_high_armed = False
     bos_low_armed = False
@@ -114,11 +135,15 @@ def analyze_structure(
                 bos_high_armed = True  # new swing high → may BOS once
                 if s.label == "LH":
                     last_lh = s.price
+                if s.label == "HH":
+                    last_hh = s.price
             else:
                 last_low = s.price
                 bos_low_armed = True  # new swing low → may BOS once
                 if s.label == "HL":
                     last_hl = s.price
+                if s.label == "LL":
+                    last_ll = s.price
             character = _character_from_labels(swings[: swing_i + 1])
             swing_i += 1
 
@@ -126,6 +151,7 @@ def analyze_structure(
         # Need both sides to define structure events.
         if last_high is None or last_low is None:
             continue
+        seen = swings[:swing_i]
 
         if character == "bullish":
             if bos_high_armed and _broke_above(
@@ -142,14 +168,23 @@ def analyze_structure(
                         note="close_above_swing_high"
                         if break_mode == "close"
                         else "wick_above_swing_high",
+                        structure_label=_swing_label_at(seen, last_high, kind="high"),
                     )
                 )
                 # Disarm until a newer swing high confirms (no consecutive BOS spam).
                 bos_high_armed = False
-            inv = last_hl if last_hl is not None else last_low
+            # Prefer LL for bearish CHoCH (place-aligned); else HL / last_low for chart
+            inv = (
+                last_ll
+                if last_ll is not None
+                else last_hl
+                if last_hl is not None
+                else last_low
+            )
             if inv is not None and _broke_below(
                 c, inv, break_mode, min_break=_min_break_distance(inv, min_break_pct)
             ):
+                lab = _swing_label_at(seen, inv, kind="low")
                 events.append(
                     StructureEvent(
                         event_type="CHoCH",
@@ -158,7 +193,16 @@ def analyze_structure(
                         open_time=int(c.open_time),
                         level=float(inv),
                         break_mode=break_mode,
-                        note="close_below_hl" if break_mode == "close" else "wick_below_hl",
+                        note=(
+                            "close_below_ll"
+                            if lab == "LL"
+                            else "close_below_hl"
+                            if lab == "HL"
+                            else "close_below_swing_low"
+                        )
+                        if break_mode == "close"
+                        else "wick_below_swing_low",
+                        structure_label=lab,
                     )
                 )
                 character = "bearish"
@@ -180,13 +224,22 @@ def analyze_structure(
                         note="close_below_swing_low"
                         if break_mode == "close"
                         else "wick_below_swing_low",
+                        structure_label=_swing_label_at(seen, last_low, kind="low"),
                     )
                 )
                 bos_low_armed = False
-            inv = last_lh if last_lh is not None else last_high
+            # Prefer HH for bullish CHoCH (place-aligned); else LH / last_high for chart
+            inv = (
+                last_hh
+                if last_hh is not None
+                else last_lh
+                if last_lh is not None
+                else last_high
+            )
             if inv is not None and _broke_above(
                 c, inv, break_mode, min_break=_min_break_distance(inv, min_break_pct)
             ):
+                lab = _swing_label_at(seen, inv, kind="high")
                 events.append(
                     StructureEvent(
                         event_type="CHoCH",
@@ -195,46 +248,61 @@ def analyze_structure(
                         open_time=int(c.open_time),
                         level=float(inv),
                         break_mode=break_mode,
-                        note="close_above_lh" if break_mode == "close" else "wick_above_lh",
+                        note=(
+                            "close_above_hh"
+                            if lab == "HH"
+                            else "close_above_lh"
+                            if lab == "LH"
+                            else "close_above_swing_high"
+                        )
+                        if break_mode == "close"
+                        else "wick_above_swing_high",
+                        structure_label=lab,
                     )
                 )
                 character = "bullish"
                 last_hl = last_low
                 bos_high_armed = last_high is not None
         else:
-            # Chop / unknown: allow first decisive close break to seed character via CHoCH-like note
+            # Chop / unknown: prefer HH up / LL down for place-aligned CHoCH seed
+            up_lvl = last_hh if last_hh is not None else last_high
+            dn_lvl = last_ll if last_ll is not None else last_low
             up = _broke_above(
-                c, last_high, break_mode, min_break=_min_break_distance(last_high, min_break_pct)
+                c, up_lvl, break_mode, min_break=_min_break_distance(up_lvl, min_break_pct)
             )
             dn = _broke_below(
-                c, last_low, break_mode, min_break=_min_break_distance(last_low, min_break_pct)
+                c, dn_lvl, break_mode, min_break=_min_break_distance(dn_lvl, min_break_pct)
             )
             if up and dn:
                 notes.append(f"ambiguous_break_at_{i}")
             elif up:
+                lab = _swing_label_at(seen, up_lvl, kind="high")
                 events.append(
                     StructureEvent(
                         event_type="CHoCH",
                         direction="bullish",
                         index=i,
                         open_time=int(c.open_time),
-                        level=float(last_high),
+                        level=float(up_lvl),
                         break_mode=break_mode,
                         note="break_up_from_unclear",
+                        structure_label=lab,
                     )
                 )
                 character = "bullish"
                 bos_high_armed = False  # this break already consumed the level
             elif dn:
+                lab = _swing_label_at(seen, dn_lvl, kind="low")
                 events.append(
                     StructureEvent(
                         event_type="CHoCH",
                         direction="bearish",
                         index=i,
                         open_time=int(c.open_time),
-                        level=float(last_low),
+                        level=float(dn_lvl),
                         break_mode=break_mode,
                         note="break_down_from_unclear",
+                        structure_label=lab,
                     )
                 )
                 character = "bearish"
@@ -247,9 +315,9 @@ def analyze_structure(
 
     invalidation: float | None
     if character == "bullish":
-        invalidation = last_hl if last_hl is not None else last_low
+        invalidation = last_ll if last_ll is not None else last_hl if last_hl is not None else last_low
     elif character == "bearish":
-        invalidation = last_lh if last_lh is not None else last_high
+        invalidation = last_hh if last_hh is not None else last_lh if last_lh is not None else last_high
     else:
         invalidation = None
 

@@ -169,7 +169,9 @@ def test_break_entry_disabled_no_forming_entry() -> None:
 
 
 def test_decide_strong_break_needs_choch() -> None:
-    settings = FuturesSettings(vbr_require_choch=True, min_signal_score=80)
+    settings = FuturesSettings(
+        vbr_require_choch=True, vbr_require_hh_ll=True, min_signal_score=80
+    )
     vbr = {
         "ok": True,
         "state": "ENTRY_SIGNAL",
@@ -185,7 +187,13 @@ def test_decide_strong_break_needs_choch() -> None:
     assert rejected.ok is False
     overlay = {
         "events": [
-            {"event_type": "CHoCH", "direction": "bullish", "level": 99.0, "open_time": 1_699_999_000}
+            {
+                "event_type": "CHoCH",
+                "direction": "bullish",
+                "level": 99.0,
+                "open_time": 1_699_999_000,
+                "structure_label": "HH",
+            }
         ]
     }
     ok = decide_from_vbr(vbr, settings=settings, choch_overlay=overlay, now_ts=1_700_001_000)

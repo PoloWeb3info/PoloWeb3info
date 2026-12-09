@@ -85,8 +85,8 @@ class DashboardControls:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "1h"
-    stop_loss_pct: float = 1.5
-    take_profit_pct: float = 1.5
+    stop_loss_pct: float = 0.7
+    take_profit_pct: float = 1.2
     chart_source: str = "live"  # live public fapi | demo
     kill_switch: bool = False
     trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE
@@ -770,13 +770,16 @@ class BotHub:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
         # CHoCH levels on chart + AND-gate confirm when VBR_REQUIRE_CHOCH=1
+        # Same pivot_n as VBR so HH/LL labels match the place gate.
         require_choch = bool(getattr(settings, "vbr_require_choch", True))
+        require_hh_ll = bool(getattr(settings, "vbr_require_hh_ll", True))
         choch_overlay = build_choch_chart_overlay(
             candles_s,
-            pivot_n=int(settings.structure_pivot_n),
+            pivot_n=int(settings.vbr_pivot_n),
             min_break_pct=float(settings.structure_min_break_pct),
             max_events=3,
             place_confirm=require_choch,
+            require_hh_ll=require_hh_ll,
         )
 
         vbr = compute_breakout_retest(
