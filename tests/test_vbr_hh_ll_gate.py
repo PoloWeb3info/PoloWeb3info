@@ -94,23 +94,24 @@ def test_strong_break_hh_places() -> None:
 def test_lh_break_misses_when_higher_hh_exists() -> None:
     """LH below a real HH still misses — only HH break is Live when HH exists."""
     rows = _flat(55, base=95.0)
-    _carve_high(rows, 12, 100.0)  # first high (unlabeled)
-    _carve_high(rows, 22, 120.0)  # HH
-    _carve_high(rows, 32, 110.0)  # LH below HH
-    rows.append(_c(55, 109, 112.5, 108.5, 110.04, v=400))  # breaks LH only
+    _carve_high(rows, 16, 100.0)  # first high (unlabeled)
+    _carve_high(rows, 28, 108.0)  # HH
+    _carve_high(rows, 40, 104.0)  # LH below HH
+    rows.append(_c(55, 103.5, 105.0, 103.0, 104.04, v=400))  # breaks LH only
     snap = compute_breakout_retest(
         rows,
         require_htf=False,
         pivot_n=5,
         min_swing_atr=0.0,
-        level_mode="extreme",
+        # latest → raw level is newest LH; HH gate still selects HH@108
+        level_mode="latest",
         vol_mult=1.5,
         allow_break_entry=True,
         max_chase_pct=0.0005,
         min_break_atr=0.0,
         require_hh_ll=True,
     )
-    assert snap.ok is False
+    assert snap.ok is False, (snap.reason, snap.rejects, snap.notes, snap.level)
     assert snap.reason == "vbr_level_not_hh"
     assert "level_not_hh" in snap.rejects
     assert any(m.get("text") == "MISS" for m in snap.markers)
