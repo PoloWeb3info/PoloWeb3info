@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.7"
+    VERSION = "0.8.8"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -404,7 +404,7 @@ class CoreOrchestrator:
             # Sleep short slices so candle-close window is catchable without busy loop
             self._stop.wait(2.0)
 
-    def refresh_scan(self, trigger: str = "manual") -> None:
+    def refresh_scan(self, trigger: str = "manual") -> dict[str, Any]:
         scanner = SelectiveScanner(
             self.client,
             universe_size=self.settings.scan_universe_size,
@@ -416,13 +416,61 @@ class CoreOrchestrator:
             decision=self.decision,
             futures_intel=self.futures_intel,
         )
-        result = scanner.run()
+        try:
+            result = scanner.run()
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                self.error = f"scan_failed:{type(exc).__name__}: {exc}"
+                self.last_scan = {
+                    "ts": time.time(),
+                    "trigger": trigger,
+                    "ok": False,
+                    "error": str(exc),
+                    "watchlist_size": len(self.watchlist or []),
+                    "idle": True,
+                }
+            self.audit.log_action("scan_error", {"error": str(exc), "trigger": trigger})
+            return dict(self.last_scan)
+        # If scanner returned ticker-only soft rows, pad watchlist up to target from universe
+        watch = list(result.watchlist or [])
+        if len(watch) < self.settings.watchlist_size:
+            try:
+                uni = self.market_data.universe(
+                    self.settings.scan_universe_size, self.settings.min_quote_volume_usdt
+                )
+            except Exception:  # noqa: BLE001
+                uni = []
+            have = {w.get("symbol") for w in watch}
+            for row in uni:
+                if len(watch) >= self.settings.watchlist_size:
+                    break
+                sym = row.get("symbol")
+                if not sym or sym in have:
+                    continue
+                watch.append(
+                    {
+                        "symbol": sym,
+                        "decision": "WAIT",
+                        "score": 0.0,
+                        "priority": float(row.get("quote_volume") or 0) / 1e9,
+                        "last_close": float(row.get("last") or 0),
+                        "quote_volume": row.get("quote_volume"),
+                        "change_pct": row.get("change_pct"),
+                        "should_trade": False,
+                        "selected_for_trade": False,
+                        "filter_passed": False,
+                        "pass": "universe_pad",
+                        "reasons": ["listed_from_ticker_universe"],
+                    }
+                )
+                have.add(sym)
         with self._lock:
-            self.watchlist = result.watchlist
+            self.watchlist = watch
             self.trade_candidates = list(result.trade_candidates or [])
             self.last_scan = {
                 "ts": time.time(),
                 "trigger": trigger,
+                "ok": True,
                 "phase": 5,
                 "step": "5.1",
                 "universe_size": result.universe_size,
@@ -431,9 +479,9 @@ class CoreOrchestrator:
                 "deep_scanned": result.deep_scanned,
                 "filtered_out": result.filtered_out,
                 "filter_board": dict(result.filter_board or {}),
-                "watchlist_size": len(result.watchlist),
+                "watchlist_size": len(watch),
                 "actionable": sum(
-                    1 for w in result.watchlist if w.get("decision") in {"LONG", "SHORT"}
+                    1 for w in watch if w.get("decision") in {"LONG", "SHORT"}
                 ),
                 "trade_candidates": list(result.trade_candidates or []),
                 "selection": dict(result.selection or {}),
@@ -442,17 +490,18 @@ class CoreOrchestrator:
                     "scan_interval_sec": self.policy.scan_interval_sec,
                     "mode": "candle_close_event_interval",
                 },
-                "rule": "market_wide_ten_filters_then_top_5_10",
+                "rule": "market_wide_ten_filters_then_top_watchlist",
             }
             self.error = None
             # Prefer best trade candidate for detail focus; else top watchlist
             if result.trade_candidates:
                 self.selected = result.trade_candidates[0]["symbol"]
-            elif not self.selected and result.watchlist:
-                self.selected = result.watchlist[0]["symbol"]
+            elif not self.selected and watch:
+                self.selected = watch[0]["symbol"]
             selected = self.selected
-        self.bus.publish("scan_complete", self.last_scan)
-        self.audit.log_action("scan", self.last_scan)
+            last = dict(self.last_scan)
+        self.bus.publish("scan_complete", last)
+        self.audit.log_action("scan", last)
         if selected:
             try:
                 self._refresh_detail(selected, trigger=f"scan:{trigger}")
@@ -468,6 +517,7 @@ class CoreOrchestrator:
             self.maybe_auto_place_after_scan(trigger=trigger)
         except Exception as exc:  # noqa: BLE001
             self.audit.log_action("auto_place_error", {"error": str(exc), "trigger": trigger})
+        return last
 
     def sync_live_account(self, *, force: bool = False) -> dict[str, Any]:
         """Pull real Binance USDT-M wallet into broker capital for Control Center."""

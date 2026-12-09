@@ -21,8 +21,8 @@ class Hub:
     def stop(self) -> None:
         self.core.stop()
 
-    def refresh_scan(self) -> None:
-        self.core.refresh_scan(trigger="manual")
+    def refresh_scan(self) -> dict[str, Any]:
+        return self.core.refresh_scan(trigger="manual")
 
     def select(self, symbol: str) -> None:
         self.core.select(symbol)

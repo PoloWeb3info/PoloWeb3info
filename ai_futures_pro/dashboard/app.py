@@ -1466,8 +1466,14 @@ def scan_now(
     x_session_token: str | None = Header(default=None),
 ) -> dict:
     _require_admin(authorization, x_session_token)
-    hub.refresh_scan()
-    return {"ok": True, "last_scan": hub.state()["last_scan"]}
+    try:
+        last = hub.refresh_scan()
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"ok": False, "error": f"{type(exc).__name__}: {exc}", "assumed_success": False},
+            status_code=200,
+        )
+    return {"ok": True, "last_scan": last, "assumed_success": False}
 
 
 @app.post("/api/paper/place")

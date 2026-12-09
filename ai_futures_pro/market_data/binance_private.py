@@ -61,20 +61,41 @@ class BinancePrivateClient:
             p["timestamp"] = int(time.time() * 1000)
             p["recvWindow"] = int(p.get("recvWindow") or 5000)
             p["signature"] = self._sign(p)
-        r = self._client.request(method.upper(), path, params=p)
-        try:
-            data = r.json()
-        except Exception:  # noqa: BLE001
-            data = {"raw": r.text}
-        if r.status_code >= 400:
-            msg = data.get("msg") if isinstance(data, dict) else r.text
-            raise RuntimeError(f"binance_http_{r.status_code}:{msg}")
-        return data
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            r = self._client.request(method.upper(), path, params=p)
+            try:
+                data = r.json()
+            except Exception:  # noqa: BLE001
+                data = {"raw": r.text}
+            if r.status_code in {418, 429}:
+                time.sleep(0.7 * (attempt + 1))
+                last_exc = RuntimeError(
+                    f"binance_http_{r.status_code}:{(data.get('msg') if isinstance(data, dict) else r.text)}"
+                )
+                # re-sign with fresh timestamp on retry
+                if signed:
+                    p["timestamp"] = int(time.time() * 1000)
+                    p["signature"] = self._sign(p)
+                continue
+            if r.status_code >= 400:
+                msg = data.get("msg") if isinstance(data, dict) else r.text
+                raise RuntimeError(f"binance_http_{r.status_code}:{msg}")
+            return data
+        if last_exc:
+            raise last_exc
+        return None
 
     def ping(self) -> dict[str, Any]:
-        r = self._client.get("/fapi/v1/ping")
+        for attempt in range(3):
+            r = self._client.get("/fapi/v1/ping")
+            if r.status_code in {418, 429}:
+                time.sleep(0.7 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            return {"ok": True}
         r.raise_for_status()
-        return {"ok": True}
+        return {"ok": False}
 
     def account(self) -> dict[str, Any]:
         data = self._request("GET", "/fapi/v2/account")

@@ -16,8 +16,8 @@ class MarketDataEngine:
         client: BinancePublicClient,
         cache: MemoryCache | RedisCache,
         *,
-        kline_ttl_sec: float = 25.0,
-        ticker_ttl_sec: float = 20.0,
+        kline_ttl_sec: float = 45.0,
+        ticker_ttl_sec: float = 45.0,
     ):
         self.client = client
         self.cache = cache
