@@ -36,6 +36,28 @@ class Hub:
     def ai_analysis_page(self, symbol: str | None = None) -> dict[str, Any]:
         return self.core.ai_analysis_page(symbol)
 
+    def live_trading_page(self) -> dict[str, Any]:
+        return self.core.live_trading_page()
+
+    def manual_close_position(self, position_id: str) -> dict[str, Any]:
+        return self.core.manual_close_position(position_id)
+
+    def partial_close_position(
+        self, position_id: str, *, qty: float | None = None, pct: float | None = None
+    ) -> dict[str, Any]:
+        return self.core.partial_close_position(position_id, qty=qty, pct=pct)
+
+    def modify_position_sl_tp(
+        self,
+        position_id: str,
+        *,
+        stop: float | None = None,
+        take_profits: list | None = None,
+    ) -> dict[str, Any]:
+        return self.core.modify_position_sl_tp(
+            position_id, stop=stop, take_profits=take_profits
+        )
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

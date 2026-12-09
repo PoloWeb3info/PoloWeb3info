@@ -44,6 +44,22 @@ class SelectBody(BaseModel):
     symbol: str
 
 
+class PartialCloseBody(BaseModel):
+    position_id: str
+    qty: float | None = None
+    pct: float | None = None
+
+
+class ModifySlTpBody(BaseModel):
+    position_id: str
+    stop: float | None = None
+    take_profits: list[dict] | None = None
+
+
+class PositionIdBody(BaseModel):
+    position_id: str
+
+
 def _token(authorization: str | None, x_token: str | None) -> str | None:
     if x_token:
         return x_token
@@ -85,7 +101,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase7_admin_control_center",
-        "step": "7.2",
+        "step": "7.3",
         "steps": [
             "3.1",
             "3.2",
@@ -111,6 +127,7 @@ def health() -> dict:
             "7",
             "7.1",
             "7.2",
+            "7.3",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -162,6 +179,48 @@ def analysis_page(
     return JSONResponse(hub.ai_analysis_page(symbol))
 
 
+@app.get("/api/live-trading")
+def live_trading(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 7.3 — Live Trading Page (paper open positions)."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.live_trading_page())
+
+
+@app.post("/api/live-trading/close")
+def live_trading_close(
+    body: PositionIdBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return hub.manual_close_position(body.position_id)
+
+
+@app.post("/api/live-trading/partial-close")
+def live_trading_partial_close(
+    body: PartialCloseBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return hub.partial_close_position(body.position_id, qty=body.qty, pct=body.pct)
+
+
+@app.post("/api/live-trading/modify-sl-tp")
+def live_trading_modify_sl_tp(
+    body: ModifySlTpBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return hub.modify_position_sl_tp(
+        body.position_id, stop=body.stop, take_profits=body.take_profits
+    )
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),
@@ -173,7 +232,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 7,
         "version": st.get("version"),
-        "step": "7.2",
+        "step": "7.3",
         "steps": [
             "3.1",
             "3.2",
@@ -199,6 +258,7 @@ def architecture(
             "7",
             "7.1",
             "7.2",
+            "7.3",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -363,6 +423,30 @@ def architecture(
             "model_probability_live_prediction": False,
             "disclaimer": "Model Probability is illustrative — not a live prediction",
             "rule": "advanced_analysis_page_per_selected_coin",
+        },
+        "live_trading_page": {
+            "step": "7.3",
+            "engine": "live_trading_page_v1",
+            "endpoint": "/api/live-trading",
+            "actions": [
+                "POST /api/live-trading/close",
+                "POST /api/live-trading/partial-close",
+                "POST /api/live-trading/modify-sl-tp",
+            ],
+            "fields": [
+                "entry_average_price",
+                "mark_price",
+                "liquidation_price",
+                "current_pnl",
+                "current_sl",
+                "active_tp",
+                "remaining_quantity",
+                "leverage",
+                "margin_used",
+            ],
+            "snapshot": st.get("live_trading"),
+            "paper_mode": True,
+            "rule": "mark_price_closes_only_never_invent_fills",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

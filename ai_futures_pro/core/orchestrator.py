@@ -39,7 +39,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.7.1"
+    VERSION = "0.7.2"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -170,6 +170,7 @@ class CoreOrchestrator:
             "Position Recovery 6.6": self.recovery.name,
             "Admin Control Center 7.1": "admin_control_center_v1",
             "AI Analysis Page 7.2": "ai_analysis_page_v1",
+            "Live Trading Page 7.3": "live_trading_page_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -661,9 +662,291 @@ class CoreOrchestrator:
         page = build_ai_analysis_page(detail, symbol=target or selected, klines=klines)
         return page
 
+    def live_trading_page(self) -> dict[str, Any]:
+        """Step 7.3 — Live Trading Page (paper open-position control)."""
+        from ai_futures_pro.dashboard.live_trading import build_live_trading_page
+
+        with self._lock:
+            positions = self.broker.open_positions_dicts()
+            lev = float(self.broker.leverage or self.settings.position_leverage or 5.0)
+            paper = bool(self.settings.paper_mode)
+        return build_live_trading_page(
+            open_positions=positions,
+            leverage=lev,
+            mark_fn=self.market_data.mark_price,
+            paper_mode=paper,
+        )
+
+    def manual_close_position(self, position_id: str) -> dict[str, Any]:
+        """Close entire paper position at mark — never invent fills."""
+        if not self.settings.paper_mode:
+            return {
+                "ok": False,
+                "error": "paper_mode_required",
+                "assumed_success": False,
+                "step": "7.3",
+            }
+        with self._lock:
+            pos = next(
+                (p for p in self.broker.positions if p.id == position_id and p.status == "open"),
+                None,
+            )
+            if pos is None:
+                return {"ok": False, "error": "position_not_found", "assumed_success": False}
+            symbol = pos.symbol
+            side = pos.side
+            qty = float(pos.qty)
+            entry = float(pos.entry)
+        mark = self.market_data.mark_price(symbol)
+        if mark is None:
+            return {
+                "ok": False,
+                "error": "mark_price_unavailable",
+                "assumed_success": False,
+                "fills_invented": False,
+            }
+        sign = 1.0 if side.upper() == "LONG" else -1.0
+        pnl = round((float(mark) - entry) * qty * sign, 6)
+        with self._lock:
+            applied = self.broker.apply_partial_close(
+                position_id,
+                closed_qty=qty,
+                fill_price=float(mark),
+                realized_pnl_delta=pnl,
+                close_all=True,
+            )
+            if applied.get("ok"):
+                self.stop_loss_mgr.sync.set_open_qty(position_id, 0.0)
+                pos_row = applied.get("position") or {}
+                self.store.upsert_position(
+                    position_id,
+                    symbol,
+                    side,
+                    "closed",
+                    pos_row,
+                )
+                self.audit.log_action(
+                    "manual_close",
+                    {**applied, "mark": mark, "fills_invented": False},
+                    symbol=symbol,
+                )
+                self.bus.publish("manual_close", {"position_id": position_id, "mark": mark})
+        return {
+            **applied,
+            "mark_price": mark,
+            "assumed_success": False,
+            "fills_invented": False,
+            "step": "7.3",
+            "action": "manual_close",
+            "live_trading": self.live_trading_page(),
+        }
+
+    def partial_close_position(
+        self, position_id: str, *, qty: float | None = None, pct: float | None = None
+    ) -> dict[str, Any]:
+        """Partial close at mark. Provide qty or pct (0-100)."""
+        if not self.settings.paper_mode:
+            return {
+                "ok": False,
+                "error": "paper_mode_required",
+                "assumed_success": False,
+                "step": "7.3",
+            }
+        with self._lock:
+            pos = next(
+                (p for p in self.broker.positions if p.id == position_id and p.status == "open"),
+                None,
+            )
+            if pos is None:
+                return {"ok": False, "error": "position_not_found", "assumed_success": False}
+            symbol = pos.symbol
+            side = pos.side
+            open_qty = float(pos.qty)
+            entry = float(pos.entry)
+            multi_tp = dict(pos.multi_tp) if pos.multi_tp else None
+            stop_mgmt = dict(pos.stop_mgmt) if pos.stop_mgmt else None
+            stop = float(pos.stop)
+        if pct is not None:
+            close_qty = open_qty * (float(pct) / 100.0)
+        elif qty is not None:
+            close_qty = float(qty)
+        else:
+            return {"ok": False, "error": "qty_or_pct_required", "assumed_success": False}
+        if close_qty <= 0:
+            return {"ok": False, "error": "invalid_qty", "assumed_success": False}
+        close_qty = min(close_qty, open_qty)
+        mark = self.market_data.mark_price(symbol)
+        if mark is None:
+            return {
+                "ok": False,
+                "error": "mark_price_unavailable",
+                "assumed_success": False,
+                "fills_invented": False,
+            }
+        sign = 1.0 if side.upper() == "LONG" else -1.0
+        pnl = round((float(mark) - entry) * close_qty * sign, 6)
+        remaining = max(0.0, open_qty - close_qty)
+        close_all = remaining <= 1e-12
+        if multi_tp is not None:
+            multi_tp = dict(multi_tp)
+            multi_tp["remaining_qty"] = remaining
+        if stop_mgmt is not None:
+            stop_mgmt = dict(stop_mgmt)
+            stop_mgmt["quantity"] = remaining
+            sync = self.stop_loss_mgr.sync.sync_stop_order(
+                position_id,
+                stop_price=stop,
+                quantity=remaining,
+                reason="partial_close_manual",
+            )
+            stop_mgmt["protective_order"] = sync.get("order") or stop_mgmt.get(
+                "protective_order"
+            )
+            stop_mgmt["order_sync"] = sync.get("sync")
+        with self._lock:
+            applied = self.broker.apply_partial_close(
+                position_id,
+                closed_qty=close_qty,
+                fill_price=float(mark),
+                realized_pnl_delta=pnl,
+                new_stop=stop,
+                multi_tp=multi_tp,
+                stop_mgmt=stop_mgmt,
+                close_all=close_all,
+            )
+            if applied.get("ok"):
+                self.stop_loss_mgr.sync.set_open_qty(position_id, remaining)
+                pos_row = applied.get("position") or {}
+                self.store.upsert_position(
+                    position_id,
+                    symbol,
+                    side,
+                    "closed" if close_all else "open",
+                    pos_row,
+                )
+                self.audit.log_action(
+                    "partial_close",
+                    {
+                        **applied,
+                        "mark": mark,
+                        "pct": pct,
+                        "fills_invented": False,
+                    },
+                    symbol=symbol,
+                )
+                self.bus.publish(
+                    "partial_close",
+                    {"position_id": position_id, "qty": close_qty, "mark": mark},
+                )
+        return {
+            **applied,
+            "mark_price": mark,
+            "closed_qty": close_qty,
+            "remaining_qty": remaining,
+            "assumed_success": False,
+            "fills_invented": False,
+            "step": "7.3",
+            "action": "partial_close",
+            "live_trading": self.live_trading_page(),
+        }
+
+    def modify_position_sl_tp(
+        self,
+        position_id: str,
+        *,
+        stop: float | None = None,
+        take_profits: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Modify SL and/or TP on open paper position; sync protective stop."""
+        if not self.settings.paper_mode:
+            return {
+                "ok": False,
+                "error": "paper_mode_required",
+                "assumed_success": False,
+                "step": "7.3",
+            }
+        if stop is None and take_profits is None:
+            return {"ok": False, "error": "stop_or_take_profits_required"}
+        with self._lock:
+            pos = next(
+                (p for p in self.broker.positions if p.id == position_id and p.status == "open"),
+                None,
+            )
+            if pos is None:
+                return {"ok": False, "error": "position_not_found"}
+            symbol = pos.symbol
+            side = pos.side
+            qty = float(pos.qty)
+            entry = float(pos.entry)
+            stop_mgmt = dict(pos.stop_mgmt) if pos.stop_mgmt else None
+            cur_stop = float(pos.stop)
+
+        new_stop = float(stop) if stop is not None else cur_stop
+        # Sanity: SL must be on protective side of entry
+        if side.upper() == "LONG" and new_stop >= entry:
+            return {"ok": False, "error": "long_stop_must_be_below_entry"}
+        if side.upper() == "SHORT" and new_stop <= entry:
+            return {"ok": False, "error": "short_stop_must_be_above_entry"}
+
+        if stop_mgmt is None:
+            atr = abs(entry - new_stop) / 1.2 or entry * 0.01
+            stop_mgmt = self.stop_loss_mgr.build_plan(
+                side=side,
+                entry=entry,
+                structural_stop=new_stop,
+                atr=atr,
+                quantity=qty,
+                symbol=symbol,
+                position_id=position_id,
+            )
+        else:
+            stop_mgmt = dict(stop_mgmt)
+            stop_mgmt["effective_stop"] = new_stop
+            stop_mgmt["quantity"] = qty
+            stop_mgmt["initial_structural_sl"] = new_stop
+        sync = self.stop_loss_mgr.sync.sync_stop_order(
+            position_id,
+            stop_price=new_stop,
+            quantity=qty,
+            reason="manual_modify_sl",
+        )
+        stop_mgmt["protective_order"] = sync.get("order") or stop_mgmt.get("protective_order")
+        stop_mgmt["order_sync"] = sync.get("sync")
+        stop_mgmt["effective_stop"] = new_stop
+
+        with self._lock:
+            applied = self.broker.modify_sl_tp(
+                position_id,
+                stop=new_stop,
+                take_profits=take_profits,
+                stop_mgmt=stop_mgmt,
+            )
+            if applied.get("ok"):
+                pos_row = applied.get("position") or {}
+                self.store.upsert_position(position_id, symbol, side, "open", pos_row)
+                self.audit.log_action(
+                    "modify_sl_tp",
+                    {**applied, "fills_invented": False},
+                    symbol=symbol,
+                )
+                self.bus.publish(
+                    "modify_sl_tp",
+                    {"position_id": position_id, "stop": new_stop},
+                )
+        return {
+            **applied,
+            "assumed_success": False,
+            "fills_invented": False,
+            "step": "7.3",
+            "action": "modify_sl_tp",
+            "order_sync": sync,
+            "live_trading": self.live_trading_page(),
+        }
+
     def state(self) -> dict[str, Any]:
         cc = self.control_center()
         analysis_page = self.ai_analysis_page()
+        live_trading = self.live_trading_page()
         with self._lock:
             return {
                 "ok": True,
@@ -695,6 +978,7 @@ class CoreOrchestrator:
                 "new_trades_allowed": self.recovery.new_trades_allowed(),
                 "control_center": cc,
                 "ai_analysis": analysis_page,
+                "live_trading": live_trading,
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),

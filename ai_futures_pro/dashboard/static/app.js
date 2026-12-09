@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 7.2 · AI Analysis Page (MTF · candle · structure · futures · explain)", 12, 18);
+  ctx.fillText("Step 7.3 · Live Trading Page (positions · mark close · modify SL/TP)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -622,6 +622,7 @@ function renderDetail(state) {
       legacy: d.legacy,
       control_center: cc,
       ai_analysis: aa,
+      live_trading: state.live_trading,
       layers: d.layers_present,
       anatomy,
       patterns,
@@ -700,6 +701,143 @@ function _cells(rows) {
 function _listBlock(title, items) {
   const lis = (items || []).map((x) => `<li>${x}</li>`).join("") || "<li>—</li>";
   return `<article><h4>${title}</h4><ul>${lis}</ul></article>`;
+}
+
+async function ltClose(id) {
+  if (!confirm(`Manual close position ${id}?`)) return;
+  const r = await api("/api/live-trading/close", {
+    method: "POST",
+    body: JSON.stringify({ position_id: id }),
+  });
+  alert(r.ok ? `Closed @ mark ${r.mark_price}` : r.error || "close failed");
+  await refresh();
+}
+
+async function ltPartial(id) {
+  const pctEl = $(`ltPct-${id}`);
+  const qtyEl = $(`ltQty-${id}`);
+  const pct = pctEl && pctEl.value ? Number(pctEl.value) : null;
+  const qty = qtyEl && qtyEl.value ? Number(qtyEl.value) : null;
+  if ((pct == null || !Number.isFinite(pct)) && (qty == null || !Number.isFinite(qty))) {
+    alert("Enter partial qty or %");
+    return;
+  }
+  const body = { position_id: id };
+  if (qty != null && Number.isFinite(qty) && qty > 0) body.qty = qty;
+  else body.pct = pct;
+  const r = await api("/api/live-trading/partial-close", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  alert(r.ok ? `Partial closed ${r.closed_qty} @ ${r.mark_price}` : r.error || "partial failed");
+  await refresh();
+}
+
+async function ltModify(id) {
+  const slEl = $(`ltSl-${id}`);
+  const tpEl = $(`ltTp-${id}`);
+  const stop = slEl && slEl.value ? Number(slEl.value) : null;
+  const tpRaw = tpEl && tpEl.value ? tpEl.value.trim() : "";
+  let take_profits = null;
+  if (tpRaw) {
+    take_profits = tpRaw.split(",").map((x, i) => {
+      const price = Number(x.trim());
+      return { label: `TP${i + 1}`, price, status: "pending" };
+    }).filter((t) => Number.isFinite(t.price));
+  }
+  if (stop == null && !take_profits) {
+    alert("Enter new SL and/or TP prices (comma-separated)");
+    return;
+  }
+  const body = { position_id: id };
+  if (stop != null && Number.isFinite(stop)) body.stop = stop;
+  if (take_profits && take_profits.length) body.take_profits = take_profits;
+  const r = await api("/api/live-trading/modify-sl-tp", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  alert(r.ok ? "SL/TP updated" : r.error || "modify failed");
+  await refresh();
+}
+
+function renderLiveTrading(state) {
+  const page = state.live_trading || {};
+  const rows = page.open_positions || [];
+  if ($("ltCount")) $("ltCount").textContent = String(page.position_count ?? rows.length);
+  if ($("ltPnl")) {
+    $("ltPnl").textContent = money(page.total_unrealized_pnl);
+    $("ltPnl").className = pnlClass(page.total_unrealized_pnl);
+  }
+  if ($("ltMargin")) $("ltMargin").textContent = money(page.total_margin_used);
+  if ($("ltMeta")) {
+    $("ltMeta").textContent = page.note
+      || "Paper · mark-price closes · liq modelled proxy · never invent fills";
+  }
+  const list = $("ltList");
+  if (list) {
+    if (!rows.length) {
+      list.innerHTML = `<p class="lt-empty">No live open positions — paper place from a tradeable setup.</p>`;
+    } else {
+      list.innerHTML = rows
+        .map((p) => {
+          const tp = (p.active_tp || {}).next || {};
+          const tpLabel = tp.price != null ? `${tp.label || "TP"} @ ${tp.price}` : "—";
+          const pnlCls = pnlClass(p.current_pnl);
+          return `<article class="lt-card" data-id="${p.id}">
+            <div class="lt-card-head">
+              <h3>${p.symbol} <span class="tag ${p.side}">${p.side}</span></h3>
+              <strong class="${pnlCls}">${money(p.current_pnl)}</strong>
+            </div>
+            <div class="lt-grid">
+              <div><span>Entry avg</span><strong>${p.entry_average_price ?? "—"}</strong></div>
+              <div><span>Mark</span><strong>${p.mark_price ?? "—"}</strong></div>
+              <div><span>Liq (est.)</span><strong>${p.liquidation_price ?? "—"}</strong></div>
+              <div><span>Current SL</span><strong>${p.current_sl ?? "—"}</strong></div>
+              <div><span>Active TP</span><strong>${tpLabel}</strong></div>
+              <div><span>Remaining qty</span><strong>${p.remaining_quantity ?? "—"}</strong></div>
+              <div><span>Leverage</span><strong>${p.leverage ?? "—"}x</strong></div>
+              <div><span>Margin used</span><strong>${money(p.margin_used)}</strong></div>
+            </div>
+            <div class="lt-actions">
+              <button class="danger" data-act="close" data-id="${p.id}">Manual Close</button>
+              <input id="ltPct-${p.id}" type="number" min="1" max="100" step="1" placeholder="% close" />
+              <input id="ltQty-${p.id}" type="number" min="0" step="any" placeholder="qty" />
+              <button data-act="partial" data-id="${p.id}">Partial Close</button>
+              <input id="ltSl-${p.id}" type="number" step="any" placeholder="new SL" value="${p.current_sl ?? ""}" />
+              <input id="ltTp-${p.id}" type="text" placeholder="TP prices 1,2,3" />
+              <button data-act="modify" data-id="${p.id}">Modify SL/TP</button>
+            </div>
+          </article>`;
+        })
+        .join("");
+      list.querySelectorAll("button[data-act]").forEach((btn) => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute("data-id");
+          const act = btn.getAttribute("data-act");
+          try {
+            if (act === "close") await ltClose(id);
+            else if (act === "partial") await ltPartial(id);
+            else if (act === "modify") await ltModify(id);
+          } catch (e) {
+            alert(String(e.message || e));
+          }
+        };
+      });
+    }
+  }
+  if ($("ltBox")) {
+    $("ltBox").innerHTML = _cells([
+      ["Positions", page.position_count],
+      ["Unrealized", page.total_unrealized_pnl],
+      ["Margin used", page.total_margin_used],
+      ["Paper?", page.paper_mode !== false ? "YES" : "NO"],
+      ["Actions", (page.actions || []).join(", ") || "—"],
+    ]);
+  }
+  if ($("ltPanelNote")) {
+    $("ltPanelNote").textContent = page.note
+      || "Step 7.3 · Live Trading Page · Manual/Partial close @ mark · Modify SL/TP · liq estimated";
+  }
 }
 
 function renderAiAnalysis(state) {
@@ -926,9 +1064,10 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 7} · step 7.2 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 7} · step 7.3 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderControlCenter(state);
+  renderLiveTrading(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);

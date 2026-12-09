@@ -221,6 +221,117 @@
   .aa-columns { grid-template-columns: 1fr; }
   .aa-badges { grid-template-columns: 1fr; min-width: 0; width: 100%; }
 }
+.live-trading {
+  margin: 1rem 1.5rem 0;
+  padding: 1rem 1.1rem 1.15rem;
+  border: 1px solid color-mix(in oklab, var(--warn) 28%, var(--line));
+  background:
+    linear-gradient(180deg, color-mix(in oklab, #2a2414 35%, transparent), transparent 50%),
+    color-mix(in oklab, var(--bg1) 92%, #12140e);
+}
+.lt-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: start;
+  margin-bottom: .85rem;
+}
+.lt-head h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.15rem;
+}
+.lt-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(90px, 1fr));
+  gap: .45rem;
+}
+.lt-summary div {
+  border: 1px solid var(--line);
+  padding: .45rem .55rem;
+  background: color-mix(in oklab, var(--bg0) 45%, #1a1c12);
+}
+.lt-summary span {
+  display: block;
+  color: var(--muted);
+  font-size: .65rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.lt-summary strong {
+  font-family: var(--display);
+  font-size: 1.05rem;
+}
+.lt-list {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
+.lt-card {
+  border: 1px solid var(--line);
+  padding: .75rem .85rem;
+  background: color-mix(in oklab, var(--bg0) 50%, #141812);
+}
+.lt-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: .75rem;
+  align-items: center;
+  margin-bottom: .55rem;
+}
+.lt-card-head h3 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1rem;
+}
+.lt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: .4rem;
+  margin-bottom: .65rem;
+}
+.lt-grid div {
+  border: 1px solid var(--line);
+  padding: .35rem .45rem;
+}
+.lt-grid span {
+  display: block;
+  color: var(--muted);
+  font-size: .65rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.lt-grid strong { font-size: .88rem; }
+.lt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  align-items: end;
+}
+.lt-actions input {
+  width: 7rem;
+  margin: 0;
+  padding: .4rem .5rem;
+  font-size: .8rem;
+}
+.lt-actions button {
+  width: auto;
+  margin: 0;
+  padding: .4rem .7rem;
+  font-size: .78rem;
+}
+.lt-actions button.danger {
+  background: linear-gradient(180deg, #9e3f3f, #7a2a2a);
+}
+.lt-empty {
+  color: var(--muted);
+  font-size: .9rem;
+  padding: .5rem 0;
+}
+@media (max-width: 900px) {
+  .lt-head { flex-direction: column; }
+  .lt-summary { width: 100%; }
+}
 .kpi-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

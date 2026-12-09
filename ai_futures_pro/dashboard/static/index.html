@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=9" />
+  <link rel="stylesheet" href="/static/app.css?v=10" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 7 — Admin Control Center · AI Analysis</p>
+    <p class="eyebrow">Phase 7 — Control Center · Analysis · Live Trading</p>
     <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · full bot control center</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -54,6 +54,22 @@
         <div class="cc-cell"><span>Current Risk Status</span><strong id="ccRisk">—</strong></div>
       </div>
       <div id="ccAnalysis" class="cc-analysis" aria-label="Visible analysis decision"></div>
+    </section>
+
+    <section class="live-trading" id="liveTrading" aria-label="Live Trading Page">
+      <div class="lt-head">
+        <div>
+          <p class="eyebrow">Step 7.3 — Live Trading Page</p>
+          <h2>Live Open Positions</h2>
+          <p id="ltMeta" class="muted">Paper · mark-price closes · liq modelled proxy</p>
+        </div>
+        <div class="lt-summary">
+          <div><span>Positions</span><strong id="ltCount">0</strong></div>
+          <div><span>Unrealized</span><strong id="ltPnl">—</strong></div>
+          <div><span>Margin used</span><strong id="ltMargin">—</strong></div>
+        </div>
+      </div>
+      <div id="ltList" class="lt-list"></div>
     </section>
 
     <section class="kpi-row" aria-label="Architecture KPIs">
@@ -210,11 +226,14 @@
           <h3>AI Analysis Page (Step 7.2)</h3>
           <div id="aaBox" class="anatomy-grid"></div>
           <p id="aaPanelNote" class="muted"></p>
+          <h3>Live Trading Page (Step 7.3)</h3>
+          <div id="ltBox" class="anatomy-grid"></div>
+          <p id="ltPanelNote" class="muted"></p>
         </section>
         <pre id="detail"></pre>
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>

@@ -284,3 +284,72 @@ class PaperBroker:
         }
         self.journal.append(rec)
         return {"ok": True, "position": asdict(pos), "journal": rec}
+
+    def modify_sl_tp(
+        self,
+        position_id: str,
+        *,
+        stop: float | None = None,
+        take_profits: list[dict[str, Any]] | None = None,
+        stop_mgmt: dict[str, Any] | None = None,
+        multi_tp: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Update protective SL and/or TP ladder on an open paper position."""
+        pos = next((p for p in self.positions if p.id == position_id), None)
+        if pos is None:
+            return {"ok": False, "error": "position_not_found"}
+        if pos.status != "open":
+            return {"ok": False, "error": "position_not_open"}
+        if stop is not None:
+            pos.stop = float(stop)
+        if stop_mgmt is not None:
+            pos.stop_mgmt = stop_mgmt
+            if stop_mgmt.get("effective_stop") is not None and stop is None:
+                pos.stop = float(stop_mgmt["effective_stop"])
+        if multi_tp is not None:
+            pos.multi_tp = multi_tp
+            pos.tps = [
+                {
+                    "label": t.get("label"),
+                    "price": t.get("price"),
+                    "close_pct": t.get("exit_pct") or t.get("close_pct"),
+                    "status": t.get("status") or "pending",
+                }
+                for t in (multi_tp.get("targets") or [])
+            ]
+        elif take_profits is not None:
+            pos.tps = [
+                {
+                    "label": t.get("label") or f"TP{i+1}",
+                    "price": float(t["price"]),
+                    "close_pct": t.get("close_pct") or t.get("exit_pct"),
+                    "status": t.get("status") or "pending",
+                }
+                for i, t in enumerate(take_profits)
+                if t.get("price") is not None
+            ]
+            if pos.multi_tp is not None:
+                mtp = dict(pos.multi_tp)
+                mtp["targets"] = [
+                    {
+                        **(old if isinstance(old, dict) else {}),
+                        "label": t["label"],
+                        "price": t["price"],
+                        "exit_pct": t.get("close_pct"),
+                        "status": t.get("status") or "pending",
+                    }
+                    for t, old in zip(
+                        pos.tps,
+                        (pos.multi_tp.get("targets") or []) + [{}] * len(pos.tps),
+                    )
+                ]
+                mtp["stop_loss"] = pos.stop
+                pos.multi_tp = mtp
+        rec = {
+            "event": "paper_modify_sl_tp",
+            "position_id": pos.id,
+            "stop": pos.stop,
+            "tps": list(pos.tps),
+        }
+        self.journal.append(rec)
+        return {"ok": True, "position": asdict(pos), "journal": rec}
