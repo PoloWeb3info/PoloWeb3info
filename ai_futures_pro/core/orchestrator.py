@@ -237,6 +237,7 @@ class CoreOrchestrator:
         self._last_live_sync_ts: float | None = None
         self._live_account_cache: dict[str, Any] = {}
         self._last_auto_place: dict[str, Any] | None = None
+        self._deep_scan_lock = threading.Lock()
 
         # Bind Step 8.4 testing hooks now that recovery / place paths exist
         self.testing.paper_place_fn = self.paper_place_selected
