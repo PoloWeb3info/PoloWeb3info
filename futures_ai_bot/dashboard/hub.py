@@ -24,7 +24,7 @@ def _vbr_max_risk_pct(settings: Any, controls: DashboardControls | None = None) 
         return None
     margin = float(
         (controls.margin_per_trade_usdt if controls else None)
-        or getattr(settings, "margin_per_trade_usdt", 6.0)
+        or getattr(settings, "margin_per_trade_usdt", 5.0)
         or 6.0
     )
     lev = float(
@@ -78,7 +78,7 @@ DEFAULT_WATCHLIST = (
 @dataclass
 class DashboardControls:
     trading_enabled: bool = True  # always auto — signal-driven only
-    margin_per_trade_usdt: float = 6.0
+    margin_per_trade_usdt: float = 5.0
     leverage: int = 5
     margin_type: str = "CROSSED"  # CROSSED | ISOLATED
     symbol: str = "BTCUSDT"  # chart focus symbol
@@ -213,6 +213,9 @@ class BotHub:
             pass
 
     def snapshot(self) -> dict[str, Any]:
+        from futures_ai_bot.config import load_settings
+
+        max_pos = int(getattr(load_settings(), "max_simultaneous_positions", 5) or 5)
         return {
             "type": "state",
             "ts": time.time(),
@@ -243,7 +246,11 @@ class BotHub:
                 "live_default_off": True,
                 "withdrawals_must_stay_off": True,
                 "auto_pairs": list(self.controls.watchlist),
-                "honesty": "No profitability promise. Auto signal-only on watchlist.",
+                "max_positions": max_pos,
+                "honesty": (
+                    "No profitability promise. Auto signal-only on watchlist. "
+                    "Fees scale with notional (margin×leverage); max 5 concurrent."
+                ),
             },
         }
 

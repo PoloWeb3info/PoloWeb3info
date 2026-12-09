@@ -84,6 +84,13 @@ def create_app() -> FastAPI:
 
         settings = load_settings()
         HUB.controls.trading_enabled = True
+        HUB.controls.margin_per_trade_usdt = float(
+            getattr(settings, "margin_per_trade_usdt", 5.0) or 5.0
+        )
+        HUB.controls.leverage = int(getattr(settings, "default_leverage", 5) or 5)
+        HUB.controls.margin_type = str(
+            getattr(settings, "margin_type", "CROSSED") or "CROSSED"
+        ).upper()
         HUB.controls.stop_loss_pct = float(getattr(settings, "stop_loss_pct", 0.7) or 0.7)
         HUB.controls.take_profit_pct = float(getattr(settings, "take_profit_pct", 1.2) or 1.2)
         try:
