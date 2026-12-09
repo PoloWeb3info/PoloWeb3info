@@ -38,6 +38,8 @@ class Settings:
     trading_enabled: bool
     paper_mode: bool
     max_daily_loss_pct: float
+    risk_per_trade_pct: float
+    position_leverage: float
     initial_capital_usdt: float
     futures_rest: str
     coinglass_api_key: str
@@ -87,6 +89,9 @@ def load_settings() -> Settings:
         trading_enabled=_bool("BOT_TRADING_ENABLED", False),
         paper_mode=_bool("BOT_PAPER_MODE", True),
         max_daily_loss_pct=_float("BOT_MAX_DAILY_LOSS_PCT", 2.0),
+        # Step 6.1 — paper default 0.5% risk per trade
+        risk_per_trade_pct=max(0.05, min(2.0, _float("BOT_RISK_PER_TRADE_PCT", 0.5))),
+        position_leverage=max(1.0, min(20.0, _float("BOT_POSITION_LEVERAGE", 5.0))),
         initial_capital_usdt=_float("BOT_INITIAL_CAPITAL_USDT", 300.0),
         futures_rest=(os.getenv("BINANCE_FUTURES_REST") or "https://fapi.binance.com").rstrip(
             "/"

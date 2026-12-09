@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.5.4"
+    VERSION = "0.6.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -76,6 +76,8 @@ class CoreOrchestrator:
         self.risk = RiskEngine(
             capital=settings.initial_capital_usdt,
             max_daily_loss_pct=settings.max_daily_loss_pct,
+            risk_per_trade_pct=settings.risk_per_trade_pct,
+            leverage=settings.position_leverage,
         )
         self.broker = PaperBroker(
             capital=settings.initial_capital_usdt,
@@ -132,6 +134,8 @@ class CoreOrchestrator:
             "Ensemble Engine": "ensemble_engine_v1",
             "Probability Calibration": "calibration_store_v1",
             "Coin Scanner": "ai_market_wide_scanner_v1",
+            "Execution Brain 6": "expert_trade_execution_v1",
+            "Position Sizing 6.1": "position_sizing_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -310,6 +314,7 @@ class CoreOrchestrator:
             "report": report,
             "plan": plan,
             "risk": risk,
+            "position_sizing": (risk or {}).get("sizing") if risk else None,
             "trade_decision": trade_decision.get("output") or trade_decision,
             "engine": report.get("engine"),
             "trigger": trigger,
@@ -333,8 +338,8 @@ class CoreOrchestrator:
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
-                "phase": 5,
-                "architecture": "phase5_ai_scanner_decision",
+                "phase": 6,
+                "architecture": "phase6_execution_brain",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),
@@ -344,6 +349,9 @@ class CoreOrchestrator:
                 "trading_enabled": self.settings.trading_enabled,
                 "live_armed": self.settings.live_armed,
                 "capital": self.settings.initial_capital_usdt,
+                "risk_per_trade_pct": self.settings.risk_per_trade_pct,
+                "position_leverage": self.settings.position_leverage,
+                "position_sizing": self.risk.risk_schedule(),
                 "watchlist": list(self.watchlist),
                 "trade_candidates": list(self.trade_candidates),
                 "last_scan": dict(self.last_scan),

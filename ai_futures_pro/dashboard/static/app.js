@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 5.4 · AI Models (Rule · ML · Ensemble · Calibrated P ≠ score)", 12, 18);
+  ctx.fillText("Step 6.1 · Position Sizing (0.5% risk · SL-based · leverage ≠ more risk)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -445,6 +445,25 @@ function renderDetail(state) {
     $("modelNote").textContent = models.note
       || "Step 5.4 · Rule + ML + Ensemble · calibrated P = historical bucket hit-rate · score ≠ win probability";
   }
+  const sizing = d.position_sizing || (d.risk || {}).sizing || {};
+  if ($("sizeBox")) {
+    $("sizeBox").innerHTML = [
+      ["Risk %", sizing.risk_per_trade_pct != null ? `${sizing.risk_per_trade_pct}%` : "—"],
+      ["Risk $", sizing.risk_usdt != null ? `$${Number(sizing.risk_usdt).toFixed(2)}` : "—"],
+      ["Stop dist", sizing.stop_distance != null ? sizing.stop_distance : "—"],
+      ["Qty", sizing.qty != null ? sizing.qty : "—"],
+      ["Notional", sizing.notional != null ? `$${Number(sizing.notional).toFixed(2)}` : "—"],
+      ["Margin", sizing.margin_usdt != null ? `$${Number(sizing.margin_usdt).toFixed(2)}` : "—"],
+      ["Leverage", sizing.leverage != null ? `${sizing.leverage}x` : "—"],
+      ["Lev↑ risk?", sizing.leverage_increases_risk ? "YES" : "NO"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("sizeNote")) {
+    $("sizeNote").textContent = sizing.note
+      || "Step 6.1 · Paper default 0.5% risk/trade · size from stop-loss dollar risk · leverage does not raise risk";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -483,6 +502,7 @@ function renderDetail(state) {
       volume: r.volume,
       order_flow: (r.layers || {}).order_flow,
       risk: d.risk,
+      position_sizing: sizing,
       plan: d.plan,
       rules: r.rules,
     },
@@ -534,7 +554,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 5} · step 5.4 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 6} · step 6.1 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
