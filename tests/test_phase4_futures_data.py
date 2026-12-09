@@ -127,10 +127,13 @@ def test_summarize_helpers():
 def test_futures_intelligence_snapshot_collects_fields():
     eng = FuturesIntelligenceEngine(FakeClient(), MemoryCache(), ttl_sec=1)
     snap = eng.snapshot("BTCUSDT")
-    assert snap["step"] == "4.2"
-    assert "4.1" in snap["steps"] and "4.2" in snap["steps"]
-    assert snap["engine"] == "futures_intelligence_v2"
+    assert snap["step"] == "4.4"
+    assert "4.1" in snap["steps"] and "4.4" in snap["steps"]
+    assert snap["engine"] == "futures_intelligence_v3"
     assert snap["special_signals"]["places_trade"] is False
+    assert snap["fill_missing_with_estimates"] is False
+    assert "data_quality" in snap
+    assert snap["data_quality"]["cancel_signal"] is False
     for k in [
         "open_interest",
         "oi_change",

@@ -260,13 +260,33 @@ class AIDecisionEngine:
                 boost += 2
             if book.get("side") == "ask_heavy":
                 boost += 1
+        dq = fi.get("data_quality") or {}
         confs.append(
             {
                 "name": "futures_data",
-                "ok": bool(fi.get("collected")),
+                "ok": bool(fi.get("collected")) and not dq.get("cancel_signal"),
                 "detail": f"collected={len(fi.get('collected') or [])} status={fi.get('status')}",
             }
         )
+        # Step 4.4 data quality — missing critical futures data cancels signal (no inventing)
+        if dq.get("cancel_signal") or fi.get("cancel_signal"):
+            confs.append(
+                {
+                    "name": "data_quality",
+                    "ok": False,
+                    "detail": "missing_critical="
+                    + ",".join(dq.get("missing_critical") or ["unknown"])
+                    + " · no_estimate_fill",
+                }
+            )
+        else:
+            confs.append(
+                {
+                    "name": "data_quality",
+                    "ok": True,
+                    "detail": f"sources_up={sum(1 for s in (dq.get('sources') or {}).values() if s.get('api_availability')=='up')}",
+                }
+            )
         # Step 4.2 special signals — context only; never a place confirmation
         primary_sig = special.get("primary") or {}
         crowd = special.get("crowding_risks") or []
@@ -352,10 +372,23 @@ class AIDecisionEngine:
             boost += 3
             reasons.append("heatmap_bsl_sweep_reversal_context")
 
+        # Hard cancel: never place / keep LONG|SHORT when critical futures data missing
+        signal_cancelled = bool(dq.get("cancel_signal") or fi.get("cancel_signal"))
+        if signal_cancelled and decision in {"LONG", "SHORT"}:
+            decision = "WAIT"
+            score = 40.0
+            boost = 0.0
+            reasons = [
+                "signal_cancelled_missing_critical_futures_data",
+                f"missing={dq.get('missing_critical')}",
+                "no_estimate_fill",
+            ]
+
         out["confirmations"] = confs
         out["decision"] = decision
         out["score"] = min(99.0, float(score) + boost)
         out["reasons"] = reasons
+        out["signal_cancelled"] = signal_cancelled
         out["layers"] = {
             "technical": tech,
             "price_action": pa,
@@ -379,6 +412,7 @@ class AIDecisionEngine:
             "futures_data": fi.get("fields") or {},
             "special_signals": special,
             "liquidation_heatmap": heatmap,
+            "data_quality": dq,
             "candle_closed": closed.closed,
             "htf": {
                 "timeframe": HTF_MAP.get(closed.timeframe, "1h"),
@@ -399,12 +433,13 @@ class AIDecisionEngine:
         out["futures_data"] = fi.get("fields") or {}
         out["special_signals"] = special
         out["liquidation_heatmap"] = heatmap
+        out["data_quality"] = dq
         out["risk_class"] = mtf_cls.get("risk_class")
         out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
         out["engine"] = "ai_decision_v4_phase4"
         out["phase"] = 4
-        out["step"] = "4.3"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3"]
+        out["step"] = "4.4"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3", "4.4"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
@@ -416,6 +451,8 @@ class AIDecisionEngine:
             "futures_data_alone_never_places",
             "special_signals_are_context_not_entry",
             "heatmap_estimated_not_real_liq_book",
+            "missing_critical_futures_data_cancels_signal",
+            "no_estimate_fill_for_missing_futures_data",
             "interval_or_select_never_every_tick",
         ]
         return out

@@ -302,6 +302,30 @@ function renderDetail(state) {
     $("heatNote").textContent = heat.disclaimer
       || "Step 4.3 · Estimated/modelled heatmap ≠ full exchange liquidation order book";
   }
+  const dq = r.data_quality || (r.layers || {}).data_quality || fi.data_quality || {};
+  if ($("dqBox")) {
+    const srcs = dq.sources || {};
+    const critical = dq.critical_sources || [];
+    const upN = Object.values(srcs).filter((s) => s && s.api_availability === "up").length;
+    const sample = critical[0] ? srcs[critical[0]] || {} : {};
+    $("dqBox").innerHTML = [
+      ["Cancel?", dq.cancel_signal || r.signal_cancelled ? "YES" : "NO"],
+      ["Missing crit", (dq.missing_critical || []).join(", ") || "—"],
+      ["Sources up", `${upN}/${Object.keys(srcs).length || 0}`],
+      ["Last upd", sample.last_updated_iso || "—"],
+      ["API", sample.api_availability || "—"],
+      ["Delay s", sample.data_delay_sec != null ? sample.data_delay_sec : "—"],
+      ["Reliability", sample.source_reliability != null ? sample.source_reliability : "—"],
+      ["Fallback", sample.fallback_provider || "—"],
+      ["Invent fill?", dq.fill_missing_with_estimates ? "YES" : "NO"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("dqNote")) {
+    $("dqNote").textContent = dq.note
+      || "Step 4.4 · Missing critical futures data → cancel signal · never invent fills";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -320,6 +344,8 @@ function renderDetail(state) {
       futures_data: fd,
       special_signals: sig,
       liquidation_heatmap: heat,
+      data_quality: dq,
+      signal_cancelled: r.signal_cancelled,
       risk_class: r.risk_class,
       reasons: r.reasons,
       structure: r.structure,

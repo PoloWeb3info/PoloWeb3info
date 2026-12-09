@@ -1,12 +1,13 @@
-"""Futures Intelligence — Step 4.1 data collection + Step 4.2 special signals.
+"""Futures Intelligence — 4.1 collection · 4.2 signals · 4.4 data quality.
 
-Collects OI, OI change, funding, L/S ratio, liquidations, taker buy/sell,
-CVD (aggTrades), order book, and basis; then interprets Price+OI / Funding
-crowding as context-only signals (never place alone). Interval / select only.
+Collects OI, funding, L/S, taker, CVD, book, basis; interprets special signals;
+tracks per-source data quality. Never invents missing critical futures data —
+cancels signal when critical sources are down. Interval / select only.
 """
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from ai_futures_pro.futures_intel.collect import (
@@ -19,6 +20,11 @@ from ai_futures_pro.futures_intel.collect import (
     summarize_oi,
     summarize_order_book,
     summarize_taker,
+)
+from ai_futures_pro.futures_intel.quality import (
+    apply_fallback_presence,
+    evaluate_data_quality,
+    record_source_fetch,
 )
 from ai_futures_pro.futures_intel.signals import (
     detect_special_signals,
@@ -48,29 +54,45 @@ class FuturesIntelligenceEngine:
         self.period = period
 
     def snapshot(self, symbol: str) -> dict[str, Any]:
-        key = f"fi:{symbol}:4.2"
+        key = f"fi:{symbol}:4.4"
         hit = self.cache.get(key)
         if hit is not None:
             return hit
 
         errors: dict[str, str] = {}
-        prem: dict[str, Any] = {}
-        oi_cur: dict[str, Any] = {}
-        oi_hist: list[dict[str, Any]] = []
-        fund_hist: list[dict[str, Any]] = []
-        gls: list[dict[str, Any]] = []
-        top_acct: list[dict[str, Any]] = []
-        top_pos: list[dict[str, Any]] = []
-        taker_rows: list[dict[str, Any]] = []
-        depth: dict[str, Any] = {}
-        trades: list[dict[str, Any]] = []
-        spot_px = 0.0
+        source_rows: dict[str, dict[str, Any]] = {}
+        raw_ok: dict[str, bool] = {}
+        raw_payload: dict[str, Any] = {}
 
-        def _try(label: str, fn):
+        def _try(label: str, fn, *, payload_ts_ms: int | None = None):
+            t0 = int(time.time() * 1000)
             try:
-                return fn()
+                val = fn()
+                ok = val is not None and val != {} and val != []
+                # empty list/dict still "fetched" but may be missing content
+                fetched = True
+                raw_ok[label] = bool(ok)
+                raw_payload[label] = val
+                missing = [] if ok else ["empty_payload"]
+                source_rows[label] = record_source_fetch(
+                    name=label,
+                    ok=fetched and ok,
+                    fetched_at_ms=t0,
+                    payload_ts_ms=payload_ts_ms,
+                    missing_fields=missing if not ok else None,
+                )
+                return val
             except Exception as exc:  # noqa: BLE001
-                errors[label] = f"{type(exc).__name__}: {exc}"[:160]
+                err = f"{type(exc).__name__}: {exc}"[:160]
+                errors[label] = err
+                raw_ok[label] = False
+                raw_payload[label] = None
+                source_rows[label] = record_source_fetch(
+                    name=label,
+                    ok=False,
+                    fetched_at_ms=t0,
+                    error=err,
+                )
                 return None
 
         prem = _try("premium_index", lambda: self.client.premium_index(symbol)) or {}
@@ -108,16 +130,90 @@ class FuturesIntelligenceEngine:
             lambda: self.client.klines(symbol, self.period, 12),
         ) or []
 
+        # Fallbacks (real alternate endpoints — never invented numbers)
+        oi_fb = apply_fallback_presence(
+            "open_interest",
+            raw_ok.get("open_interest", False),
+            "open_interest_hist",
+            bool(oi_hist),
+        )
+        if oi_fb and source_rows.get("open_interest"):
+            source_rows["open_interest"] = record_source_fetch(
+                name="open_interest",
+                ok=True,
+                used_fallback=oi_fb,
+                missing_fields=None,
+            )
+            # Reconstruct current OI from hist last point only when primary missing
+            if not oi_cur and oi_hist:
+                last = oi_hist[-1]
+                oi_cur = {
+                    "openInterest": last.get("sumOpenInterest") or last.get("openInterest"),
+                    "symbol": symbol,
+                    "fallback": "open_interest_hist",
+                }
+
+        prem_fb = apply_fallback_presence(
+            "premium_index",
+            raw_ok.get("premium_index", False),
+            "funding_rate_hist",
+            bool(fund_hist),
+        )
+        if prem_fb and not prem and fund_hist:
+            last_f = fund_hist[-1]
+            prem = {
+                "lastFundingRate": last_f.get("fundingRate"),
+                "markPrice": 0,
+                "indexPrice": 0,
+                "fallback": "funding_rate_hist",
+            }
+            source_rows["premium_index"] = record_source_fetch(
+                name="premium_index",
+                ok=True,
+                used_fallback=prem_fb,
+            )
+
+        ls_fb = apply_fallback_presence(
+            "global_ls",
+            raw_ok.get("global_ls", False),
+            "top_ls_account",
+            raw_ok.get("top_ls_account", False),
+        )
+        if ls_fb and source_rows.get("global_ls"):
+            source_rows["global_ls"] = record_source_fetch(
+                name="global_ls",
+                ok=True,
+                used_fallback=ls_fb,
+            )
+
         if self.coinglass_api_key:
             coinglass = {
                 "status": "key_present_not_wired",
                 "note": "Live CoinGlass HTTP wiring lands in a later step",
             }
+            source_rows["coinglass"] = record_source_fetch(
+                name="coinglass",
+                ok=False,
+                error="key_present_not_wired",
+                missing_fields=["liquidations", "liquidation_heatmap"],
+            )
         else:
             coinglass = {
                 "status": "stub",
                 "note": "Set COINGLASS_API_KEY for derivatives enrichment",
             }
+            source_rows["coinglass"] = record_source_fetch(
+                name="coinglass",
+                ok=False,
+                error="stub_no_key",
+                missing_fields=["liquidations", "liquidation_heatmap"],
+            )
+        source_rows["force_order_ws"] = record_source_fetch(
+            name="force_order_ws",
+            ok=False,
+            error="ws_not_wired",
+            missing_fields=["liquidations"],
+        )
 
         oi = summarize_oi(oi_cur, oi_hist)
         funding = summarize_funding(prem, fund_hist)
@@ -131,6 +227,18 @@ class FuturesIntelligenceEngine:
             spot_px,
         )
         liquidations = summarize_liquidations(coinglass=coinglass)
+
+        # Refine missing flags from summarized payloads
+        if source_rows.get("open_interest") and not oi.get("open_interest"):
+            source_rows["open_interest"]["missing"] = True
+            source_rows["open_interest"]["missing_data"] = ["open_interest"]
+            source_rows["open_interest"]["api_availability"] = "down"
+        if source_rows.get("premium_index") and funding.get("last_funding_rate") is None and not funding.get("mark_price"):
+            source_rows["premium_index"]["missing"] = True
+            source_rows["premium_index"]["missing_data"] = ["funding_rate", "mark_price"]
+        if source_rows.get("klines_price") and not klines:
+            source_rows["klines_price"]["missing"] = True
+            source_rows["klines_price"]["missing_data"] = ["price"]
 
         oi_change = {
             "value": oi.get("oi_change"),
@@ -157,7 +265,7 @@ class FuturesIntelligenceEngine:
             collected.append("oi_change")
         if funding.get("mark_price") or funding.get("last_funding_rate") is not None:
             collected.append("funding_rate")
-        if (long_short.get("global") or long_short.get("top_accounts") or long_short.get("top_positions")):
+        if long_short.get("global") or long_short.get("top_accounts") or long_short.get("top_positions"):
             collected.append("long_short_ratio")
         if liquidations.get("status") not in {None, "deferred_ws_or_coinglass", "empty"}:
             collected.append("liquidations")
@@ -177,13 +285,20 @@ class FuturesIntelligenceEngine:
             except (TypeError, ValueError, IndexError):
                 continue
         price_dir = price_direction_from_closes(closes)
-        if price_dir == "unknown":
+        # Only use OI-hist price proxy when klines missing — still real hist values, not invented;
+        # but mark special-signal price_dir quality separately.
+        if price_dir == "unknown" and oi_hist:
             price_dir = price_direction_from_oi_hist(oi_hist)
         oi_dir = oi.get("direction") or "unknown"
+
+        # Do not invent OI/funding for special signals when missing
+        funding_for_signal = funding.get("last_funding_rate")
+        if not oi.get("open_interest"):
+            oi_dir = "unknown"
         special = detect_special_signals(
             price_dir=price_dir,
             oi_dir=oi_dir,
-            funding_rate=funding.get("last_funding_rate"),
+            funding_rate=funding_for_signal,
             context={
                 "oi_change_pct": oi.get("oi_change_pct"),
                 "mark_price": funding.get("mark_price"),
@@ -191,16 +306,32 @@ class FuturesIntelligenceEngine:
             },
         )
 
+        quality = evaluate_data_quality(
+            source_rows,
+            collected_fields=sorted(set(collected)),
+            errors=errors,
+        )
+
+        # If critical missing: strip invented-looking optional interpretations
+        if quality.get("cancel_signal"):
+            special = {
+                **special,
+                "signals": [],
+                "primary": None,
+                "cancelled": True,
+                "cancel_reason": "missing_critical_futures_data",
+                "places_trade": False,
+            }
+
         data: dict[str, Any] = {
             "symbol": symbol,
-            "step": "4.2",
-            "steps": ["4.1", "4.2"],
-            "engine": "futures_intelligence_v2",
+            "step": "4.4",
+            "steps": ["4.1", "4.2", "4.4"],
+            "engine": "futures_intelligence_v3",
             "source": "binance_public",
             "period": self.period,
             "meanings": FIELD_MEANINGS,
             "fields": fields,
-            # Back-compat aliases used by older decision/UI paths
             "oi": oi,
             "funding": funding,
             "mark_price": funding.get("mark_price"),
@@ -211,12 +342,20 @@ class FuturesIntelligenceEngine:
             "order_book": order_book,
             "basis": basis,
             "special_signals": special,
+            "data_quality": quality,
             "coinglass": coinglass,
             "collected": sorted(set(collected)),
             "errors": errors,
-            "status": "ok" if not errors else ("partial" if collected else "error"),
+            "status": (
+                "cancel"
+                if quality.get("cancel_signal")
+                else ("ok" if not errors else ("partial" if collected else "error"))
+            ),
+            "cancel_signal": bool(quality.get("cancel_signal")),
             "rule": "interval_or_select_never_every_tick",
             "signal_rule": "special_signals_are_context_not_entry",
+            "quality_rule": "missing_critical_futures_data_cancels_signal",
+            "fill_missing_with_estimates": False,
         }
         self.cache.set(key, data, ttl_sec=self.ttl_sec)
         return data
