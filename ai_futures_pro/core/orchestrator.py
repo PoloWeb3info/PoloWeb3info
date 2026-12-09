@@ -2172,21 +2172,20 @@ class CoreOrchestrator:
                     "strategy_match": smatch,
                     "assumed_success": False,
                 }
+            from ai_futures_pro.decision.trade_decision import build_trade_decision
             from ai_futures_pro.scanner.rank import score_trade_worthiness
 
+            # Recompute with current thresholds (avoid stale watch_wait from older scan)
+            td = build_trade_decision(rep, plan=plan, risk=risk)
+            rep["trade_decision"] = td
+            rep["should_trade"] = bool(td.get("should_trade"))
             worth = score_trade_worthiness(rep)
-            td = rep.get("trade_decision") or {}
-            if td and not td.get("should_trade"):
+            if not (td.get("should_trade") or worth.get("should_trade")):
                 return {
                     "ok": False,
                     "error": "classification_not_tradeable",
                     "trade_decision": td.get("output") or td,
                     "classification": td.get("classification"),
-                }
-            if not worth.get("should_trade"):
-                return {
-                    "ok": False,
-                    "error": "not_selected_for_trade",
                     "trade_worthiness": worth,
                 }
             if risk and not risk.get("allowed", True):

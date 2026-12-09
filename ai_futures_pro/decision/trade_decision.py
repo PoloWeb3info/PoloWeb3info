@@ -13,8 +13,8 @@ from typing import Any
 # when LONG/SHORT signals are strong-but-not-perfect (typical top scan ~68–72).
 THRESHOLDS = {
     "strong_setup_min": 85.0,
-    "qualified_setup_min": 68.0,
-    "watch_wait_min": 55.0,
+    "qualified_setup_min": 64.0,
+    "watch_wait_min": 52.0,
 }
 
 CLASSIFICATION = {
@@ -28,22 +28,22 @@ CLASSIFICATION = {
     "qualified_setup": {
         "id": "qualified_setup",
         "label": "Qualified Setup",
-        "min": 68.0,
+        "min": 64.0,
         "max": 84.999,
         "tradeable": True,
     },
     "watch_wait": {
         "id": "watch_wait",
         "label": "Watch / Wait",
-        "min": 55.0,
-        "max": 67.999,
+        "min": 52.0,
+        "max": 63.999,
         "tradeable": False,
     },
     "no_trade": {
         "id": "no_trade",
         "label": "No Trade",
         "min": 0.0,
-        "max": 54.999,
+        "max": 51.999,
         "tradeable": False,
     },
 }
@@ -118,9 +118,7 @@ def _entry_confirmation(report: dict[str, Any], decision: str) -> bool:
     conf_ok = sum(1 for c in confs if c.get("ok"))
     if conf_ok < 3:
         return False
-    risk_class = report.get("risk_class") or ""
-    if risk_class == "counter_trend_elevated":
-        return False
+    # counter_trend_elevated is allowed at reduced risk_size_mult — do not veto entry
     liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
     # Prefer structure-confirmed liquidity when present; don't hard-require if absent
     if liq.get("touch_only_blocked"):

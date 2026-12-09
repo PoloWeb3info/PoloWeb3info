@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 
-MIN_TRADE_SCORE = 68.0  # Pilot floor (was 75) — matches qualified_setup_min
+MIN_TRADE_SCORE = 64.0  # Pilot floor (was 75) — matches qualified_setup_min
 MAX_TRADE_CANDIDATES = 3  # $300 paper capital — few concurrent ideas
 
 
