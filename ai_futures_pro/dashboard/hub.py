@@ -105,8 +105,9 @@ class Hub:
         with self._lock:
             return {
                 "ok": True,
-                "product": "AI Futures Pro",
-                "version": "0.1.0",
+                "product": "AI Expert Futures Trading System",
+                "version": "0.1.1",
+                "architecture": "clean",
                 "legacy_bot": False,
                 "paper_mode": self.settings.paper_mode,
                 "trading_enabled": self.settings.trading_enabled,

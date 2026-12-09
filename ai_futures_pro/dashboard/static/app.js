@@ -105,6 +105,12 @@ async function refresh() {
   $("scanMeta").textContent = ls.ts
     ? `universe ${ls.universe_size} · scanned ${ls.scanned} · actionable ${ls.actionable}`
     : "scanning…";
+  const fs = $("flowStatus");
+  if (fs) {
+    fs.textContent = state.legacy_bot
+      ? "Legacy stack detected — unexpected."
+      : `Clean architecture active · engine ${state.detail?.engine || "ai_futures_pro"} · watchlist ${(state.watchlist || []).length} · 24/7 scan loop`;
+  }
   renderWatch(state.watchlist, state.selected);
   renderDetail(state);
 }

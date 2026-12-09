@@ -29,7 +29,7 @@ auth = AuthSessions(
     settings.admin_username, settings.admin_password, settings.session_secret
 )
 hub = Hub(settings)
-app = FastAPI(title="AI Futures Pro", version="0.1.0")
+app = FastAPI(title="AI Expert Futures Trading System", version="0.1.1")
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
@@ -77,10 +77,12 @@ def health() -> dict:
     return {
         "ok": True,
         "service": "ai-futures-pro",
-        "version": "0.1.0",
+        "product": "AI Expert Futures Trading System",
+        "version": "0.1.1",
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
+        "architecture": "clean",
     }
 
 

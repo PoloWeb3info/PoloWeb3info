@@ -3,24 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AI Futures Pro</title>
-  <link rel="stylesheet" href="/static/app.css?v=1" />
+  <title>AI Expert Futures Trading System</title>
+  <link rel="stylesheet" href="/static/app.css?v=2" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <h1>AI Futures Pro</h1>
+    <p class="eyebrow">New System — Clean Architecture</p>
+    <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · zero legacy bot</p>
-    <input id="user" placeholder="admin" />
-    <input id="pass" type="password" placeholder="password" />
-    <button id="loginBtn">Enter</button>
+    <input id="user" placeholder="admin" autocomplete="username" />
+    <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
+    <button id="loginBtn">Enter Command Center</button>
     <p id="loginErr" class="err"></p>
   </div>
 
   <div id="app" class="hidden">
     <header>
       <div>
-        <h1>AI Futures Pro</h1>
-        <p class="sub">Selective 5–10 · Deep candle multi-confirm · Paper mode</p>
+        <p class="eyebrow">New System — Clean Architecture</p>
+        <h1>AI Expert Futures Trading System</h1>
+        <p class="sub">Selective 5–10 · Deep candle multi-confirm · 24/7 monitoring · Paper mode</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -30,10 +32,30 @@
       </div>
     </header>
 
+    <section class="kpi-row" aria-label="Architecture KPIs">
+      <div><strong>8</strong><span>Development Phases</span></div>
+      <div><strong>15+</strong><span>Core Modules</span></div>
+      <div><strong>5–10</strong><span>Selected Coins</span></div>
+      <div><strong>24/7</strong><span>Market Monitoring</span></div>
+    </section>
+
+    <section class="flow" aria-label="System Flow">
+      <h2>System Flow</h2>
+      <ol class="flow-steps">
+        <li class="on" data-step="1"><b>1. Exchange Market Data</b><span>Price · Candles · Volume · Order Book · Futures Data</span></li>
+        <li class="on" data-step="2"><b>2. AI Analysis Engine</b><span>Technical · Price Action · Liquidity · Order Flow · ML</span></li>
+        <li class="on" data-step="3"><b>3. Opportunity Scanner &amp; Ranking</b><span>Coin Selection · Setup Quality · Risk/Reward</span></li>
+        <li class="on" data-step="4"><b>4. Trade Decision Engine</b><span>LONG · SHORT · WAIT · NO TRADE</span></li>
+        <li class="on" data-step="5"><b>5. Execution &amp; Position Manager</b><span>Multi-Entry · SL · TP · Trailing · Emergency Exit</span></li>
+        <li class="on" data-step="6"><b>6. Admin Dashboard + Reports + Security</b><span>Controls · History · Kill switch · Paper defaults</span></li>
+      </ol>
+      <p id="flowStatus" class="muted"></p>
+    </section>
+
     <section class="grid">
       <aside>
         <div class="row">
-          <h2>Scanner</h2>
+          <h2>Scanner (5–10)</h2>
           <button id="scanBtn">Rescan</button>
         </div>
         <p id="scanMeta" class="muted"></p>
@@ -51,6 +73,6 @@
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=1"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>
