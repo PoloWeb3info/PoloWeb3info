@@ -95,6 +95,8 @@ class FuturesSettings:
     vbr_trend_slope_bars: int = 5
     vbr_trend_pivot_n: int = 3
     vbr_trend_min_break_pct: float = 0.15  # % beyond swing to flip (anti-whipsaw)
+    # Invert live signal/place side: analysis BUY → place SELL (fade); SL%/TP% unchanged
+    invert_signal_side: bool = True
     # Don't buy the tip: max overrun past HH/LL + 5m exhaustion / cool-down
     vbr_require_anti_chase: bool = True
     vbr_max_extension_pct: float = 0.25  # block BUY if mark > HH*(1+0.25%)
@@ -361,6 +363,7 @@ def load_settings() -> FuturesSettings:
         vbr_trend_min_break_pct=max(
             0.0, min(2.0, _env_float("VBR_TREND_MIN_BREAK_PCT", 0.15))
         ),
+        invert_signal_side=_env_bool("INVERT_SIGNAL_SIDE", True),
         vbr_require_anti_chase=_env_bool("VBR_REQUIRE_ANTI_CHASE", True),
         vbr_max_extension_pct=max(
             0.05, min(2.0, _env_float("VBR_MAX_EXTENSION_PCT", 0.25))

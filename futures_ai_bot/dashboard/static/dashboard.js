@@ -392,6 +392,21 @@
         cls: "wait",
         text: "High-reversal filter blocked tip entry",
       },
+      signal_side_inverted: {
+        icon: "↕",
+        cls: "ok",
+        text: "Signal inverted — BUY↔SELL (SL%/TP% same)",
+      },
+      signal_inverted_from_BUY: {
+        icon: "↕",
+        cls: "ok",
+        text: "Raw BUY → place SELL",
+      },
+      signal_inverted_from_SELL: {
+        icon: "↕",
+        cls: "ok",
+        text: "Raw SELL → place BUY",
+      },
       wait_pullback_to_level: {
         icon: "H",
         cls: "wait",
@@ -2575,9 +2590,14 @@
     }
     const plEl = $("ca-place");
     if (plEl) {
+      const inv = a.signal_invert || {};
+      const invTxt =
+        inv.inverted && inv.raw_side
+          ? ` · <b class="ok">INV ${inv.raw_side}→${inv.side || d.side}</b>`
+          : "";
       plEl.innerHTML = place
-        ? `<b class="ok">PLACE</b> · ${humanReason(d.reason)}`
-        : `<b class="wait">WAIT</b> · ${humanReason(d.reason || a.status || "—")}`;
+        ? `<b class="ok">PLACE ${d.side || ""}</b>${invTxt} · ${humanReason(d.reason)}`
+        : `<b class="wait">WAIT</b>${invTxt} · ${humanReason(d.reason || a.status || "—")}`;
     }
 
     const lines = ca.lines || {};

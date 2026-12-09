@@ -1227,6 +1227,62 @@ class BotHub:
             )
             consume_meta["gate"] = "signal_already_placed"
 
+        # Invert place/signal side only (analysis gates already ran on raw side).
+        # BUY setup → SELL trade; SELL setup → BUY trade. SL%/TP% unchanged.
+        invert_meta: dict[str, Any] = {
+            "enabled": bool(getattr(settings, "invert_signal_side", True)),
+            "inverted": False,
+        }
+        if bool(getattr(settings, "invert_signal_side", True)) and decision.side in {
+            "BUY",
+            "SELL",
+        }:
+            from dataclasses import replace as dc_replace
+
+            from futures_ai_bot.analysis.signal_invert import invert_place_side
+
+            raw_side = decision.side
+            inv = invert_place_side(
+                raw_side=raw_side,
+                mark=mark,
+                stop_loss_pct=float(self.controls.stop_loss_pct),
+                take_profit_pct=float(self.controls.take_profit_pct),
+                signal_id=live_sid,
+            )
+            invert_meta = {**inv, "enabled": True}
+            if inv.get("ok"):
+                decision = dc_replace(
+                    decision,
+                    side=inv["side"],  # type: ignore[arg-type]
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                *list(inv.get("notes") or ()),
+                                "signal_side_inverted",
+                            ]
+                        )
+                    ),
+                )
+                signal_side = inv["side"]
+                # Keep consume on raw live_sid; show place id as flipped
+                consume_meta["raw_side"] = raw_side
+                consume_meta["place_side"] = inv["side"]
+                consume_meta["place_signal_id"] = inv.get("signal_id")
+                if inv.get("sl") is not None and inv.get("tp") is not None:
+                    vbr = dc_replace(
+                        vbr,
+                        side=inv["side"],  # type: ignore[arg-type]
+                        sl=inv["sl"],
+                        tp=inv["tp"],
+                        notes=tuple(vbr.notes)
+                        + tuple(inv.get("notes") or ())
+                        + (
+                            f"fixed_sl={float(self.controls.stop_loss_pct):g}%",
+                            f"fixed_tp={float(self.controls.take_profit_pct):g}%",
+                        ),
+                    )
+
         if str(decision.reason or "") == "waiting_place_zone":
             consume_meta["gate"] = "wait_place_in_band"
             consume_meta["hard_blocked"] = False
@@ -1258,9 +1314,15 @@ class BotHub:
                 f"{entry_tf} wait" if require_1m else "entry-tf off"
             )
         )
+        inv_note = ""
+        if invert_meta.get("inverted") and invert_meta.get("raw_side"):
+            inv_note = f" inverted←{invert_meta.get('raw_side')}"
+            chart_analysis["inverted"] = True
+            chart_analysis["raw_side"] = invert_meta.get("raw_side")
+            chart_analysis["place_side"] = invert_meta.get("side")
         if decision.ok:
             why_place = (
-                f"{decision.side} VBR {state} — {level_txt}; break+{vol_txt}; "
+                f"{decision.side}{inv_note} VBR {state} — {level_txt}; break+{vol_txt}; "
                 f"HH/LL; {entry_1m_txt}; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
             )
             why_reject = None
@@ -1365,9 +1427,9 @@ class BotHub:
             "strategy": "vbr",
             "bias": (
                 "bullish"
-                if vbr.side == "BUY"
+                if decision.side == "BUY" or (decision.side is None and vbr.side == "BUY")
                 else "bearish"
-                if vbr.side == "SELL"
+                if decision.side == "SELL" or (decision.side is None and vbr.side == "SELL")
                 else "neutral"
             ),
             "mtf_agreed": decision.ok,
@@ -1393,6 +1455,7 @@ class BotHub:
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
             "mtf_trend": mtf_trend_meta,
             "high_reversal": extension_meta,
+            "signal_invert": invert_meta,
             "chart_analysis": chart_analysis,
             "trend_lines": trend_lines,
             "tf_4h_character": None,
