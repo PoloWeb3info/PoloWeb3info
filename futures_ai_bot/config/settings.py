@@ -84,10 +84,10 @@ class FuturesSettings:
     vbr_require_htf: bool = False
     # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 0.7% / 1.2% both sides)
     vbr_structure_exits: bool = False
-    # AND gate: VBR signal + same-side CHoCH level
-    vbr_require_choch: bool = True
-    vbr_choch_max_age_sec: int = 72 * 3600  # 72h on 1h structure
-    # Strong-break entry: forming break candle only + CHoCH (no next-bar signal)
+    # CHoCH analysis removed from place/chart (kept env for rollback)
+    vbr_require_choch: bool = False
+    vbr_choch_max_age_sec: int = 72 * 3600  # unused while CHoCH off
+    # Strong-break entry: forming break candle only (HH/LL gate)
     vbr_allow_break_entry: bool = True
     # Retouch/retest place — off by default (strong-break only)
     vbr_allow_retest_entry: bool = False
@@ -320,7 +320,7 @@ def load_settings() -> FuturesSettings:
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", False),
-        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
+        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", False),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
         vbr_allow_retest_entry=_env_bool("VBR_ALLOW_RETEST_ENTRY", False),

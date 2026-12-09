@@ -325,9 +325,11 @@ class BotHub:
                     "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        # VBR + chart-only CHoCH markers (CHoCH never places)
+        # VBR markers only (CHoCH analysis removed)
         for vm in list(analysis.get("chart_markers") or []):
             kind = str(vm.get("kind") or "vbr")
+            if kind == "choch":
+                continue
             side = (
                 vm.get("side")
                 or (analysis.get("vbr") or {}).get("side")
@@ -347,7 +349,7 @@ class BotHub:
                     "side": side,
                     "kind": kind,
                     "symbol": sym,
-                    "label": vm.get("text") or ("CHoCH" if kind == "choch" else "VBR"),
+                    "label": vm.get("text") or "VBR",
                     "shape": vm.get("shape"),
                     "color": vm.get("color"),
                     "position": vm.get("position"),
@@ -742,7 +744,6 @@ class BotHub:
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
         """Volume Breakout + Retest (15m structure / 5m confirm / 1h filter)."""
         from futures_ai_bot.analysis.breakout_retest import compute_breakout_retest
-        from futures_ai_bot.analysis.choch_chart import build_choch_chart_overlay
         from futures_ai_bot.analysis.consumed_signals import (
             block_remaining_sec,
             hard_blocked_ids,
@@ -772,18 +773,16 @@ class BotHub:
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
-        # CHoCH levels on chart + AND-gate confirm when VBR_REQUIRE_CHOCH=1
-        # Same pivot_n as VBR so HH/LL labels match the place gate.
-        require_choch = bool(getattr(settings, "vbr_require_choch", True))
-        require_hh_ll = bool(getattr(settings, "vbr_require_hh_ll", True))
-        choch_overlay = build_choch_chart_overlay(
-            candles_s,
-            pivot_n=int(settings.vbr_pivot_n),
-            min_break_pct=float(settings.structure_min_break_pct),
-            max_events=3,
-            place_confirm=require_choch,
-            require_hh_ll=require_hh_ll,
-        )
+        # CHoCH analysis removed — place is VBR strong-break ∧ HH/LL only
+        choch_overlay: dict[str, Any] = {
+            "chart_only": True,
+            "place_path": False,
+            "disabled": True,
+            "markers": [],
+            "levels": [],
+            "events": [],
+            "active": None,
+        }
 
         vbr = compute_breakout_retest(
             candles_s,
@@ -840,8 +839,13 @@ class BotHub:
                     notes=tuple(vbr.notes)
                     + (f"fixed_sl={sl_pct * 100:.2f}%", f"fixed_tp={tp_pct * 100:.2f}%"),
                 )
+        # Force CHoCH off in decision even if env still set
+        if bool(getattr(settings, "vbr_require_choch", False)):
+            from dataclasses import replace as _dc_rep
+
+            settings = _dc_rep(settings, vbr_require_choch=False)
         decision = decide_from_vbr(
-            vbr, settings=settings, choch_overlay=choch_overlay, now_ts=time.time()
+            vbr, settings=settings, choch_overlay=None, now_ts=time.time()
         )
 
         now_ts = time.time()
@@ -933,23 +937,17 @@ class BotHub:
             if vbr.break_volume_ratio is not None
             else "vol—"
         )
-        choch_active = (choch_overlay or {}).get("active") or {}
-        choch_txt = (
-            f"CHoCH@{float(choch_active.get('price') or 0):.6g} {choch_active.get('direction') or ''}"
-            if choch_active.get("price") is not None
-            else "CHoCH—"
-        )
         if decision.ok:
             why_place = (
-                f"{decision.side} VBR+CHoCH {state} — {level_txt}; break+{vol_txt}; "
-                f"retest hold; {choch_txt}; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
+                f"{decision.side} VBR {state} — {level_txt}; break+{vol_txt}; "
+                f"HH/LL gate; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; state={state}; {level_txt}; "
-                f"{vol_txt}; {choch_txt}; rejects={list(decision.rejects)}; "
+                f"{vol_txt}; rejects={list(decision.rejects)}; "
                 f"score={decision.score:.1f}"
             )
 
@@ -1091,10 +1089,11 @@ class BotHub:
                 "break_time": vbr.break_time,
                 "retest_time": vbr.retest_time,
             },
-            "events": list(choch_overlay.get("events") or []),
+            "events": [],
             "choch_overlay": choch_overlay,
-            "choch_chart_only": not require_choch,
-            "vbr_require_choch": require_choch,
+            "choch_chart_only": True,
+            "choch_disabled": True,
+            "vbr_require_choch": False,
             "vbr": vbr.as_dict(),
             "vbr_levels": {
                 "hh": (vbr.resistance_level or {}),
@@ -1136,7 +1135,7 @@ class BotHub:
             "mark": mark,
             "last": mark,
             "smart_exits": smart_exits,
-            "chart_markers": list(vbr.markers or []) + list(choch_overlay.get("markers") or []),
+            "chart_markers": list(vbr.markers or []),
             "chart_hint_interval": tf_struct,
         }
         return payload

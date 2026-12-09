@@ -38,7 +38,7 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "VBR break+volume → retest hold + same-side CHoCH — not a profitability promise."
+        "VBR strong-break ∧ HH/LL + volume — not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -54,7 +54,8 @@ def decide_from_vbr(
 ) -> TradeDecision:
     """Map a VbrSnapshot into TradeDecision (primary live path).
 
-    When ``vbr_require_choch`` is on, place needs VBR ok **and** same-side CHoCH.
+    CHoCH analysis is removed from the place path. ``vbr_require_choch`` stays
+    as a rollback env only; live place is VBR strong-break ∧ HH/LL + volume.
     """
     settings = settings or load_settings()
     vbr_dict = vbr.as_dict() if hasattr(vbr, "as_dict") else dict(vbr or {})
@@ -101,8 +102,9 @@ def decide_from_vbr(
             breakdown={"vbr": score},
         )
 
-    choch_meta: dict[str, Any] = {"required": bool(getattr(settings, "vbr_require_choch", True))}
-    if bool(getattr(settings, "vbr_require_choch", True)):
+    # Optional rollback path only — default / hub force this off
+    choch_meta: dict[str, Any] = {"required": bool(getattr(settings, "vbr_require_choch", False))}
+    if bool(getattr(settings, "vbr_require_choch", False)):
         from futures_ai_bot.analysis.choch_chart import choch_confirms_vbr_side
         import time as _time
 
