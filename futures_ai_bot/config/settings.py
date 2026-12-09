@@ -75,8 +75,10 @@ class FuturesSettings:
     vbr_max_wait_bars: int = 12
     vbr_late_pump_atr: float = 0.5  # retest path: too far from level = miss
     vbr_min_break_atr: float = 0.1
-    # After breakout: place only inside level±this ATR; leave zone → miss that signal
+    # After breakout: place only inside level±this ATR (also capped by chase %)
     vbr_entry_zone_atr: float = 0.45
+    # Absolute chase cap vs HH/LL price (0.5%) — blocks tip entries far above break lvl
+    vbr_max_chase_pct: float = 0.5
     # Clean LVL: wider pivot + extreme swing with ATR prominence (not mid-trend tick)
     vbr_min_swing_atr: float = 1.0
     vbr_level_mode: str = "extreme"  # extreme|latest
@@ -321,6 +323,7 @@ def load_settings() -> FuturesSettings:
         vbr_late_pump_atr=max(0.15, _env_float("VBR_LATE_PUMP_ATR", 0.5)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
         vbr_entry_zone_atr=max(0.15, _env_float("VBR_ENTRY_ZONE_ATR", 0.45)),
+        vbr_max_chase_pct=max(0.1, min(2.0, _env_float("VBR_MAX_CHASE_PCT", 0.5))),
         vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),

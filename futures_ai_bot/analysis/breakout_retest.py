@@ -511,6 +511,7 @@ def compute_breakout_retest(
     atr_length: int = 14,
     require_htf: bool = True,
     require_hh_ll: bool = True,  # BUY only prior HH; SELL only prior LL
+    max_chase_pct: float = 0.005,  # never place >0.5% past HH/LL (no tip-chase)
 ) -> VbrSnapshot:
     """Evaluate VBR on structure TF (default 15m) with optional 5m confirm + 1h filter."""
     base_notes: list[str] = []
@@ -630,6 +631,7 @@ def compute_breakout_retest(
                     zone_atr_k=zone_atr_k,
                     break_sl_atr=break_sl_atr,
                     entry_zone_atr=entry_zone_atr,
+                    max_chase_pct=max_chase_pct,
                     max_risk_atr=max_risk_atr,
                     max_risk_pct=max_risk_pct,
                     rr_tp=rr_tp,
@@ -1447,6 +1449,7 @@ def _strong_break_snapshot(
     zone_atr_k: float,
     break_sl_atr: float,
     entry_zone_atr: float = 0.45,
+    max_chase_pct: float = 0.005,
     max_risk_atr: float = 0.75,
     max_risk_pct: float | None = None,
     rr_tp: float = 1.5,
@@ -1465,8 +1468,10 @@ def _strong_break_snapshot(
     zone_low = level_px - zpad
     zone_high = level_px + zpad
     ez = max(0.15, float(entry_zone_atr)) * atr
-    # Visual band only — strong-break places ON the break candle itself.
-    # Do NOT miss when close runs >0.45 ATR past the level (normal for 1.5× vol breaks).
+    # Hard cap: never chase more than max_chase_pct past HH/LL (SOL tip-chase fix)
+    if level_px > 0 and float(max_chase_pct) > 0:
+        ez = min(ez, float(level_px) * float(max_chase_pct))
+    # Place only near HH/LL break level — no chase after price runs away.
     if side == "BUY":
         entry_lo = level_px
         entry_hi = level_px + ez
@@ -1577,6 +1582,38 @@ def _strong_break_snapshot(
             chart_lines=lines,
             markers=markers,
         )
+    # Too far past HH/LL → no chase place; wait retouch back to level
+    if mark < float(entry_lo) or mark > float(entry_hi):
+        ext = abs(mark - level_px) / atr if atr else 0.0
+        return VbrSnapshot(
+            ok=False,
+            state="BREAK_WATCH",
+            side=side,
+            reason="vbr_entry_zone_missed",
+            rejects=["left_entry_zone", "no_chase_past_hh_ll"],
+            notes=(
+                "break_ok",
+                "entry_zone_miss",
+                "wait_retouch_at_level",
+                f"vol={vol_r:.2f}",
+                f"ext_atr={ext:.2f}",
+            ),
+            level=level,
+            zone_low=entry_lo,
+            zone_high=entry_hi,
+            break_time=break_t,
+            break_index=break_i,
+            break_volume_ratio=round(vol_r, 3),
+            atr=atr,
+            htf_ok=htf_ok,
+            late_pump=True,
+            signal_id=sid,
+            structure_tf=structure_tf,
+            confirm_tf=confirm_tf,
+            htf_tf=htf_tf,
+            chart_lines=lines,
+            markers=markers,
+        )
     pad = max(0.05, float(break_sl_atr)) * atr
     # Tight: just beyond break level (ignore deep wick / far zone low)
     if side == "BUY":
@@ -1595,7 +1632,7 @@ def _strong_break_snapshot(
     markers.append(
         {
             "time": break_t,
-            "price": mark,
+            "price": level_px,  # pin ENTRY marker to HH/LL break level (not chase tip)
             "position": "belowBar" if side == "BUY" else "aboveBar",
             "color": "#3ecf8e" if side == "BUY" else "#f07178",
             "shape": "arrowUp" if side == "BUY" else "arrowDown",
@@ -1644,9 +1681,8 @@ def _strong_break_snapshot(
             "strong_break_entry",
             "same_candle_only",
             "one_signal_one_trade",
-            "break_candle_entry",
-            "no_entry_zone_chase_gate",
-            "no_retest",
+            "near_hh_ll_level",
+            "entry_zone_gate",
             f"vol={vol_r:.2f}",
             "age_bars=0",
             f"ext_atr={(abs(mark - level_px) / atr) if atr else 0:.2f}",

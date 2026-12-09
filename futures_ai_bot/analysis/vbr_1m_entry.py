@@ -168,6 +168,13 @@ def apply_1m_entry_gate(
         "vbr_5m_retouch",
     }
 
+    def _in_entry_zone(px: float) -> bool:
+        if snap.zone_low is None or snap.zone_high is None:
+            return True
+        return float(snap.zone_low) <= float(px) <= float(snap.zone_high)
+
+    level_px = float((snap.level or {}).get("price") or 0)
+
     # --- Already ENTRY from 1h path ---
     if snap.ok and snap.state == "ENTRY_SIGNAL":
         if is_retest_entry:
@@ -204,11 +211,24 @@ def apply_1m_entry_gate(
                 confirm_time=None,
                 score=0.0,
             )
+        # Confirm candle must still be near HH/LL break level (no tip-chase)
+        if not _in_entry_zone(float(hit["close"])):
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH",
+                reason="vbr_entry_zone_missed",
+                rejects=("left_entry_zone", "no_chase_past_hh_ll"),
+                notes=tuple([*snap.notes, "5m_too_far_from_level", "wait_retouch_at_level"]),
+                confirm_time=None,
+                score=0.0,
+                late_pump=True,
+            )
         markers = list(snap.markers or [])
         markers.append(
             {
                 "time": hit["time"],
-                "price": hit["close"],
+                "price": level_px or hit["close"],
                 "position": "belowBar" if side == "BUY" else "aboveBar",
                 "color": "#3ecf8e" if side == "BUY" else "#f07178",
                 "shape": "arrowUp" if side == "BUY" else "arrowDown",
@@ -222,7 +242,7 @@ def apply_1m_entry_gate(
             ok=True,
             confirm_time=int(hit["time"]),
             confirm_tf=label,
-            notes=tuple([*snap.notes, path_note, "entry_gate"]),
+            notes=tuple([*snap.notes, path_note, "entry_gate", "near_hh_ll_level"]),
             markers=markers,
             reason=ok_reason,
         )
@@ -232,6 +252,7 @@ def apply_1m_entry_gate(
         "vbr_waiting_retest",
         "vbr_waiting_hold",
         "vbr_retest_disabled",
+        "vbr_entry_zone_missed",
         "waiting_1m_strong",
         "waiting_5m_confirm",
     } or snap.state in {"BREAK_WATCH", "RETEST_TOUCH"}

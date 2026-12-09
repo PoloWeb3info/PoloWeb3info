@@ -63,8 +63,8 @@ def test_strong_break_hh_places() -> None:
     rows = _flat(55, base=95.0)
     _carve_high(rows, 16, 100.0)  # prior high
     _carve_high(rows, 30, 108.0)  # HH
-    # Forming candle breaks HH 108 with volume
-    rows.append(_c(55, 107, 110.5, 106.5, 109.8, v=400))
+    # Forming candle breaks HH 108 with volume — close stays near level (no chase)
+    rows.append(_c(55, 107, 108.6, 106.5, 108.35, v=400))
     snap = compute_breakout_retest(
         rows,
         require_htf=False,
@@ -117,7 +117,7 @@ def test_ll_strong_break_sell() -> None:
     rows = _flat(55, base=110.0)
     _carve_low(rows, 16, 100.0)
     _carve_low(rows, 30, 90.0)  # LL
-    rows.append(_c(55, 91, 91.5, 87.0, 88.0, v=400))
+    rows.append(_c(55, 91, 91.2, 89.6, 89.75, v=400))  # close near LL — no tip-chase
     snap = compute_breakout_retest(
         rows,
         require_htf=False,

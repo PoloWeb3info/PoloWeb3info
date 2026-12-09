@@ -52,7 +52,8 @@ def test_strong_break_on_forming_candle_only() -> None:
     assert snap.reason == "vbr_strong_break"
     assert snap.side == "BUY"
     assert "same_candle_only" in snap.notes
-    assert "break_candle_entry" in snap.notes
+    assert "near_hh_ll_level" in snap.notes
+    assert "entry_zone_gate" in snap.notes
     assert any(m.get("text") == "ENTRY" for m in snap.markers)
     assert snap.atr is not None and snap.sl is not None and snap.tp is not None
     mark = 100.35
@@ -61,8 +62,8 @@ def test_strong_break_on_forming_candle_only() -> None:
     assert float(snap.tp) - mark <= 1.5 * risk + 1e-6
 
 
-def test_extended_break_still_places_on_forming_candle() -> None:
-    """1.5× vol breaks often close >0.45 ATR past level — still ENTRY on that candle."""
+def test_extended_break_does_not_chase_past_hh_ll() -> None:
+    """Close far past HH/LL → miss chase; wait retouch at break level."""
     rows = _base_with_resistance()
     rows.append(_c(40, 98, 120, 97.8, 118.0, v=400))
     snap = compute_breakout_retest(
@@ -76,10 +77,11 @@ def test_extended_break_still_places_on_forming_candle() -> None:
         entry_zone_atr=0.45,
         require_hh_ll=False,
     )
-    assert snap.ok is True
-    assert snap.reason == "vbr_strong_break"
+    assert snap.ok is False
+    assert snap.reason == "vbr_entry_zone_missed"
+    assert "no_chase_past_hh_ll" in snap.rejects
+    assert "wait_retouch_at_level" in snap.notes
     assert snap.signal_id is not None
-    assert "no_entry_zone_chase_gate" in snap.notes
 
 
 def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:

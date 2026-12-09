@@ -629,6 +629,8 @@
     const missReasons = new Set([
       "vbr_entry_zone_missed",
       "left_entry_zone",
+      "no_chase_past_hh_ll",
+      "wait_retouch_at_level",
       "trade_missed",
       "signal_already_placed",
       "signal_discarded",
@@ -725,7 +727,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "HH/LL+vol ≥1.5× + strong 5m (break or retouch) — place ready",
+        mean: "Near HH/LL break lvl + vol≥1.5× + strong 5m — place (no chase)",
         rows: [],
         group: "action",
       },

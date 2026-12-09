@@ -805,6 +805,10 @@ class BotHub:
             break_entry_max_age_bars=int(getattr(settings, "vbr_break_entry_max_age_bars", 2)),
             break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
             entry_zone_atr=float(getattr(settings, "vbr_entry_zone_atr", 0.45)),
+            max_chase_pct=max(
+                0.001,
+                float(getattr(settings, "vbr_max_chase_pct", 0.5) or 0.5) / 100.0,
+            ),
             max_risk_atr=float(getattr(settings, "vbr_max_risk_atr", 0.75)),
             max_risk_pct=_vbr_max_risk_pct(settings, self.controls),
             rr_tp=float(settings.rr_tp),

@@ -56,15 +56,15 @@ def test_break_confirmed_with_5m_strong() -> None:
         notes=("break_ok",),
         score=88.0,
         break_time=1_700_000_000,
-        zone_low=99.0,
-        zone_high=100.0,
+        zone_low=100.0,
+        zone_high=100.5,
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
     candles = [
-        _bar(0, 100.1, 100.2, 100.0, 100.15),
-        _bar(1, 100.2, 101.2, 100.15, 101.1),
-        _bar(2, 101.1, 101.2, 101.0, 101.15),
+        _bar(0, 100.05, 100.15, 100.0, 100.12),
+        _bar(1, 100.12, 100.45, 100.1, 100.42),  # strong, still inside zone
+        _bar(2, 100.42, 100.48, 100.4, 100.45),
     ]
     out = apply_1m_entry_gate(snap, candles, enabled=True)
     assert out.ok is True
@@ -82,7 +82,7 @@ def test_retest_hold_needs_5m_confirm() -> None:
         score=88.0,
         break_time=1_700_000_000,
         zone_low=99.8,
-        zone_high=100.2,
+        zone_high=100.5,
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
@@ -92,9 +92,9 @@ def test_retest_hold_needs_5m_confirm() -> None:
     assert out.reason == "waiting_5m_confirm"
 
     strong = [
-        _bar(0, 100.2, 100.3, 100.1, 100.22),
-        _bar(1, 100.2, 101.2, 100.1, 101.05),
-        _bar(2, 101.0, 101.1, 100.9, 101.05),
+        _bar(0, 100.05, 100.15, 99.95, 100.1),
+        _bar(1, 100.0, 100.32, 99.98, 100.30),  # strong bounce inside zone
+        _bar(2, 100.28, 100.32, 100.2, 100.3),
     ]
     out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong, enabled=True)
     assert out2.ok is True
