@@ -35,7 +35,7 @@
   let lastRegSig = "";
   let lastStochSig = "";
   let historyTab = "live"; // live | tp | sl | all
-  let gateTab = "live"; // open | live | vbr | vol | miss | fail | rate
+  let gateTab = "live"; // open | live | choch | vbr | vol | miss | fail | rate
   let appTab = "trade"; // trade | opens | settings
   let pairSearch = "";
   let pairIconCache = new Map(); // SYMBOL -> { src } | { letter, base }
@@ -318,24 +318,24 @@
         cls: "bad",
         text: "Order blocked — price outside VBR ±0.05%",
       },
-      vbr_choch_and: { icon: "VC", cls: "wait", text: "Legacy CHoCH AND (disabled)" },
-      vbr_choch_confirmed: { icon: "VC", cls: "wait", text: "Legacy CHoCH confirm (disabled)" },
-      missing_choch_confirm: { icon: "C", cls: "wait", text: "CHoCH unused — VBR ∧ HH/LL only" },
-      choch_against_side: { icon: "C", cls: "wait", text: "CHoCH unused — VBR ∧ HH/LL only" },
-      choch_confirm_stale: { icon: "C", cls: "wait", text: "CHoCH unused — VBR ∧ HH/LL only" },
-      choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH removed from chart/place" },
-      choch_level_confirmed: { icon: "C", cls: "wait", text: "CHoCH unused — VBR ∧ HH/LL only" },
+      vbr_choch_and: { icon: "VC", cls: "ok", text: "VBR + same-side CHoCH on HH/LL required" },
+      vbr_choch_confirmed: { icon: "VC", cls: "ok", text: "VBR + CHoCH HH/LL confirmed — place" },
+      missing_choch_confirm: { icon: "C", cls: "wait", text: "VBR ok — waiting same-side CHoCH" },
+      choch_against_side: { icon: "C", cls: "wait", text: "CHoCH against VBR side — no place" },
+      choch_confirm_stale: { icon: "C", cls: "wait", text: "CHoCH too old — need fresh confirm" },
+      choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH chart-only — not in place path" },
+      choch_level_confirmed: { icon: "C", cls: "ok", text: "CHoCH on HH/LL confirms VBR side" },
       choch_level_not_hh: {
         icon: "HH",
-        cls: "wait",
-        text: "CHoCH unused — VBR ∧ HH/LL only",
+        cls: "bad",
+        text: "CHoCH not on HH — no BUY place",
       },
       choch_level_not_ll: {
         icon: "LL",
-        cls: "wait",
-        text: "CHoCH unused — VBR ∧ HH/LL only",
+        cls: "bad",
+        text: "CHoCH not on LL — no SELL place",
       },
-      vbr_ok_waiting_choch: { icon: "C", cls: "wait", text: "CHoCH unused — VBR ∧ HH/LL only" },
+      vbr_ok_waiting_choch: { icon: "C", cls: "wait", text: "Need CHoCH with VBR before place" },
       vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
       vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
       vbr_retest_disabled: {
@@ -353,8 +353,8 @@
       },
       vbr_strong_break_choch: {
         icon: "VC",
-        cls: "wait",
-        text: "Legacy strong-break+CHoCH (disabled)",
+        cls: "ok",
+        text: "Strong break + same-side CHoCH HH/LL — place",
       },
       vbr_level_not_hh: {
         icon: "HH",
@@ -677,26 +677,43 @@
       return { step: "fail", side, note: note(side, volTxt, reason || vReason || state) };
     }
 
-    const breakActive = new Set([
-      "vbr_waiting_retest",
-      "vbr_retest_disabled",
-      "vbr_waiting_hold",
-      "vbr_strong_break",
-      "vbr_retest_hold",
-      "vbr_strong_break_choch",
-      "waiting_1m_strong",
-      "waiting_1m_strong_candle",
-      "waiting_5m_confirm",
-      "waiting_5m_confirm_candle",
-      "need_1m_or_retouch",
-      "need_5m_retouch",
-      "vbr_5m_retouch",
+    const chochReasons = new Set([
       "missing_choch_confirm",
       "choch_against_side",
       "choch_confirm_stale",
       "vbr_ok_waiting_choch",
       "choch_level_not_hh",
       "choch_level_not_ll",
+    ]);
+    if (
+      chochReasons.has(reason) ||
+      vReason === "vbr_strong_break" ||
+      vReason === "vbr_retest_hold" ||
+      vReason === "vbr_strong_break_1m" ||
+      vReason === "vbr_retest_hold_1m" ||
+      vReason === "vbr_1m_retouch"
+    ) {
+      // Strong VBR without CHoCH yet → CHoCH tab; waiting CHoCH reasons too
+      if (chochReasons.has(reason) || !d.ok) {
+        return { step: "choch", side, note: note(side, volTxt, reason || vReason) };
+      }
+    }
+
+    const breakActive = new Set([
+      "vbr_waiting_retest",
+      "vbr_retest_disabled",
+      "vbr_waiting_hold",
+      "vbr_strong_break",
+      "vbr_retest_hold",
+      "waiting_1m_strong",
+      "waiting_1m_strong_candle",
+      "waiting_5m_confirm",
+      "waiting_5m_confirm_candle",
+      "need_1m_or_retouch",
+      "need_5m_retouch",
+      "need_1m_retouch",
+      "vbr_5m_retouch",
+      "vbr_1m_retouch",
     ]);
     const breakStates = new Set(["BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"]);
     if (
@@ -742,7 +759,15 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "HH/LL+vol → 1m confirm · place only at VBR level ±0.05%",
+        mean: "HH/LL strong-break + vol≥1.5× + CHoCH on HH/LL · 1m @ ±0.05%",
+        rows: [],
+        group: "action",
+      },
+      choch: {
+        id: "choch",
+        ico: "⇄",
+        label: "CHoCH",
+        mean: "Break ok — waiting same-side CHoCH on HH (buy) / LL (sell)",
         rows: [],
         group: "action",
       },
@@ -825,7 +850,7 @@
     });
 
     // Hide empty status tabs unless selected; always show action + open
-    const primary = ["open", "live", "vbr", "vol"];
+    const primary = ["open", "live", "choch", "vbr", "vol"];
     const secondary = ["miss", "fail", "rate"].filter(
       (id) => tabs[id].rows.length > 0 || gateTab === id
     );
@@ -1428,7 +1453,17 @@
         <span class="meta-pill"><span class="reason-ico">◎</span>TP ${vbr.tp != null ? fmtNum(vbr.tp, 6) : "—"}</span>
         <span class="meta-pill"><span class="reason-ico">R</span>${vbr.r_multiple != null ? fmtNum(vbr.r_multiple, 2) + "R" : "—"}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "vbr_breakout_retest")} ${reasonChip(d.reason || state)}</div>
+      <div class="meta-row">
+        <span class="meta-pill"><span class="reason-ico">C</span>CHoCH ${(() => {
+          const ch = a.choch_overlay || {};
+          const act = ch.active;
+          const gate = a.vbr_require_choch ? "AND-gate" : "chart-only";
+          if (!act || act.price == null) return `— ${gate}`;
+          const lab = act.structure_label || "";
+          return `${lab ? lab + " " : ""}${fmtNum(act.price, 6)} ${act.direction || ""} · ${gate}`;
+        })()}</span>
+      </div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || (a.vbr_require_choch ? "vbr_choch_and" : "vbr_breakout_retest"))} ${reasonChip(d.reason || state)} ${a.vbr_require_choch ? "" : reasonChip("choch_chart_only")}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -1813,7 +1848,7 @@
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 0.7;
     if ($("tp-pct")) {
-      $("tp-pct").value = c.take_profit_pct ?? 1.4;
+      $("tp-pct").value = c.take_profit_pct ?? 1.2;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value =
@@ -2609,8 +2644,19 @@
           position = m.position || position;
           text = m.text || m.label || "";
         } else if (m.kind === "choch") {
-          // CHoCH analysis removed — skip markers
-          return;
+          // CHoCH HH↑ / LL↓ (same structure labels as VBR place gate)
+          shape = m.shape || (sell ? "arrowDown" : "arrowUp");
+          color = m.color || (sell ? "#c084fc" : "#22d3ee");
+          position = m.position || position;
+          text =
+            m.text ||
+            (m.structure_label === "HH"
+              ? "HH ↑"
+              : m.structure_label === "LL"
+                ? "LL ↓"
+                : m.structure_label
+                  ? `CHoCH ${m.structure_label}`
+                  : "CHoCH");
         } else if (m.kind === "reject") {
           // skip reject text noise on chart
           return;
@@ -2637,6 +2683,56 @@
         } catch (_) {}
       });
       priceLines = [markPriceLine, hudEntryLine, hudSlLine, hudTpLine].filter(Boolean);
+
+      // CHoCH HH↑ / LL↓ levels (dashed) — same label style as VBR
+      const chochLevels = [];
+      const seenChoch = new Set();
+      markers
+        .filter((m) => m.kind === "choch" && Number(m.price) > 0)
+        .slice(-2)
+        .forEach((m) => {
+          const px = Number(m.price);
+          const key = px.toFixed(8);
+          if (seenChoch.has(key)) return;
+          seenChoch.add(key);
+          chochLevels.push(m);
+        });
+      const focusChoch =
+        (state?.analyses && focus && state.analyses[focus]) || state?.analysis || {};
+      const activeChoch =
+        focusChoch.choch_overlay?.active || state?.analysis?.choch_overlay?.active;
+      if (activeChoch && Number(activeChoch.price) > 0) {
+        const key = Number(activeChoch.price).toFixed(8);
+        if (!seenChoch.has(key)) {
+          chochLevels.push({
+            price: activeChoch.price,
+            side: activeChoch.side,
+            structure_label: activeChoch.structure_label,
+            color:
+              String(activeChoch.side || "").toUpperCase() === "SELL" ? "#c084fc" : "#22d3ee",
+          });
+        }
+      }
+      chochLevels.forEach((m) => {
+        const sellCh = String(m.side || "").toUpperCase() === "SELL";
+        const lab =
+          m.structure_label === "HH"
+            ? "HH ↑"
+            : m.structure_label === "LL"
+              ? "LL ↓"
+              : m.text || "CHoCH";
+        priceLines.push(
+          candleSeries.createPriceLine({
+            price: Number(m.price),
+            color: m.color || (sellCh ? "#c084fc" : "#22d3ee"),
+            lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: lab,
+          })
+        );
+      });
+
       lastMarkerSig = markerSig;
     }
 
@@ -3198,7 +3294,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.value) || 1.4,
+        take_profit_pct: Number($("tp-pct")?.value) || 1.2,
         trigger_type: $("trigger-type").value,
         mode,
       }),

@@ -85,7 +85,7 @@ def create_app() -> FastAPI:
         settings = load_settings()
         HUB.controls.trading_enabled = True
         HUB.controls.stop_loss_pct = float(getattr(settings, "stop_loss_pct", 0.7) or 0.7)
-        HUB.controls.take_profit_pct = float(getattr(settings, "take_profit_pct", 1.4) or 1.4)
+        HUB.controls.take_profit_pct = float(getattr(settings, "take_profit_pct", 1.2) or 1.2)
         try:
             await HUB.refresh_top_watchlist(force=True)
         except Exception:
@@ -98,7 +98,7 @@ def create_app() -> FastAPI:
             HUB.controls.mode = "public_lead"
             await HUB.log_activity(
                 f"AUTO ON · PUBLIC LEAD — watching Binance {watch_txt}. "
-                f"VBR 1h HH/LL+vol → 1m @ level±0.05% · SL {HUB.controls.stop_loss_pct:g}% · "
+                f"VBR+CHoCH HH/LL · vol≥1.5× · 1m @ ±0.05% · SL {HUB.controls.stop_loss_pct:g}% · "
                 f"TP {HUB.controls.take_profit_pct:g}% · max 3 · hard one-place/signal. "
                 "Use Copy Trading Lead API key (My Lead → API).",
                 level="warn",

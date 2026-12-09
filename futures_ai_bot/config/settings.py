@@ -84,11 +84,11 @@ class FuturesSettings:
     vbr_level_mode: str = "extreme"  # extreme|latest
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
-    # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 0.7% / 1.4%)
+    # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 0.7% / 1.2%)
     vbr_structure_exits: bool = False
-    # CHoCH analysis removed from place/chart (kept env for rollback)
-    vbr_require_choch: bool = False
-    vbr_choch_max_age_sec: int = 72 * 3600  # unused while CHoCH off
+    # Same-side CHoCH on HH (BUY) / LL (SELL) required with VBR strong-break
+    vbr_require_choch: bool = True
+    vbr_choch_max_age_sec: int = 72 * 3600
     # Strong-break entry: forming break candle only (HH/LL gate)
     vbr_allow_break_entry: bool = True
     # Retouch/retest place — ON with 1m strong-candle confirm
@@ -170,11 +170,11 @@ class FuturesSettings:
 
     # Protective exits — fixed % when VBR_STRUCTURE_EXITS=0
     stop_loss_pct: float = 0.7
-    take_profit_pct: float = 1.4
+    take_profit_pct: float = 1.2
     use_fixed_take_profit: bool = True
     smart_sl_tp: bool = False
     max_sl_usd: float = 1.0
-    rr_tp: float = 1.0  # 1.5% / 1.5%
+    rr_tp: float = 1.0  # unused when fixed % exits on
     smart_sl_atr_buffer: float = 0.25
     smart_sl_atr_length: int = 14
     smart_sl_swing_lookback: int = 12
@@ -331,7 +331,7 @@ def load_settings() -> FuturesSettings:
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", False),
-        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", False),
+        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
         vbr_allow_retest_entry=_env_bool("VBR_ALLOW_RETEST_ENTRY", True),
@@ -417,7 +417,7 @@ def load_settings() -> FuturesSettings:
         ),
         anti_chase_lookback=max(6, _env_int("ANTI_CHASE_LOOKBACK", 12)),
         stop_loss_pct=_env_float("STOP_LOSS_PCT", 0.7),
-        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.4),
+        take_profit_pct=_env_float("TAKE_PROFIT_PCT", 1.2),
         use_fixed_take_profit=_env_bool("USE_FIXED_TAKE_PROFIT", True),
         smart_sl_tp=_env_bool("SMART_SL_TP", False),
         max_sl_usd=max(0.01, _env_float("MAX_SL_USD", 1.0)),

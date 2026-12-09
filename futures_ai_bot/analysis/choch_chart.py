@@ -63,7 +63,13 @@ def build_choch_chart_overlay(
         if require_hh_ll and not place_ok:
             # Still draw, but muted — not a place-qualifying CHoCH
             color = "#64748b"
-            text = f"CHoCH {lab}" if lab else "CHoCH"
+            text = f"{lab}" if lab else "CHoCH"
+        elif lab == "HH":
+            color = "#22d3ee" if bull else "#c084fc"
+            text = "HH ↑"
+        elif lab == "LL":
+            color = "#c084fc" if not bull else "#22d3ee"
+            text = "LL ↓"
         else:
             color = "#22d3ee" if bull else "#c084fc"
             text = f"CHoCH {lab}" if lab else "CHoCH"
