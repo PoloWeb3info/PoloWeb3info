@@ -10,6 +10,7 @@ Scan ≠ take trades; idle days valid.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -137,29 +138,25 @@ class SelectiveScanner:
             self._ticker_row(row, reason="ticker_seed", pass_name="ticker_seed")
             for row in universe[: self.watchlist_size]
         ]
-        # Hard cap kline light-eval — previous formula scanned 100 and froze UI ~30s+.
-        light_cap = min(len(universe), 12)
+        # Analyze the full top watchlist (spot/data-api klines when fapi banned).
+        light_cap = min(len(universe), self.watchlist_size)
         light_universe = universe[:light_cap]
 
-        # --- Pass 1: light scan (bounded) ---
+        # --- Pass 1: light scan for every top-N crypto pair ---
         light_rows: list[dict[str, Any]] = list(seed)
         by_sym = {r["symbol"]: i for i, r in enumerate(light_rows)}
-        empty_klines_streak = 0
-        for row in light_universe:
+        analyzed_n = 0
+        for idx, row in enumerate(light_universe):
             sym = row["symbol"]
             try:
                 kl = self._klines(sym)
                 if not kl or len(kl) < 30:
-                    empty_klines_streak += 1
                     soft = self._ticker_row(
                         row, reason="klines_unavailable_rate_limited", pass_name="light_ticker_only"
                     )
                     if sym in by_sym:
                         light_rows[by_sym[sym]] = soft
-                    if empty_klines_streak >= 3:
-                        break
                     continue
-                empty_klines_streak = 0
                 series = self.candle.parse(sym, self.timeframe, kl)
                 if self.decision:
                     rep = self.decision.evaluate(series, futures_intel=None)
@@ -174,6 +171,9 @@ class SelectiveScanner:
                     item = self._from_report(rep_obj, pass_name="light")
                 item["quote_volume"] = row.get("quote_volume")
                 item["change_pct"] = row.get("change_pct")
+                item["candle_source"] = getattr(
+                    getattr(self.market_data, "client", None), "last_klines_source", None
+                ) or getattr(self.client, "last_klines_source", None)
                 item = self._attach_filters(item)
                 filters = item.get("market_filters") or {}
                 item["filter_summary"] = {
@@ -192,6 +192,10 @@ class SelectiveScanner:
                 else:
                     by_sym[sym] = len(light_rows)
                     light_rows.append(item)
+                analyzed_n += 1
+                # Gentle pacing so spot/data-api stays healthy for all 50
+                if idx < len(light_universe) - 1:
+                    time.sleep(0.04)
             except Exception as exc:  # noqa: BLE001
                 err = self._ticker_row(
                     row, reason=f"scan_error:{type(exc).__name__}", pass_name="light_error"
@@ -207,20 +211,19 @@ class SelectiveScanner:
                 -float(r.get("priority") or r.get("score") or 0),
             )
         )
-        # Deep only a handful of real light-evaluated rows (never the whole top-50)
+        # Deep futures intel only on top actionable lights (weight-sensitive endpoints)
         ranked_for_deep = [
             r
             for r in light_rows
-            if r.get("pass") == "light" and r.get("decision") in {"LONG", "SHORT", "WAIT"}
+            if r.get("pass") == "light" and r.get("decision") in {"LONG", "SHORT"}
         ]
         ranked_for_deep.sort(
             key=lambda r: (
                 0 if r.get("filter_passed") else 1,
-                0 if r.get("decision") in {"LONG", "SHORT"} else 1,
                 -float(r.get("priority") or r.get("score") or 0),
             )
         )
-        deep_syms = {r["symbol"] for r in ranked_for_deep[:8]}
+        deep_syms = {r["symbol"] for r in ranked_for_deep[:5]}
 
         # --- Pass 2: deep futures intel on shortlist ---
         deep_rows: list[dict[str, Any]] = []
@@ -307,14 +310,16 @@ class SelectiveScanner:
             "filter_board": board,
             "eligible_pairs": eligible_pairs,
             "filtered_out": len(failed),
-            "rule": "market_wide_ten_filters_then_top_5_10",
+            "light_analyzed": analyzed_n,
+            "universe_source": getattr(self.client, "last_universe_source", None),
+            "rule": "crypto_top_n_full_light_scan",
             "scoring": "ai_scoring_model_v1_engineering_weights",
         }
 
         return ScanResult(
             watchlist=watchlist,
             universe_size=len(universe),
-            scanned=len(light_rows),
+            scanned=analyzed_n or len(light_rows),
             trade_candidates=list(selection.get("trade_candidates") or []),
             selection=selection,
             deep_scanned=deep_scanned,

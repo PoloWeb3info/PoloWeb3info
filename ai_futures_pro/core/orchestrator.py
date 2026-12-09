@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.9.2"
+    VERSION = "0.9.3"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -554,6 +554,23 @@ class CoreOrchestrator:
                 }
             self.audit.log_action("scan_error", {"error": str(exc), "trigger": trigger})
             return dict(self.last_scan)
+        # Never wipe a populated Market list on empty/idle scanner output
+        if not (result.watchlist or []) and (self.watchlist or []):
+            with self._lock:
+                self.last_scan = {
+                    "ts": time.time(),
+                    "trigger": trigger,
+                    "ok": False,
+                    "error": (result.selection or {}).get("error") or "scan_empty_kept_prior",
+                    "watchlist_size": len(self.watchlist or []),
+                    "idle": True,
+                    "kept_prior_watchlist": True,
+                }
+            self.audit.log_action(
+                "scan_empty_kept_prior",
+                {"trigger": trigger, "watchlist_size": len(self.watchlist or [])},
+            )
+            return dict(self.last_scan)
         # If scanner returned ticker-only soft rows, pad watchlist up to target from universe
         watch = list(result.watchlist or [])
         if len(watch) < self.settings.watchlist_size:
@@ -590,6 +607,7 @@ class CoreOrchestrator:
         with self._lock:
             self.watchlist = watch
             self.trade_candidates = list(result.trade_candidates or [])
+            sel = dict(result.selection or {})
             self.last_scan = {
                 "ts": time.time(),
                 "trigger": trigger,
@@ -599,21 +617,24 @@ class CoreOrchestrator:
                 "universe_size": result.universe_size,
                 "eligible_pairs": result.eligible_pairs,
                 "scanned": result.scanned,
+                "light_analyzed": sel.get("light_analyzed", result.scanned),
                 "deep_scanned": result.deep_scanned,
                 "filtered_out": result.filtered_out,
                 "filter_board": dict(result.filter_board or {}),
+                "universe_source": sel.get("universe_source")
+                or getattr(self.client, "last_universe_source", None),
                 "watchlist_size": len(watch),
                 "actionable": sum(
                     1 for w in watch if w.get("decision") in {"LONG", "SHORT"}
                 ),
                 "trade_candidates": list(result.trade_candidates or []),
-                "selection": dict(result.selection or {}),
-                "idle": bool((result.selection or {}).get("idle")),
+                "selection": sel,
+                "idle": bool(sel.get("idle")),
                 "schedule": {
                     "scan_interval_sec": self.policy.scan_interval_sec,
                     "mode": "candle_close_event_interval",
                 },
-                "rule": "market_wide_ten_filters_then_top_watchlist",
+                "rule": "crypto_top_n_full_light_scan",
             }
             self.error = None
             # Prefer best trade candidate for detail focus; else top watchlist

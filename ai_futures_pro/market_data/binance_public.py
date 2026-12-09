@@ -7,6 +7,159 @@ from typing import Any
 
 import httpx
 
+# Equity / commodity / leveraged / stock-token bases — never in "top 50 crypto"
+_NON_CRYPTO_BASES = {
+    "SOXL",
+    "SOXS",
+    "SOXLB",
+    "SOXSB",
+    "NVDA",
+    "NVDAB",
+    "TSLA",
+    "TSLAB",
+    "AAPL",
+    "AAPLB",
+    "AMZN",
+    "AMZNB",
+    "META",
+    "METAB",
+    "GOOG",
+    "GOOGL",
+    "GOOGLB",
+    "MSFT",
+    "MSFTB",
+    "COIN",
+    "COINB",
+    "MSTR",
+    "MSTRB",
+    "SNDK",
+    "SNDKB",
+    "CRCL",
+    "CRCLB",
+    "SPCX",
+    "SPCXB",
+    "KORU",
+    "KORUB",
+    "ANT",
+    "ANTB",
+    "MU",
+    "MUB",
+    "HOOD",
+    "HOODB",
+    "PLTR",
+    "PLTRB",
+    "XAU",
+    "XAG",
+    "XPT",
+    "XPD",
+    "XAUT",
+    "PAXG",
+    "SLV",
+    "GLD",
+    "QQQ",
+    "QQQB",
+    "SPY",
+    "SPYB",
+    "IWM",
+    "IWMB",
+}
+# Stablecoin bases — not directional crypto setups for our scanner
+_STABLE_BASES = {
+    "USDC",
+    "FDUSD",
+    "TUSD",
+    "USDP",
+    "DAI",
+    "EUR",
+    "GBP",
+    "AEUR",
+    "BFUSD",
+    "USD1",
+    "RLUSD",
+    "RWUSD",
+    "USDE",
+    "USDD",
+    "PYUSD",
+    "GUSD",
+    "BUSD",
+    "TUSD",
+    "USTC",
+    "EURC",
+}
+
+# Hard fallback when both fapi + spot ranking are unavailable (crypto USDT only)
+FALLBACK_TOP_CRYPTO_USDT = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "BNBUSDT",
+    "SOLUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "TRXUSDT",
+    "TONUSDT",
+    "DOTUSDT",
+    "MATICUSDT",
+    "POLUSDT",
+    "LTCUSDT",
+    "BCHUSDT",
+    "NEARUSDT",
+    "UNIUSDT",
+    "APTUSDT",
+    "ATOMUSDT",
+    "FILUSDT",
+    "ARBUSDT",
+    "OPUSDT",
+    "SUIUSDT",
+    "INJUSDT",
+    "AAVEUSDT",
+    "ENAUSDT",
+    "WLDUSDT",
+    "SEIUSDT",
+    "TIAUSDT",
+    "PEPEUSDT",
+    "SHIBUSDT",
+    "WIFUSDT",
+    "BONKUSDT",
+    "FETUSDT",
+    "RENDERUSDT",
+    "TAOUSDT",
+    "HBARUSDT",
+    "ICPUSDT",
+    "IMXUSDT",
+    "STXUSDT",
+    "ALGOUSDT",
+    "ETCUSDT",
+    "XLMUSDT",
+    "VETUSDT",
+    "GRTUSDT",
+    "SANDUSDT",
+    "MANAUSDT",
+    "AXSUSDT",
+    "CRVUSDT",
+]
+
+
+def _is_crypto_usdt_symbol(sym: str) -> bool:
+    s = (sym or "").upper()
+    if not s.endswith("USDT") or "_" in s:
+        return False
+    base = s[: -len("USDT")]
+    if not base or not base.isalnum():
+        return False
+    if base in _NON_CRYPTO_BASES or base in _STABLE_BASES:
+        return False
+    # Binance stock tokens often append B to an equity ticker (NVDAB, MSTRB…)
+    if base.endswith("B") and len(base) > 2 and base[:-1] in _NON_CRYPTO_BASES:
+        return False
+    # Leveraged tokens often end with UP/DOWN/BULL/BEAR
+    for suffix in ("UP", "DOWN", "BULL", "BEAR"):
+        if base.endswith(suffix) and len(base) > len(suffix):
+            return False
+    return True
+
 
 class BinancePublicClient:
     def __init__(
@@ -18,7 +171,7 @@ class BinancePublicClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.spot_base_url = spot_base_url.rstrip("/")
-        headers = {"User-Agent": "ai-futures-pro/0.9.2"}
+        headers = {"User-Agent": "ai-futures-pro/0.9.3"}
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout, headers=headers)
         self._spot = httpx.Client(base_url=self.spot_base_url, timeout=timeout, headers=headers)
         self._vision = httpx.Client(
@@ -26,6 +179,7 @@ class BinancePublicClient:
         )
         self._fapi_ban_until = 0.0
         self.last_klines_source: str | None = None
+        self.last_universe_source: str | None = None
 
     def _get(self, path: str, params: dict[str, Any] | None = None, *, retries: int = 2) -> Any:
         last_exc: Exception | None = None
@@ -86,12 +240,42 @@ class BinancePublicClient:
         return []
 
     def exchange_info(self) -> dict[str, Any]:
-        data = self._get("/fapi/v1/exchangeInfo")
-        return data if isinstance(data, dict) else {}
+        if self._fapi_banned():
+            return {}
+        try:
+            data = self._get("/fapi/v1/exchangeInfo", retries=1)
+            return data if isinstance(data, dict) else {}
+        except Exception as exc:  # noqa: BLE001
+            if "418" in str(exc) or "429" in str(exc):
+                self._mark_fapi_ban()
+            return {}
 
     def ticker_24hr(self) -> list[dict[str, Any]]:
-        data = self._get("/fapi/v1/ticker/24hr")
-        return data if isinstance(data, list) else []
+        if not self._fapi_banned():
+            try:
+                r = self._client.get("/fapi/v1/ticker/24hr")
+                if r.status_code in {418, 429, 451}:
+                    self._mark_fapi_ban(r)
+                else:
+                    r.raise_for_status()
+                    data = r.json()
+                    if isinstance(data, list) and data:
+                        return data
+            except Exception:  # noqa: BLE001
+                pass
+        # Spot / vision ticker while futures REST banned or geo-blocked
+        for client in (self._spot, self._vision):
+            try:
+                r = client.get("/api/v3/ticker/24hr")
+                if r.status_code in {418, 429, 451}:
+                    continue
+                r.raise_for_status()
+                data = r.json()
+                if isinstance(data, list) and data:
+                    return data
+            except Exception:  # noqa: BLE001
+                continue
+        return []
 
     def klines(self, symbol: str, interval: str = "15m", limit: int = 120) -> list[list[Any]]:
         """Futures klines with spot/data-api fallback when fapi IP-banned (418)."""
@@ -201,14 +385,15 @@ class BinancePublicClient:
     def top_usdt_perp_by_quote_volume(
         self, n: int = 40, min_quote: float = 1_000_000.0
     ) -> list[dict[str, Any]]:
-        # Prefer ticker first — exchangeInfo alone can 418 and blank the whole pair list
+        """Top-N crypto USDT pairs by quote volume (futures preferred, spot fallback)."""
+        self.last_universe_source = None
         try:
             tickers = self.ticker_24hr()
         except Exception:  # noqa: BLE001
             tickers = []
         tradable: set[str] | None = None
-        try:
-            info = self.exchange_info()
+        info = self.exchange_info()
+        if info:
             tradable = {
                 s["symbol"]
                 for s in info.get("symbols", [])
@@ -218,18 +403,16 @@ class BinancePublicClient:
             }
             if not tradable:
                 tradable = None
-        except Exception:  # noqa: BLE001
-            tradable = None
+            else:
+                self.last_universe_source = "fapi_perp"
         rows = []
         for t in tickers:
             sym = str(t.get("symbol") or "")
-            if tradable is not None:
-                if sym not in tradable:
-                    continue
-            else:
-                # Fallback without exchangeInfo: USDT-quoted linear symbols only
-                if not sym.endswith("USDT") or "_" in sym or sym.endswith("USDTUSDT"):
-                    continue
+            # Always drop equity/commodity/stable noise — even when exchangeInfo is up
+            if not _is_crypto_usdt_symbol(sym):
+                continue
+            if tradable is not None and sym not in tradable:
+                continue
             try:
                 qv = float(t.get("quoteVolume") or 0)
             except (TypeError, ValueError):
@@ -245,4 +428,20 @@ class BinancePublicClient:
                 }
             )
         rows.sort(key=lambda x: x["quote_volume"], reverse=True)
-        return rows[:n]
+        if rows:
+            if self.last_universe_source is None:
+                self.last_universe_source = "spot_crypto_usdt"
+            return rows[:n]
+        # Absolute fallback — known crypto USDT set (volume unknown)
+        self.last_universe_source = "fallback_top_crypto"
+        out = []
+        for sym in FALLBACK_TOP_CRYPTO_USDT[:n]:
+            out.append(
+                {
+                    "symbol": sym,
+                    "last": 0.0,
+                    "quote_volume": float(n - len(out)) * 1_000_000.0,
+                    "change_pct": 0.0,
+                }
+            )
+        return out
