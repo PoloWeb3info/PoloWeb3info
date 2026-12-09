@@ -22,5 +22,6 @@ Open `http://127.0.0.1:8080/`.
 - `ai_futures_pro/analysis` — deep candle + structure + multi-confirm
 - `ai_futures_pro/scanner` — selective 5–10 ranking
 - `ai_futures_pro/engine` — paper broker + scaled entry/TP plans
-- `ai_futures_pro/dashboard` — Phase 7 Control Center · Analysis · Live Trading · Strategies
+- `ai_futures_pro/dashboard` — Phase 7 Control Center · Analysis · Live · Strategies · Risk
 - `ai_futures_pro/strategy` — Step 7.4 strategy enable/disable + backtest slots
+- `ai_futures_pro/risk/control_center.py` — Step 7.5 Risk + Emergency Control Center
