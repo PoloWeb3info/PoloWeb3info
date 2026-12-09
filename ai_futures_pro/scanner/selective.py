@@ -139,7 +139,12 @@ class SelectiveScanner:
             "futures_intel": r.get("futures_intel") or layers.get("futures_intel"),
             "liquidity": layers.get("liquidity"),
             "order_flow": layers.get("order_flow"),
-            "anatomy": r.get("anatomy"),
+            "anatomy": r.get("anatomy") or (layers.get("candle_behavior") or {}).get("anatomy"),
+            "patterns": r.get("patterns")
+            or (layers.get("candle_behavior") or {}).get("patterns")
+            or [],
+            "pattern_context": r.get("pattern_context")
+            or (layers.get("candle_behavior") or {}).get("pattern_context"),
             "psychology": r.get("psychology"),
             "layers": layers,
             "trade_ready": r.get("decision") in {"LONG", "SHORT"}

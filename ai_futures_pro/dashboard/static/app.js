@@ -74,16 +74,53 @@ function renderDetail(state) {
     return;
   }
   const r = d.report;
-  $("decision").textContent = `${r.decision} · score ${r.score} · ${r.timeframe} · multi-confirm`;
+  $("decision").textContent = `${r.decision} · score ${r.score} · ${r.timeframe} · step ${r.step || "3.1"} · multi-confirm`;
   $("confirms").innerHTML = (r.confirmations || [])
     .map((c) => `<span class="${c.ok ? "ok" : ""}">${c.name}${c.ok ? " ✓" : ""}</span>`)
     .join("");
+  const anatomy = r.anatomy || {};
+  const patterns = r.patterns || [];
+  const pc = r.pattern_context || {};
+  if ($("anatomyBox")) {
+    $("anatomyBox").innerHTML = [
+      ["Open", anatomy.open],
+      ["High", anatomy.high],
+      ["Low", anatomy.low],
+      ["Close", anatomy.close],
+      ["Body", anatomy.body],
+      ["Upper Wick", anatomy.upper_wick],
+      ["Lower Wick", anatomy.lower_wick],
+      ["Range", anatomy.range],
+      ["Volume", anatomy.volume],
+      ["Side", anatomy.side],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("patternBox")) {
+    $("patternBox").innerHTML = patterns.length
+      ? patterns
+          .map(
+            (p) =>
+              `<span class="tag ${p.side === "bull" ? "LONG" : p.side === "bear" ? "SHORT" : "WAIT"}">${p.name}</span>`
+          )
+          .join(" ")
+      : "<span class='muted'>No classic pattern on last closed candle</span>";
+    if ($("patternNote")) {
+      $("patternNote").textContent = pc.usable
+        ? `Context OK · ${pc.bias} · score ${pc.score} · ${(pc.reasons || []).join(", ")}`
+        : `Pattern alone never places · ${pc.reason || (pc.reasons || []).join(", ") || "waiting context"}`;
+    }
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
       trigger: d.trigger,
       legacy: d.legacy,
       layers: d.layers_present,
+      anatomy,
+      patterns,
+      pattern_context: pc,
       reasons: r.reasons,
       structure: r.structure,
       momentum: r.momentum,

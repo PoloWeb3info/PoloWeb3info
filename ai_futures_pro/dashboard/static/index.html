@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=3" />
+  <link rel="stylesheet" href="/static/app.css?v=4" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 2 — Core Architecture</p>
+    <p class="eyebrow">Phase 3 — Candle Behavior</p>
     <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · candle/event/interval calc</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -20,9 +20,9 @@
   <div id="app" class="hidden">
     <header>
       <div>
-        <p class="eyebrow">Phase 2 — Core Architecture</p>
+        <p class="eyebrow">Phase 3 — Step 3.1 Candle Anatomy</p>
         <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">14 engines · selective 5–10 · multi-confirm · paper · not every tick</p>
+        <p class="sub">Candle-by-candle · patterns + zone/volume/HTF · multi-confirm · paper</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -74,10 +74,17 @@
         <canvas id="chart" width="900" height="320"></canvas>
         <div id="decision" class="decision"></div>
         <div id="confirms" class="confirms"></div>
+        <section class="anatomy-panel" aria-label="Candle anatomy">
+          <h3>Candle Anatomy (Step 3.1)</h3>
+          <div id="anatomyBox" class="anatomy-grid"></div>
+          <h3>Patterns</h3>
+          <div id="patternBox"></div>
+          <p id="patternNote" class="muted"></p>
+        </section>
         <pre id="detail"></pre>
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

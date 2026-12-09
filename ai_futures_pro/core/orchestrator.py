@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from ai_futures_pro.audit.engine import AuditEngine
+from ai_futures_pro.analysis.candle_behavior import HTF_MAP
 from ai_futures_pro.candles.engine import CandleEngine
 from ai_futures_pro.config.settings import Settings
 from ai_futures_pro.core.events import EventBus
@@ -32,7 +33,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.2.0"
+    VERSION = "0.3.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -100,6 +101,7 @@ class CoreOrchestrator:
         return {
             "Market Data Engine": self.market_data.name,
             "Candle Engine": self.candles.name,
+            "Candle Anatomy 3.1": "candle_behavior_v1",
             "Futures Intelligence": self.futures_intel.name,
             "Technical Engine": self.technical.name,
             "Price Action Engine": self.price_action.name,
@@ -209,7 +211,13 @@ class CoreOrchestrator:
         ):
             return
         intel = self.futures_intel.snapshot(symbol)
-        report = self.decision.evaluate(series, futures_intel=intel)
+        # Higher TF only on detail path (resource-aware; not every scan symbol)
+        htf_tf = HTF_MAP.get(self.settings.primary_timeframe, "1h")
+        htf_raw = self.market_data.klines(symbol, htf_tf, 120)
+        htf_series = self.candles.parse(symbol, htf_tf, htf_raw)
+        report = self.decision.evaluate(
+            series, futures_intel=intel, htf_series=htf_series
+        )
         atr = float(
             (report.get("layers") or {}).get("technical", {}).get("atr")
             or (report.get("volatility") or {}).get("atr")
@@ -249,8 +257,8 @@ class CoreOrchestrator:
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
-                "phase": 2,
-                "architecture": "phase2_core",
+                "phase": 3,
+                "architecture": "phase3_candle_behavior",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),

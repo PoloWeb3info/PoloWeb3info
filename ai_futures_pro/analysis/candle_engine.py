@@ -57,6 +57,7 @@ def analyze_symbol(
     timeframe: str = "15m",
     min_confirmations: int = 3,
     futures_intel: dict[str, Any] | None = None,
+    candle_behavior: dict[str, Any] | None = None,
 ) -> CandleReport:
     bars = _parse_klines(klines)
     if len(bars["c"]) < 40:
@@ -71,33 +72,30 @@ def analyze_symbol(
 
     i = -1
     o, h, l, c, v = bars["o"][i], bars["h"][i], bars["l"][i], bars["c"][i], bars["v"][i]
-    body = abs(c - o)
-    full = max(h - l, 1e-12)
-    upper = h - max(o, c)
-    lower = min(o, c) - l
-    anatomy = {
-        "open": o,
-        "high": h,
-        "low": l,
-        "close": c,
-        "body": body,
-        "upper_wick": upper,
-        "lower_wick": lower,
-        "body_frac": body / full,
-    }
+    from ai_futures_pro.analysis.anatomy import measure_bar, volume_context
+
+    measured = measure_bar(o, h, l, c, v, index=len(bars["c"]) - 1)
+    anatomy = measured.to_dict()
+    if candle_behavior and candle_behavior.get("anatomy"):
+        anatomy = candle_behavior["anatomy"]
 
     bullish_candle = c > o
     psychology = {
-        "rejection_up": upper > body * 1.5 and upper / full > 0.4,
-        "rejection_down": lower > body * 1.5 and lower / full > 0.4,
-        "indecision": body / full < 0.2,
-        "momentum": body / full > 0.55,
-        "side": "bull" if bullish_candle else "bear",
+        "rejection_up": measured.rejection_up,
+        "rejection_down": measured.rejection_down,
+        "indecision": measured.indecision,
+        "momentum": measured.momentum_body,
+        "side": measured.side,
+        "buyer_strength": measured.buyer_strength,
+        "seller_strength": measured.seller_strength,
     }
+    if candle_behavior and candle_behavior.get("psychology"):
+        psychology = candle_behavior["psychology"]
 
-    avg_vol = sum(bars["v"][-20:]) / 20
-    vol_ratio = v / avg_vol if avg_vol else 1.0
-    volume = {"rel_volume": vol_ratio, "spike": vol_ratio >= 1.6}
+    volume = volume_context(bars["v"])
+    if candle_behavior and candle_behavior.get("volume"):
+        volume = candle_behavior["volume"]
+    vol_ratio = float(volume.get("rel_volume") or 1.0)
 
     piv = swing_pivots(bars["h"], bars["l"])
     labeled = label_structure(piv)
@@ -178,18 +176,45 @@ def analyze_symbol(
     confs.append(
         Confirmation(
             "volume",
-            bool(volume["spike"] or vol_ratio >= 1.2),
+            bool(volume.get("spike") or vol_ratio >= 1.2),
             f"rel={vol_ratio:.2f}",
         )
     )
 
     # Candle psychology aligned
-    if psychology["rejection_down"] or (psychology["momentum"] and bullish_candle):
+    if psychology.get("rejection_down") or (psychology.get("momentum") and bullish_candle):
         confs.append(Confirmation("candle_bull", True, str(psychology)))
-    elif psychology["rejection_up"] or (psychology["momentum"] and not bullish_candle):
+    elif psychology.get("rejection_up") or (psychology.get("momentum") and not bullish_candle):
         confs.append(Confirmation("candle_bear", True, str(psychology)))
     else:
         confs.append(Confirmation("candle", False, str(psychology)))
+
+    # Phase 3.1 pattern context — ONE confirm only when zone+volume+HTF scored usable
+    pc = (candle_behavior or {}).get("pattern_context") or {}
+    if pc.get("usable") and pc.get("bias") == "bull":
+        confs.append(
+            Confirmation(
+                "pattern_bull",
+                True,
+                f"{(pc.get('primary') or {}).get('name')} zone/vol/htf",
+            )
+        )
+    elif pc.get("usable") and pc.get("bias") == "bear":
+        confs.append(
+            Confirmation(
+                "pattern_bear",
+                True,
+                f"{(pc.get('primary') or {}).get('name')} zone/vol/htf",
+            )
+        )
+    else:
+        confs.append(
+            Confirmation(
+                "pattern",
+                False,
+                "pattern_alone_never_places" if not pc.get("usable") else str(pc.get("bias")),
+            )
+        )
 
     # Zone
     if zones["near_demand"] and bullish_candle:
@@ -227,6 +252,7 @@ def analyze_symbol(
             "zone_demand",
             "macd_bull",
             "volume",
+            "pattern_bull",
         }
     )
     side_bear = sum(
@@ -241,6 +267,7 @@ def analyze_symbol(
             "zone_supply",
             "macd_bear",
             "volume",
+            "pattern_bear",
         }
     )
 
@@ -260,7 +287,10 @@ def analyze_symbol(
             f"need>={min_confirmations}_independent confirms (bull={side_bull} bear={side_bear})"
         )
 
-    # Hard rule: never place on single RSI / single candle alone — already enforced by min_confirmations
+    # Hard rule: never place on single RSI / single candle / single pattern alone
+    if decision in {"LONG", "SHORT"} and side_bull + side_bear < min_confirmations:
+        decision = "WAIT"
+        reasons.append("blocked_insufficient_independent_confirms")
 
     return CandleReport(
         symbol=symbol,

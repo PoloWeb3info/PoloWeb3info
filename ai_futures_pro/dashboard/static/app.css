@@ -42,6 +42,37 @@
   border: 1px solid var(--line);
   background: color-mix(in oklab, var(--bg1) 90%, black);
 }
+.anatomy-panel {
+  margin: .75rem 0 1rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--line);
+  background: color-mix(in oklab, var(--bg1) 85%, #102018);
+}
+.anatomy-panel h3 {
+  margin: 0 0 .55rem;
+  font-family: var(--display);
+  font-size: .95rem;
+}
+.anatomy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: .45rem;
+  margin-bottom: .85rem;
+}
+.anatomy-grid div {
+  border: 1px solid var(--line);
+  padding: .4rem .5rem;
+}
+.anatomy-grid span {
+  display: block;
+  color: var(--muted);
+  font-size: .68rem;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+.anatomy-grid strong {
+  font-size: .9rem;
+}
 .arch-map {
   margin: 1rem 1.5rem 0;
   padding: 1rem;

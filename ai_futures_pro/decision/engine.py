@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ai_futures_pro.analysis.candle_behavior import HTF_MAP, analyze_candle_behavior
 from ai_futures_pro.analysis.candle_engine import CandleReport, analyze_symbol
 from ai_futures_pro.candles.engine import CandleEngine, CandleSeries
 from ai_futures_pro.liquidity.engine import LiquidityEngine
@@ -37,13 +38,16 @@ class AIDecisionEngine:
         series: CandleSeries,
         *,
         futures_intel: dict[str, Any] | None = None,
+        htf_series: CandleSeries | None = None,
     ) -> dict[str, Any]:
         closed = self.candle.closed_bars(series)
+        htf_closed = self.candle.closed_bars(htf_series) if htf_series is not None else None
         kl = self.candle.to_klines(closed)
         tech = self.technical.compute(closed)
-        pa = self.price_action.analyze(closed)
+        pa = self.price_action.analyze(closed, htf_series=htf_closed)
         liq = self.liquidity.detect(closed)
         oflow = self.order_flow.compute(closed)
+        behavior = analyze_candle_behavior(closed, htf_series=htf_closed)
 
         rep: CandleReport = analyze_symbol(
             closed.symbol,
@@ -51,19 +55,31 @@ class AIDecisionEngine:
             timeframe=closed.timeframe,
             min_confirmations=self.min_confirmations,
             futures_intel=futures_intel,
+            candle_behavior=behavior,
         )
-        # Enrich with dedicated engines (audit-friendly layers)
         out = rep.to_dict()
         out["layers"] = {
             "technical": tech,
             "price_action": pa,
             "liquidity": liq,
             "order_flow": oflow,
+            "candle_behavior": behavior,
             "futures_intel": futures_intel or {},
             "candle_closed": closed.closed,
+            "htf": {
+                "timeframe": HTF_MAP.get(closed.timeframe, "1h"),
+                "bias": behavior.get("htf_bias"),
+                "available": htf_closed is not None,
+            },
         }
-        # Soft boost when liquidity sweep aligns with decision
+        # Soft boost only when pattern context is usable AND direction matches
         boost = 0.0
+        pc = behavior.get("pattern_context") or {}
+        if pc.get("usable"):
+            if out["decision"] == "LONG" and pc.get("bias") == "bull":
+                boost += min(6.0, float(pc.get("score") or 0) / 20.0)
+            elif out["decision"] == "SHORT" and pc.get("bias") == "bear":
+                boost += min(6.0, float(pc.get("score") or 0) / 20.0)
         for s in liq.get("sweeps") or []:
             if out["decision"] == "LONG" and s.get("side") == "bullish_sweep":
                 boost += 3
@@ -74,5 +90,10 @@ class AIDecisionEngine:
         if (not oflow.get("buy_pressure")) and out["decision"] == "SHORT":
             boost += 2
         out["score"] = min(99.0, float(out["score"]) + boost)
-        out["engine"] = "ai_decision_v2_phase2"
+        out["anatomy"] = behavior.get("anatomy") or out.get("anatomy")
+        out["patterns"] = behavior.get("patterns") or []
+        out["pattern_context"] = pc
+        out["engine"] = "ai_decision_v3_phase3"
+        out["phase"] = 3
+        out["step"] = "3.1"
         return out

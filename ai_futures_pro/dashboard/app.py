@@ -29,7 +29,7 @@ auth = AuthSessions(
     settings.admin_username, settings.admin_password, settings.session_secret
 )
 hub = Hub(settings)
-app = FastAPI(title="AI Expert Futures Trading System", version="0.2.0")
+app = FastAPI(title="AI Expert Futures Trading System", version="0.3.0")
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
@@ -78,12 +78,13 @@ def health() -> dict:
         "ok": True,
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
-        "version": "0.2.0",
-        "phase": 2,
+        "version": "0.3.0",
+        "phase": 3,
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
-        "architecture": "phase2_core",
+        "architecture": "phase3_candle_behavior",
+        "step": "3.1",
         "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
         "app_root": str(settings.app_root),
@@ -121,8 +122,9 @@ def architecture(
     st = hub.state()
     return {
         "ok": True,
-        "phase": 2,
+        "phase": st.get("phase") or 3,
         "version": st.get("version"),
+        "step": "3.1",
         "components": st.get("architecture_map"),
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
@@ -136,6 +138,34 @@ def architecture(
             "admin_ui": "fastapi_static_reactish",
             "binance": True,
             "coinglass": "key_optional",
+        },
+        "candle_analysis": {
+            "anatomy_fields": [
+                "open",
+                "high",
+                "low",
+                "close",
+                "body",
+                "upper_wick",
+                "lower_wick",
+                "range",
+                "volume",
+            ],
+            "patterns": [
+                "Bullish Engulfing",
+                "Bearish Engulfing",
+                "Hammer",
+                "Shooting Star",
+                "Pin Bar",
+                "Doji",
+                "Inside Bar",
+                "Outside Bar",
+                "Morning Star",
+                "Evening Star",
+                "Marubozu",
+            ],
+            "context_required": ["location_zone", "volume", "higher_timeframe"],
+            "rule": "pattern_alone_never_places",
         },
         "resource_rule": "Calculations run on candle close, event triggers, and configured intervals — not every tick.",
     }
