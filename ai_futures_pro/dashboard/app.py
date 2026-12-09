@@ -85,7 +85,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase6_execution_brain",
-        "step": "6.1",
+        "step": "6.2",
         "steps": [
             "3.1",
             "3.2",
@@ -103,6 +103,7 @@ def health() -> dict:
             "5.4",
             "6",
             "6.1",
+            "6.2",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -144,7 +145,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 6,
         "version": st.get("version"),
-        "step": "6.1",
+        "step": "6.2",
         "steps": [
             "3.1",
             "3.2",
@@ -162,6 +163,7 @@ def architecture(
             "5.4",
             "6",
             "6.1",
+            "6.2",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -217,6 +219,13 @@ def architecture(
             "leverage_increases_risk": False,
             "rule": "size_from_stop_loss_risk_budget",
             "paper_default_pct": 0.5,
+        },
+        "multi_entry": {
+            "step": "6.2",
+            "engine": "multi_entry_engine_v1",
+            "allocations": {"E1": "40%", "E2": "35%", "E3": "25%"},
+            "fills_guaranteed": False,
+            "rule": "recalc_remaining_risk_before_each_entry",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

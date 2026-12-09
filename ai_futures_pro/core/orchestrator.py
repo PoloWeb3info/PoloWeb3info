@@ -17,6 +17,7 @@ from ai_futures_pro.decision.engine import AIDecisionEngine
 from ai_futures_pro.engine.paper_broker import PaperBroker
 from ai_futures_pro.engine.position_plan import build_scaled_plan
 from ai_futures_pro.execution.engine import ExecutionEngine
+from ai_futures_pro.execution.multi_entry import MultiEntryEngine
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
@@ -34,7 +35,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.6.0"
+    VERSION = "0.6.1"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -85,6 +86,7 @@ class CoreOrchestrator:
             paper_mode=settings.paper_mode,
         )
         self.execution = ExecutionEngine(self.broker, live_armed=settings.live_armed)
+        self.multi_entry = MultiEntryEngine()
         self.positions = PositionManager(self.broker, self.market_data.mark_price)
         self.audit = AuditEngine(self.store)
 
@@ -136,6 +138,7 @@ class CoreOrchestrator:
             "Coin Scanner": "ai_market_wide_scanner_v1",
             "Execution Brain 6": "expert_trade_execution_v1",
             "Position Sizing 6.1": "position_sizing_v1",
+            "Multi-Entry Engine 6.2": self.multi_entry.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -285,6 +288,8 @@ class CoreOrchestrator:
         )
         plan = None
         risk = None
+        multi_entry = None
+        next_entry = None
         if report.get("decision") in {"LONG", "SHORT"}:
             plan_obj = build_scaled_plan(report["decision"], float(report["last_close"]), atr)
             plan = plan_obj.to_dict()
@@ -296,6 +301,17 @@ class CoreOrchestrator:
                 risk_class=report.get("risk_class"),
                 risk_size_mult=float(report.get("risk_size_mult") or 1.0),
             )
+            # Step 6.2 — multi-entry with remaining-risk recalc (fills not guaranteed)
+            multi_entry = self.multi_entry.from_scaled_plan(
+                plan,
+                capital=self.settings.initial_capital_usdt,
+                risk_per_trade_pct=self.settings.risk_per_trade_pct,
+                risk_size_mult=float(report.get("risk_size_mult") or 1.0),
+                symbol=symbol,
+            )
+            next_entry = self.multi_entry.size_next_entry(multi_entry)
+            if next_entry.get("ok"):
+                multi_entry = next_entry.get("plan") or multi_entry
         # Step 5.3 — refresh trade decision with plan/risk for RR + invalidation
         from ai_futures_pro.decision.trade_decision import build_trade_decision
 
@@ -315,6 +331,8 @@ class CoreOrchestrator:
             "plan": plan,
             "risk": risk,
             "position_sizing": (risk or {}).get("sizing") if risk else None,
+            "multi_entry": multi_entry,
+            "next_entry": next_entry,
             "trade_decision": trade_decision.get("output") or trade_decision,
             "engine": report.get("engine"),
             "trigger": trigger,
@@ -406,15 +424,56 @@ class CoreOrchestrator:
                 }
             if risk and not risk.get("allowed", True):
                 return {"ok": False, "error": "risk_blocked", "risk": risk}
-            notional = float(((risk.get("sizing") or {}).get("notional")) or 25.0)
+            # Step 6.2 — size only next pending entry from remaining risk
+            me_plan = self.detail.get("multi_entry")
+            next_leg = self.multi_entry.size_next_entry(
+                me_plan or self.multi_entry.from_scaled_plan(
+                    plan,
+                    capital=self.settings.initial_capital_usdt,
+                    risk_per_trade_pct=self.settings.risk_per_trade_pct,
+                    risk_size_mult=float(rep.get("risk_size_mult") or 1.0),
+                    symbol=rep["symbol"],
+                ),
+                mark_price=float(rep["last_close"]),
+                stop_loss=float(plan["stop_loss"]),
+            )
+            if not next_leg.get("ok"):
+                return {
+                    "ok": False,
+                    "error": next_leg.get("error") or "multi_entry_blocked",
+                    "next_entry": next_leg,
+                }
+            notional = float(next_leg.get("notional") or 0.0)
+            entry_px = float(next_leg.get("price") or rep["last_close"])
             result = self.execution.place(
                 symbol=rep["symbol"],
                 side=rep["decision"],
-                entry=float(rep["last_close"]),
+                entry=entry_px,
                 stop=float(plan["stop_loss"]),
                 tps=list(plan["take_profits"]),
                 notional=notional,
             )
+            if result.get("ok"):
+                filled = self.multi_entry.apply_fill(
+                    next_leg.get("plan") or me_plan or {},
+                    label=str(next_leg.get("label") or "E1"),
+                    fill_price=entry_px,
+                    qty=float(next_leg.get("qty") or 0),
+                    stop_loss=float(plan["stop_loss"]),
+                )
+                if filled.get("ok"):
+                    self.detail["multi_entry"] = filled["plan"]
+                    self.detail["next_entry"] = self.multi_entry.size_next_entry(
+                        filled["plan"]
+                    )
+                result["multi_entry_fill"] = {
+                    "label": next_leg.get("label"),
+                    "risk_usdt": next_leg.get("risk_usdt"),
+                    "remaining_risk_usdt": (filled.get("plan") or {}).get(
+                        "remaining_risk_usdt"
+                    ),
+                    "fills_guaranteed": False,
+                }
         if result.get("ok") and result.get("position"):
             pos = result["position"]
             self.store.upsert_position(

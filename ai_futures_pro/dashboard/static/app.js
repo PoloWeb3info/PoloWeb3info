@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 6.1 · Position Sizing (0.5% risk · SL-based · leverage ≠ more risk)", 12, 18);
+  ctx.fillText("Step 6.2 · Multi-Entry (E1 40% · E2 35% · E3 25% · recalc remaining risk)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -464,6 +464,31 @@ function renderDetail(state) {
     $("sizeNote").textContent = sizing.note
       || "Step 6.1 · Paper default 0.5% risk/trade · size from stop-loss dollar risk · leverage does not raise risk";
   }
+  const me = d.multi_entry || {};
+  const nextE = d.next_entry || {};
+  if ($("meBox")) {
+    const rows = [
+      ["Budget $", me.total_risk_budget_usdt != null ? `$${Number(me.total_risk_budget_usdt).toFixed(2)}` : "—"],
+      ["Committed $", me.committed_risk_usdt != null ? `$${Number(me.committed_risk_usdt).toFixed(2)}` : "—"],
+      ["Remaining $", me.remaining_risk_usdt != null ? `$${Number(me.remaining_risk_usdt).toFixed(2)}` : "—"],
+      ["Next leg", nextE.label || "—"],
+      ["Next risk $", nextE.risk_usdt != null ? `$${Number(nextE.risk_usdt).toFixed(2)}` : "—"],
+      ["Fills guaranteed?", me.fills_guaranteed ? "YES" : "NO"],
+    ];
+    (me.entries || []).forEach((e) => {
+      rows.push([
+        `${e.label} ${e.allocation_pct}%`,
+        `${e.status || "pending"} @ ${e.filled_price ?? e.price ?? "—"}`,
+      ]);
+    });
+    $("meBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("meNote")) {
+    $("meNote").textContent = me.note
+      || "Step 6.2 · E1 40% / E2 35% / E3 25% · remaining risk recalculated before each entry · fills not guaranteed";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -503,6 +528,8 @@ function renderDetail(state) {
       order_flow: (r.layers || {}).order_flow,
       risk: d.risk,
       position_sizing: sizing,
+      multi_entry: me,
+      next_entry: nextE,
       plan: d.plan,
       rules: r.rules,
     },
@@ -554,7 +581,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 6} · step 6.1 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 6} · step 6.2 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
