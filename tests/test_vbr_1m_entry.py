@@ -103,26 +103,41 @@ def test_retest_hold_needs_5m_confirm() -> None:
 
 
 def test_5m_retouch_promotes_waiting_break() -> None:
+    import time
+
+    now_ms = int(time.time() * 1000)
+    step = 300_000
+
+    def _recent(i: int, o: float, h: float, l: float, c: float) -> dict:
+        return {
+            "open_time": now_ms - (4 - i) * step,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "volume": 10.0,
+        }
+
+    break_ts = int((now_ms - 5 * step) / 1000)
     snap = VbrSnapshot(
         ok=False,
         state="BREAK_WATCH",
         side="BUY",
         reason="vbr_waiting_retest",
         notes=("break_ok",),
-        break_time=1_700_000_000,
+        break_time=break_ts,
         break_volume_ratio=1.8,
         atr=1.0,
         zone_low=99.8,
         zone_high=100.2,
-        level={"price": 100.0, "time": 1_699_999_000},
+        level={"price": 100.0, "time": break_ts - 3600},
         markers=[],
     )
-    # closed bars only — last is forming and ignored
     candles = [
-        _bar(0, 100.5, 100.7, 100.4, 100.6),
-        _bar(1, 100.4, 100.5, 99.85, 100.05),  # tags HH band
-        _bar(2, 100.05, 100.55, 100.0, 100.50),  # strong bounce reclaim
-        _bar(3, 100.50, 100.55, 100.45, 100.52),  # forming
+        _recent(0, 100.5, 100.7, 100.4, 100.6),
+        _recent(1, 100.4, 100.5, 99.85, 100.05),  # tags HH band
+        _recent(2, 100.05, 100.55, 100.0, 100.40),  # strong bounce reclaim near level
+        _recent(3, 100.40, 100.45, 100.35, 100.42),  # forming
     ]
     out = apply_1m_entry_gate(
         snap,
@@ -135,17 +150,7 @@ def test_5m_retouch_promotes_waiting_break() -> None:
     assert out.ok is True
     assert out.reason == "vbr_5m_retouch"
     assert out.confirm_tf == "5m"
-    assert find_retouch_strong(
-        candles,
-        side="BUY",
-        after_ts=1_700_000_000,
-        zone_low=99.8,
-        zone_high=100.2,
-        level_px=100.0,
-        atr=1.0,
-        min_body_frac=0.45,
-        closed_only=True,
-    )
+    assert "fresh_retouch" in out.notes
 
 
 def test_gate_disabled_passthrough() -> None:

@@ -336,6 +336,44 @@ def apply_1m_entry_gate(
                 )
             return replace(snap, confirm_tf=retouch_tf)
 
+        # Freshness: bounce confirm must be recent (default 30m = six 5m bars)
+        import time as _time
+
+        max_age = 30 * 60
+        age = float(_time.time()) - float(hit["time"])
+        if age > max_age:
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH",
+                reason="vbr_waiting_retest",
+                rejects=("retouch_confirm_stale",),
+                notes=tuple([*snap.notes, "need_fresh_5m_retouch", f"retouch_age_sec={int(age)}"]),
+                confirm_tf=retouch_tf,
+            )
+
+        # Live mark / confirm close must still be near HH/LL (block WET-style tip chase)
+        band_lo, band_hi = retouch_band(
+            level_px=level_px or float(snap.zone_low or 0),
+            zone_low=float(snap.zone_low) if snap.zone_low is not None else None,
+            zone_high=float(snap.zone_high) if snap.zone_high is not None else None,
+            atr=float(snap.atr) if snap.atr else None,
+            touch_pct=float(retouch_touch_pct),
+        )
+        live_px = float(hit["close"] or 0)
+        # Prefer last closed retouch candle close; also require it inside expanded band
+        if live_px < band_lo or live_px > band_hi:
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH",
+                reason="vbr_entry_zone_missed",
+                rejects=("retouch_too_far_from_level", "no_chase_past_hh_ll"),
+                notes=tuple([*snap.notes, "stale_or_extended_retouch", "wait_near_level_bounce"]),
+                confirm_tf=retouch_tf,
+                late_pump=True,
+            )
+
         markers = list(snap.markers or [])
         markers.append(
             {
@@ -376,6 +414,8 @@ def apply_1m_entry_gate(
                     "break_ok",
                     "5m_retouch",
                     "5m_confirm_entry",
+                    "fresh_retouch",
+                    "near_hh_ll_level",
                     f"vol={float(snap.break_volume_ratio or 0):.2f}",
                 ]
             ),
