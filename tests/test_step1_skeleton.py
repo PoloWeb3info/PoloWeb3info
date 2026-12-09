@@ -50,7 +50,7 @@ def test_defaults_are_futures_paper_cross_size_score() -> None:
     assert s.vbr_structure_timeframe == "1h"
     assert s.vbr_confirm_timeframe == "1h"
     assert s.vbr_require_htf is False
-    assert s.vbr_require_choch is True
+    assert s.vbr_require_choch is False
     assert s.max_simultaneous_positions == 3
     assert s.stop_loss_pct == 0.7
     assert s.take_profit_pct == 1.2

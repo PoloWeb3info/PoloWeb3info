@@ -38,7 +38,7 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "VBR HH/LL + vol≥1.5× + CHoCH HH/LL → 1m @ level±0.05% — not a profitability promise."
+        "VBR HH/LL + vol≥1.5× → 1m @ level±0.05% — not a profitability promise. CHoCH unused."
     )
 
     def as_dict(self) -> dict[str, Any]:
@@ -54,8 +54,8 @@ def decide_from_vbr(
 ) -> TradeDecision:
     """Map a VbrSnapshot into TradeDecision (primary live path).
 
-    Live place: VBR strong-break ∧ HH/LL ∧ vol≥1.5× ∧ same-side CHoCH on
-    HH (BUY) / LL (SELL), then 1m confirm at level ±0.05%.
+    Live place: VBR strong-break ∧ HH/LL ∧ vol≥1.5×, then 1m @ level ±0.05%.
+    CHoCH is unused (totally removed from place/chart).
     """
     settings = settings or load_settings()
     vbr_dict = vbr.as_dict() if hasattr(vbr, "as_dict") else dict(vbr or {})

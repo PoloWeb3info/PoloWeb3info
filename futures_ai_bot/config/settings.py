@@ -86,8 +86,8 @@ class FuturesSettings:
     vbr_require_htf: bool = False
     # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 0.7% / 1.2%)
     vbr_structure_exits: bool = False
-    # Same-side CHoCH on HH (BUY) / LL (SELL) required with VBR strong-break
-    vbr_require_choch: bool = True
+    # CHoCH totally off (env kept for rollback only)
+    vbr_require_choch: bool = False
     vbr_choch_max_age_sec: int = 72 * 3600
     # Strong-break entry: forming break candle only (HH/LL gate)
     vbr_allow_break_entry: bool = True
@@ -331,7 +331,7 @@ def load_settings() -> FuturesSettings:
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", False),
-        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", True),
+        vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", False),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
         vbr_allow_retest_entry=_env_bool("VBR_ALLOW_RETEST_ENTRY", True),
