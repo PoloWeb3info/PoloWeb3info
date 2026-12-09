@@ -773,7 +773,7 @@ class BotHub:
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
-        # CHoCH analysis removed — place is VBR strong-break ∧ HH/LL only
+        # CHoCH analysis removed — place is VBR HH/LL + vol → 1m strong candle
         choch_overlay: dict[str, Any] = {
             "chart_only": True,
             "place_path": False,
@@ -801,7 +801,7 @@ class BotHub:
             min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
             level_mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
             allow_break_entry=bool(getattr(settings, "vbr_allow_break_entry", True)),
-            allow_retest_entry=bool(getattr(settings, "vbr_allow_retest_entry", False)),
+            allow_retest_entry=bool(getattr(settings, "vbr_allow_retest_entry", True)),
             break_entry_max_age_bars=int(getattr(settings, "vbr_break_entry_max_age_bars", 2)),
             break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
             entry_zone_atr=float(getattr(settings, "vbr_entry_zone_atr", 0.45)),
@@ -812,6 +812,30 @@ class BotHub:
             require_htf=bool(settings.vbr_require_htf),
             require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
         )
+        # 1m strong-candle entry (break continuation or level retouch) — only when armed
+        require_1m = bool(getattr(settings, "vbr_require_1m_entry", True))
+        entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "1m") or "1m")
+        armed_1m = bool(
+            require_1m
+            and vbr.side in {"BUY", "SELL"}
+            and (
+                vbr.ok
+                or vbr.break_time is not None
+                or vbr.state in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"}
+            )
+        )
+        candles_1m: list[Any] = []
+        if armed_1m:
+            rows_1m = await self._paced_public_klines(sym, entry_tf, limit=60)
+            candles_1m = parse_kline_rows(rows_1m)
+            from futures_ai_bot.analysis.vbr_1m_entry import apply_1m_entry_gate
+
+            vbr = apply_1m_entry_gate(
+                vbr,
+                candles_1m,
+                enabled=True,
+                min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
+            )
         # Fixed % exits (user: SL 1.5% / TP 1.5% both sides) when structure exits off
         if (
             not bool(getattr(settings, "vbr_structure_exits", False))
@@ -937,17 +961,22 @@ class BotHub:
             if vbr.break_volume_ratio is not None
             else "vol—"
         )
+        entry_1m_txt = (
+            f"1m@{int(vbr.confirm_time)}"
+            if vbr.confirm_time and str(vbr.confirm_tf or "") == "1m"
+            else ("1m wait" if require_1m else "1m off")
+        )
         if decision.ok:
             why_place = (
                 f"{decision.side} VBR {state} — {level_txt}; break+{vol_txt}; "
-                f"HH/LL gate; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
+                f"HH/LL; {entry_1m_txt}; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
                 f"No trade: {decision.reason}; state={state}; {level_txt}; "
-                f"{vol_txt}; rejects={list(decision.rejects)}; "
+                f"{vol_txt}; {entry_1m_txt}; rejects={list(decision.rejects)}; "
                 f"score={decision.score:.1f}"
             )
 
@@ -1069,6 +1098,8 @@ class BotHub:
             "signal_timeframes": [tf_struct, tf_confirm, tf_htf],
             "structure_tf": tf_struct,
             "confirm_tf": tf_confirm,
+            "entry_confirm_tf": entry_tf if require_1m else None,
+            "vbr_require_1m_entry": require_1m,
             "htf_tf": tf_htf,
             "regression_tf": None,
             "regression_confirm_tf": reg_chart_tf,

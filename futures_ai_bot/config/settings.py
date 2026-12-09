@@ -89,8 +89,8 @@ class FuturesSettings:
     vbr_choch_max_age_sec: int = 72 * 3600  # unused while CHoCH off
     # Strong-break entry: forming break candle only (HH/LL gate)
     vbr_allow_break_entry: bool = True
-    # Retouch/retest place — off by default (strong-break only)
-    vbr_allow_retest_entry: bool = False
+    # Retouch/retest place — ON with 1m strong-candle confirm
+    vbr_allow_retest_entry: bool = True
     vbr_break_entry_max_age_bars: int = 0  # unused when same-candle-only; kept for env compat
     vbr_break_sl_atr: float = 0.15  # pad beyond break level
     vbr_max_risk_atr: float = 0.75  # ATR clamp (also capped by $ risk below)
@@ -98,6 +98,10 @@ class FuturesSettings:
     vbr_max_risk_usdt: float = 0.55
     # Place/Live only on break of prior HH (BUY) or prior LL (SELL); chart uses same labels
     vbr_require_hh_ll: bool = True
+    # Entry trigger TF: strong 1m bull/bear candle after HH/LL+vol setup
+    vbr_require_1m_entry: bool = True
+    vbr_entry_confirm_tf: str = "1m"
+    vbr_1m_body_frac: float = 0.55  # body/range for "strong" 1m candle
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -323,12 +327,15 @@ def load_settings() -> FuturesSettings:
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", False),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
         vbr_allow_break_entry=_env_bool("VBR_ALLOW_BREAK_ENTRY", True),
-        vbr_allow_retest_entry=_env_bool("VBR_ALLOW_RETEST_ENTRY", False),
+        vbr_allow_retest_entry=_env_bool("VBR_ALLOW_RETEST_ENTRY", True),
         vbr_break_entry_max_age_bars=max(0, _env_int("VBR_BREAK_ENTRY_MAX_AGE_BARS", 0)),
         vbr_break_sl_atr=max(0.05, _env_float("VBR_BREAK_SL_ATR", 0.15)),
         vbr_max_risk_atr=max(0.25, _env_float("VBR_MAX_RISK_ATR", 0.75)),
         vbr_max_risk_usdt=max(0.2, _env_float("VBR_MAX_RISK_USDT", 0.55)),
         vbr_require_hh_ll=_env_bool("VBR_REQUIRE_HH_LL", True),
+        vbr_require_1m_entry=_env_bool("VBR_REQUIRE_1M_ENTRY", True),
+        vbr_entry_confirm_tf=(os.getenv("VBR_ENTRY_CONFIRM_TF") or "1m").strip() or "1m",
+        vbr_1m_body_frac=min(0.95, max(0.35, _env_float("VBR_1M_BODY_FRAC", 0.55))),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
         trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),

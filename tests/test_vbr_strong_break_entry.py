@@ -132,7 +132,7 @@ def test_next_candle_after_break_has_no_strong_signal() -> None:
     }
 
 
-def test_retest_place_disabled_by_default() -> None:
+def test_retest_place_can_be_disabled() -> None:
     rows = _base_with_resistance()
     rows.append(_c(40, 98, 100.5, 97.8, 100.4, v=350))
     rows.append(_c(41, 100.2, 100.3, 99.9, 100.0, v=120))  # retest-ish next bar

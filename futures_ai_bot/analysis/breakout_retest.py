@@ -501,7 +501,7 @@ def compute_breakout_retest(
     min_swing_atr: float = 1.0,
     level_mode: str = "extreme",
     allow_break_entry: bool = True,
-    allow_retest_entry: bool = False,  # retouch/retest place off — strong-break only
+    allow_retest_entry: bool = True,  # retouch/retest place (1m confirm gated upstream)
     break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
     break_sl_atr: float = 0.15,
     entry_zone_atr: float = 0.45,  # place only inside level ± this; outside = miss
