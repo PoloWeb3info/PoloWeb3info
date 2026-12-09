@@ -98,7 +98,7 @@ def create_app() -> FastAPI:
             HUB.controls.mode = "public_lead"
             await HUB.log_activity(
                 f"AUTO ON · PUBLIC LEAD — watching Binance {watch_txt}. "
-                f"VBR HH/LL · vol≥1.5× · 1m candle → place same minute (60s) · 15m∧30m EMA50 · "
+                f"VBR HH/LL · vol≥1.5× · 1m → place · sticky 15m∧30m · no tip-chase (ext/RSI/cool) · "
                 f"SL {HUB.controls.stop_loss_pct:g}% · "
                 f"TP {HUB.controls.take_profit_pct:g}% · max 3 · hard one-place/signal. "
                 "Use Copy Trading Lead API key (My Lead → API).",

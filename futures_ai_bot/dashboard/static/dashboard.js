@@ -331,22 +331,67 @@
       mtf_trend_aligned: {
         icon: "T",
         cls: "ok",
-        text: "15m ∧ 30m EMA50 trend aligned — place with trend",
+        text: "15m ∧ 30m sticky HH/HL trend aligned — place with trend",
       },
       mtf_trend_against: {
         icon: "T",
         cls: "wait",
-        text: "Counter-trend — no place (15m/30m against)",
+        text: "Counter-trend — no place (15m/30m structure against)",
       },
       mtf_trend_unclear: {
         icon: "T",
         cls: "wait",
-        text: "15m/30m trend unclear — wait (no place)",
+        text: "15m/30m structure unclear — wait (no place)",
       },
       mtf_trend_block: {
         icon: "T",
         cls: "wait",
         text: "Trend gate blocked place",
+      },
+      chase_past_hh: {
+        icon: "H",
+        cls: "wait",
+        text: "Too far above HH — wait pullback (no tip chase)",
+      },
+      chase_past_ll: {
+        icon: "H",
+        cls: "wait",
+        text: "Too far below LL — wait bounce (no tip chase)",
+      },
+      buy_at_range_high: {
+        icon: "H",
+        cls: "wait",
+        text: "Buy at 5m range high — wait pullback",
+      },
+      sell_at_range_low: {
+        icon: "H",
+        cls: "wait",
+        text: "Sell at 5m range low — wait bounce",
+      },
+      rsi_hot_at_high: {
+        icon: "H",
+        cls: "wait",
+        text: "RSI hot at highs — exhaustion, wait cool",
+      },
+      rsi_cold_at_low: {
+        icon: "H",
+        cls: "wait",
+        text: "RSI cold at lows — exhaustion, wait cool",
+      },
+      waiting_cool_down: {
+        icon: "H",
+        cls: "wait",
+        text: "Extended chase — wait pullback cool-down",
+      },
+      high_reversal_block: {
+        icon: "H",
+        cls: "wait",
+        text: "High-reversal filter blocked tip entry",
+      },
+      wait_pullback_to_level: {
+        icon: "H",
+        cls: "wait",
+        text: "Wait pullback toward HH/LL",
       },
       no_counter_trend_place: {
         icon: "T",
@@ -889,7 +934,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "1m candle live (≤60s) → place now · 15m∧30m trend",
+        mean: "1m candle live (≤60s) → place now · sticky 15m∧30m HH/HL",
         rows: [],
         group: "action",
       },
@@ -2120,14 +2165,14 @@
       title: "LL ↓",
       ...REG_OVERLAY,
     });
-    // 15m / 30m EMA50 trend analysis (Reg Trend removed)
+    // 15m / 30m EMA overlay (bias = sticky structure, not EMA flip)
     reg30BaseSeries = tvChart.addLineSeries({
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "15m EMA50",
+      title: "15m EMA",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
@@ -2136,7 +2181,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "30m EMA50",
+      title: "30m EMA",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -2798,7 +2843,7 @@
     // Prefer focused-pair analysis (state.analysis can lag behind chart symbol)
     const focusAnalysis =
       (state?.analyses && focus && state.analyses[focus]) || state?.analysis || {};
-    // VBR HH/LL + 15m/30m EMA50 trend (Reg Trend removed)
+    // VBR HH/LL + sticky 15m/30m structure trend (EMA line = overlay only)
     const regLines = focusAnalysis.regression_lines || {};
     const trendLines = focusAnalysis.trend_lines || {};
     const mt = focusAnalysis.mtf_trend || {};
@@ -2865,13 +2910,13 @@
       setRegNamed(
         reg30BaseSeries,
         trendLines.ema_a || [],
-        `15m EMA50 ${arrow(bias15)}`,
+        `15m ${arrow(bias15)}`,
         { axisTag: true }
       );
       setRegNamed(
         reg30UpSeries,
         trendLines.ema_b || [],
-        `30m EMA50 ${arrow(bias30)}`,
+        `30m ${arrow(bias30)}`,
         { axisTag: true }
       );
       try {

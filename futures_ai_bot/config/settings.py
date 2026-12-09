@@ -73,7 +73,7 @@ class FuturesSettings:
     vbr_volume_mult: float = 1.5
     vbr_zone_atr_k: float = 0.2
     vbr_max_wait_bars: int = 12
-    vbr_late_pump_atr: float = 0.5  # retest path: too far from level = miss
+    vbr_late_pump_atr: float = 0.25  # tighter: far past HH/LL = miss (was 0.5)
     vbr_min_break_atr: float = 0.1
     # After breakout: ATR pad for zone math (hard place band is max_chase_pct)
     vbr_entry_zone_atr: float = 0.45
@@ -86,12 +86,22 @@ class FuturesSettings:
     vbr_level_mode: str = "extreme"  # extreme|latest
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
-    # Popular safe place filter: 15m ∧ 30m EMA trend must match side (no counter-trend place)
+    # Place filter: 15m ∧ 30m sticky structure trend (HH/HL·LL/LH; flip only on strong BOS)
     vbr_require_mtf_trend: bool = True
     vbr_trend_tf_a: str = "15m"
     vbr_trend_tf_b: str = "30m"
+    vbr_trend_mode: str = "structure"  # structure|ema
     vbr_trend_ema_len: int = 50
     vbr_trend_slope_bars: int = 5
+    vbr_trend_pivot_n: int = 3
+    vbr_trend_min_break_pct: float = 0.15  # % beyond swing to flip (anti-whipsaw)
+    # Don't buy the tip: max overrun past HH/LL + 5m exhaustion / cool-down
+    vbr_require_anti_chase: bool = True
+    vbr_max_extension_pct: float = 0.25  # block BUY if mark > HH*(1+0.25%)
+    vbr_range_lookback: int = 20
+    vbr_range_extreme_pct: float = 15.0  # top/bottom % of 5m range blocked
+    vbr_rsi_hot: float = 70.0
+    vbr_rsi_cold: float = 30.0
     # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 0.7% / 1.2%)
     vbr_structure_exits: bool = False
     # CHoCH totally off (env kept for rollback only)
@@ -330,7 +340,7 @@ def load_settings() -> FuturesSettings:
         vbr_volume_mult=max(1.0, _env_float("VBR_VOLUME_MULT", 1.5)),
         vbr_zone_atr_k=max(0.05, _env_float("VBR_ZONE_ATR_K", 0.2)),
         vbr_max_wait_bars=max(3, _env_int("VBR_MAX_WAIT_BARS", 12)),
-        vbr_late_pump_atr=max(0.15, _env_float("VBR_LATE_PUMP_ATR", 0.5)),
+        vbr_late_pump_atr=max(0.1, _env_float("VBR_LATE_PUMP_ATR", 0.25)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
         vbr_entry_zone_atr=max(0.15, _env_float("VBR_ENTRY_ZONE_ATR", 0.45)),
         vbr_max_chase_pct=max(0.0, min(5.0, _env_float("VBR_MAX_CHASE_PCT", 0.05))),
@@ -342,8 +352,25 @@ def load_settings() -> FuturesSettings:
         vbr_require_mtf_trend=_env_bool("VBR_REQUIRE_MTF_TREND", True),
         vbr_trend_tf_a=(os.getenv("VBR_TREND_TF_A") or "15m").strip() or "15m",
         vbr_trend_tf_b=(os.getenv("VBR_TREND_TF_B") or "30m").strip() or "30m",
+        vbr_trend_mode=(
+            (os.getenv("VBR_TREND_MODE") or "structure").strip().lower() or "structure"
+        ),
         vbr_trend_ema_len=max(10, min(200, _env_int("VBR_TREND_EMA_LEN", 50))),
         vbr_trend_slope_bars=max(2, min(20, _env_int("VBR_TREND_SLOPE_BARS", 5))),
+        vbr_trend_pivot_n=max(2, min(8, _env_int("VBR_TREND_PIVOT_N", 3))),
+        vbr_trend_min_break_pct=max(
+            0.0, min(2.0, _env_float("VBR_TREND_MIN_BREAK_PCT", 0.15))
+        ),
+        vbr_require_anti_chase=_env_bool("VBR_REQUIRE_ANTI_CHASE", True),
+        vbr_max_extension_pct=max(
+            0.05, min(2.0, _env_float("VBR_MAX_EXTENSION_PCT", 0.25))
+        ),
+        vbr_range_lookback=max(8, min(60, _env_int("VBR_RANGE_LOOKBACK", 20))),
+        vbr_range_extreme_pct=max(
+            5.0, min(40.0, _env_float("VBR_RANGE_EXTREME_PCT", 15.0))
+        ),
+        vbr_rsi_hot=max(55.0, min(90.0, _env_float("VBR_RSI_HOT", 70.0))),
+        vbr_rsi_cold=max(10.0, min(45.0, _env_float("VBR_RSI_COLD", 30.0))),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", False),
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", False),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),

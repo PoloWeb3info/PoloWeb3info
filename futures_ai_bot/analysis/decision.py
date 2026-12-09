@@ -39,7 +39,7 @@ class TradeDecision:
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
         "VBR HH/LL + vol≥1.5× → 1m candle confirm → place that same minute "
-        "(signal expires in 60s) with 15m∧30m EMA50 trend. CHoCH unused."
+        "(signal expires in 60s) with 15m∧30m sticky HH/HL structure trend. CHoCH unused."
     )
 
     def as_dict(self) -> dict[str, Any]:

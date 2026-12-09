@@ -918,33 +918,42 @@ class BotHub:
         mark = float(candles_s[-1].get("close") or 0)
         level_px_gate = float((vbr.level or {}).get("price") or 0)
 
-        # Chart + place: 15m ∧ 30m EMA50 trend analysis (Reg Trend removed)
+        # Chart + place: 15m ∧ 30m sticky structure trend (EMA overlay only)
         require_mtf_trend = bool(getattr(settings, "vbr_require_mtf_trend", True))
         trend_tf_a = str(getattr(settings, "vbr_trend_tf_a", "15m") or "15m")
         trend_tf_b = str(getattr(settings, "vbr_trend_tf_b", "30m") or "30m")
+        trend_mode = str(getattr(settings, "vbr_trend_mode", "structure") or "structure")
         trend_ema_len = int(getattr(settings, "vbr_trend_ema_len", 50))
         trend_slope_bars = int(getattr(settings, "vbr_trend_slope_bars", 5))
+        trend_pivot_n = int(getattr(settings, "vbr_trend_pivot_n", 3))
+        trend_min_break_pct = float(getattr(settings, "vbr_trend_min_break_pct", 0.15))
         from futures_ai_bot.analysis.mtf_trend import (
             ema_series_points,
             mtf_trend_allows,
-            tf_ema_trend,
+            tf_trend,
         )
 
-        rows_trend_a = await self._paced_public_klines(sym, trend_tf_a, limit=99)
-        rows_trend_b = await self._paced_public_klines(sym, trend_tf_b, limit=99)
+        rows_trend_a = await self._paced_public_klines(sym, trend_tf_a, limit=120)
+        rows_trend_b = await self._paced_public_klines(sym, trend_tf_b, limit=120)
         candles_trend_a = parse_kline_rows(rows_trend_a)
         candles_trend_b = parse_kline_rows(rows_trend_b)
-        tf_trend_a = tf_ema_trend(
+        tf_trend_a = tf_trend(
             candles_trend_a,
             timeframe=trend_tf_a,
+            mode=trend_mode,
             ema_len=trend_ema_len,
             slope_bars=trend_slope_bars,
+            pivot_n=trend_pivot_n,
+            min_break_pct=trend_min_break_pct,
         )
-        tf_trend_b = tf_ema_trend(
+        tf_trend_b = tf_trend(
             candles_trend_b,
             timeframe=trend_tf_b,
+            mode=trend_mode,
             ema_len=trend_ema_len,
             slope_bars=trend_slope_bars,
+            pivot_n=trend_pivot_n,
+            min_break_pct=trend_min_break_pct,
         )
         trend_lines = {
             "ema_a": ema_series_points(candles_trend_a, ema_len=trend_ema_len),
@@ -953,14 +962,17 @@ class BotHub:
         mtf_trend_meta: dict[str, Any] = {
             "enabled": require_mtf_trend,
             "active": True,
+            "mode": trend_mode,
             "tf_a": trend_tf_a,
             "tf_b": trend_tf_b,
             "ema_len": trend_ema_len,
+            "pivot_n": trend_pivot_n,
+            "min_break_pct": trend_min_break_pct,
             "bias_a": tf_trend_a.bias,
             "bias_b": tf_trend_b.bias,
             "tf_a_detail": tf_trend_a.as_dict(),
             "tf_b_detail": tf_trend_b.as_dict(),
-            "reason": "chart_trend",
+            "reason": "sticky_structure_trend",
         }
         # 1m VBR confirm = Signal + place (MTF still a place gate when enabled).
         signal_ready = bool(decision.ok and decision.side in {"BUY", "SELL"})
@@ -978,6 +990,9 @@ class BotHub:
                 tf_b=trend_tf_b,
                 ema_len=trend_ema_len,
                 slope_bars=trend_slope_bars,
+                mode=trend_mode,
+                pivot_n=trend_pivot_n,
+                min_break_pct=trend_min_break_pct,
             )
             mtf_trend_meta.update(
                 {
@@ -1007,6 +1022,77 @@ class BotHub:
                             ]
                         )
                     ),
+                )
+
+        # Anti tip-chase: HH overrun + 5m range/RSI/cool-down (buy-high lose pattern)
+        extension_meta: dict[str, Any] = {"enabled": True}
+        if decision.ok and decision.side in {"BUY", "SELL"} and level_px_gate > 0 and mark > 0:
+            from futures_ai_bot.analysis.vbr_extension import vbr_high_reversal_gate
+
+            rows_5m = await self._paced_public_klines(sym, "5m", limit=80)
+            candles_5m = parse_kline_rows(rows_5m)
+            ext_gate = vbr_high_reversal_gate(
+                side=decision.side,  # type: ignore[arg-type]
+                mark=mark,
+                level_px=level_px_gate,
+                candles_5m=candles_5m,
+                max_extension_pct=float(
+                    getattr(settings, "vbr_max_extension_pct", 0.25) or 0.25
+                ),
+                range_lookback=int(getattr(settings, "vbr_range_lookback", 20) or 20),
+                range_top_pct=float(
+                    getattr(settings, "vbr_range_extreme_pct", 15.0) or 15.0
+                ),
+                rsi_hot=float(getattr(settings, "vbr_rsi_hot", 70.0) or 70.0),
+                rsi_cold=float(getattr(settings, "vbr_rsi_cold", 30.0) or 30.0),
+                require_anti_chase=bool(
+                    getattr(settings, "vbr_require_anti_chase", True)
+                ),
+                anti_chase_kwargs={
+                    "atr_length": int(settings.anti_chase_atr_length),
+                    "atr_stretch": float(settings.anti_chase_atr_stretch),
+                    "adverse_atr_stretch": float(settings.anti_chase_adverse_atr_stretch),
+                    "consecutive_bars": int(settings.anti_chase_consecutive_bars),
+                    "volume_climax_mult": float(settings.anti_chase_volume_climax_mult),
+                    "rsi_length": int(settings.anti_chase_rsi_length),
+                    "rsi_hot": float(getattr(settings, "vbr_rsi_hot", 70.0) or 70.0),
+                    "rsi_cold": float(getattr(settings, "vbr_rsi_cold", 30.0) or 30.0),
+                    "rsi_cool_buy_max": float(settings.anti_chase_rsi_cool_buy_max),
+                    "rsi_cool_sell_min": float(settings.anti_chase_rsi_cool_sell_min),
+                    "pullback_atr": float(settings.anti_chase_pullback_atr),
+                    "near_base_atr": float(settings.anti_chase_near_base_atr),
+                    "near_extreme_atr": float(settings.anti_chase_near_extreme_atr),
+                    "lookback": int(settings.anti_chase_lookback),
+                },
+            )
+            extension_meta = {
+                "enabled": True,
+                **ext_gate.as_dict(),
+            }
+            if not ext_gate.ok:
+                from dataclasses import replace as dc_replace
+
+                decision = dc_replace(
+                    decision,
+                    ok=False,
+                    reason=str(ext_gate.reason),
+                    tier="watch",
+                    rejects=tuple(
+                        dict.fromkeys(
+                            [*list(ext_gate.rejects), *list(decision.rejects)]
+                        )
+                    ),
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                *list(ext_gate.notes),
+                                "signal_1m_ok",
+                                "high_reversal_block",
+                            ]
+                        )
+                    ),
+                    cool_down=(ext_gate.metrics or {}).get("cool_down") or {},
                 )
 
         # Optional legacy ±% place band (OFF by default — instant place on 1m)
@@ -1262,6 +1348,7 @@ class BotHub:
             "confirmation_character": vbr.reason,
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
             "mtf_trend": mtf_trend_meta,
+            "high_reversal": extension_meta,
             "trend_lines": trend_lines,
             "tf_4h_character": None,
             "tf_reg_character": None,
@@ -1309,7 +1396,12 @@ class BotHub:
             },
             "stochastic": {},
             "stochastic_lines": {"k": [], "d": []},
-            "cool_down": {},
+            "cool_down": (
+                ((extension_meta.get("metrics") or {}) if isinstance(extension_meta, dict) else {}).get(
+                    "cool_down"
+                )
+                or {}
+            ),
             "triple": decision.triple,
             "decision": decision.as_dict(),
             "consume": consume_meta,
