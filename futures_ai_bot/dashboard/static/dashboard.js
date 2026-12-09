@@ -1340,8 +1340,8 @@
         <span class="meta-pill"><span class="reason-ico">1h</span>Confirm ${a.confirm_tf || "1h"}</span>
         <span class="meta-pill"><span class="reason-ico">1h</span>HTF ${a.htf_tf || "1h"} ${vbr.htf_ok == null ? "" : (vbr.htf_ok ? "ok" : "against")}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
-        <span class="meta-pill"><span class="reason-ico">R</span>4h Reg chart-only ${
-          (a.regression_confirm && a.regression_confirm.slope_bias) || a.tf_4h_character || "—"
+        <span class="meta-pill"><span class="reason-ico">R</span>1h Reg chart-only ${
+          (a.regression_confirm && a.regression_confirm.slope_bias) || a.tf_reg_character || "—"
         }</span>
       </div>
       <div class="meta-row">
@@ -1904,14 +1904,14 @@
       title: "Zone low",
       ...REG_OVERLAY,
     });
-    // Chart-only 4h Regression Trend (cooler colors; not place path)
+    // Chart-only 1h Regression Trend (cooler colors; not place path)
     reg30BaseSeries = tvChart.addLineSeries({
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg base",
+      title: "1h Reg base",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
@@ -1921,7 +1921,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg up",
+      title: "1h Reg up",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -1931,7 +1931,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg down",
+      title: "1h Reg down",
       ...REG_OVERLAY,
     });
     // Stoch overlay inside same chart (left 0–100 scale) — display only
@@ -2612,7 +2612,7 @@
       state?.analysis?.regression_lines_confirm || state?.analysis?.regression_lines_30m || {};
     const reg = state?.analysis?.regression;
     const regConfirm = state?.analysis?.regression_confirm || state?.analysis?.regression_30m;
-    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "4h";
+    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "1h";
     const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const candleTimes = data.map((c) => c.time);
@@ -2624,8 +2624,8 @@
         (state.position_overlay.entry != null || state.position_overlay.sl != null);
       const setRegNamed = (series, pts, label, { axisTag = true } = {}) => {
         if (!series) return;
-        // Snap Reg times onto the chart candle grid (4h overlay times on a 1h/2h/1d
-        // chart otherwise insert one extra logical slot → ratio-2 gap).
+        // Snap Reg times onto the chart candle grid (overlay TF ≠ candle TF
+        // otherwise inserts an extra logical slot → ratio-2 gap).
         const line = snapOverlayPointsToCandles(pts || [], candleTimes);
         series.setData(line);
         const lastPt = line.length ? line[line.length - 1].value : null;
@@ -2639,11 +2639,11 @@
       };
       const isVbr = (state?.analysis?.strategy || "vbr") === "vbr";
       if (isVbr) {
-        // VBR Level/Zone (place path) + chart-only 4h Regression Trend overlay
+        // VBR Level/Zone (place path) + chart-only 1h Regression Trend overlay
         setRegNamed(regBaseSeries, regLines.base, "Level", { axisTag: !hudOpen });
         setRegNamed(regUpSeries, regLines.up, "Zone high", { axisTag: !hudOpen });
         setRegNamed(regDownSeries, regLines.down, "Zone low", { axisTag: !hudOpen });
-        const regTf = confirmTfLabel || "4h";
+        const regTf = confirmTfLabel || "1h";
         setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${regTf} Reg base`);
         setRegNamed(reg30UpSeries, regLinesConfirm.up, `${regTf} Reg up`);
         setRegNamed(reg30DownSeries, regLinesConfirm.down, `${regTf} Reg down`);
