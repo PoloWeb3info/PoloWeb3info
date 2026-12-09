@@ -763,15 +763,12 @@ class BotHub:
         tf_htf = settings.vbr_htf_timeframe or "1h"
 
         # Same TF (all 1h) → one REST call, reuse candles (avoids 3× rate burn).
-        # Chart-only Regression Trend overlay on 1h (not place path).
-        reg_chart_tf = "1h"
         rows_by_tf: dict[str, list[Any]] = {}
-        for tf in dict.fromkeys([tf_struct, tf_confirm, tf_htf, reg_chart_tf]):
+        for tf in dict.fromkeys([tf_struct, tf_confirm, tf_htf]):
             rows_by_tf[tf] = await self._paced_public_klines(sym, tf, limit=99)
         candles_s = parse_kline_rows(rows_by_tf[tf_struct])
         candles_c = parse_kline_rows(rows_by_tf[tf_confirm])
         candles_h = parse_kline_rows(rows_by_tf[tf_htf])
-        candles_reg = parse_kline_rows(rows_by_tf[reg_chart_tf])
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
@@ -911,39 +908,67 @@ class BotHub:
         mark = float(candles_s[-1].get("close") or 0)
         level_px_gate = float((vbr.level or {}).get("price") or 0)
 
-        # Popular safe filter: 15m ∧ 30m EMA trend must match side (no counter-trend place)
+        # Chart + place: 15m ∧ 30m EMA50 trend analysis (Reg Trend removed)
         require_mtf_trend = bool(getattr(settings, "vbr_require_mtf_trend", True))
         trend_tf_a = str(getattr(settings, "vbr_trend_tf_a", "15m") or "15m")
         trend_tf_b = str(getattr(settings, "vbr_trend_tf_b", "30m") or "30m")
+        trend_ema_len = int(getattr(settings, "vbr_trend_ema_len", 50))
+        trend_slope_bars = int(getattr(settings, "vbr_trend_slope_bars", 5))
+        from futures_ai_bot.analysis.mtf_trend import (
+            ema_series_points,
+            mtf_trend_allows,
+            tf_ema_trend,
+        )
+
+        rows_trend_a = await self._paced_public_klines(sym, trend_tf_a, limit=99)
+        rows_trend_b = await self._paced_public_klines(sym, trend_tf_b, limit=99)
+        candles_trend_a = parse_kline_rows(rows_trend_a)
+        candles_trend_b = parse_kline_rows(rows_trend_b)
+        tf_trend_a = tf_ema_trend(
+            candles_trend_a,
+            timeframe=trend_tf_a,
+            ema_len=trend_ema_len,
+            slope_bars=trend_slope_bars,
+        )
+        tf_trend_b = tf_ema_trend(
+            candles_trend_b,
+            timeframe=trend_tf_b,
+            ema_len=trend_ema_len,
+            slope_bars=trend_slope_bars,
+        )
+        trend_lines = {
+            "ema_a": ema_series_points(candles_trend_a, ema_len=trend_ema_len),
+            "ema_b": ema_series_points(candles_trend_b, ema_len=trend_ema_len),
+        }
         mtf_trend_meta: dict[str, Any] = {
             "enabled": require_mtf_trend,
+            "active": True,
             "tf_a": trend_tf_a,
             "tf_b": trend_tf_b,
-            "ema_len": int(getattr(settings, "vbr_trend_ema_len", 50)),
-            "active": False,
+            "ema_len": trend_ema_len,
+            "bias_a": tf_trend_a.bias,
+            "bias_b": tf_trend_b.bias,
+            "tf_a_detail": tf_trend_a.as_dict(),
+            "tf_b_detail": tf_trend_b.as_dict(),
+            "reason": "chart_trend",
         }
         if require_mtf_trend and decision.ok and decision.side in {"BUY", "SELL"}:
-            from futures_ai_bot.analysis.mtf_trend import mtf_trend_allows
-
-            rows_a = await self._paced_public_klines(sym, trend_tf_a, limit=99)
-            rows_b = await self._paced_public_klines(sym, trend_tf_b, limit=99)
             gate = mtf_trend_allows(
                 decision.side,  # type: ignore[arg-type]
-                candles_a=parse_kline_rows(rows_a),
-                candles_b=parse_kline_rows(rows_b),
+                candles_a=candles_trend_a,
+                candles_b=candles_trend_b,
                 tf_a=trend_tf_a,
                 tf_b=trend_tf_b,
-                ema_len=int(getattr(settings, "vbr_trend_ema_len", 50)),
-                slope_bars=int(getattr(settings, "vbr_trend_slope_bars", 5)),
+                ema_len=trend_ema_len,
+                slope_bars=trend_slope_bars,
             )
-            mtf_trend_meta = {
-                "enabled": True,
-                "active": True,
-                "tf_a_name": trend_tf_a,
-                "tf_b_name": trend_tf_b,
-                "ema_len": int(getattr(settings, "vbr_trend_ema_len", 50)),
-                **gate.as_dict(),
-            }
+            mtf_trend_meta.update(
+                {
+                    "tf_a_name": trend_tf_a,
+                    "tf_b_name": trend_tf_b,
+                    **gate.as_dict(),
+                }
+            )
             if not gate.ok:
                 from dataclasses import replace as dc_replace
 
@@ -1156,18 +1181,6 @@ class BotHub:
             "down": lines.get("ll") or lines.get("zone_low") or [],
         }
         empty_lines = {"base": [], "up": [], "down": []}
-        # Chart-only 1h Regression Trend (same fit as legacy Reg — not used for place)
-        from futures_ai_bot.analysis.regression import compute_regression_trend
-
-        reg_chart = None
-        reg_chart_lines = dict(empty_lines)
-        try:
-            if len(candles_reg) >= 25:
-                reg_chart = compute_regression_trend(candles_reg, lookback=40)
-                reg_chart_lines = reg_chart.chart_lines()
-        except Exception:  # noqa: BLE001
-            reg_chart = None
-            reg_chart_lines = dict(empty_lines)
 
         smart_exits = None
         if vbr.sl is not None and vbr.tp is not None and mark > 0:
@@ -1214,8 +1227,8 @@ class BotHub:
             "vbr_require_1m_entry": require_1m,
             "htf_tf": tf_htf,
             "regression_tf": None,
-            "regression_confirm_tf": reg_chart_tf,
-            "regression_chart_only": True,
+            "regression_confirm_tf": None,
+            "regression_chart_only": False,
             "stochastic_tf": None,
             "direction_tf": tf_struct,
             "confirmation_tf": tf_confirm,
@@ -1223,9 +1236,12 @@ class BotHub:
             "confirmation_character": vbr.reason,
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
             "mtf_trend": mtf_trend_meta,
+            "trend_lines": trend_lines,
             "tf_4h_character": None,
-            "tf_reg_character": (reg_chart.bias if reg_chart is not None else None),
+            "tf_reg_character": None,
             "tf_confirm_character": None,
+            "trend_bias_15m": tf_trend_a.bias,
+            "trend_bias_30m": tf_trend_b.bias,
             "last_event": {
                 "event_type": state,
                 "side": vbr.side,
@@ -1245,14 +1261,12 @@ class BotHub:
                 "both_sides": True,
             },
             "regression": {},
-            "regression_confirm": (reg_chart.as_dict() if reg_chart is not None else {}),
+            "regression_confirm": {},
             "regression_30m": {},
-            "regression_by_tf": {
-                reg_chart_tf: (reg_chart.as_dict() if reg_chart is not None else {})
-            },
+            "regression_by_tf": {},
             "regression_lines": regression_lines,
-            "regression_lines_confirm": reg_chart_lines,
-            "regression_lines_30m": reg_chart_lines,
+            "regression_lines_confirm": empty_lines,
+            "regression_lines_30m": empty_lines,
             "reg_channel": {
                 "hit": "vbr_break" if vbr.break_time else None,
                 "signal": vbr.side,

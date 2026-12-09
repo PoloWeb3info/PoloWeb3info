@@ -1504,9 +1504,8 @@
         <span class="meta-pill"><span class="reason-ico">1h</span>Confirm ${a.confirm_tf || "1h"}</span>
         <span class="meta-pill"><span class="reason-ico">1h</span>HTF ${a.htf_tf || "1h"} ${vbr.htf_ok == null ? "" : (vbr.htf_ok ? "ok" : "against")}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
-        <span class="meta-pill"><span class="reason-ico">R</span>1h Reg chart-only ${
-          (a.regression_confirm && a.regression_confirm.slope_bias) || a.tf_reg_character || "—"
-        }</span>
+        <span class="meta-pill"><span class="reason-ico">T</span>15m ${(a.trend_bias_15m || (a.mtf_trend && a.mtf_trend.bias_a) || "—")}</span>
+        <span class="meta-pill"><span class="reason-ico">T</span>30m ${(a.trend_bias_30m || (a.mtf_trend && a.mtf_trend.bias_b) || "—")}</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">🛡</span>SL ${vbr.sl != null ? fmtNum(vbr.sl, 6) : "—"}</span>
@@ -2059,24 +2058,23 @@
       title: "LL ↓",
       ...REG_OVERLAY,
     });
-    // Chart-only 1h Regression Trend (cooler colors; not place path)
+    // 15m / 30m EMA50 trend analysis (Reg Trend removed)
     reg30BaseSeries = tvChart.addLineSeries({
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg base",
+      title: "15m EMA50",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
       color: "#56b6c2",
-      lineWidth: 1,
-      lineStyle: LightweightCharts.LineStyle.Dotted,
+      lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg up",
+      title: "30m EMA50",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -2084,11 +2082,14 @@
       lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Dotted,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: false,
       crosshairMarkerVisible: false,
-      title: "1h Reg down",
+      title: "",
       ...REG_OVERLAY,
     });
+    try {
+      reg30DownSeries.setData([]);
+    } catch (_) {}
     // Stoch overlay inside same chart (left 0–100 scale) — display only
     const stochScaleOpts = {
       priceScaleId: "left",
@@ -2735,17 +2736,16 @@
     // Prefer focused-pair analysis (state.analysis can lag behind chart symbol)
     const focusAnalysis =
       (state?.analyses && focus && state.analyses[focus]) || state?.analysis || {};
-    // Regression: VBR HH/LL + chart-only 1h Reg — redraw when either changes
+    // VBR HH/LL + 15m/30m EMA50 trend (Reg Trend removed)
     const regLines = focusAnalysis.regression_lines || {};
-    const regLinesConfirm =
-      focusAnalysis.regression_lines_confirm || focusAnalysis.regression_lines_30m || {};
-    const reg = focusAnalysis.regression;
-    const regConfirm = focusAnalysis.regression_confirm || focusAnalysis.regression_30m;
-    const confirmTfLabel = focusAnalysis.regression_confirm_tf || "1h";
-    const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
+    const trendLines = focusAnalysis.trend_lines || {};
+    const mt = focusAnalysis.mtf_trend || {};
+    const bias15 = focusAnalysis.trend_bias_15m || mt.bias_a || "—";
+    const bias30 = focusAnalysis.trend_bias_30m || mt.bias_b || "—";
+    const regSig = `${(regLines.base || []).length}:${(regLines.up || []).length}:${(regLines.down || []).length}|${(trendLines.ema_a || []).length}:${(trendLines.ema_b || []).length}:${bias15}:${bias30}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const candleTimes = data.map((c) => c.time);
-      // Open-trade HUD already owns ENTRY/SL/TP axis tags — hide VBR Level/Zone
+      // Open-trade HUD already owns ENTRY/SL/TP axis tags — hide VBR Level
       // last-value labels so they don't stack on the same price (e.g. SL == Level).
       const hudOpen =
         state?.position_overlay &&
@@ -2753,7 +2753,7 @@
         (state.position_overlay.entry != null || state.position_overlay.sl != null);
       const setRegNamed = (series, pts, label, { axisTag = true } = {}) => {
         if (!series) return;
-        // Snap Reg times onto the chart candle grid (overlay TF ≠ candle TF
+        // Snap overlay times onto the chart candle grid (overlay TF ≠ candle TF
         // otherwise inserts an extra logical slot → ratio-2 gap).
         const line = snapOverlayPointsToCandles(pts || [], candleTimes);
         series.setData(line);
@@ -2766,54 +2766,56 @@
           autoscaleInfoProvider: () => null,
         });
       };
-      const isVbr = (focusAnalysis.strategy || state?.analysis?.strategy || "vbr") === "vbr";
-      if (isVbr) {
-        // Both-side VBR: HH (up break) + LL (down break); optional active Level
-        // Also accept vbr_levels prices if line series empty (rebuild client-side)
-        let upPts = regLines.up || [];
-        let dnPts = regLines.down || [];
-        const vl = focusAnalysis.vbr_levels || {};
-        const t0 = candleTimes[0];
-        const t1 = candleTimes[candleTimes.length - 1];
-        if ((!upPts || upPts.length < 2) && vl.hh && vl.hh.price != null && t0 != null && t1 != null) {
-          upPts = [
-            { time: t0, value: Number(vl.hh.price) },
-            { time: t1, value: Number(vl.hh.price) },
-          ];
-        }
-        if ((!dnPts || dnPts.length < 2) && vl.ll && vl.ll.price != null && t0 != null && t1 != null) {
-          dnPts = [
-            { time: t0, value: Number(vl.ll.price) },
-            { time: t1, value: Number(vl.ll.price) },
-          ];
-        }
-        const hasDual = upPts.length || dnPts.length;
-        setRegNamed(
-          regBaseSeries,
-          regLines.base,
-          hasDual ? "Break lvl" : "Level",
-          { axisTag: !hudOpen && (regLines.base || []).length > 0 }
-        );
-        const hhLab = String((vl.hh && vl.hh.structure_label) || "HH").toUpperCase();
-        const llLab = String((vl.ll && vl.ll.structure_label) || "LL").toUpperCase();
-        const upTitle =
-          hhLab === "HH" ? "HH ↑" : hhLab === "LH" ? "LH ↑" : `${hhLab || "LVL"} ↑`;
-        const dnTitle =
-          llLab === "LL" ? "LL ↓" : llLab === "HL" ? "HL ↓" : `${llLab || "LVL"} ↓`;
-        setRegNamed(regUpSeries, upPts, upTitle, { axisTag: !hudOpen });
-        setRegNamed(regDownSeries, dnPts, dnTitle, { axisTag: !hudOpen });
-        const regTf = confirmTfLabel || "1h";
-        setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${regTf} Reg base`);
-        setRegNamed(reg30UpSeries, regLinesConfirm.up, `${regTf} Reg up`);
-        setRegNamed(reg30DownSeries, regLinesConfirm.down, `${regTf} Reg down`);
-      } else {
-        setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
-        setRegNamed(regUpSeries, regLines.up, "1h Reg up");
-        setRegNamed(regDownSeries, regLines.down, "1h Reg down");
-        setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${confirmTfLabel} Reg base`);
-        setRegNamed(reg30UpSeries, regLinesConfirm.up, `${confirmTfLabel} Reg up`);
-        setRegNamed(reg30DownSeries, regLinesConfirm.down, `${confirmTfLabel} Reg down`);
+      // Both-side VBR: HH (up break) + LL (down break); optional active Level
+      let upPts = regLines.up || [];
+      let dnPts = regLines.down || [];
+      const vl = focusAnalysis.vbr_levels || {};
+      const t0 = candleTimes[0];
+      const t1 = candleTimes[candleTimes.length - 1];
+      if ((!upPts || upPts.length < 2) && vl.hh && vl.hh.price != null && t0 != null && t1 != null) {
+        upPts = [
+          { time: t0, value: Number(vl.hh.price) },
+          { time: t1, value: Number(vl.hh.price) },
+        ];
       }
+      if ((!dnPts || dnPts.length < 2) && vl.ll && vl.ll.price != null && t0 != null && t1 != null) {
+        dnPts = [
+          { time: t0, value: Number(vl.ll.price) },
+          { time: t1, value: Number(vl.ll.price) },
+        ];
+      }
+      const hasDual = upPts.length || dnPts.length;
+      setRegNamed(
+        regBaseSeries,
+        regLines.base,
+        hasDual ? "Break lvl" : "Level",
+        { axisTag: !hudOpen && (regLines.base || []).length > 0 }
+      );
+      const hhLab = String((vl.hh && vl.hh.structure_label) || "HH").toUpperCase();
+      const llLab = String((vl.ll && vl.ll.structure_label) || "LL").toUpperCase();
+      const upTitle =
+        hhLab === "HH" ? "HH ↑" : hhLab === "LH" ? "LH ↑" : `${hhLab || "LVL"} ↑`;
+      const dnTitle =
+        llLab === "LL" ? "LL ↓" : llLab === "HL" ? "HL ↓" : `${llLab || "LVL"} ↓`;
+      setRegNamed(regUpSeries, upPts, upTitle, { axisTag: !hudOpen });
+      setRegNamed(regDownSeries, dnPts, dnTitle, { axisTag: !hudOpen });
+      const arrow = (b) => (b === "bullish" ? "↑" : b === "bearish" ? "↓" : "·");
+      setRegNamed(
+        reg30BaseSeries,
+        trendLines.ema_a || [],
+        `15m EMA50 ${arrow(bias15)}`,
+        { axisTag: true }
+      );
+      setRegNamed(
+        reg30UpSeries,
+        trendLines.ema_b || [],
+        `30m EMA50 ${arrow(bias30)}`,
+        { axisTag: true }
+      );
+      try {
+        reg30DownSeries.setData([]);
+        reg30DownSeries.applyOptions({ title: "", lastValueVisible: false });
+      } catch (_) {}
       lastRegSig = regSig;
     }
 

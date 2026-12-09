@@ -53,11 +53,44 @@ class MtfTrendGate:
         }
 
 
-def _closed_closes(candles: list[dict[str, Any]] | None) -> list[float]:
+def _closed_rows(candles: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     if not candles:
         return []
-    rows = candles[:-1] if len(candles) > 1 else list(candles)
+    return candles[:-1] if len(candles) > 1 else list(candles)
+
+
+def _closed_closes(candles: list[dict[str, Any]] | None) -> list[float]:
+    rows = _closed_rows(candles)
     return [float(c.get("close") or 0) for c in rows if float(c.get("close") or 0) > 0]
+
+
+def ema_series_points(
+    candles: list[dict[str, Any]] | None,
+    *,
+    ema_len: int = 50,
+) -> list[dict[str, float | int]]:
+    """Closed-bar EMA polyline for chart overlay ``[{time, value}, ...]``."""
+    from futures_ai_bot.analysis.breakout_retest import _t_sec
+
+    length = max(10, int(ema_len))
+    rows = _closed_rows(candles)
+    closes: list[float] = []
+    times: list[int] = []
+    for c in rows:
+        px = float(c.get("close") or 0)
+        if px <= 0:
+            continue
+        closes.append(px)
+        times.append(_t_sec(c.get("open_time")))
+    if len(closes) < length:
+        return []
+    k = 2.0 / (length + 1)
+    ema = sum(closes[:length]) / float(length)
+    out: list[dict[str, float | int]] = [{"time": times[length - 1], "value": round(ema, 10)}]
+    for i in range(length, len(closes)):
+        ema = closes[i] * k + ema * (1.0 - k)
+        out.append({"time": times[i], "value": round(float(ema), 10)})
+    return out
 
 
 def tf_ema_trend(
