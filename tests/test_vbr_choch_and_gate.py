@@ -7,7 +7,7 @@ from futures_ai_bot.analysis.decision import decide_from_vbr
 from futures_ai_bot.config.settings import FuturesSettings
 
 
-def _vbr_ok(side: str = "BUY") -> dict:
+def _vbr_ok(side: str = "BUY", *, confirm_time: int = 1_700_000_980) -> dict:
     return {
         "ok": True,
         "state": "ENTRY_SIGNAL",
@@ -18,6 +18,7 @@ def _vbr_ok(side: str = "BUY") -> dict:
         "score": 88.0,
         "break_volume_ratio": 1.7,
         "break_time": 1_700_000_000,
+        "confirm_time": confirm_time,
     }
 
 
@@ -71,7 +72,13 @@ def test_newest_choch_wins_not_older_same_side() -> None:
 
 def test_decide_requires_choch_when_enabled() -> None:
     settings = FuturesSettings(vbr_require_choch=True, vbr_require_hh_ll=False, min_signal_score=80)
-    rejected = decide_from_vbr(_vbr_ok("BUY"), settings=settings, choch_overlay={"events": []}, now_ts=1_700_001_000)
+    now = 1_700_001_000
+    rejected = decide_from_vbr(
+        _vbr_ok("BUY", confirm_time=now - 10),
+        settings=settings,
+        choch_overlay={"events": []},
+        now_ts=now,
+    )
     assert rejected.ok is False
     assert rejected.reason == "missing_choch_confirm"
 
@@ -80,7 +87,12 @@ def test_decide_requires_choch_when_enabled() -> None:
             {"event_type": "CHoCH", "direction": "bullish", "level": 0.5, "open_time": 1_699_999_000}
         ]
     }
-    ok = decide_from_vbr(_vbr_ok("BUY"), settings=settings, choch_overlay=overlay, now_ts=1_700_001_000)
+    ok = decide_from_vbr(
+        _vbr_ok("BUY", confirm_time=now - 10),
+        settings=settings,
+        choch_overlay=overlay,
+        now_ts=now,
+    )
     assert ok.ok is True
     assert ok.reason == "vbr_choch_confirmed"
     assert ok.mtf_reason == "vbr_choch_and"
@@ -88,6 +100,12 @@ def test_decide_requires_choch_when_enabled() -> None:
 
 def test_decide_skips_choch_when_disabled() -> None:
     settings = FuturesSettings(vbr_require_choch=False, min_signal_score=80)
-    ok = decide_from_vbr(_vbr_ok("SELL"), settings=settings, choch_overlay={"events": []}, now_ts=1_700_001_000)
+    now = 1_700_001_000
+    ok = decide_from_vbr(
+        _vbr_ok("SELL", confirm_time=now - 5),
+        settings=settings,
+        choch_overlay={"events": []},
+        now_ts=now,
+    )
     assert ok.ok is True
     assert ok.reason == "vbr_retest_hold"

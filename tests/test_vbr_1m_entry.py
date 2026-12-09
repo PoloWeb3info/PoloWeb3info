@@ -10,9 +10,13 @@ from futures_ai_bot.analysis.vbr_1m_entry import (
 )
 
 
-def _bar(i: int, o: float, h: float, l: float, c: float, *, step_ms: int = 60_000) -> dict:
+def _bar(mins_ago: int, o: float, h: float, l: float, c: float, *, step_ms: int = 60_000) -> dict:
+    """1m bar that opened ``mins_ago`` minutes before now (0 = forming)."""
+    import time
+
+    now_ms = int(time.time() * 1000)
     return {
-        "open_time": 1_700_000_000_000 + i * step_ms,
+        "open_time": now_ms - max(0, int(mins_ago)) * step_ms,
         "open": o,
         "high": h,
         "low": l,
@@ -47,7 +51,7 @@ def test_break_demoted_without_1m_strong() -> None:
         zone_high=100.05,
         level={"price": 100.0, "time": 1_699_999_000},
     )
-    candles = [_bar(i, 100.01, 100.02, 100.0, 100.015) for i in range(5)]
+    candles = [_bar(4 - i, 100.01, 100.02, 100.0, 100.015) for i in range(5)]
     out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert out.ok is False
     assert out.reason == "waiting_1m_strong"
@@ -68,16 +72,16 @@ def test_break_confirmed_with_1m_strong_near_level() -> None:
         markers=[],
     )
     candles = [
-        _bar(0, 100.0, 100.02, 99.98, 100.01),
-        _bar(1, 100.0, 100.05, 99.99, 100.04),  # strong 1m
-        _bar(2, 100.04, 100.05, 100.03, 100.04),
+        _bar(2, 100.0, 100.02, 99.98, 100.01),
+        _bar(1, 100.0, 100.03, 99.99, 100.02),
+        _bar(0, 100.0, 100.05, 99.99, 100.04),  # strong forming 1m
     ]
     out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert out.ok is True
     assert out.reason == "vbr_strong_break_1m"
     assert out.confirm_tf == "1m"
     assert "signal_1m_ok" in out.notes
-    assert "place_when_in_0.05pct_band" in out.notes
+    assert "place_same_1m_candle" in out.notes
 
 
 def test_break_signals_1m_strong_even_outside_005() -> None:
@@ -96,15 +100,15 @@ def test_break_signals_1m_strong_even_outside_005() -> None:
         markers=[],
     )
     candles = [
-        _bar(0, 100.0, 100.1, 99.9, 100.05),
-        _bar(1, 100.1, 100.5, 100.05, 100.42),  # strong, 0.42% away from level
-        _bar(2, 100.4, 100.5, 100.3, 100.45),
+        _bar(2, 100.0, 100.1, 99.9, 100.05),
+        _bar(1, 100.1, 100.2, 100.05, 100.15),
+        _bar(0, 100.1, 100.5, 100.05, 100.42),  # strong forming, 0.42% away
     ]
     out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert out.ok is True
     assert out.reason == "vbr_strong_break_1m"
     assert "signal_1m_ok" in out.notes
-    assert "place_when_in_0.05pct_band" in out.notes
+    assert "place_same_1m_candle" in out.notes
     # Place helper still rejects that far mark
     assert in_place_band(100.42, level_px=100.0, max_place_pct=0.0005) is False
 
@@ -123,15 +127,15 @@ def test_retest_hold_needs_1m_confirm() -> None:
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
-    weak = [_bar(i, 100.01, 100.02, 100.0, 100.015) for i in range(4)]
+    weak = [_bar(3 - i, 100.01, 100.02, 100.0, 100.015) for i in range(4)]
     out = apply_1m_entry_gate(snap, [], candles_retouch=weak, enabled=True, max_place_pct=0.0005)
     assert out.ok is False
     assert out.reason == "waiting_1m_strong"
 
     strong = [
-        _bar(0, 100.0, 100.02, 99.98, 100.01),
-        _bar(1, 99.98, 100.05, 99.97, 100.04),  # strong bounce
-        _bar(2, 100.04, 100.05, 100.03, 100.04),
+        _bar(2, 100.0, 100.02, 99.98, 100.01),
+        _bar(1, 100.0, 100.03, 99.98, 100.02),
+        _bar(0, 99.98, 100.05, 99.97, 100.04),  # strong bounce this minute
     ]
     out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong, enabled=True, max_place_pct=0.0005)
     assert out2.ok is True
@@ -145,9 +149,9 @@ def test_1m_retouch_promotes_waiting_break() -> None:
     now_ms = int(time.time() * 1000)
     step = 60_000
 
-    def _recent(i: int, o: float, h: float, l: float, c: float) -> dict:
+    def _recent(mins_ago: int, o: float, h: float, l: float, c: float) -> dict:
         return {
-            "open_time": now_ms - (4 - i) * step,
+            "open_time": now_ms - mins_ago * step,
             "open": o,
             "high": h,
             "low": l,
@@ -171,10 +175,9 @@ def test_1m_retouch_promotes_waiting_break() -> None:
         markers=[],
     )
     candles = [
-        _recent(0, 100.2, 100.3, 100.1, 100.2),
-        _recent(1, 100.1, 100.15, 99.97, 100.0),  # tags HH band
-        _recent(2, 100.0, 100.06, 99.98, 100.04),  # strong bounce
-        _recent(3, 100.04, 100.05, 100.03, 100.04),  # forming
+        _recent(2, 100.2, 100.3, 100.1, 100.2),
+        _recent(1, 100.1, 100.15, 99.97, 100.0),  # tags HH (~1m)
+        _recent(0, 100.0, 100.06, 99.98, 100.04),  # strong forming / this minute
     ]
     out = apply_1m_entry_gate(
         snap,
@@ -190,7 +193,7 @@ def test_1m_retouch_promotes_waiting_break() -> None:
     assert out.confirm_tf == "1m"
     assert "fresh_retouch" in out.notes
     assert "signal_1m_ok" in out.notes
-    assert "place_when_in_0.05pct_band" in out.notes
+    assert "place_same_1m_candle" in out.notes
 
 
 def test_newest_retouch_wins_over_stale() -> None:
@@ -228,9 +231,8 @@ def test_newest_retouch_wins_over_stale() -> None:
     candles = [
         _t(80, 100.1, 100.2, 99.96, 100.04),  # old strong retouch (stale)
         _t(70, 100.1, 100.15, 100.0, 100.1),
-        _t(3, 100.05, 100.1, 99.97, 100.0),  # fresh tag
-        _t(2, 100.0, 100.06, 99.98, 100.04),  # fresh strong
-        _t(0, 100.04, 100.05, 100.03, 100.04),  # forming
+        _t(1, 100.05, 100.1, 99.97, 100.0),  # fresh tag
+        _t(0, 100.0, 100.06, 99.98, 100.04),  # fresh strong this minute
     ]
     out = apply_1m_entry_gate(
         snap,
@@ -241,13 +243,14 @@ def test_newest_retouch_wins_over_stale() -> None:
         retouch_touch_pct=0.004,
         max_place_pct=0.0005,
         lookback_retouch=90,
+        signal_max_age_sec=60,
     )
     assert out.ok is True, (out.reason, out.rejects, out.notes)
     assert out.reason == "vbr_1m_retouch"
     assert "fresh_retouch" in out.notes
-    # Confirm time must be the fresh candle (~2m ago), not the 80m-old one
+    # Confirm must be this-minute candle, not the 80m-old one
     assert out.confirm_time is not None
-    assert abs(float(time.time()) - float(out.confirm_time)) < 10 * 60
+    assert abs(float(time.time()) - float(out.confirm_time)) < 60
 
 
 def test_gate_disabled_passthrough() -> None:

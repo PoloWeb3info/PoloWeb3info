@@ -18,10 +18,11 @@ def test_decide_marks_1m_signal_ok_without_place_band() -> None:
         "score": 88.0,
         "break_volume_ratio": 1.9,
         "break_time": 1_700_000_000,
+        "confirm_time": 1_700_000_000,
         "level": {"price": 100.0, "structure_label": "HH"},
         "signal_id": "BUY:vbr_break:1700000000",
     }
-    d = decide_from_vbr(vbr, settings=settings, now_ts=1_700_001_000)
+    d = decide_from_vbr(vbr, settings=settings, now_ts=1_700_000_030)
     assert d.ok is True
     assert d.side == "BUY"
 
@@ -44,10 +45,11 @@ def test_waiting_place_zone_only_when_band_required() -> None:
         "score": 86.0,
         "break_volume_ratio": 1.8,
         "break_time": 1_700_000_000,
+        "confirm_time": 1_700_000_000,
         "level": {"price": 100.0},
         "signal_id": "BUY:vbr_break:1700000000",
     }
-    d = decide_from_vbr(vbr, settings=settings_off, now_ts=1_700_001_000)
+    d = decide_from_vbr(vbr, settings=settings_off, now_ts=1_700_000_030)
     assert d.ok is True
     mark = 100.72
     level = 100.0

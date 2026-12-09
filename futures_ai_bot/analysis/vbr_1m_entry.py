@@ -1,8 +1,8 @@
 """VBR entry gate: strong **1m** candle for break + retouch.
 
 1h HH/LL + vol≥1.5× arms the setup.
-- Signal + place: fresh strong 1m candle after break / retouch
-- Optional legacy ±% place band is off by default (hub)
+- Signal + place: only on that same 1m candle (expires in 60s)
+- Forming 1m candle allowed so place can fire inside the minute
 """
 
 from __future__ import annotations
@@ -213,8 +213,9 @@ def apply_1m_entry_gate(
     retouch_tf: str = "1m",
     retouch_touch_pct: float = 0.004,
     max_place_pct: float = 0.0005,
+    signal_max_age_sec: float = 60.0,
 ) -> VbrSnapshot:
-    """1m strong-candle = SIGNAL. Place zone (±0.05%) is enforced only at order time."""
+    """1m strong-candle = SIGNAL+PLACE window (same minute only)."""
     if not enabled:
         return snap
     if snap.side not in {"BUY", "SELL"}:
@@ -236,7 +237,32 @@ def apply_1m_entry_gate(
     }
 
     level_px = float((snap.level or {}).get("price") or 0)
-    place_pct = max(0.0005, float(max_place_pct))
+    place_pct = max(0.0, float(max_place_pct))
+    import time as _time
+
+    now = float(_time.time())
+    max_age = max(5.0, float(signal_max_age_sec))
+
+    # Expire stale 1m confirms — signal is only that candle's minute
+    if snap.confirm_time is not None:
+        age0 = now - float(snap.confirm_time)
+        if age0 > max_age:
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH" if snap.break_time else snap.state,
+                reason="signal_1m_expired",
+                rejects=("signal_1m_expired", "signal_stale"),
+                notes=tuple(
+                    [
+                        *snap.notes,
+                        "signal_1m_only",
+                        f"confirm_age_sec={int(age0)}",
+                        f"max_age_sec={int(max_age)}",
+                    ]
+                ),
+                score=0.0,
+            )
 
     # --- Already ENTRY from 1h path ---
     if snap.ok and snap.state == "ENTRY_SIGNAL":
@@ -274,7 +300,20 @@ def apply_1m_entry_gate(
                 confirm_time=None,
                 score=0.0,
             )
-        # Signal only — do NOT require 1m close inside ±0.05% (place gate is separate)
+        age_hit = now - float(hit["time"])
+        if age_hit > max_age:
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH" if reason0 == "vbr_strong_break" else "RETEST_TOUCH",
+                reason="signal_1m_expired",
+                rejects=("signal_1m_expired", "waiting_1m_strong_candle"),
+                notes=tuple(
+                    [*snap.notes, f"need_fresh_{label}", f"confirm_age_sec={int(age_hit)}"]
+                ),
+                confirm_time=None,
+                score=0.0,
+            )
         markers = list(snap.markers or [])
         markers.append(
             {
@@ -299,15 +338,15 @@ def apply_1m_entry_gate(
                     path_note,
                     "entry_gate",
                     "signal_1m_ok",
-                    "place_when_in_0.05pct_band",
-                    f"place_band_pct={place_pct * 100:.3f}",
+                    "signal_1m_only",
+                    "place_same_1m_candle",
                 ]
             ),
             markers=markers,
             reason=ok_reason,
         )
 
-    # --- Armed break, waiting: try 1m retouch + strong ---
+    # --- Armed break, waiting: try 1m retouch + strong (forming candle OK) ---
     waiting = snap.reason in {
         "vbr_waiting_retest",
         "vbr_waiting_hold",
@@ -315,6 +354,7 @@ def apply_1m_entry_gate(
         "vbr_entry_zone_missed",
         "waiting_1m_strong",
         "waiting_5m_confirm",
+        "signal_1m_expired",
     } or snap.state in {"BREAK_WATCH", "RETEST_TOUCH"}
     if (
         waiting
@@ -324,6 +364,7 @@ def apply_1m_entry_gate(
         and after > 0
     ):
         r_frac = float(retouch_body_frac if retouch_body_frac is not None else 0.45)
+        # Only the last ~2 minutes of bars — never revive an old retouch
         hit = find_retouch_strong(
             retouch_candles,
             side=side,
@@ -331,11 +372,11 @@ def apply_1m_entry_gate(
             zone_low=float(snap.zone_low),
             zone_high=float(snap.zone_high),
             min_body_frac=r_frac,
-            lookback=lookback_retouch,
+            lookback=min(3, max(2, int(lookback_retouch))),
             level_px=level_px or None,
             atr=float(snap.atr) if snap.atr else None,
             touch_pct=float(retouch_touch_pct),
-            closed_only=True,
+            closed_only=False,  # place inside the same 1m candle
             max_place_pct=place_pct,
         )
         if hit is None:
@@ -347,23 +388,20 @@ def apply_1m_entry_gate(
                 )
             return replace(snap, confirm_tf=retouch_tf)
 
-        # Freshness: bounce confirm must be recent (15m for 1m bars)
-        import time as _time
-
-        max_age = 15 * 60
-        age = float(_time.time()) - float(hit["time"])
+        age = now - float(hit["time"])
         if age > max_age:
             return replace(
                 snap,
                 ok=False,
                 state="BREAK_WATCH",
-                reason="vbr_waiting_retest",
-                rejects=("retouch_confirm_stale",),
-                notes=tuple([*snap.notes, "need_fresh_1m_retouch", f"retouch_age_sec={int(age)}"]),
+                reason="signal_1m_expired",
+                rejects=("signal_1m_expired", "retouch_confirm_stale"),
+                notes=tuple(
+                    [*snap.notes, "need_fresh_1m_retouch", f"retouch_age_sec={int(age)}"]
+                ),
                 confirm_tf=retouch_tf,
             )
 
-        # Signal only — 1m strong after retouch; ±0.05% is place-time only
         markers = list(snap.markers or [])
         markers.append(
             {
@@ -406,8 +444,8 @@ def apply_1m_entry_gate(
                     "1m_confirm_signal",
                     "fresh_retouch",
                     "signal_1m_ok",
-                    "place_when_in_0.05pct_band",
-                    f"place_band_pct={place_pct * 100:.3f}",
+                    "signal_1m_only",
+                    "place_same_1m_candle",
                     f"vol={float(snap.break_volume_ratio or 0):.2f}",
                 ]
             ),

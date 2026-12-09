@@ -856,7 +856,7 @@ class BotHub:
                 enabled=True,
                 min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
                 retouch_body_frac=float(getattr(settings, "vbr_retouch_body_frac", 0.45)),
-                lookback_retouch=48,
+                lookback_retouch=3,  # only the live 1m window — never revive old confirms
                 break_tf=entry_tf,
                 retouch_tf=retouch_tf,
                 retouch_touch_pct=max(
@@ -864,6 +864,7 @@ class BotHub:
                     float(getattr(settings, "vbr_retouch_touch_pct", 0.4) or 0.4) / 100.0,
                 ),
                 max_place_pct=place_pct,
+                signal_max_age_sec=float(getattr(settings, "signal_max_age_sec", 60) or 60),
             )
         # Fixed % exits (user: SL 0.7% / TP 1.2%) as soon as 1m signal is ok
         mark_px_pre = float((candles_s[-1] or {}).get("close") or 0)
@@ -1514,6 +1515,17 @@ class BotHub:
             focus = str(self.controls.symbol or "").upper()
             if focus and focus not in chunk:
                 chunk = [focus, *chunk[:-1]] if chunk else [focus]
+            # Re-scan armed BREAK/ENTRY pairs every batch — catch 1m confirm in-window
+            hot: list[str] = []
+            for s, a in (self.analyses or {}).items():
+                if not isinstance(a, dict):
+                    continue
+                st = str((a.get("vbr") or {}).get("state") or "")
+                if st in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"} and s not in chunk:
+                    hot.append(s)
+            if hot:
+                # Keep batch size; prioritize hot at front
+                chunk = [*hot[:12], *[c for c in chunk if c not in hot]][:batch]
 
             sem = asyncio.Semaphore(5)
 
@@ -2163,6 +2175,20 @@ class BotHub:
         if side not in {"BUY", "SELL"} or score < 80:
             return None
         now = float(now_ts if now_ts is not None else time.time())
+        # Hard: only place inside the same 1m candle window
+        confirm_t = (payload.get("vbr") or {}).get("confirm_time")
+        max_age = 60.0
+        try:
+            from futures_ai_bot.config import load_settings as _ls
+
+            max_age = float(getattr(_ls(), "signal_max_age_sec", 60) or 60)
+        except Exception:
+            max_age = 60.0
+        if confirm_t is None:
+            return None
+        age = now - float(confirm_t)
+        if age > max_age:
+            return None
         # Success cooldown only (fail clears stamp for immediate retry)
         last_ok = float(self._last_trade_ts_by_symbol.get(sym) or 0)
         if last_ok > 0 and (now - last_ok) < 90:

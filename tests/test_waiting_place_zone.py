@@ -33,10 +33,24 @@ def test_1m_signal_ok_but_place_band_rejects_far_mark() -> None:
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
+    import time
+
+    now_ms = int(time.time() * 1000)
+
+    def _now_bar(mins_ago: int, o: float, h: float, l: float, c: float) -> dict:
+        return {
+            "open_time": now_ms - mins_ago * 60_000,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "volume": 10.0,
+        }
+
     candles = [
-        _bar(0, 100.0, 100.1, 99.9, 100.05),
-        _bar(1, 100.1, 100.5, 100.05, 100.42),  # strong 1m far from level
-        _bar(2, 100.4, 100.5, 100.3, 100.45),
+        _now_bar(2, 100.0, 100.1, 99.9, 100.05),
+        _now_bar(1, 100.1, 100.2, 100.05, 100.12),
+        _now_bar(0, 100.1, 100.5, 100.05, 100.42),  # strong forming / this minute
     ]
     gated = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert gated.ok is True
@@ -54,13 +68,14 @@ def test_decide_from_vbr_passes_1m_signal() -> None:
         "side": "BUY",
         "reason": "vbr_1m_retouch",
         "rejects": [],
-        "notes": ["break_ok", "signal_1m_ok", "place_when_in_0.05pct_band"],
+        "notes": ["break_ok", "signal_1m_ok", "signal_1m_ok"],
         "score": 84.0,
         "break_volume_ratio": 1.8,
         "break_time": 1_700_000_000,
+        "confirm_time": 1_700_000_000,
         "level": {"price": 100.0},
     }
-    d = decide_from_vbr(vbr, settings=settings, now_ts=1_700_001_000)
+    d = decide_from_vbr(vbr, settings=settings, now_ts=1_700_000_030)
     assert d.ok is True
-    assert "1m strong" in d.honesty or "instant" in d.honesty
+    assert "1m candle" in d.honesty or "60s" in d.honesty
     assert "15m" in d.honesty
