@@ -1762,7 +1762,7 @@
     $("chart-source").value = c.chart_source || "live";
     $("sl-pct").value = c.stop_loss_pct ?? 0.7;
     if ($("tp-pct")) {
-      $("tp-pct").value = c.take_profit_pct ?? 1.2;
+      $("tp-pct").value = c.take_profit_pct ?? 1.4;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value =
@@ -3147,7 +3147,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.value) || 1.2,
+        take_profit_pct: Number($("tp-pct")?.value) || 1.4,
         trigger_type: $("trigger-type").value,
         mode,
       }),
