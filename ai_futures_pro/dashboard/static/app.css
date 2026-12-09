@@ -896,8 +896,9 @@ aside, main {
 }
 .row { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .row button, #scanBtn, #paperBtn { width: auto; padding: .45rem .8rem; }
-#watch { list-style: none; padding: 0; margin: 0; }
-#watch li {
+#watch, #tradeList { list-style: none; padding: 0; margin: 0; max-height: 52vh; overflow: auto; }
+#tradeList { max-height: 28vh; }
+#watch li, #tradeList li {
   padding: .65rem .5rem;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
@@ -905,7 +906,8 @@ aside, main {
   justify-content: space-between;
   gap: .5rem;
 }
-#watch li:hover, #watch li.active { background: var(--hover); }
+#watch li:hover, #watch li.active,
+#tradeList li:hover, #tradeList li.active { background: var(--hover); }
 .tag { font-size: .75rem; padding: .15rem .4rem; border-radius: 4px; }
 .tag.LONG { background: #d8f0e4; color: var(--accent); }
 .tag.SHORT { background: #f8d9d6; color: var(--bad); }

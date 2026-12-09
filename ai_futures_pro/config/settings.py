@@ -58,6 +58,7 @@ class Settings:
     controlled_live_test_allowed: bool
     user_live_yes: bool
     live_orders_enabled: bool
+    auto_trade: bool
     scan_universe_size: int
     watchlist_size: int
     min_confirmations: int
@@ -136,6 +137,8 @@ def load_settings() -> Settings:
         user_live_yes=_bool("BOT_USER_LIVE_YES", False),
         # When true + live_armed, ExecutionEngine may send Binance orders
         live_orders_enabled=_bool("BOT_LIVE_ORDERS", False),
+        # Auto place when scan finds should_trade candidates (live or paper)
+        auto_trade=_bool("BOT_AUTO_TRADE", False),
         scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 100))),
         # Top-N watchlist (user requested top 50)
         watchlist_size=max(5, min(50, _int("WATCHLIST_SIZE", 50))),

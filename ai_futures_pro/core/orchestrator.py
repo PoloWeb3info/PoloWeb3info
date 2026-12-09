@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.6"
+    VERSION = "0.8.7"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -234,6 +234,9 @@ class CoreOrchestrator:
         self._last_detail_candle_open: int | None = None
         self._last_intel_ts: float | None = None
         self._last_pos_ts: float | None = None
+        self._last_live_sync_ts: float | None = None
+        self._live_account_cache: dict[str, Any] = {}
+        self._last_auto_place: dict[str, Any] | None = None
 
         # Bind Step 8.4 testing hooks now that recovery / place paths exist
         self.testing.paper_place_fn = self.paper_place_selected
@@ -375,6 +378,9 @@ class CoreOrchestrator:
                 elif (not was_connected) and ws_health.get("connected"):
                     self._on_ws_reconnected(trigger="automatic_reconnection")
 
+                if self.policy.due(self._last_live_sync_ts, 45.0, now):
+                    self.sync_live_account(force=False)
+                    self._last_live_sync_ts = now
                 if self.policy.due(self._last_scan_ts, self.policy.scan_interval_sec, now):
                     self.refresh_scan(trigger="interval")
                     self._last_scan_ts = now
@@ -448,10 +454,163 @@ class CoreOrchestrator:
         self.bus.publish("scan_complete", self.last_scan)
         self.audit.log_action("scan", self.last_scan)
         if selected:
-            self._refresh_detail(selected, trigger=f"scan:{trigger}")
+            try:
+                self._refresh_detail(selected, trigger=f"scan:{trigger}")
+            except Exception as exc:  # noqa: BLE001
+                with self._lock:
+                    self.error = f"detail_refresh:{type(exc).__name__}: {exc}"
+                self.audit.log_action(
+                    "detail_refresh_error",
+                    {"error": str(exc), "symbol": selected, "trigger": trigger},
+                )
+        # Auto signal → auto place when enabled (live or paper)
+        try:
+            self.maybe_auto_place_after_scan(trigger=trigger)
+        except Exception as exc:  # noqa: BLE001
+            self.audit.log_action("auto_place_error", {"error": str(exc), "trigger": trigger})
+
+    def sync_live_account(self, *, force: bool = False) -> dict[str, Any]:
+        """Pull real Binance USDT-M wallet into broker capital for Control Center."""
+        now = time.time()
+        cache = self._live_account_cache or {}
+        if (
+            not force
+            and cache.get("ok")
+            and (now - float(cache.get("ts") or 0)) < 20.0
+        ):
+            return dict(cache)
+        out: dict[str, Any] = {
+            "ok": False,
+            "ts": now,
+            "mode": "paper" if self.settings.paper_mode else "live",
+            "configured": bool(getattr(self.private, "configured", False)),
+        }
+        if self.settings.paper_mode or not getattr(self.private, "configured", False):
+            with self._lock:
+                out["ok"] = True
+                out["skipped"] = True
+                out["available_balance"] = float(self.broker.available_margin())
+                out["total_wallet_balance"] = float(self.broker.capital)
+                out["source"] = "paper_broker"
+                self._live_account_cache = dict(out)
+            return out
+        try:
+            acct = self.private.account()
+            avail = float(acct.get("availableBalance") or 0)
+            total = float(
+                acct.get("totalWalletBalance")
+                or acct.get("totalMarginBalance")
+                or avail
+            )
+            with self._lock:
+                if total > 0:
+                    self.broker.capital = total
+                    self.risk.start_equity = max(float(self.risk.start_equity), total)
+                out.update(
+                    {
+                        "ok": True,
+                        "available_balance": avail,
+                        "total_wallet_balance": total,
+                        "unrealized_pnl": float(acct.get("totalUnrealizedProfit") or 0),
+                        "source": "binance_fapi_v2_account",
+                        "positions_open": sum(
+                            1
+                            for p in (acct.get("positions") or [])
+                            if abs(float(p.get("positionAmt") or 0)) > 0
+                        ),
+                    }
+                )
+                self._live_account_cache = dict(out)
+            return out
+        except Exception as exc:  # noqa: BLE001
+            out["error"] = str(exc)
+            self._live_account_cache = dict(out)
+            return out
+
+    def maybe_auto_place_after_scan(self, *, trigger: str = "scan") -> dict[str, Any]:
+        """Place best trade-candidate when BOT_AUTO_TRADE is on (still gated)."""
+        if not bool(getattr(self.settings, "auto_trade", False)):
+            result = {"ok": False, "skipped": True, "reason": "auto_trade_off"}
+            self._last_auto_place = result
+            return result
+        if not self.settings.trading_enabled:
+            result = {"ok": False, "skipped": True, "reason": "trading_disabled"}
+            self._last_auto_place = result
+            return result
+        with self._lock:
+            candidates = list(self.trade_candidates or [])
+        if not candidates:
+            # Fall back to watchlist rows marked should_trade
+            with self._lock:
+                candidates = [
+                    w
+                    for w in (self.watchlist or [])
+                    if w.get("should_trade") or w.get("selected_for_trade")
+                ]
+        if not candidates:
+            result = {
+                "ok": True,
+                "skipped": True,
+                "reason": "no_trade_candidates",
+                "idle": True,
+                "trigger": trigger,
+            }
+            self._last_auto_place = result
+            return result
+        best = candidates[0]
+        sym = str(best.get("symbol") or "")
+        if not sym:
+            result = {"ok": False, "error": "candidate_missing_symbol"}
+            self._last_auto_place = result
+            return result
+        try:
+            self._refresh_detail(sym, trigger=f"auto_place:{trigger}")
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "error": f"detail_failed:{exc}", "symbol": sym}
+            self._last_auto_place = result
+            return result
+        placed = self.paper_place_selected()
+        result = {
+            "ok": bool(placed.get("ok")),
+            "trigger": trigger,
+            "symbol": sym,
+            "auto_trade": True,
+            "place": {
+                "ok": placed.get("ok"),
+                "error": placed.get("error"),
+                "order_id": placed.get("order_id"),
+                "assumed_success": placed.get("assumed_success"),
+                "confirmed": placed.get("confirmed"),
+            },
+        }
+        self._last_auto_place = result
+        self.audit.log_action("auto_place", result, symbol=sym)
+        self.bus.publish("auto_place", result)
+        return result
 
     def _refresh_detail(self, symbol: str, trigger: str = "select") -> None:
         raw = self.market_data.klines(symbol, self.settings.primary_timeframe, 120)
+        if not raw or len(raw) < 30:
+            with self._lock:
+                self.error = f"klines_unavailable:{symbol}"
+                # Keep prior detail if same symbol; else surface wait state
+                if not self.detail or (self.detail.get("report") or {}).get("symbol") != symbol:
+                    self.detail = {
+                        "report": {
+                            "symbol": symbol,
+                            "decision": "WAIT",
+                            "should_trade": False,
+                            "reasons": ["klines_unavailable_or_rate_limited"],
+                            "signal_cancelled": True,
+                        },
+                        "plan": None,
+                        "risk": None,
+                        "layers_present": False,
+                        "trade_decision": {"should_trade": False},
+                    }
+                    self.klines = []
+                    self.selected = symbol
+            return
         series = self.candles.parse(symbol, self.settings.primary_timeframe, raw)
         # Skip duplicate work if still on same closed candle (unless manual select)
         open_t = series.last_close_time_ms()
@@ -866,6 +1025,7 @@ class CoreOrchestrator:
         return self.free_architecture.snapshot()
 
     def live_status(self) -> dict[str, Any]:
+        live_acct = self.sync_live_account(force=False)
         return {
             "ok": True,
             "version": self.VERSION,
@@ -874,6 +1034,7 @@ class CoreOrchestrator:
             "live_armed": self.settings.live_armed,
             "user_live_yes": self.launch.user_live_yes,
             "live_orders_enabled": self.settings.live_orders_enabled,
+            "auto_trade": bool(getattr(self.settings, "auto_trade", False)),
             "live_permitted": self.launch._live_permitted(),
             "launch_stage": self.launch.stage,
             "binance_keys": self.private.configured,
@@ -881,6 +1042,8 @@ class CoreOrchestrator:
             "watchlist_size": self.settings.watchlist_size,
             "scan_universe_size": self.settings.scan_universe_size,
             "websocket_reliability": self.ws_reliability.snapshot(),
+            "live_account": live_acct,
+            "last_auto_place": self._last_auto_place,
         }
 
     def run_live_connectivity_test(self) -> dict[str, Any]:
@@ -1018,6 +1181,7 @@ class CoreOrchestrator:
         from ai_futures_pro.dashboard.control_center import build_control_center
 
         api_ok, api_err = self._exchange_api_ping(force=force_api_ping)
+        live_acct = self.sync_live_account(force=force_api_ping)
 
         with self._lock:
             scan = dict(self.last_scan)
@@ -1029,6 +1193,11 @@ class CoreOrchestrator:
             ledger = list(self.broker.pnl_ledger)
             capital = float(self.broker.capital)
             avail = self.broker.available_margin()
+            if live_acct.get("ok") and not live_acct.get("skipped"):
+                if live_acct.get("total_wallet_balance") is not None:
+                    capital = float(live_acct["total_wallet_balance"])
+                if live_acct.get("available_balance") is not None:
+                    avail = float(live_acct["available_balance"])
             lev = float(self.broker.leverage)
             paper = bool(self.settings.paper_mode)
             rec = self.recovery.snapshot()
@@ -1053,6 +1222,10 @@ class CoreOrchestrator:
             exchange_api_error=api_err,
             websocket_reliability=ws_rel,
         )
+        cc["live_account"] = live_acct
+        cc["balance_source"] = live_acct.get("source") or ("paper_broker" if paper else "unknown")
+        cc["auto_trade"] = bool(getattr(self.settings, "auto_trade", False))
+        cc["last_auto_place"] = self._last_auto_place
         # Surface latest analysis decision summary so nothing important is hidden
         with self._lock:
             detail = self.detail
@@ -1099,7 +1272,23 @@ class CoreOrchestrator:
         if target and (not detail or (detail.get("report") or {}).get("symbol") != target):
             # Refresh detail for requested coin when mismatched / empty
             if target != selected or detail is None:
-                self._refresh_detail(target, trigger="analysis_page")
+                try:
+                    self._refresh_detail(target, trigger="analysis_page")
+                except Exception as exc:  # noqa: BLE001
+                    return {
+                        "ok": False,
+                        "step": "7.2",
+                        "engine": "ai_analysis_page_v1",
+                        "symbol": target,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "hidden_from_admin": False,
+                        "report": {
+                            "symbol": target,
+                            "decision": "WAIT",
+                            "should_trade": False,
+                            "reasons": ["analysis_refresh_failed"],
+                        },
+                    }
                 with self._lock:
                     detail = self.detail
                     klines = list(self.klines[-80:])
@@ -1550,13 +1739,32 @@ class CoreOrchestrator:
         }
 
     def state(self) -> dict[str, Any]:
-        cc = self.control_center()
-        analysis_page = self.ai_analysis_page()
-        live_trading = self.live_trading_page()
-        strategy_mgmt = self.strategy_management()
-        risk_cc = self.risk_control_center()
-        trade_hist = self.trade_history_performance()
+        def _safe(label: str, fn):
+            try:
+                return fn()
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "page": label,
+                    "hidden_from_admin": False,
+                }
+
+        # Sync live wallet before KPI assembly (never invent fills)
+        live_acct = _safe("live_account", lambda: self.sync_live_account(force=False))
+        cc = _safe("control_center", self.control_center)
+        analysis_page = _safe("ai_analysis", self.ai_analysis_page)
+        live_trading = _safe("live_trading", self.live_trading_page)
+        strategy_mgmt = _safe("strategy_management", self.strategy_management)
+        risk_cc = _safe("risk_control_center", self.risk_control_center)
+        trade_hist = _safe("trade_history", self.trade_history_performance)
+        signals = _safe("signal_board", self.signal_board)
+        live_st = _safe("live_status", self.live_status)
         with self._lock:
+            capital = float(self.broker.capital)
+            if isinstance(live_acct, dict) and live_acct.get("ok") and not live_acct.get("skipped"):
+                if live_acct.get("total_wallet_balance") is not None:
+                    capital = float(live_acct["total_wallet_balance"])
             return {
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
@@ -1571,7 +1779,8 @@ class CoreOrchestrator:
                 "paper_mode": self.settings.paper_mode,
                 "trading_enabled": self.settings.trading_enabled,
                 "live_armed": self.settings.live_armed,
-                "capital": self.broker.capital,
+                "auto_trade": bool(getattr(self.settings, "auto_trade", False)),
+                "capital": capital,
                 "risk_per_trade_pct": self.risk.risk_per_trade_pct,
                 "position_leverage": self.risk.leverage,
                 "position_sizing": self.risk.risk_schedule(),
@@ -1591,12 +1800,14 @@ class CoreOrchestrator:
                 "strategy_management": strategy_mgmt,
                 "risk_control_center": risk_cc,
                 "trade_history": trade_hist,
+                "signal_board": signals,
+                "live_status": live_st,
+                "live_account": live_acct,
+                "last_auto_place": self._last_auto_place,
                 "api_security": self.api_security.snapshot(),
                 "websocket_reliability": self.ws_reliability.snapshot(),
                 "testing": self.testing.snapshot(),
-                "production_launch": self.launch.snapshot(
-                    capital=float(self.broker.capital)
-                ),
+                "production_launch": self.launch.snapshot(capital=capital),
                 "free_architecture": self.free_architecture.snapshot(),
                 "storage": {
                     "cache": self.cache.stats(),
@@ -1626,8 +1837,15 @@ class CoreOrchestrator:
                     "assumed_success": False,
                 }
             # Step 8.3 — never trade on disconnected / stale WebSocket data
+            # Live path may use signed REST account/positions as source of truth.
             ws_gate = self.ws_reliability.trade_gate()
-            if not ws_gate.get("allowed"):
+            live_rest_ok = (
+                (not self.settings.paper_mode)
+                and bool(self.settings.live_orders_enabled)
+                and bool(self.launch.user_live_yes)
+                and bool(getattr(self.private, "configured", False))
+            )
+            if not ws_gate.get("allowed") and not live_rest_ok:
                 return {
                     "ok": False,
                     "error": "websocket_unreliable_blocks_new_trades",

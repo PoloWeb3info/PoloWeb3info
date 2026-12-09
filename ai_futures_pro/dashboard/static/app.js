@@ -1588,6 +1588,39 @@ function renderAiAnalysis(state) {
   }
 }
 
+function renderSignalBoard(state) {
+  const board = state.signal_board || {};
+  const sm = $("signalMeta");
+  if (sm) {
+    const by = board.by_decision || {};
+    const parts = Object.keys(by)
+      .sort()
+      .map((k) => `${k} ${by[k]}`);
+    sm.textContent = board.ok
+      ? `Signals · pairs ${board.watchlist_n ?? 0}/${board.target_watchlist_size ?? 50} · trade-ready ${board.trade_candidates_n ?? 0}${parts.length ? ` · ${parts.join(" · ")}` : ""}`
+      : board.error
+        ? `Signals error · ${board.error}`
+        : "Signals · waiting for first scan…";
+  }
+  const am = $("autoTradeMeta");
+  if (am) {
+    const live = state.live_status || {};
+    const last = state.last_auto_place || live.last_auto_place || {};
+    const on = state.auto_trade || live.auto_trade || (state.control_center || {}).auto_trade;
+    if (!on) {
+      am.textContent = "Auto trade · OFF (BOT_AUTO_TRADE)";
+    } else if (last.skipped) {
+      am.textContent = `Auto trade · ON · ${last.reason || "idle"}`;
+    } else if (last.ok) {
+      am.textContent = `Auto trade · placed ${last.symbol || "—"} · order ${((last.place || {}).order_id) || "ok"}`;
+    } else if (last.error || (last.place && last.place.error)) {
+      am.textContent = `Auto trade · blocked · ${last.error || (last.place || {}).error}`;
+    } else {
+      am.textContent = "Auto trade · ON · waiting for should_trade";
+    }
+  }
+}
+
 function renderControlCenter(state) {
   const cc = state.control_center || {};
   setCcMoney("ccTotalBal", cc.total_account_balance);
@@ -1625,7 +1658,9 @@ function renderControlCenter(state) {
     $("ccRisk").className = risk.status === "normal" ? "pos" : "neg";
   }
   if ($("ccNote")) {
-    $("ccNote").textContent = cc.note || "Control Center — Analysis Engine decisions are not hidden from admin";
+    const src = cc.balance_source || (cc.live_account || {}).source || "";
+    const base = cc.note || "Control Center — Analysis Engine decisions are not hidden from admin";
+    $("ccNote").textContent = src ? `${base} · balance from ${src}` : base;
   }
 
   const box = $("ccAnalysis");
@@ -1661,15 +1696,23 @@ function renderArch(state) {
 async function refresh() {
   const state = await api("/api/state");
   const cc = state.control_center || {};
-  $("bal").textContent = money(cc.total_account_balance != null ? cc.total_account_balance : state.capital);
-  $("openN").textContent = String(cc.active_positions != null ? cc.active_positions : (state.broker.open_positions || []).length);
+  const liveAcct = state.live_account || cc.live_account || {};
+  const balVal =
+    liveAcct.total_wallet_balance != null
+      ? liveAcct.total_wallet_balance
+      : cc.total_account_balance != null
+        ? cc.total_account_balance
+        : state.capital;
+  $("bal").textContent = money(balVal);
+  $("openN").textContent = String(cc.active_positions != null ? cc.active_positions : ((state.broker || {}).open_positions || []).length);
   $("mode").textContent = state.paper_mode ? "PAPER" : state.live_armed ? "LIVE" : "LIVE*";
   const riskSt = (cc.current_risk_status || {}).status;
   $("risk").textContent = riskSt || (state.trading_enabled ? "Armed" : "Safe");
   const ls = state.last_scan || {};
   const tc = state.trade_candidates || ls.trade_candidates || [];
+  const wl = state.watchlist || [];
   $("scanMeta").textContent = ls.ts
-    ? `5.1 · ${ls.trigger || "—"} · eligible ${ls.eligible_pairs ?? ls.universe_size} · light ${ls.scanned} · deep ${ls.deep_scanned ?? "—"} · out ${ls.filtered_out ?? "—"} · top ${ls.watchlist_size ?? (state.watchlist || []).length} · trade ${tc.length}${ls.idle ? " · idle" : ""}`
+    ? `5.1 · ${ls.trigger || "—"} · eligible ${ls.eligible_pairs ?? ls.universe_size} · light ${ls.scanned} · deep ${ls.deep_scanned ?? "—"} · out ${ls.filtered_out ?? "—"} · top ${ls.watchlist_size ?? wl.length} · trade ${tc.length}${ls.idle ? " · idle" : ""}`
     : "scanning…";
   const fm = $("filterMeta");
   if (fm) {
@@ -1677,14 +1720,20 @@ async function refresh() {
     const passed = board.pairs_passed;
     fm.textContent =
       passed != null
-        ? `Filters passed ${passed}/${board.pairs_evaluated ?? "—"} · Top 5–10 from market-wide scan`
+        ? `Filters passed ${passed}/${board.pairs_evaluated ?? "—"} · Top ${wl.length || 50} pairs listed`
         : "10 filters: volume · book · spread · vol · trend · funding · OI · tech · MTF · R:R";
+  }
+  if ($("kpiWatch")) {
+    $("kpiWatch").textContent = String(
+      (state.live_status || {}).watchlist_size || wl.length || 50
+    );
   }
   const fs = $("flowStatus");
   if (fs) {
+    const auto = state.auto_trade ? "auto-trade ON" : "auto-trade off";
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 8} · step 8.6 · free-only · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · v${state.version || "—"} · free-only · ${auto} · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"}`;
   }
   renderAdminAuth(state);
   renderApiSecurity(state);
@@ -1693,13 +1742,14 @@ async function refresh() {
   renderProductionLaunch(state);
   renderFreeArchitecture(state);
   renderControlCenter(state);
+  renderSignalBoard(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
   renderRiskControl(state);
   renderTradeHistory(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
-  renderWatch(state.watchlist, state.selected);
+  renderWatch(wl, state.selected);
   renderDetail(state);
   renderAiAnalysis(state);
 }
@@ -1859,7 +1909,12 @@ $("scanBtn").onclick = async () => {
 
 $("paperBtn").onclick = async () => {
   const r = await api("/api/paper/place", { method: "POST", body: "{}" });
-  alert(r.ok ? `Paper opened ${r.position.id}` : r.error || "failed");
+  if (r.ok) {
+    const pos = r.position || {};
+    alert(`Opened ${pos.symbol || ""} ${pos.side || ""} · ${pos.id || r.order_id || "ok"}`);
+  } else {
+    alert(r.error || ((r.place || {}).error) || "failed");
+  }
   await refresh();
 };
 

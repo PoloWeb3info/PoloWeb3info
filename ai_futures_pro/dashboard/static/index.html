@@ -81,7 +81,7 @@
 <section class="kpi-row" aria-label="Architecture KPIs">
       <div><strong id="kpiPhase">7</strong><span>Phase Live</span></div>
       <div><strong id="kpiEngines">15</strong><span>Core Engines</span></div>
-      <div><strong>5–10</strong><span>Selected Coins</span></div>
+      <div><strong id="kpiWatch">50</strong><span>Top watchlist</span></div>
       <div><strong id="kpiSched">Interval</strong><span id="kpiSchedLabel">Scan cadence</span></div>
     </section>
 <section class="flow" aria-label="System Flow">
@@ -106,15 +106,17 @@
         </div>
         <p id="scanMeta" class="muted"></p>
         <p id="filterMeta" class="muted" style="font-size:0.8rem"></p>
-        <h3 class="muted" style="margin:0.4rem 0 0.2rem;font-size:0.85rem">Trade ideas</h3>
+        <p id="signalMeta" class="muted" style="font-size:0.8rem"></p>
+        <p id="autoTradeMeta" class="muted" style="font-size:0.8rem"></p>
+        <h3 class="muted" style="margin:0.4rem 0 0.2rem;font-size:0.85rem">Signals (trade ready)</h3>
         <ul id="tradeList"></ul>
-        <h3 class="muted" style="margin:0.6rem 0 0.2rem;font-size:0.85rem">Watchlist</h3>
+        <h3 class="muted" style="margin:0.6rem 0 0.2rem;font-size:0.85rem">All pairs (top 50)</h3>
         <ul id="watch"></ul>
       </aside>
       <main>
         <div class="row">
           <h2 id="symTitle">Select a coin</h2>
-          <button id="paperBtn">Place paper trade</button>
+          <button id="paperBtn">Place trade</button>
         </div>
         <div class="tv-wrap">
           <div id="tvChart" class="tv-chart"></div>

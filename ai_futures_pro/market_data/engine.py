@@ -38,8 +38,12 @@ class MarketDataEngine:
         hit = self.cache.get(key)
         if hit is not None:
             return hit
-        rows = self.client.klines(symbol, interval, limit)
-        self.cache.set(key, rows, ttl_sec=self.kline_ttl_sec)
+        try:
+            rows = self.client.klines(symbol, interval, limit)
+        except Exception:  # noqa: BLE001 — never break admin /api/state on ban/timeout
+            return []
+        if rows:
+            self.cache.set(key, rows, ttl_sec=self.kline_ttl_sec)
         return rows
 
     def mark_price(self, symbol: str) -> float | None:
