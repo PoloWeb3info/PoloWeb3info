@@ -893,8 +893,272 @@ class BotHub:
             await self.broadcast({"type": "chart", "chart": snap, "symbol": want_sym})
             return ctrl, snap
 
+    async def _analyze_smart_symbol(self, sym: str) -> dict[str, Any]:
+        """Lean smart pullback: 15m structure → EMA/swing zone → 1m = place."""
+        from futures_ai_bot.analysis.consumed_signals import (
+            block_remaining_sec,
+            hard_blocked_ids,
+            hard_one_place_per_signal,
+            placed_at_for,
+            replace_cooldown_sec,
+            soft_consumed_ids,
+        )
+        from futures_ai_bot.analysis.decision import TradeDecision
+        from futures_ai_bot.analysis.smart_pullback import evaluate_smart_pullback
+        from futures_ai_bot.config import load_settings
+
+        settings = load_settings()
+        sym_u = str(sym or "").upper()
+        trend_tf = str(getattr(settings, "smart_trend_tf", "15m") or "15m")
+        rows_tr, rows_1m = await asyncio.gather(
+            self._paced_public_klines(sym_u, trend_tf, limit=99),
+            self._paced_public_klines(sym_u, "1m", limit=99),
+        )
+        candles_tr = parse_kline_rows(rows_tr)
+        candles_1m = parse_kline_rows(rows_1m)
+        setup = evaluate_smart_pullback(
+            candles_trend=candles_tr,
+            candles_1m=candles_1m,
+            trend_tf=trend_tf,
+            ema_len=int(getattr(settings, "smart_ema_len", 21) or 21),
+            zone_pct=float(getattr(settings, "smart_zone_pct", 0.55) or 0.55),
+            min_pull_atr=float(getattr(settings, "smart_min_pull_atr", 0.30) or 0.30),
+            signal_max_age_sec=float(
+                getattr(settings, "smart_signal_max_age_sec", 90) or 90
+            ),
+            rsi_hot=float(getattr(settings, "smart_rsi_hot", 72) or 72),
+            rsi_cold=float(getattr(settings, "smart_rsi_cold", 28) or 28),
+        )
+        mark = float(setup.mark or 0) or (
+            float((candles_1m[-1] or {}).get("close") or 0) if candles_1m else 0.0
+        )
+        sl = tp = None
+        if setup.ok and setup.side in {"BUY", "SELL"} and mark > 0:
+            sl_pct = max(0.1, float(self.controls.stop_loss_pct)) / 100.0
+            tp_pct = max(0.1, float(self.controls.take_profit_pct)) / 100.0
+            if setup.side == "BUY":
+                sl = round(mark * (1.0 - sl_pct), 8)
+                tp = round(mark * (1.0 + tp_pct), 8)
+            else:
+                sl = round(mark * (1.0 + sl_pct), 8)
+                tp = round(mark * (1.0 - tp_pct), 8)
+
+        decision = TradeDecision(
+            ok=bool(setup.ok),
+            side=setup.side if setup.side in {"BUY", "SELL"} else None,
+            score=float(setup.score or 0),
+            tier="take" if setup.ok else "watch",
+            reason=str(setup.reason),
+            rejects=tuple(setup.rejects),
+            soft_notes=tuple(setup.notes),
+            mtf_reason="smart_pullback",
+            breakdown={
+                "smart": float(setup.score or 0),
+                "dist_pct": setup.dist_pct,
+                "pull_atr": setup.pull_atr,
+                "rsi": setup.rsi,
+            },
+        )
+
+        now_ts = time.time()
+        self.ensure_consumed_loaded()
+        hard_mode = bool(
+            getattr(settings, "hard_one_place_per_signal", True) and hard_one_place_per_signal()
+        )
+        live_sid = setup.signal_id
+        hard_ids = hard_blocked_ids(
+            self._consumed_signals, symbol=sym_u, now=now_ts, hard_one_place=hard_mode
+        )
+        soft_ids = soft_consumed_ids(
+            self._consumed_signals, symbol=sym_u, now=now_ts, hard_one_place=hard_mode
+        )
+        consume_meta: dict[str, Any] = {
+            "cooldown_sec": replace_cooldown_sec(),
+            "hard_one_place": hard_mode,
+            "signal_id": live_sid,
+            "hard_blocked": bool(live_sid and live_sid in hard_ids),
+            "soft_recheck": bool(live_sid and live_sid in soft_ids),
+        }
+        placed_at = placed_at_for(self._consumed_signals, sym_u, live_sid)
+        if placed_at is not None:
+            consume_meta["placed_at"] = placed_at
+            consume_meta["block_remaining_sec"] = round(
+                block_remaining_sec(
+                    placed_at=placed_at, now=now_ts, hard_one_place=hard_mode
+                ),
+                1,
+            )
+        if decision.ok and live_sid and live_sid in hard_ids:
+            from dataclasses import replace as dc_replace
+
+            decision = dc_replace(
+                decision,
+                ok=False,
+                reason="signal_already_placed",
+                tier="reject",
+                rejects=tuple(
+                    dict.fromkeys(
+                        ["signal_already_placed", "one_place_per_signal", *list(decision.rejects)]
+                    )
+                ),
+            )
+            consume_meta["gate"] = "signal_already_placed"
+
+        level = {
+            "price": setup.level_px,
+            "kind": setup.level_kind or "level",
+            "time": int(setup.confirm_time or now_ts),
+            "structure_label": (setup.level_kind or "LVL").upper(),
+        }
+        vbr_compat = {
+            "ok": decision.ok,
+            "state": "ENTRY_SIGNAL" if decision.ok else "WATCH",
+            "side": decision.side,
+            "reason": decision.reason,
+            "rejects": list(decision.rejects),
+            "notes": list(decision.soft_notes),
+            "score": decision.score,
+            "level": level if setup.level_px else None,
+            "confirm_time": setup.confirm_time,
+            "confirm_tf": "1m",
+            "signal_id": live_sid,
+            "sl": sl,
+            "tp": tp,
+            "markers": list(setup.markers),
+            "chart_lines": {
+                "level": (
+                    [{"time": int(now_ts) - 3600, "value": setup.level_px}, {"time": int(now_ts), "value": setup.level_px}]
+                    if setup.level_px
+                    else []
+                )
+            },
+        }
+        chart_analysis = {
+            "mode": "smart_pullback",
+            "scan": "deep",
+            "entry_style": "smart_pullback",
+            "bias_15m": setup.bias,
+            "bias_30m": "—",
+            "structure_15m": setup.structure,
+            "structure_30m": "—",
+            "human_ok": True if decision.ok else (False if setup.side else None),
+            "human_reason": decision.reason,
+            "human_zone_pct": float(getattr(settings, "smart_zone_pct", 0.55) or 0.55),
+            "rsi": setup.rsi,
+            "lines": {
+                "zone_hi": round(float(setup.level_px) * 1.0055, 10) if setup.level_px else None,
+                "zone_lo": round(float(setup.level_px) * 0.9945, 10) if setup.level_px else None,
+                "level": setup.level_px,
+                "guard_15m": setup.ema,
+            },
+        }
+        why_place = None
+        why_reject = None
+        if decision.ok:
+            why_place = (
+                f"{decision.side} SMART {setup.structure or setup.bias} — "
+                f"{(setup.level_kind or 'lvl').upper()}@{setup.level_px}; "
+                f"1m@{setup.confirm_time}; SL={sl}; TP={tp}; score {decision.score:.1f}"
+            )
+        else:
+            why_reject = (
+                f"No trade: {decision.reason}; bias={setup.bias}; "
+                f"dist={setup.dist_pct}; pull={setup.pull_atr}; "
+                f"rejects={list(decision.rejects)}"
+            )
+
+        payload: dict[str, Any] = {
+            "ts": now_ts,
+            "symbol": sym_u,
+            "status": "ok",
+            "strategy": "smart",
+            "bias": setup.bias or "neutral",
+            "mtf_agreed": decision.ok,
+            "mtf_reason": "smart_pullback",
+            "decision": decision.as_dict(),
+            "vbr": vbr_compat,
+            "smart": setup.as_dict(),
+            "mtf_trend": {
+                "enabled": True,
+                "active": True,
+                "mode": "structure",
+                "tf_a": trend_tf,
+                "bias_a": setup.bias,
+                "reason": "smart_single_tf_trend",
+                "scan": "deep",
+            },
+            "human_entry": {
+                "enabled": True,
+                "ok": setup.ok or None,
+                "reason": setup.reason,
+                "metrics": {
+                    "dist_pct": setup.dist_pct,
+                    "pull_atr": setup.pull_atr,
+                },
+            },
+            "high_reversal": {
+                "enabled": True,
+                "ok": None if setup.rsi is None else (setup.reason not in {"smart_rsi_hot", "smart_rsi_cold"}),
+                "reason": "smart_rsi_inline",
+                "metrics": {"rsi": setup.rsi},
+            },
+            "signal_invert": {"enabled": False, "inverted": False},
+            "chart_analysis": chart_analysis,
+            "trend_bias_15m": setup.bias,
+            "trend_bias_30m": "—",
+            "trend_lines": {"ema_a": [], "ema_b": []},
+            "consume": consume_meta,
+            "signal_ready": bool(decision.ok),
+            "place_ready": bool(decision.ok),
+            "why_place": why_place,
+            "why_reject": why_reject,
+            "mark": mark,
+            "last": mark,
+            "smart_exits": (
+                {
+                    "ok": True,
+                    "sl": sl,
+                    "tp": tp,
+                    "reason": "fixed_pct_exits",
+                    "tp_source": "fixed_pct",
+                }
+                if sl is not None and tp is not None
+                else None
+            ),
+            "chart_markers": list(setup.markers),
+            "chart_hint_interval": trend_tf,
+        }
+        # Signal feed only when truly place-ready (no pre-gate fake signals)
+        if decision.ok and decision.side in {"BUY", "SELL"} and live_sid:
+            sid_key = f"{sym_u}:{live_sid}"
+            if sid_key not in self._pushed_signal_ids:
+                self._pushed_signal_ids.add(sid_key)
+                await self.push_signal(
+                    {
+                        "symbol": sym_u,
+                        "side": decision.side,
+                        "score": decision.score,
+                        "reason": decision.reason,
+                        "why": why_place,
+                        "structure": setup.structure or setup.bias,
+                        "tf": f"{trend_tf}+1m",
+                        "breakdown": decision.breakdown,
+                        "signal_id": live_sid,
+                        "signal_ready": True,
+                        "place_ready": True,
+                        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                )
+        return payload
+
     async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """Volume Breakout + Retest (1h HH/LL + vol; 1m confirm). CHoCH off."""
+        """Route: smart pullback (default) or legacy VBR stack."""
+        from futures_ai_bot.config import load_settings
+
+        settings = load_settings()
+        if str(getattr(settings, "signal_strategy", "smart") or "smart").lower() == "smart":
+            return await self._analyze_smart_symbol(sym)
+
         from futures_ai_bot.analysis.breakout_retest import compute_breakout_retest
         from futures_ai_bot.analysis.consumed_signals import (
             block_remaining_sec,
@@ -905,9 +1169,7 @@ class BotHub:
             soft_consumed_ids,
         )
         from futures_ai_bot.analysis.decision import decide_from_vbr
-        from futures_ai_bot.config import load_settings
 
-        settings = load_settings()
         tf_struct = settings.vbr_structure_timeframe or "1h"
         tf_confirm = settings.vbr_confirm_timeframe or "1h"
         tf_htf = settings.vbr_htf_timeframe or "1h"
@@ -2747,7 +3009,11 @@ class BotHub:
         try:
             from futures_ai_bot.config import load_settings as _ls
 
-            max_age = float(getattr(_ls(), "signal_max_age_sec", 60) or 60)
+            _s = _ls()
+            if str(getattr(_s, "signal_strategy", "") or "").lower() == "smart":
+                max_age = float(getattr(_s, "smart_signal_max_age_sec", 90) or 90)
+            else:
+                max_age = float(getattr(_s, "signal_max_age_sec", 60) or 60)
         except Exception:
             max_age = 60.0
         if confirm_t is None:

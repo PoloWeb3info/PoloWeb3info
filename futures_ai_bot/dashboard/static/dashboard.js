@@ -414,6 +414,51 @@
         cls: "wait",
         text: "In zone — waiting strong 1m candle",
       },
+      smart_pullback_1m: {
+        icon: "S",
+        cls: "ok",
+        text: "Smart pullback + 1m — place",
+      },
+      smart_waiting_trend: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — waiting 15m HH/HL trend",
+      },
+      smart_waiting_pullback: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — wait pullback to EMA/swing",
+      },
+      smart_waiting_dip: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — need deeper dip from tip",
+      },
+      smart_waiting_1m_strong: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — in zone, wait strong 1m",
+      },
+      smart_1m_expired: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — 1m confirm expired",
+      },
+      smart_rsi_hot: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — RSI hot, no tip buy",
+      },
+      smart_rsi_cold: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — RSI cold, no tip sell",
+      },
+      smart_warming: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — warming candles",
+      },
       waiting_pullback_from_high: {
         icon: "P",
         cls: "wait",
@@ -883,13 +928,29 @@
       "wait_retouch_at_level",
       "mtf_trend_against",
       "mtf_trend_unclear",
+      "smart_waiting_pullback",
+      "smart_waiting_dip",
+      "smart_waiting_1m_strong",
+      "smart_waiting_1m",
+      "smart_rsi_hot",
+      "smart_rsi_cold",
+      "smart_1m_expired",
     ]);
     if (placeWaitReasons.has(reason) || placeWaitReasons.has(vReason)) {
       const trendWait =
         reason === "mtf_trend_against" || reason === "mtf_trend_unclear"
           ? "wait 15m/30m trend"
-          : "wait next gate";
+          : reason.startsWith("smart_")
+            ? humanReason(reason)
+            : "wait next gate";
       return { step: "vbr", side, note: note(side, volTxt, trendWait) };
+    }
+    if (
+      reason === "smart_waiting_trend" ||
+      reason === "smart_warming" ||
+      reason === "smart_need_level"
+    ) {
+      return { step: "vol", side, note: note(side, humanReason(reason)) };
     }
 
     const missReasons = new Set([

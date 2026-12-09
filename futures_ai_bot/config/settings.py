@@ -63,8 +63,16 @@ class FuturesSettings:
     preferred_strong_score: float = 85.0
     signal_max_age_sec: int = 60
 
-    # Primary path: Volume Breakout + Retest (legacy Reg kept behind SIGNAL_STRATEGY=regression)
-    signal_strategy: str = "vbr"  # vbr|regression
+    # Primary path: smart lean pullback | vbr stacked | legacy regression
+    signal_strategy: str = "smart"  # smart|vbr|regression
+    # Smart pullback knobs (SIGNAL_STRATEGY=smart)
+    smart_trend_tf: str = "15m"
+    smart_ema_len: int = 21
+    smart_zone_pct: float = 0.55
+    smart_min_pull_atr: float = 0.30
+    smart_signal_max_age_sec: int = 90
+    smart_rsi_hot: float = 72.0
+    smart_rsi_cold: float = 28.0
     vbr_structure_timeframe: str = "1h"
     vbr_confirm_timeframe: str = "1h"
     vbr_htf_timeframe: str = "1h"
@@ -282,9 +290,9 @@ class FuturesSettings:
             raise ValueError("live requires PAPER_LIMITS_VALIDATED_FOR_LIVE=1 after paper gates")
         if self.live_armed() and self.trading_mode != "live":
             raise ValueError("internal arming inconsistency")
-        strategy = (self.signal_strategy or "vbr").strip().lower()
-        if strategy not in {"vbr", "regression"}:
-            raise ValueError("signal_strategy must be vbr|regression")
+        strategy = (self.signal_strategy or "smart").strip().lower()
+        if strategy not in {"smart", "vbr", "regression"}:
+            raise ValueError("signal_strategy must be smart|vbr|regression")
         # Reg path still requires anti-chase; VBR uses retest + late-pump instead
         if strategy == "regression" and not self.require_anti_chase:
             raise ValueError("require_anti_chase must remain True for regression strategy")
@@ -318,14 +326,16 @@ def load_settings() -> FuturesSettings:
         notional = float(margin) * float(leverage)
 
     margin_type = (os.getenv("FUTURES_MARGIN_TYPE") or "CROSSED").strip().upper()
-    strategy = (os.getenv("SIGNAL_STRATEGY") or "vbr").strip().lower() or "vbr"
+    strategy = (os.getenv("SIGNAL_STRATEGY") or "smart").strip().lower() or "smart"
+    if strategy not in {"smart", "vbr", "regression"}:
+        strategy = "smart"
     is_vbr = strategy == "vbr"
     settings = FuturesSettings(
         market_type=market_type,
         trading_mode=mode,
-        universe_size=min(300, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 100))),
+        universe_size=min(300, max(1, _env_int("FUTURES_UNIVERSE_SIZE", 40))),
         dashboard_watchlist_size=min(
-            300, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 100))
+            300, max(5, _env_int("DASHBOARD_WATCHLIST_SIZE", 40))
         ),
         min_quote_volume_24h=_env_float("FUTURES_MIN_QUOTE_VOLUME_24H", 1_000_000.0),
         margin_per_trade_usdt=margin,
@@ -333,13 +343,28 @@ def load_settings() -> FuturesSettings:
         max_leverage=max_lev,
         max_position_notional_usdt=notional,
         margin_type=margin_type if margin_type in {"CROSSED", "ISOLATED"} else "CROSSED",
-        max_simultaneous_positions=_env_int("FUTURES_MAX_POSITIONS", 3 if is_vbr else 5),
+        max_simultaneous_positions=_env_int(
+            "FUTURES_MAX_POSITIONS", 3 if strategy in {"vbr", "smart"} else 5
+        ),
         allow_long=_env_bool("FUTURES_ALLOW_LONG", True),
         allow_short=_env_bool("FUTURES_ALLOW_SHORT", True),
         min_signal_score=max(80.0, _env_float("SIGNAL_QUALIFIED_MIN", 80.0)),
         preferred_strong_score=_env_float("SIGNAL_STRONG_MIN", 85.0),
-        signal_max_age_sec=_env_int("SIGNAL_MAX_AGE_SEC", 60),
+        signal_max_age_sec=_env_int(
+            "SIGNAL_MAX_AGE_SEC", 90 if strategy == "smart" else 60
+        ),
         signal_strategy=strategy,
+        smart_trend_tf=(os.getenv("SMART_TREND_TF") or "15m").strip() or "15m",
+        smart_ema_len=max(8, min(50, _env_int("SMART_EMA_LEN", 21))),
+        smart_zone_pct=max(0.15, min(2.0, _env_float("SMART_ZONE_PCT", 0.55))),
+        smart_min_pull_atr=max(
+            0.1, min(2.0, _env_float("SMART_MIN_PULL_ATR", 0.30))
+        ),
+        smart_signal_max_age_sec=max(
+            30, min(300, _env_int("SMART_SIGNAL_MAX_AGE_SEC", 90))
+        ),
+        smart_rsi_hot=max(55.0, min(90.0, _env_float("SMART_RSI_HOT", 72.0))),
+        smart_rsi_cold=max(10.0, min(45.0, _env_float("SMART_RSI_COLD", 28.0))),
         vbr_structure_timeframe=(os.getenv("VBR_STRUCTURE_TF") or "1h").strip(),
         vbr_confirm_timeframe=(os.getenv("VBR_CONFIRM_TF") or "1h").strip(),
         vbr_htf_timeframe=(os.getenv("VBR_HTF_TF") or "1h").strip(),
