@@ -33,5 +33,11 @@ class Hub:
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 
+    def run_position_recovery(self, trigger: str = "manual") -> dict[str, Any]:
+        return self.core.run_position_recovery(trigger=trigger)
+
+    def notify_websocket_disconnect(self) -> dict[str, Any]:
+        return self.core.notify_websocket_disconnect()
+
     def audit_history(self, limit: int = 50) -> dict[str, Any]:
         return self.core.audit_history(limit)

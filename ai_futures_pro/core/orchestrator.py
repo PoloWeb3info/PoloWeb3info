@@ -19,6 +19,7 @@ from ai_futures_pro.engine.position_plan import build_scaled_plan
 from ai_futures_pro.execution.engine import ExecutionEngine
 from ai_futures_pro.execution.multi_entry import MultiEntryEngine
 from ai_futures_pro.execution.multi_tp import MultiTPEngine
+from ai_futures_pro.execution.position_recovery import PositionRecovery
 from ai_futures_pro.execution.safety import TradeExecutionSafety, SAFETY_CHECKS
 from ai_futures_pro.execution.stop_loss import StopLossManager
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
@@ -38,7 +39,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.6.4"
+    VERSION = "0.6.5"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -110,7 +111,9 @@ class CoreOrchestrator:
             self.execution.set_exchange_info(self.client.exchange_info())
         except Exception:  # noqa: BLE001
             pass
+        self.recovery = PositionRecovery(block_new_trades_until_ready=True)
         self.audit = AuditEngine(self.store)
+        self.last_recovery: dict[str, Any] | None = None
 
         self.watchlist: list[dict[str, Any]] = []
         self.trade_candidates: list[dict[str, Any]] = []
@@ -164,6 +167,7 @@ class CoreOrchestrator:
             "Multi-TP Engine 6.3": self.multi_tp.name,
             "Stop Loss Management 6.4": self.stop_loss_mgr.name,
             "Trade Execution Safety 6.5": self.execution_safety.name,
+            "Position Recovery 6.6": self.recovery.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -177,9 +181,20 @@ class CoreOrchestrator:
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
+        # Step 6.6 — recover before accepting new trades (bot may have been down)
+        try:
+            self.run_position_recovery(trigger="server_restart")
+        except Exception as exc:  # noqa: BLE001
+            self.recovery.block_new_trades(f"recovery_failed:{exc}")
+            self.audit.log_action("position_recovery_error", {"error": str(exc)})
         self.audit.log_action(
             "orchestrator_start",
-            {"version": self.VERSION, "architecture": self.architecture},
+            {
+                "version": self.VERSION,
+                "architecture": self.architecture,
+                "recovery": (self.last_recovery or {}).get("ready"),
+                "new_trades_blocked": not self.recovery.new_trades_allowed(),
+            },
         )
         self._thread = threading.Thread(target=self._loop, name="afp-core", daemon=True)
         self._thread.start()
@@ -405,6 +420,132 @@ class CoreOrchestrator:
     def select(self, symbol: str) -> None:
         self._refresh_detail(symbol.upper(), trigger="select")
 
+    def run_position_recovery(self, trigger: str = "manual") -> dict[str, Any]:
+        """Step 6.6 — reload exchange positions/orders; block new trades until safe."""
+        # Paper stand-in for exchange: persisted DB positions + broker open orders.
+        # Live Phase 8 will swap these loaders for signed REST positionRisk / openOrders.
+        exchange_positions = self.store.list_open_positions()
+        # If memory still has positions (hot reload / disconnect) prefer union by id
+        mem = {p["id"]: p for p in self.broker.open_positions_dicts()}
+        for row in exchange_positions:
+            mem[str(row.get("id"))] = row
+        exchange_positions = list(mem.values())
+        exchange_orders = list(self.broker.working_orders())
+        local_before = self.broker.open_positions_dicts()
+
+        def _apply_positions(rows: list[dict[str, Any]]) -> None:
+            self.broker.replace_open_positions(rows)
+            for r in rows:
+                self.store.upsert_position(
+                    str(r["id"]),
+                    str(r.get("symbol") or ""),
+                    str(r.get("side") or ""),
+                    "open",
+                    r,
+                )
+
+        def _apply_orders(orders: list[dict[str, Any]]) -> None:
+            self.broker.replace_open_orders(orders)
+
+        def _ensure_protective(miss: dict[str, Any]) -> dict[str, Any]:
+            """Re-attach logical protective stop (no invented fill)."""
+            pid = str(miss.get("position_id") or "")
+            sym = str(miss.get("symbol") or "")
+            stop = float(miss.get("expected_stop") or 0)
+            qty = float(miss.get("qty") or 0)
+            if stop <= 0 or qty <= 0:
+                return {
+                    "ok": False,
+                    "error": "missing_stop_or_qty",
+                    "position_id": pid,
+                }
+            synced = self.stop_loss_mgr.sync.sync_stop_order(
+                pid,
+                stop_price=stop,
+                quantity=qty,
+                reason="recovery_missing_protective",
+            )
+            order = synced.get("order") or {}
+            protective = {
+                "order_id": order.get("order_id"),
+                "client_order_id": f"prot-{pid}",
+                "symbol": sym,
+                "side": "SELL" if str(miss.get("side")).upper() == "LONG" else "BUY",
+                "type": "STOP_MARKET",
+                "status": "NEW",
+                "price": stop,
+                "qty": qty,
+                "reduce_only": True,
+                "protective": True,
+            }
+            # Merge into working orders without duplicating
+            existing = [
+                o
+                for o in self.broker.working_orders()
+                if o.get("order_id") != protective["order_id"]
+            ]
+            existing.append(protective)
+            self.broker.replace_open_orders(existing)
+            # Update in-memory position stop_mgmt
+            for p in self.broker.positions:
+                if p.id == pid and p.status == "open":
+                    sm = dict(p.stop_mgmt or {})
+                    sm["protective_order"] = order
+                    sm["effective_stop"] = stop
+                    p.stop_mgmt = sm
+                    p.stop = stop
+                    break
+            dup = self.recovery.register_client_order_id(protective["client_order_id"])
+            return {
+                "ok": True,
+                "action": "restored_protective_order",
+                "position_id": pid,
+                "order": protective,
+                "sync": synced,
+                "client_order_id_registered": dup.get("ok"),
+            }
+
+        report = self.recovery.recover(
+            trigger=trigger,
+            exchange_positions=exchange_positions,
+            exchange_orders=exchange_orders,
+            local_positions=local_before,
+            local_orders=exchange_orders,
+            apply_positions=_apply_positions,
+            apply_orders=_apply_orders,
+            ensure_protective=_ensure_protective,
+        )
+        # Rebind stop sync qty for recovered positions
+        for p in self.broker.positions:
+            if p.status != "open":
+                continue
+            self.stop_loss_mgr.sync.register_position(
+                p.id,
+                quantity=p.qty,
+                stop_order_id=((p.stop_mgmt or {}).get("protective_order") or {}).get(
+                    "order_id"
+                ),
+            )
+        with self._lock:
+            self.last_recovery = report
+            if self.detail is not None:
+                self.detail["position_recovery"] = {
+                    "step": "6.6",
+                    "ready": report.get("ready"),
+                    "trigger": trigger,
+                    "missing_protective": len(report.get("missing_protective_orders") or []),
+                    "trade_gate": report.get("trade_gate"),
+                }
+        self.audit.log_action("position_recovery", report)
+        self.bus.publish("position_recovery", {"trigger": trigger, "ready": report.get("ready")})
+        return report
+
+    def notify_websocket_disconnect(self) -> dict[str, Any]:
+        ev = self.recovery.on_websocket_disconnect()
+        self.audit.log_action("websocket_disconnect", ev)
+        # Immediately re-sync from exchange/persisted state
+        return self.run_position_recovery(trigger="websocket_disconnect")
+
     def state(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -433,6 +574,8 @@ class CoreOrchestrator:
                 "klines": self.klines[-80:],
                 "broker": self.broker.snapshot(),
                 "positions": self.positions.snapshot(),
+                "position_recovery": self.recovery.snapshot(),
+                "new_trades_allowed": self.recovery.new_trades_allowed(),
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -451,6 +594,15 @@ class CoreOrchestrator:
 
     def paper_place_selected(self) -> dict[str, Any]:
         with self._lock:
+            if not self.recovery.new_trades_allowed():
+                gate = self.recovery.trade_block_status()
+                return {
+                    "ok": False,
+                    "error": "new_trades_blocked_during_recovery",
+                    "step": "6.6",
+                    "trade_gate": gate,
+                    "assumed_success": False,
+                }
             if not self.detail or not self.detail.get("plan"):
                 return {"ok": False, "error": "no_trade_ready_plan"}
             rep = self.detail["report"]
@@ -615,6 +767,12 @@ class CoreOrchestrator:
                     "assumed_success": False,
                     "order_id": result.get("order_id"),
                     "checks_passed": list(SAFETY_CHECKS),
+                }
+                if result.get("order_id"):
+                    self.recovery.register_client_order_id(str(result["order_id"]))
+                result["position_recovery"] = {
+                    "step": "6.6",
+                    "new_trades_allowed": self.recovery.new_trades_allowed(),
                 }
         if result.get("ok") and result.get("position"):
             pos = result["position"]

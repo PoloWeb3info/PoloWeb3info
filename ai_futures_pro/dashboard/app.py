@@ -85,7 +85,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase6_execution_brain",
-        "step": "6.5",
+        "step": "6.6",
         "steps": [
             "3.1",
             "3.2",
@@ -107,6 +107,7 @@ def health() -> dict:
             "6.3",
             "6.4",
             "6.5",
+            "6.6",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -148,7 +149,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 6,
         "version": st.get("version"),
-        "step": "6.5",
+        "step": "6.6",
         "steps": [
             "3.1",
             "3.2",
@@ -170,6 +171,7 @@ def architecture(
             "6.3",
             "6.4",
             "6.5",
+            "6.6",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -277,6 +279,21 @@ def architecture(
             "confirmation_required": True,
             "assumed_success": False,
             "rule": "preflight_all_checks_then_await_exchange_confirmation",
+        },
+        "position_recovery": {
+            "step": "6.6",
+            "engine": "position_recovery_v1",
+            "actions": [
+                "reload_open_positions",
+                "sync_existing_orders",
+                "detect_missing_protective_orders",
+                "duplicate_order_prevention",
+                "state_recovery",
+                "temporary_new_trade_block",
+            ],
+            "snapshot": st.get("position_recovery"),
+            "new_trades_allowed": st.get("new_trades_allowed"),
+            "rule": "exchange_positions_orders_are_source_of_truth",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
@@ -477,6 +494,25 @@ def paper_place(
 ) -> dict:
     _require(authorization, x_session_token)
     return hub.paper_place_selected()
+
+
+@app.post("/api/recovery/run")
+def recovery_run(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return hub.run_position_recovery(trigger="manual_api")
+
+
+@app.post("/api/recovery/ws-disconnect")
+def recovery_ws_disconnect(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    """Simulate / handle websocket disconnect → block trades + recover."""
+    _require(authorization, x_session_token)
+    return hub.notify_websocket_disconnect()
 
 
 def main() -> None:

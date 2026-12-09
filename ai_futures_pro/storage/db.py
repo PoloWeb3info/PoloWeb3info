@@ -98,6 +98,26 @@ class SqliteStore:
             )
             self._conn.commit()
 
+    def list_open_positions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT id, symbol, side, status, payload, updated_at "
+                "FROM positions WHERE status='open' ORDER BY updated_at DESC"
+            )
+            rows = cur.fetchall()
+        out = []
+        for pos_id, symbol, side, status, payload, updated_at in rows:
+            body = json.loads(payload) if isinstance(payload, str) else (payload or {})
+            if not isinstance(body, dict):
+                body = {}
+            body.setdefault("id", pos_id)
+            body.setdefault("symbol", symbol)
+            body.setdefault("side", side)
+            body.setdefault("status", status)
+            body["updated_at"] = updated_at
+            out.append(body)
+        return out
+
     def recent_audit(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             cur = self._conn.execute(
@@ -237,6 +257,27 @@ class PostgresStore:
                     (pos_id, symbol, side, status, json.dumps(payload, default=str), time.time()),
                 )
             self._conn.commit()
+
+    def list_open_positions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, symbol, side, status, payload, updated_at "
+                    "FROM positions WHERE status='open' ORDER BY updated_at DESC"
+                )
+                rows = cur.fetchall()
+        out = []
+        for pos_id, symbol, side, status, payload, updated_at in rows:
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            body = payload if isinstance(payload, dict) else {}
+            body.setdefault("id", pos_id)
+            body.setdefault("symbol", symbol)
+            body.setdefault("side", side)
+            body.setdefault("status", status)
+            body["updated_at"] = updated_at
+            out.append(body)
+        return out
 
     def recent_audit(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:

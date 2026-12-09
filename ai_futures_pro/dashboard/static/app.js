@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 6.5 · Execution Safety (margin · mode · lev · tick/lot · slip · confirm)", 12, 18);
+  ctx.fillText("Step 6.6 · Position Recovery (reload · sync · protective · block · no dup)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -562,6 +562,24 @@ function renderDetail(state) {
     $("safeNote").textContent = safe.note
       || "Step 6.5 · Preflight 9 checks · no success without exchange confirmation";
   }
+  const rec = d.position_recovery || state.position_recovery || {};
+  if ($("recBox")) {
+    const rows = [
+      ["Ready?", rec.ready ? "YES" : "NO"],
+      ["Recovering?", rec.recovering ? "YES" : "NO"],
+      ["New trades", state.new_trades_allowed === false || rec.new_trades_blocked ? "BLOCKED" : "allowed"],
+      ["Block reason", rec.block_reason || "—"],
+      ["WS connected", rec.ws_connected === false ? "NO" : "yes"],
+      ["Tracked order ids", rec.seen_client_order_ids != null ? rec.seen_client_order_ids : "—"],
+    ];
+    $("recBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("recNote")) {
+    $("recNote").textContent = rec.note
+      || "Step 6.6 · On restart/disconnect: reload positions · sync orders · missing protective · no duplicate · block until ready";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -606,6 +624,7 @@ function renderDetail(state) {
       multi_tp: mtp,
       stop_mgmt: slm,
       execution_safety: safe,
+      position_recovery: rec,
       plan: d.plan,
       rules: r.rules,
     },
@@ -657,7 +676,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 6} · step 6.5 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 6} · step 6.6 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);

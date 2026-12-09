@@ -65,6 +65,43 @@ class PaperBroker:
     def open_positions_dicts(self) -> list[dict[str, Any]]:
         return [asdict(p) for p in self.positions if p.status == "open"]
 
+    def replace_open_positions(self, rows: list[dict[str, Any]]) -> None:
+        """Replace in-memory open positions from exchange/recovery snapshot."""
+        kept_closed = [p for p in self.positions if p.status != "open"]
+        rebuilt: list[PaperPosition] = []
+        for r in rows:
+            rebuilt.append(
+                PaperPosition(
+                    id=str(r.get("id") or uuid.uuid4().hex[:8]),
+                    symbol=str(r.get("symbol") or ""),
+                    side=str(r.get("side") or "LONG"),
+                    qty=float(r.get("qty") or 0),
+                    entry=float(r.get("entry") or 0),
+                    stop=float(r.get("stop") or 0),
+                    tps=list(r.get("tps") or []),
+                    opened_at=float(r.get("opened_at") or time.time()),
+                    status="open",
+                    realized_pnl=float(r.get("realized_pnl") or 0),
+                    initial_qty=float(r.get("initial_qty") or r.get("qty") or 0),
+                    multi_tp=r.get("multi_tp"),
+                    stop_mgmt=r.get("stop_mgmt"),
+                )
+            )
+        self.positions = kept_closed + rebuilt
+        self.journal.append(
+            {
+                "event": "recovery_replace_positions",
+                "count": len(rebuilt),
+                "ids": [p.id for p in rebuilt],
+            }
+        )
+
+    def replace_open_orders(self, orders: list[dict[str, Any]]) -> None:
+        self.open_orders = list(orders)
+        self.journal.append(
+            {"event": "recovery_replace_orders", "count": len(self.open_orders)}
+        )
+
     def working_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
         out = []
         for o in self.open_orders:
