@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.4.3"
+    VERSION = "0.5.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -83,6 +83,7 @@ class CoreOrchestrator:
         self.audit = AuditEngine(self.store)
 
         self.watchlist: list[dict[str, Any]] = []
+        self.trade_candidates: list[dict[str, Any]] = []
         self.last_scan: dict[str, Any] = {}
         self.selected: str | None = None
         self.detail: dict[str, Any] | None = None
@@ -117,7 +118,8 @@ class CoreOrchestrator:
             "Liquidity Engine": self.liquidity.name,
             "Order Flow Engine": self.order_flow.name,
             "AI Decision Engine": self.decision.name,
-            "Coin Scanner": "selective_scanner",
+            "AI Scanner 5": "ai_selective_scanner_v1",
+            "Coin Scanner": "ai_selective_scanner_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -186,21 +188,31 @@ class CoreOrchestrator:
         result = scanner.run()
         with self._lock:
             self.watchlist = result.watchlist
+            self.trade_candidates = list(result.trade_candidates or [])
             self.last_scan = {
                 "ts": time.time(),
                 "trigger": trigger,
+                "phase": 5,
                 "universe_size": result.universe_size,
                 "scanned": result.scanned,
+                "deep_scanned": result.deep_scanned,
                 "actionable": sum(
                     1 for w in result.watchlist if w.get("decision") in {"LONG", "SHORT"}
                 ),
+                "trade_candidates": list(result.trade_candidates or []),
+                "selection": dict(result.selection or {}),
+                "idle": bool((result.selection or {}).get("idle")),
                 "schedule": {
                     "scan_interval_sec": self.policy.scan_interval_sec,
                     "mode": "candle_close_event_interval",
                 },
+                "rule": "scan_ne_take_trades_idle_days_valid",
             }
             self.error = None
-            if not self.selected and result.watchlist:
+            # Prefer best trade candidate for detail focus; else top watchlist
+            if result.trade_candidates:
+                self.selected = result.trade_candidates[0]["symbol"]
+            elif not self.selected and result.watchlist:
                 self.selected = result.watchlist[0]["symbol"]
             selected = self.selected
         self.bus.publish("scan_complete", self.last_scan)
@@ -289,8 +301,8 @@ class CoreOrchestrator:
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
-                "phase": 4,
-                "architecture": "phase4_futures_data",
+                "phase": 5,
+                "architecture": "phase5_ai_scanner_decision",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),
@@ -301,6 +313,7 @@ class CoreOrchestrator:
                 "live_armed": self.settings.live_armed,
                 "capital": self.settings.initial_capital_usdt,
                 "watchlist": list(self.watchlist),
+                "trade_candidates": list(self.trade_candidates),
                 "last_scan": dict(self.last_scan),
                 "selected": self.selected,
                 "detail": self.detail,
@@ -332,6 +345,17 @@ class CoreOrchestrator:
             risk = self.detail.get("risk") or {}
             if rep.get("decision") not in {"LONG", "SHORT"}:
                 return {"ok": False, "error": "wait_only"}
+            if rep.get("signal_cancelled"):
+                return {"ok": False, "error": "signal_cancelled_data_quality"}
+            from ai_futures_pro.scanner.rank import score_trade_worthiness
+
+            worth = score_trade_worthiness(rep)
+            if not worth.get("should_trade"):
+                return {
+                    "ok": False,
+                    "error": "not_selected_for_trade",
+                    "trade_worthiness": worth,
+                }
             if risk and not risk.get("allowed", True):
                 return {"ok": False, "error": "risk_blocked", "risk": risk}
             notional = float(((risk.get("sizing") or {}).get("notional")) or 25.0)

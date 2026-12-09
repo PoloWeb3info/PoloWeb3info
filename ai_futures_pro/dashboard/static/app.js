@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Phase 2 · ai_futures_pro (candle/event/interval)", 12, 18);
+  ctx.fillText("Phase 5 · AI Scanner & Decision (candle/event/interval)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -55,7 +55,32 @@ function renderWatch(list, selected) {
   (list || []).forEach((w) => {
     const li = document.createElement("li");
     if (w.symbol === selected) li.classList.add("active");
-    li.innerHTML = `<span>${w.symbol}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${w.score}</span>`;
+    const tradeTag = w.selected_for_trade || w.should_trade ? " ★" : "";
+    li.innerHTML = `<span>${w.symbol}${tradeTag}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${Number(w.score || 0).toFixed(0)}</span>`;
+    li.onclick = async () => {
+      await api("/api/select", { method: "POST", body: JSON.stringify({ symbol: w.symbol }) });
+      await refresh();
+    };
+    ul.appendChild(li);
+  });
+}
+
+function renderTradeCandidates(list, selected) {
+  const ul = $("tradeList");
+  if (!ul) return;
+  ul.innerHTML = "";
+  const rows = list || [];
+  if (!rows.length) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "Idle — no trade coin now (valid)";
+    ul.appendChild(li);
+    return;
+  }
+  rows.forEach((w) => {
+    const li = document.createElement("li");
+    if (w.symbol === selected) li.classList.add("active");
+    li.innerHTML = `<span>${w.symbol}</span><span><span class="tag ${w.decision}">${w.decision}</span> p${Number(w.priority || 0).toFixed(0)}</span>`;
     li.onclick = async () => {
       await api("/api/select", { method: "POST", body: JSON.stringify({ symbol: w.symbol }) });
       await refresh();
@@ -74,7 +99,8 @@ function renderDetail(state) {
     return;
   }
   const r = d.report;
-  $("decision").textContent = `${r.decision} · score ${r.score} · ${r.timeframe} · step ${r.step || "3.1"} · multi-confirm`;
+  const should = r.should_trade ? "SHOULD TRADE" : "watch/idle";
+  $("decision").textContent = `${r.decision} · score ${r.score} · ${r.timeframe} · step ${r.step || "5"} · ${should}`;
   $("confirms").innerHTML = (r.confirmations || [])
     .map((c) => `<span class="${c.ok ? "ok" : ""}">${c.name}${c.ok ? " ✓" : ""}</span>`)
     .join("");
@@ -387,16 +413,18 @@ async function refresh() {
   $("mode").textContent = state.paper_mode ? "PAPER" : "LIVE?";
   $("risk").textContent = state.trading_enabled ? "Armed" : "Safe";
   const ls = state.last_scan || {};
+  const tc = state.trade_candidates || ls.trade_candidates || [];
   $("scanMeta").textContent = ls.ts
-    ? `trigger ${ls.trigger || "—"} · universe ${ls.universe_size} · scanned ${ls.scanned} · actionable ${ls.actionable}`
+    ? `Phase 5 · ${ls.trigger || "—"} · univ ${ls.universe_size} · light ${ls.scanned} · deep ${ls.deep_scanned ?? "—"} · trade ${tc.length}${ls.idle ? " · idle" : ""}`
     : "scanning…";
   const fs = $("flowStatus");
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 2} · ${state.architecture} · ${state.detail?.engine || "ai_decision_v2_phase2"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 5} · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
+  renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);
   renderDetail(state);
 }

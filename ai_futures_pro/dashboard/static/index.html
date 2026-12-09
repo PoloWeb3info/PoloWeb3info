@@ -49,8 +49,8 @@
       <ol class="flow-steps">
         <li class="on" data-step="1"><b>1. Exchange Market Data</b><span>Price · Candles · Volume · Order Book · Futures Data</span></li>
         <li class="on" data-step="2"><b>2. AI Analysis Engine</b><span>Technical · Price Action · Liquidity · Order Flow · ML</span></li>
-        <li class="on" data-step="3"><b>3. Opportunity Scanner &amp; Ranking</b><span>Coin Selection · Setup Quality · Risk/Reward</span></li>
-        <li class="on" data-step="4"><b>4. Trade Decision Engine</b><span>LONG · SHORT · WAIT · NO TRADE</span></li>
+        <li class="on" data-step="3"><b>3. AI Scanner &amp; Ranking</b><span>Phase 5 · Which coin · Setup quality · R:R</span></li>
+        <li class="on" data-step="4"><b>4. Trade Decision Engine</b><span>Phase 5 · LONG · SHORT · WAIT · should_trade</span></li>
         <li class="on" data-step="5"><b>5. Execution &amp; Position Manager</b><span>Multi-Entry · SL · TP · Trailing · Emergency Exit</span></li>
         <li class="on" data-step="6"><b>6. Admin Dashboard + Reports + Security</b><span>Controls · History · Kill switch · Paper defaults</span></li>
       </ol>
@@ -60,10 +60,13 @@
     <section class="grid">
       <aside>
         <div class="row">
-          <h2>Scanner (5–10)</h2>
+          <h2>AI Scanner (Phase 5)</h2>
           <button id="scanBtn">Rescan</button>
         </div>
         <p id="scanMeta" class="muted"></p>
+        <h3 class="muted" style="margin:0.4rem 0 0.2rem;font-size:0.85rem">Trade candidates</h3>
+        <ul id="tradeList"></ul>
+        <h3 class="muted" style="margin:0.6rem 0 0.2rem;font-size:0.85rem">Watchlist</h3>
         <ul id="watch"></ul>
       </aside>
       <main>
@@ -109,6 +112,6 @@
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

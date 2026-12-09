@@ -436,10 +436,28 @@ class AIDecisionEngine:
         out["data_quality"] = dq
         out["risk_class"] = mtf_cls.get("risk_class")
         out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
-        out["engine"] = "ai_decision_v4_phase4"
-        out["phase"] = 4
-        out["step"] = "4.4"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3", "4.4"]
+        # Phase 5 — attach trade-worthiness for scanner selection
+        from ai_futures_pro.scanner.rank import score_trade_worthiness
+
+        worth = score_trade_worthiness(
+            {
+                "decision": decision,
+                "score": min(99.0, float(score) + boost),
+                "signal_cancelled": signal_cancelled,
+                "risk_class": mtf_cls.get("risk_class"),
+                "multi_timeframe": mtf,
+                "confirmations": confs,
+                "data_quality": dq,
+                "futures_intel": fi,
+                "special_signals": special,
+            }
+        )
+        out["trade_worthiness"] = worth
+        out["should_trade"] = worth.get("should_trade")
+        out["engine"] = "ai_decision_v5_phase5"
+        out["phase"] = 5
+        out["step"] = "5"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3", "4.4", "5"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
@@ -453,6 +471,7 @@ class AIDecisionEngine:
             "heatmap_estimated_not_real_liq_book",
             "missing_critical_futures_data_cancels_signal",
             "no_estimate_fill_for_missing_futures_data",
+            "scan_ne_take_trades_idle_days_valid",
             "interval_or_select_never_every_tick",
         ]
         return out
