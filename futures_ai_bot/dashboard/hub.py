@@ -144,14 +144,32 @@ class BotHub:
     _public_call_lock: asyncio.Lock | None = None
     _last_public_call_ts: float = 0.0
     _kline_cache: dict[str, tuple[float, list[Any]]] = field(default_factory=dict)
-    _kline_cache_ttl_sec: float = 8.0
+    _kline_cache_ttl_sec: float = 8.0  # fallback; prefer _kline_ttl_for(interval)
     _watchlist_scan_offset: int = 0
     _watchlist_scan_busy: bool = False
+    _last_scan_ms: float = 0.0
+    _last_scan_pairs: int = 0
 
     def _get_public_lock(self) -> asyncio.Lock:
         if self._public_call_lock is None:
             self._public_call_lock = asyncio.Lock()
         return self._public_call_lock
+
+    @staticmethod
+    def _kline_ttl_for(interval: str) -> float:
+        """Longer TTL on slow TFs — top-100 scan must not refetch 1h every batch."""
+        iv = str(interval or "").strip().lower()
+        if iv in {"1m", "3m"}:
+            return 2.5
+        if iv in {"5m"}:
+            return 8.0
+        if iv in {"15m"}:
+            return 20.0
+        if iv in {"30m"}:
+            return 35.0
+        if iv in {"1h", "2h", "4h"}:
+            return 45.0
+        return 8.0
 
     def _get_chart_focus_lock(self) -> asyncio.Lock:
         if self._chart_focus_lock is None:
@@ -216,6 +234,10 @@ class BotHub:
             "chart": self.chart_snapshot(self.controls.symbol),
             "position_overlay": self.position_overlay(self.controls.symbol),
             "session_stats": self.session_trade_stats(),
+            "scan": {
+                "ms": round(float(self._last_scan_ms or 0), 0),
+                "pairs": int(self._last_scan_pairs or 0),
+            },
             "safety": {
                 "kill_switch": self.controls.kill_switch,
                 "live_default_off": True,
@@ -768,16 +790,22 @@ class BotHub:
         tf_struct = settings.vbr_structure_timeframe or "1h"
         tf_confirm = settings.vbr_confirm_timeframe or "1h"
         tf_htf = settings.vbr_htf_timeframe or "1h"
+        sym_u = str(sym or "").upper()
+        is_focus = sym_u == str(self.controls.symbol or "").upper()
+        prev_analysis = dict(self.analyses.get(sym_u) or {})
 
         # Same TF (all 1h) → one REST call, reuse candles (avoids 3× rate burn).
-        rows_by_tf: dict[str, list[Any]] = {}
-        for tf in dict.fromkeys([tf_struct, tf_confirm, tf_htf]):
-            rows_by_tf[tf] = await self._paced_public_klines(sym, tf, limit=99)
+        # Distinct TFs fetch in parallel.
+        uniq_tfs = list(dict.fromkeys([tf_struct, tf_confirm, tf_htf]))
+        tf_rows = await asyncio.gather(
+            *[self._paced_public_klines(sym_u, tf, limit=99) for tf in uniq_tfs]
+        )
+        rows_by_tf = {tf: rows for tf, rows in zip(uniq_tfs, tf_rows)}
         candles_s = parse_kline_rows(rows_by_tf[tf_struct])
         candles_c = parse_kline_rows(rows_by_tf[tf_confirm])
         candles_h = parse_kline_rows(rows_by_tf[tf_htf])
         if len(candles_s) < 30:
-            return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
+            return {"ts": time.time(), "symbol": sym_u, "status": "warming", "why": "need_more_candles"}
 
         # CHoCH totally removed — place is VBR HH/LL + vol only
         require_hh_ll = bool(getattr(settings, "vbr_require_hh_ll", True))
@@ -862,12 +890,17 @@ class BotHub:
         )
         candles_1m: list[Any] = []
         if armed_entry:
-            rows_1m = await self._paced_public_klines(sym, entry_tf, limit=99)
-            candles_1m = parse_kline_rows(rows_1m)
-            candles_retouch = candles_1m
             if retouch_tf != entry_tf:
-                rows_rt = await self._paced_public_klines(sym, retouch_tf, limit=99)
+                rows_1m, rows_rt = await asyncio.gather(
+                    self._paced_public_klines(sym_u, entry_tf, limit=99),
+                    self._paced_public_klines(sym_u, retouch_tf, limit=99),
+                )
+                candles_1m = parse_kline_rows(rows_1m)
                 candles_retouch = parse_kline_rows(rows_rt)
+            else:
+                rows_1m = await self._paced_public_klines(sym_u, entry_tf, limit=99)
+                candles_1m = parse_kline_rows(rows_1m)
+                candles_retouch = candles_1m
             from futures_ai_bot.analysis.vbr_1m_entry import apply_1m_entry_gate
 
             mark_1m = float((candles_1m[-1] or {}).get("close") or 0) if candles_1m else 0.0
@@ -891,6 +924,27 @@ class BotHub:
                 human_zone_pct=human_zone_pct,
                 mark=mark_1m or None,
             )
+        # Idle watchlist pairs: 1h VBR only (skip 15m/30m/5m). Focus + armed stay deep.
+        # Rotate ~20% idle through deep each ~45s so 15m/30m bias stays warm.
+        idle_reasons = {
+            "vbr_waiting_break",
+            "vbr_waiting_hh_ll",
+            "vbr_retest_failed",
+            "vbr_setup_invalidated",
+            "vbr_retest_timeout",
+        }
+        has_trend_cache = bool(
+            prev_analysis.get("mtf_trend") or prev_analysis.get("trend_bias_15m")
+        )
+        rotate_deep = (abs(hash(sym_u)) + int(time.time() // 45)) % 5 == 0
+        need_deep = bool(
+            is_focus
+            or armed_entry
+            or vbr.ok
+            or str(vbr.reason or "") not in idle_reasons
+            or not has_trend_cache
+            or rotate_deep
+        )
         # Fixed % exits (user: SL 0.7% / TP 1.2%) as soon as 1m signal is ok
         mark_px_pre = float((candles_s[-1] or {}).get("close") or 0)
         level_px_pre = float((vbr.level or {}).get("price") or 0)
@@ -955,47 +1009,111 @@ class BotHub:
             tf_trend,
         )
 
-        rows_trend_a = await self._paced_public_klines(sym, trend_tf_a, limit=120)
-        rows_trend_b = await self._paced_public_klines(sym, trend_tf_b, limit=120)
-        candles_trend_a = parse_kline_rows(rows_trend_a)
-        candles_trend_b = parse_kline_rows(rows_trend_b)
-        tf_trend_a = tf_trend(
-            candles_trend_a,
-            timeframe=trend_tf_a,
-            mode=trend_mode,
-            ema_len=trend_ema_len,
-            slope_bars=trend_slope_bars,
-            pivot_n=trend_pivot_n,
-            min_break_pct=trend_min_break_pct,
-        )
-        tf_trend_b = tf_trend(
-            candles_trend_b,
-            timeframe=trend_tf_b,
-            mode=trend_mode,
-            ema_len=trend_ema_len,
-            slope_bars=trend_slope_bars,
-            pivot_n=trend_pivot_n,
-            min_break_pct=trend_min_break_pct,
-        )
-        trend_lines = {
-            "ema_a": ema_series_points(candles_trend_a, ema_len=trend_ema_len),
-            "ema_b": ema_series_points(candles_trend_b, ema_len=trend_ema_len),
-        }
-        mtf_trend_meta: dict[str, Any] = {
-            "enabled": require_mtf_trend,
-            "active": True,
-            "mode": trend_mode,
-            "tf_a": trend_tf_a,
-            "tf_b": trend_tf_b,
-            "ema_len": trend_ema_len,
-            "pivot_n": trend_pivot_n,
-            "min_break_pct": trend_min_break_pct,
-            "bias_a": tf_trend_a.bias,
-            "bias_b": tf_trend_b.bias,
-            "tf_a_detail": tf_trend_a.as_dict(),
-            "tf_b_detail": tf_trend_b.as_dict(),
-            "reason": "sticky_structure_trend",
-        }
+        candles_trend_a: list[Any] = []
+        candles_trend_b: list[Any] = []
+        trend_lines: dict[str, Any] = {"ema_a": [], "ema_b": []}
+        if need_deep:
+            rows_trend_a, rows_trend_b = await asyncio.gather(
+                self._paced_public_klines(sym_u, trend_tf_a, limit=99),
+                self._paced_public_klines(sym_u, trend_tf_b, limit=99),
+            )
+            candles_trend_a = parse_kline_rows(rows_trend_a)
+            candles_trend_b = parse_kline_rows(rows_trend_b)
+            tf_trend_a = tf_trend(
+                candles_trend_a,
+                timeframe=trend_tf_a,
+                mode=trend_mode,
+                ema_len=trend_ema_len,
+                slope_bars=trend_slope_bars,
+                pivot_n=trend_pivot_n,
+                min_break_pct=trend_min_break_pct,
+            )
+            tf_trend_b = tf_trend(
+                candles_trend_b,
+                timeframe=trend_tf_b,
+                mode=trend_mode,
+                ema_len=trend_ema_len,
+                slope_bars=trend_slope_bars,
+                pivot_n=trend_pivot_n,
+                min_break_pct=trend_min_break_pct,
+            )
+            trend_lines = {
+                "ema_a": ema_series_points(candles_trend_a, ema_len=trend_ema_len),
+                "ema_b": ema_series_points(candles_trend_b, ema_len=trend_ema_len),
+            }
+            mtf_trend_meta = {
+                "enabled": require_mtf_trend,
+                "active": True,
+                "mode": trend_mode,
+                "tf_a": trend_tf_a,
+                "tf_b": trend_tf_b,
+                "ema_len": trend_ema_len,
+                "pivot_n": trend_pivot_n,
+                "min_break_pct": trend_min_break_pct,
+                "bias_a": tf_trend_a.bias,
+                "bias_b": tf_trend_b.bias,
+                "tf_a_detail": tf_trend_a.as_dict(),
+                "tf_b_detail": tf_trend_b.as_dict(),
+                "reason": "sticky_structure_trend",
+            }
+        else:
+            # Reuse last deep trend so pair strip stays populated without 2× REST
+            prev_mtf = dict(prev_analysis.get("mtf_trend") or {})
+            prev_ca = dict(prev_analysis.get("chart_analysis") or {})
+
+            class _TrendStub:
+                __slots__ = ("bias", "structure", "guard")
+
+                def __init__(self, bias: str, structure: str, guard: Any) -> None:
+                    self.bias = bias
+                    self.structure = structure
+                    self.guard = guard
+
+                def as_dict(self) -> dict[str, Any]:
+                    return {
+                        "bias": self.bias,
+                        "structure": self.structure,
+                        "guard": self.guard,
+                    }
+
+            bias_a = (
+                prev_ca.get("bias_15m")
+                or prev_analysis.get("trend_bias_15m")
+                or prev_mtf.get("bias_a")
+                or "—"
+            )
+            bias_b = (
+                prev_ca.get("bias_30m")
+                or prev_analysis.get("trend_bias_30m")
+                or prev_mtf.get("bias_b")
+                or "—"
+            )
+            tf_trend_a = _TrendStub(
+                str(bias_a),
+                str(prev_ca.get("structure_15m") or "—"),
+                prev_ca.get("guard_15m"),
+            )
+            tf_trend_b = _TrendStub(
+                str(bias_b),
+                str(prev_ca.get("structure_30m") or "—"),
+                prev_ca.get("guard_30m"),
+            )
+            mtf_trend_meta = {
+                "enabled": require_mtf_trend,
+                "active": False,
+                "mode": trend_mode,
+                "tf_a": trend_tf_a,
+                "tf_b": trend_tf_b,
+                "ema_len": trend_ema_len,
+                "pivot_n": trend_pivot_n,
+                "min_break_pct": trend_min_break_pct,
+                "bias_a": tf_trend_a.bias,
+                "bias_b": tf_trend_b.bias,
+                "tf_a_detail": tf_trend_a.as_dict(),
+                "tf_b_detail": tf_trend_b.as_dict(),
+                "reason": "idle_cached_trend",
+                "scan": "light",
+            }
         # 1m VBR confirm = Signal + place (MTF still a place gate when enabled).
         signal_ready = bool(decision.ok and decision.side in {"BUY", "SELL"})
         signal_side = decision.side
@@ -1060,8 +1178,13 @@ class BotHub:
             else (vbr.side if vbr.side in {"BUY", "SELL"} else None)
         )
         candles_5m: list[Any] = []
-        if side_hr in {"BUY", "SELL"} and level_px_gate > 0 and mark > 0:
-            rows_5m = await self._paced_public_klines(sym, "5m", limit=80)
+        if (
+            need_deep
+            and side_hr in {"BUY", "SELL"}
+            and level_px_gate > 0
+            and mark > 0
+        ):
+            rows_5m = await self._paced_public_klines(sym_u, "5m", limit=80)
             candles_5m = parse_kline_rows(rows_5m)
 
             if bool(getattr(settings, "vbr_human_entry", True)):
@@ -1187,6 +1310,7 @@ class BotHub:
         human_zone = float(getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8)
         chart_analysis: dict[str, Any] = {
             "mode": trend_mode,
+            "scan": "deep" if need_deep else "light",
             "entry_style": "human_pullback"
             if bool(getattr(settings, "vbr_human_entry", True))
             else "instant_1m",
@@ -1722,17 +1846,22 @@ class BotHub:
             return list(self.controls.watchlist)
 
     async def _paced_public_klines(self, sym: str, interval: str, *, limit: int = 99) -> list[Any]:
-        """Pace public kline GETs with short TTL cache; honor IP ban cool-down.
+        """Pace public kline GETs with TF-aware TTL cache; honor IP ban cool-down.
 
-        Slot spacing (~40ms) is reserved under the lock; HTTP runs outside so a
-        small concurrent burst can cover ~200 pairs in ~15–25s without 418s.
+        Slot spacing (~25ms) is reserved under the lock; HTTP runs outside so a
+        concurrent burst can cover top-100 idle (1h-only) in a few seconds.
         limit default 99 → Binance weight 1 (120 was weight 2).
         """
         sym_u = str(sym or "").upper()
-        key = f"{sym_u}:{interval}:{int(limit)}"
+        # Cap limit at 99 for weight-1 GETs unless caller needs more
+        lim = int(limit)
+        if lim > 99:
+            lim = 99
+        key = f"{sym_u}:{interval}:{lim}"
         now = time.time()
         cached = self._kline_cache.get(key)
-        if cached and (now - float(cached[0])) < float(self._kline_cache_ttl_sec):
+        ttl = self._kline_ttl_for(interval)
+        if cached and (now - float(cached[0])) < float(ttl):
             return cached[1]
         if now < float(self._binance_ban_until or 0):
             wait = max(0.0, float(self._binance_ban_until) - now)
@@ -1741,18 +1870,18 @@ class BotHub:
         async with self._get_public_lock():
             now = time.time()
             gap = now - float(self._last_public_call_ts or 0)
-            min_gap = 0.04
+            min_gap = 0.025
             if gap < min_gap:
                 await asyncio.sleep(min_gap - gap)
             self._last_public_call_ts = time.time()
         try:
-            rows = await asyncio.to_thread(self._public.klines, sym_u, interval, limit=limit)
+            rows = await asyncio.to_thread(self._public.klines, sym_u, interval, limit=lim)
             if time.time() >= float(self._binance_ban_until or 0):
                 self._binance_ban_until = 0.0
             self._kline_cache[key] = (time.time(), rows)
-            # Bound cache size (200 pairs × a few TFs)
-            if len(self._kline_cache) > 400:
-                oldest = sorted(self._kline_cache.items(), key=lambda kv: kv[1][0])[:80]
+            # Bound cache size (100 pairs × a few TFs + focus)
+            if len(self._kline_cache) > 500:
+                oldest = sorted(self._kline_cache.items(), key=lambda kv: kv[1][0])[:100]
                 for k, _ in oldest:
                     self._kline_cache.pop(k, None)
             return rows
@@ -1777,7 +1906,7 @@ class BotHub:
         return time.time() + 600.0
 
     async def refresh_watchlist_analysis(self) -> None:
-        """Analyze watchlist in fast concurrent batches (~15–25s full 200 pass)."""
+        """Analyze full watchlist fast: idle=1h-only, armed/focus=deep TFs."""
         if self._watchlist_scan_busy:
             return
         now = time.time()
@@ -1795,9 +1924,10 @@ class BotHub:
         if not pairs:
             return
         self._watchlist_scan_busy = True
+        t0 = time.time()
         try:
-            # Larger rotating chunk + concurrency (slot-paced REST)
-            batch = min(50, len(pairs))
+            # Full watchlist each pass (light idle path keeps REST cheap)
+            batch = min(100, len(pairs))
             off = int(self._watchlist_scan_offset or 0) % len(pairs)
             chunk = [pairs[(off + i) % len(pairs)] for i in range(batch)]
             self._watchlist_scan_offset = (off + batch) % len(pairs)
@@ -1814,9 +1944,9 @@ class BotHub:
                     hot.append(s)
             if hot:
                 # Keep batch size; prioritize hot at front
-                chunk = [*hot[:12], *[c for c in chunk if c not in hot]][:batch]
+                chunk = [*hot[:20], *[c for c in chunk if c not in hot]][:batch]
 
-            sem = asyncio.Semaphore(5)
+            sem = asyncio.Semaphore(10)
 
             async def _one(sym: str) -> tuple[str, dict[str, Any]]:
                 async with sem:
@@ -1857,23 +1987,41 @@ class BotHub:
 
             results = list(await asyncio.gather(*[_one(sym) for sym in chunk]))
             live_hits = 0
+            light_n = 0
             for sym, payload in results:
                 self.analyses[sym] = payload
                 if (payload.get("decision") or {}).get("ok"):
                     live_hits += 1
+                if (payload.get("mtf_trend") or {}).get("scan") == "light":
+                    light_n += 1
             keep = set(pairs)
             for old in list(self.analyses.keys()):
                 if old not in keep:
                     self.analyses.pop(old, None)
             if focus and focus in self.analyses:
                 self.analysis = self.analyses[focus]
+            elapsed_ms = (time.time() - t0) * 1000.0
+            self._last_scan_ms = elapsed_ms
+            self._last_scan_pairs = len(chunk)
             await self.broadcast(
                 {
                     "type": "analysis",
                     "analysis": self.analysis,
                     "analyses": dict(self.analyses),
+                    "scan": {
+                        "pairs": len(chunk),
+                        "ms": round(elapsed_ms, 0),
+                        "light": light_n,
+                        "deep": max(0, len(chunk) - light_n),
+                    },
                 }
             )
+            if elapsed_ms > 12000:
+                await self.log_activity(
+                    f"watchlist_scan {len(chunk)} pairs in {elapsed_ms:.0f}ms "
+                    f"(light={light_n} deep={len(chunk) - light_n})",
+                    level="warn",
+                )
             # Catch any place-ready that missed the in-flight instant path
             if live_hits:
                 await self.maybe_auto_trade_watchlist()
@@ -2160,11 +2308,11 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Top-100 fast batches (~50×5 concurrent); ~2s between batches → ~full pass
+                # Top-100 full pass (idle=light 1h; armed/focus=deep); ~1.2s between
                 if (
                     self.controls.chart_source == "live"
                     and not self._watchlist_scan_busy
-                    and now - self._last_analysis_fetch > 2
+                    and now - self._last_analysis_fetch > 1.2
                 ):
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
@@ -2181,6 +2329,10 @@ class BotHub:
                         "market": self.market,
                         "analysis": self.analysis,
                         "analyses": self.analyses,
+                        "scan": {
+                            "ms": round(float(self._last_scan_ms or 0), 0),
+                            "pairs": int(self._last_scan_pairs or 0),
+                        },
                         "ts": time.time(),
                         "chart": self.chart_snapshot(self.controls.symbol),
                         "position_overlay": self.position_overlay(self.controls.symbol),
