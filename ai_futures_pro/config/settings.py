@@ -56,6 +56,8 @@ class Settings:
     admin_ip_whitelist: str
     trust_proxy_headers: bool
     controlled_live_test_allowed: bool
+    user_live_yes: bool
+    live_orders_enabled: bool
     scan_universe_size: int
     watchlist_size: int
     min_confirmations: int
@@ -130,9 +132,13 @@ def load_settings() -> Settings:
         trust_proxy_headers=_bool("BOT_TRUST_PROXY_HEADERS", True),
         # Step 8.4 — controlled live test still requires user yes + live_armed
         controlled_live_test_allowed=_bool("BOT_CONTROLLED_LIVE_TEST_ALLOWED", False),
-        scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 40))),
-        # Step 8.5 — maximum coins watched 10
-        watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 10))),
+        # Explicit user yes for live (chat / env). Required with keys to arm.
+        user_live_yes=_bool("BOT_USER_LIVE_YES", False),
+        # When true + live_armed, ExecutionEngine may send Binance orders
+        live_orders_enabled=_bool("BOT_LIVE_ORDERS", False),
+        scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 100))),
+        # Top-N watchlist (user requested top 50)
+        watchlist_size=max(5, min(50, _int("WATCHLIST_SIZE", 50))),
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
         min_quote_volume_usdt=_float("MIN_QUOTE_VOLUME_USDT", 1_000_000.0),
         primary_timeframe=(os.getenv("PRIMARY_TIMEFRAME") or "15m").strip(),

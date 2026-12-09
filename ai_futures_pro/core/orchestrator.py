@@ -27,9 +27,11 @@ from ai_futures_pro.risk.control_center import RiskControlCenter
 from ai_futures_pro.strategy.registry import StrategyManager
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
+from ai_futures_pro.market_data.binance_private import BinancePrivateClient
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.market_data.engine import MarketDataEngine
 from ai_futures_pro.market_data.ws_reliability import WebSocketReliability
+from ai_futures_pro.realtime.pusher_bridge import PusherBridge
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
 from ai_futures_pro.architecture.free_only import FreeOnlyArchitecture
 from ai_futures_pro.launch.production import ProductionLaunch
@@ -48,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.5"
+    VERSION = "0.8.6"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -92,22 +94,31 @@ class CoreOrchestrator:
         )
         self.api_security.harden_databases()
         self.client = BinancePublicClient(settings.futures_rest)
+        self.private = BinancePrivateClient(
+            self.secrets_vault.get("binance_api_key") or settings.binance_api_key,
+            self.secrets_vault.get("binance_api_secret") or settings.binance_api_secret,
+            base_url=settings.futures_rest,
+        )
+        self.pusher = PusherBridge()
         # Step 8.3 — WebSocket reliability (reconnect/heartbeat/gap/dedupe/reconcile)
         self.ws_reliability = WebSocketReliability(paper_mode=settings.paper_mode)
         # Step 8.4 — Testing Center (hooks filled after methods exist via lazy bind)
         self.testing = TestingCenter(
             paper_mode=settings.paper_mode,
             live_armed=settings.live_armed,
-            controlled_live_allowed=settings.controlled_live_test_allowed,
+            controlled_live_allowed=settings.controlled_live_test_allowed
+            or settings.user_live_yes,
         )
-        # Step 8.5 — Production Launch sequence ($300 conservative, live off)
+        # Step 8.5 — Production Launch (user yes from env / persisted approvals)
         self.launch = ProductionLaunch(
             data_dir=settings.data_dir,
             paper_mode=settings.paper_mode,
             trading_enabled=settings.trading_enabled,
             live_armed=settings.live_armed,
-            user_live_yes=False,  # hard rule: never without explicit yes
+            user_live_yes=settings.user_live_yes,
         )
+        if settings.user_live_yes:
+            self.launch.set_user_live_yes(True, actor="env_BOT_USER_LIVE_YES")
         # Step 8.6 — Free / Zero Paid Subscription Architecture
         self.free_architecture = FreeOnlyArchitecture()
 
@@ -153,6 +164,9 @@ class CoreOrchestrator:
         self.execution = ExecutionEngine(
             self.broker,
             live_armed=settings.live_armed,
+            live_orders_enabled=settings.live_orders_enabled,
+            user_live_yes=settings.user_live_yes or self.launch.user_live_yes,
+            private_client=self.private,
             safety=self.execution_safety,
         )
         self.multi_entry = MultiEntryEngine()
@@ -850,6 +864,113 @@ class CoreOrchestrator:
 
     def free_architecture_snapshot(self) -> dict[str, Any]:
         return self.free_architecture.snapshot()
+
+    def live_status(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "version": self.VERSION,
+            "paper_mode": self.settings.paper_mode,
+            "trading_enabled": self.settings.trading_enabled,
+            "live_armed": self.settings.live_armed,
+            "user_live_yes": self.launch.user_live_yes,
+            "live_orders_enabled": self.settings.live_orders_enabled,
+            "live_permitted": self.launch._live_permitted(),
+            "launch_stage": self.launch.stage,
+            "binance_keys": self.private.configured,
+            "pusher": self.pusher.snapshot(),
+            "watchlist_size": self.settings.watchlist_size,
+            "scan_universe_size": self.settings.scan_universe_size,
+            "websocket_reliability": self.ws_reliability.snapshot(),
+        }
+
+    def run_live_connectivity_test(self) -> dict[str, Any]:
+        """Signed Binance smoke test + optional Pusher ping. No orders placed."""
+        binance = self.private.connectivity_test()
+        pusher = self.pusher.trigger(
+            "ai-futures-pro",
+            "live-test",
+            {
+                "ok": bool(binance.get("ok")),
+                "ts": time.time(),
+                "watchlist_size": self.settings.watchlist_size,
+            },
+        )
+        # Keep WS reliability healthy in live mode
+        try:
+            self.ws_reliability.connect()
+            ws = self.ws_reliability.snapshot()
+        except Exception as exc:  # noqa: BLE001
+            ws = {"ok": False, "error": str(exc)}
+        if binance.get("ok") and binance.get("available_balance") is not None:
+            try:
+                bal = float(binance["available_balance"])
+                if bal > 0:
+                    self.broker.capital = bal
+                    self.risk.start_equity = max(self.risk.start_equity, bal)
+            except (TypeError, ValueError):
+                pass
+        result = {
+            "ok": bool(binance.get("ok")),
+            "step": "live_test",
+            "orders_placed": False,
+            "assumed_success": False,
+            "binance": binance,
+            "pusher": pusher,
+            "websocket": ws,
+            "live_status": self.live_status(),
+        }
+        self.audit.log_action("live_connectivity_test", {
+            "ok": result["ok"],
+            "orders_placed": False,
+            "pusher_ok": bool(pusher.get("ok") or pusher.get("skipped")),
+        })
+        return result
+
+    def signal_board(self) -> dict[str, Any]:
+        """Summarize current watchlist / trade-candidate signals (top N)."""
+        rows = []
+        for w in self.watchlist or []:
+            rows.append(
+                {
+                    "symbol": w.get("symbol"),
+                    "decision": w.get("decision"),
+                    "should_trade": bool(w.get("should_trade") or w.get("selected_for_trade")),
+                    "classification": w.get("classification") or w.get("classification_label"),
+                    "setup_score": w.get("setup_score") or w.get("score") or w.get("priority"),
+                    "confirmations_ok": w.get("confirmations_ok"),
+                    "filter_passed": w.get("filter_passed"),
+                }
+            )
+        trades = []
+        for w in self.trade_candidates or []:
+            trades.append(
+                {
+                    "symbol": w.get("symbol"),
+                    "decision": w.get("decision"),
+                    "priority": w.get("priority"),
+                    "classification": w.get("classification") or w.get("classification_label"),
+                }
+            )
+        by_decision: dict[str, int] = {}
+        for r in rows:
+            d = str(r.get("decision") or "WAIT")
+            by_decision[d] = by_decision.get(d, 0) + 1
+        return {
+            "ok": True,
+            "watchlist_n": len(rows),
+            "trade_candidates_n": len(trades),
+            "by_decision": by_decision,
+            "watchlist": rows,
+            "trade_candidates": trades,
+            "last_scan": {
+                "ts": (self.last_scan or {}).get("ts"),
+                "trigger": (self.last_scan or {}).get("trigger"),
+                "universe_size": (self.last_scan or {}).get("universe_size")
+                or (self.last_scan or {}).get("eligible_pairs"),
+                "idle": (self.last_scan or {}).get("idle"),
+            },
+            "target_watchlist_size": self.settings.watchlist_size,
+        }
 
     def advance_launch_stage(self, target: str) -> dict[str, Any]:
         result = self.launch.advance_stage(target, actor="admin_api")

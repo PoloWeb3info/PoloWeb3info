@@ -36,7 +36,7 @@ def test_conservative_300_table():
     assert cfg["maximum_daily_loss_usdt"] == 6.0
     assert cfg["maximum_open_positions"] == 2
     assert cfg["maximum_leverage"] == 3.0
-    assert cfg["maximum_coins_watched"] == 10
+    assert cfg["maximum_coins_watched"] == 50
     assert cfg["martingale"] is False
     assert cfg["unlimited_averaging"] is False
     assert cfg["live_trading_initially"] is False

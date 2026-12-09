@@ -248,8 +248,12 @@ def health() -> dict:
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
-        "architecture": "phase8_security_testing_launch_free",
+        "architecture": "phase8_security_testing_launch_free_live",
         "step": "8.6",
+        "live_armed": settings.live_armed,
+        "user_live_yes": settings.user_live_yes,
+        "live_orders_enabled": settings.live_orders_enabled,
+        "watchlist_size": settings.watchlist_size,
         "steps": [
             "3.1",
             "3.2",
@@ -500,6 +504,44 @@ def free_architecture(
     """Step 8.6 — Free / Zero Paid Subscription Architecture policy."""
     _require(authorization, x_session_token)
     return _safe_json({"ok": True, **hub.free_architecture_snapshot()})
+
+
+@app.get("/api/live/status")
+def live_status_api(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    _require(authorization, x_session_token)
+    return _safe_json(hub.live_status())
+
+
+@app.post("/api/live/test")
+def live_test_api(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Signed Binance connectivity + listenKey + Pusher ping. Does not place orders."""
+    _require_admin(authorization, x_session_token)
+    return _safe_json(hub.run_live_connectivity_test())
+
+
+@app.post("/api/live/yes")
+def live_yes_api(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Record explicit admin yes for live trading."""
+    _require_admin(authorization, x_session_token)
+    return _safe_json({"ok": True, **hub.confirm_live_yes()})
+
+
+@app.get("/api/signals")
+def signals_api(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    _require(authorization, x_session_token)
+    return _safe_json(hub.signal_board())
 
 
 @app.post("/api/launch/stage")

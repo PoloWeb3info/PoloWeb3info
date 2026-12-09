@@ -1,4 +1,4 @@
-"""Execution Engine — paper placement now; live Binance blocked until Phase 8 yes."""
+"""Execution Engine — paper by default; live Binance when armed + user yes + live orders."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from ai_futures_pro.execution.safety import (
     TradeExecutionSafety,
     parse_symbol_filters,
 )
+from ai_futures_pro.market_data.binance_private import BinancePrivateClient
 
 
 class ExecutionEngine:
@@ -20,11 +21,17 @@ class ExecutionEngine:
         broker: PaperBroker,
         *,
         live_armed: bool = False,
+        live_orders_enabled: bool = False,
+        user_live_yes: bool = False,
+        private_client: BinancePrivateClient | None = None,
         safety: TradeExecutionSafety | None = None,
         symbol_filters: dict[str, dict[str, Any]] | None = None,
     ):
         self.broker = broker
         self.live_armed = live_armed
+        self.live_orders_enabled = bool(live_orders_enabled)
+        self.user_live_yes = bool(user_live_yes)
+        self.private = private_client
         self.safety = safety or TradeExecutionSafety()
         self.symbol_filters = symbol_filters or {}
 
@@ -57,11 +64,23 @@ class ExecutionEngine:
         stop_mgmt: dict | None = None,
         leverage: float | None = None,
     ) -> dict[str, Any]:
-        if self.live_armed:
+        live_now = (
+            self.live_armed
+            and self.live_orders_enabled
+            and self.user_live_yes
+            and self.private is not None
+            and self.private.configured
+        )
+        if self.live_armed and not live_now:
             return {
                 "ok": False,
-                "error": "live_blocked_until_phase8_explicit_yes",
+                "error": "live_armed_but_orders_not_enabled",
                 "engine": self.name,
+                "requires": [
+                    "BOT_USER_LIVE_YES=true",
+                    "BOT_LIVE_ORDERS=true",
+                    "binance_api_keys",
+                ],
                 "confirmed": False,
                 "assumed_success": False,
             }
@@ -70,6 +89,45 @@ class ExecutionEngine:
         filt = self.filters_for(symbol)
         fill_qty = float(qty) if qty is not None else (notional / entry if entry else 0.0)
         required_margin = abs(entry * fill_qty) / max(1.0, lev)
+        avail = (
+            float(self.broker.available_margin())
+            if not live_now
+            else None
+        )
+        if live_now:
+            try:
+                acct = self.private.account()
+                avail = float(acct.get("availableBalance") or 0)
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "error": f"live_account_fetch_failed:{exc}",
+                    "engine": self.name,
+                    "assumed_success": False,
+                }
+
+        existing_positions = (
+            self.broker.open_positions_dicts()
+            if not live_now
+            else [
+                {
+                    "symbol": p.get("symbol"),
+                    "qty": abs(float(p.get("positionAmt") or 0)),
+                    "side": (
+                        "LONG"
+                        if float(p.get("positionAmt") or 0) > 0
+                        else "SHORT"
+                    ),
+                }
+                for p in (self.private.position_risk() if self.private else [])
+                if abs(float(p.get("positionAmt") or 0)) > 0
+            ]
+        )
+        existing_orders = (
+            self.broker.working_orders(symbol)
+            if not live_now
+            else (self.private.open_orders(symbol) if self.private else [])
+        )
 
         preflight = self.safety.preflight(
             symbol=symbol,
@@ -78,14 +136,14 @@ class ExecutionEngine:
             qty=fill_qty,
             notional=notional if notional else entry * fill_qty,
             mark_price=mark_price if mark_price is not None else entry,
-            available_margin=self.broker.available_margin(),
+            available_margin=float(avail or 0),
             required_margin=required_margin,
             position_mode=self.broker.position_mode,
             leverage=lev,
             max_leverage=float(filt.get("max_leverage") or DEFAULT_FILTERS["max_leverage"]),
             filters=filt,
-            existing_positions=self.broker.open_positions_dicts(),
-            existing_orders=self.broker.working_orders(symbol),
+            existing_positions=existing_positions,
+            existing_orders=existing_orders,
         )
         if not preflight.get("ok"):
             return {
@@ -97,13 +155,69 @@ class ExecutionEngine:
                 "failed": preflight.get("failed"),
                 "confirmed": False,
                 "assumed_success": False,
-                "mode": "paper",
+                "mode": "live" if live_now else "paper",
             }
 
         q = preflight.get("quantized") or {}
         use_price = float(q.get("price") or entry)
         use_qty = float(q.get("qty") or fill_qty)
         use_notional = use_price * use_qty
+
+        if live_now:
+            order_side = "BUY" if str(side).upper() == "LONG" else "SELL"
+            try:
+                exchange_order = self.private.place_order(
+                    symbol=symbol.upper(),
+                    side=order_side,
+                    type="MARKET",
+                    quantity=use_qty,
+                    newOrderRespType="RESULT",
+                )
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "error": f"live_order_rejected:{exc}",
+                    "engine": self.name,
+                    "mode": "live",
+                    "safety": preflight,
+                    "assumed_success": False,
+                    "confirmed": False,
+                }
+            ack = self.safety.acknowledge(
+                preflight=preflight,
+                exchange_response={
+                    "ok": True,
+                    "orderId": exchange_order.get("orderId"),
+                    "status": exchange_order.get("status"),
+                    "avgPrice": exchange_order.get("avgPrice"),
+                    "executedQty": exchange_order.get("executedQty"),
+                    "raw": exchange_order,
+                },
+            )
+            return {
+                "engine": self.name,
+                "mode": "live",
+                "step": "6.5",
+                "safety": preflight,
+                "confirmation": ack,
+                "confirmed": bool(ack.get("confirmed")),
+                "assumed_success": False,
+                "ok": bool(ack.get("ok")),
+                "order_id": exchange_order.get("orderId"),
+                "exchange_order": {
+                    "orderId": exchange_order.get("orderId"),
+                    "status": exchange_order.get("status"),
+                    "avgPrice": exchange_order.get("avgPrice"),
+                    "executedQty": exchange_order.get("executedQty"),
+                    "symbol": exchange_order.get("symbol"),
+                    "side": exchange_order.get("side"),
+                },
+                "stop": stop,
+                "take_profits": tps,
+                "multi_tp": multi_tp,
+                "stop_mgmt": stop_mgmt,
+                "error": None if ack.get("ok") else (ack.get("error") or "live_ack_failed"),
+            }
 
         # Paper stand-in for exchange — only success after confirmation payload
         raw = self.broker.open_paper(

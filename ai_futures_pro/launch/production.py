@@ -77,7 +77,7 @@ CONSERVATIVE_300: dict[str, Any] = {
     "maximum_daily_loss_usdt": 6.0,  # 2% of 300
     "maximum_open_positions": 2,
     "maximum_leverage": 3.0,
-    "maximum_coins_watched": 10,
+    "maximum_coins_watched": 50,
     "simultaneous_active_strategies_min": 2,
     "simultaneous_active_strategies_max": 3,
     "trading_mode": "selective",
@@ -154,7 +154,10 @@ class ProductionLaunch:
             "events": [],
         }
         self._load()
-        # Hard rule: live initially disabled
+        # Restore persisted user yes (explicit approval)
+        if (self._state.get("approvals") or {}).get("user_live_yes"):
+            self.user_live_yes = True
+        # Hard rule: live initially disabled unless permitted
         if not self._live_permitted():
             self._state["live_trading_enabled"] = False
             if self._state.get("stage") in {"live_pilot", "production"}:
@@ -192,9 +195,28 @@ class ProductionLaunch:
         )
         self._state["events"] = self._state["events"][-100:]
 
+    def set_user_live_yes(self, yes: bool = True, *, actor: str = "admin") -> dict[str, Any]:
+        with self._lock:
+            self.user_live_yes = bool(yes)
+            self._state.setdefault("approvals", {})["user_live_yes"] = bool(yes)
+            self._state["approvals"]["user_live_yes_at"] = time.time()
+            self._state["approvals"]["user_live_yes_actor"] = actor
+            self._note("user_live_yes", yes=bool(yes), actor=actor)
+            if not self._live_permitted():
+                self._state["live_trading_enabled"] = False
+            self._persist()
+            return {
+                "ok": True,
+                "user_live_yes": self.user_live_yes,
+                "live_permitted": self._live_permitted(),
+            }
+
     def _live_permitted(self) -> bool:
+        approved = self.user_live_yes or bool(
+            (self._state.get("approvals") or {}).get("user_live_yes")
+        )
         return (
-            self.user_live_yes
+            bool(approved)
             and self.live_armed
             and self.trading_enabled
             and not self.paper_mode

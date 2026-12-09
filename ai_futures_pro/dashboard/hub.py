@@ -150,3 +150,18 @@ class Hub:
 
     def free_architecture_snapshot(self) -> dict[str, Any]:
         return self.core.free_architecture_snapshot()
+
+    def live_status(self) -> dict[str, Any]:
+        return self.core.live_status()
+
+    def run_live_connectivity_test(self) -> dict[str, Any]:
+        return self.core.run_live_connectivity_test()
+
+    def signal_board(self) -> dict[str, Any]:
+        return self.core.signal_board()
+
+    def confirm_live_yes(self) -> dict[str, Any]:
+        result = self.core.launch.set_user_live_yes(True, actor="admin_api")
+        self.core.execution.user_live_yes = True
+        self.core.audit.log_action("user_live_yes", result)
+        return result
