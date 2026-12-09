@@ -18,6 +18,7 @@ from ai_futures_pro.dashboard.hub import Hub
 from ai_futures_pro.security.api_security import client_ip_from_headers
 from ai_futures_pro.security.auth import AUTH_FEATURES, AuthSessions
 from ai_futures_pro.security.redact import install_redacting_filter, sanitize_mapping
+from ai_futures_pro.architecture.free_only import FREE_ONLY_POLICY, FREE_STACK
 from ai_futures_pro.launch.production import LAUNCH_STAGES
 from ai_futures_pro.testing.center import TESTING_SUITES
 
@@ -247,8 +248,8 @@ def health() -> dict:
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
-        "architecture": "phase8_security_testing_launch",
-        "step": "8.5",
+        "architecture": "phase8_security_testing_launch_free",
+        "step": "8.6",
         "steps": [
             "3.1",
             "3.2",
@@ -284,7 +285,10 @@ def health() -> dict:
             "8.3",
             "8.4",
             "8.5",
+            "8.6",
         ],
+        "free_only": True,
+        "zero_paid_subscription": True,
         "auth": {
             "features": list(AUTH_FEATURES),
             "hash_alg": "argon2id",
@@ -314,6 +318,13 @@ def health() -> dict:
             "stage": hub.core.launch.stage,
             "live_trading_initially": False,
             "stages": list(LAUNCH_STAGES),
+        },
+        "free_architecture": {
+            "step": "8.6",
+            "zero_paid_subscription": True,
+            "policy_rules": len(FREE_ONLY_POLICY),
+            "stack_services": len(FREE_STACK),
+            "rule": "skip_trade_on_missing_free_data_never_fake",
         },
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -463,6 +474,7 @@ def state(
     st["websocket_reliability"] = hub.websocket_reliability()
     st["testing"] = hub.testing_snapshot()
     st["production_launch"] = hub.production_launch_snapshot()
+    st["free_architecture"] = hub.free_architecture_snapshot()
     return _safe_json(st)
 
 
@@ -478,6 +490,16 @@ def launch_status(
     """Step 8.5 — Production Launch sequence + $300 conservative profile."""
     _require(authorization, x_session_token)
     return _safe_json({"ok": True, **hub.production_launch_snapshot()})
+
+
+@app.get("/api/architecture/free")
+def free_architecture(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.6 — Free / Zero Paid Subscription Architecture policy."""
+    _require(authorization, x_session_token)
+    return _safe_json({"ok": True, **hub.free_architecture_snapshot()})
 
 
 @app.post("/api/launch/stage")
@@ -1199,18 +1221,33 @@ def architecture(
             "snapshot": st.get("production_launch") or hub.production_launch_snapshot(),
             "rule": "live_disabled_until_user_yes_conservative_300_not_profit_guarantee",
         },
+        "free_architecture": {
+            "step": "8.6",
+            "engine": "free_only_architecture_v1",
+            "endpoint": "/api/architecture/free",
+            "zero_paid_subscription": True,
+            "policy": dict(FREE_ONLY_POLICY),
+            "stack": dict(FREE_STACK),
+            "actions": ["GET /api/architecture/free"],
+            "snapshot": st.get("free_architecture") or hub.free_architecture_snapshot(),
+            "rule": "skip_trade_on_missing_free_data_never_fake",
+            "allowed_market_costs": ["exchange_trading_fee", "funding_fee"],
+        },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
         "tech": {
             "python": True,
             "fastapi": True,
-            "postgresql": "optional_via_DATABASE_URL",
+            "postgresql": "optional_self_hosted_free",
             "sqlite_default": True,
-            "redis": "optional_via_REDIS_URL",
-            "websocket": "reliability_v1_paper_simulated",
-            "admin_ui": "fastapi_static_reactish",
-            "binance": True,
-            "coinglass": "key_optional",
+            "redis": "optional_self_hosted_free",
+            "websocket": "binance_free_reliability_v1",
+            "admin_ui": "self_hosted_fastapi_static",
+            "binance": "free_public_api",
+            "coinglass": "optional_free_or_unused_never_paid",
+            "tradingview": "own_indicator_implementation",
+            "ai": "local_open_source_no_paid_api",
+            "paid_subscription": False,
         },
         "futures_data_collection": {
             "fields": [

@@ -186,10 +186,17 @@ class FuturesIntelligenceEngine:
                 used_fallback=ls_fb,
             )
 
+        # Step 8.6 — CoinGlass is optional free/alternative only; never require a paid plan.
+        # Own liquidation intelligence (Binance free data) is primary.
         if self.coinglass_api_key:
             coinglass = {
                 "status": "key_present_not_wired",
-                "note": "Live CoinGlass HTTP wiring lands in a later step",
+                "paid_plan_required": False,
+                "note": (
+                    "Optional free/alternative enrichment only — "
+                    "paid CoinGlass plan is forbidden by free-only policy. "
+                    "Own liquidation intelligence remains primary."
+                ),
             }
             source_rows["coinglass"] = record_source_fetch(
                 name="coinglass",
@@ -199,13 +206,17 @@ class FuturesIntelligenceEngine:
             )
         else:
             coinglass = {
-                "status": "stub",
-                "note": "Set COINGLASS_API_KEY for derivatives enrichment",
+                "status": "unused_free_policy",
+                "paid_plan_required": False,
+                "note": (
+                    "No CoinGlass key — using Binance free market data + "
+                    "own liquidation intelligence (not CoinGlass paid heatmap parity)."
+                ),
             }
             source_rows["coinglass"] = record_source_fetch(
                 name="coinglass",
                 ok=False,
-                error="stub_no_key",
+                error="unused_free_policy",
                 missing_fields=["liquidations", "liquidation_heatmap"],
             )
         source_rows["force_order_ws"] = record_source_fetch(

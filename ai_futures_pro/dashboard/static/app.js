@@ -938,6 +938,46 @@ async function launchReapplyRisk() {
   await refresh();
 }
 
+function renderFreeArchitecture(state) {
+  const page = state.free_architecture || {};
+  const audit = page.import_audit || {};
+  if ($("freePaidApi")) $("freePaidApi").textContent = page.paid_api_required ? "YES" : "None";
+  if ($("freePaidAi")) $("freePaidAi").textContent = page.paid_ai_required ? "YES" : "None";
+  if ($("freeCg")) {
+    const cg = page.coinglass || {};
+    $("freeCg").textContent = cg.paid_plan_required ? "PAID (bad)" : "Free/Unused";
+  }
+  if ($("freeFake")) $("freeFake").textContent = "Forbidden";
+  if ($("freeMiss")) $("freeMiss").textContent = "Skip Trade";
+  if ($("freeAudit")) {
+    $("freeAudit").textContent = audit.compliant === false ? "VIOLATION" : "OK";
+  }
+  if ($("freeArchMeta")) {
+    $("freeArchMeta").textContent =
+      page.limitation ||
+      "Binance free data · local ML · own indicators · skip on missing data";
+  }
+  if ($("freeArchNote")) {
+    $("freeArchNote").textContent =
+      "Exchange trading fee & funding fee allowed — not subscriptions. " +
+      "Own liquidation intel ≠ CoinGlass paid heatmap.";
+  }
+  const ol = $("freePolicyList");
+  if (ol) {
+    const policy = page.policy || {};
+    const keys = Object.keys(policy).sort((a, b) => Number(a) - Number(b));
+    ol.innerHTML = keys.map((k) => `<li>${policy[k]}</li>`).join("") || "<li>—</li>";
+  }
+  const tbody = $("freeStackTable") && $("freeStackTable").querySelector("tbody");
+  if (tbody) {
+    const stack = page.free_stack || {};
+    const rows = Object.entries(stack);
+    tbody.innerHTML = rows
+      .map(([svc, use]) => `<tr><td>${svc}</td><td>${use}</td></tr>`)
+      .join("") || `<tr><td colspan="2">—</td></tr>`;
+  }
+}
+
 function renderTesting(state) {
   const page = state.testing || {};
   const last = page.last_run || {};
@@ -1578,13 +1618,14 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 8} · step 8.5 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · step 8.6 · free-only · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderAdminAuth(state);
   renderApiSecurity(state);
   renderWsReliability(state);
   renderTesting(state);
   renderProductionLaunch(state);
+  renderFreeArchitecture(state);
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);

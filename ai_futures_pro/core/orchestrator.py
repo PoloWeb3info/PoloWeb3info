@@ -31,6 +31,7 @@ from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.market_data.engine import MarketDataEngine
 from ai_futures_pro.market_data.ws_reliability import WebSocketReliability
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
+from ai_futures_pro.architecture.free_only import FreeOnlyArchitecture
 from ai_futures_pro.launch.production import ProductionLaunch
 from ai_futures_pro.testing.center import TestingCenter
 from ai_futures_pro.positions.manager import PositionManager
@@ -47,7 +48,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.4"
+    VERSION = "0.8.5"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -107,6 +108,8 @@ class CoreOrchestrator:
             live_armed=settings.live_armed,
             user_live_yes=False,  # hard rule: never without explicit yes
         )
+        # Step 8.6 — Free / Zero Paid Subscription Architecture
+        self.free_architecture = FreeOnlyArchitecture()
 
         self.market_data = MarketDataEngine(self.client, self.cache)
         self.candles = CandleEngine()
@@ -290,6 +293,7 @@ class CoreOrchestrator:
             "WebSocket Reliability 8.3": self.ws_reliability.name,
             "Testing Center 8.4": self.testing.name,
             "Production Launch 8.5": self.launch.name,
+            "Free Architecture 8.6": self.free_architecture.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -843,6 +847,9 @@ class CoreOrchestrator:
 
     def production_launch_snapshot(self) -> dict[str, Any]:
         return self.launch.snapshot(capital=float(self.broker.capital))
+
+    def free_architecture_snapshot(self) -> dict[str, Any]:
+        return self.free_architecture.snapshot()
 
     def advance_launch_stage(self, target: str) -> dict[str, Any]:
         result = self.launch.advance_stage(target, actor="admin_api")
@@ -1434,7 +1441,7 @@ class CoreOrchestrator:
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
                 "phase": 8,
-                "architecture": "phase8_security_testing_launch",
+                "architecture": "phase8_security_testing_launch_free",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),
@@ -1469,6 +1476,7 @@ class CoreOrchestrator:
                 "production_launch": self.launch.snapshot(
                     capital=float(self.broker.capital)
                 ),
+                "free_architecture": self.free_architecture.snapshot(),
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1576,6 +1584,22 @@ class CoreOrchestrator:
                 return {"ok": False, "error": "wait_only"}
             if rep.get("signal_cancelled"):
                 return {"ok": False, "error": "signal_cancelled_data_quality"}
+            # Step 8.6 — free-only: never trade on missing/fake free market data
+            free_gate = self.free_architecture.trade_gate(
+                report=rep,
+                futures_intel=rep.get("futures_intel")
+                if isinstance(rep.get("futures_intel"), dict)
+                else None,
+            )
+            if not free_gate.get("allowed"):
+                return {
+                    "ok": False,
+                    "error": "free_architecture_gate_blocked",
+                    "step": "8.6",
+                    "free_gate": free_gate,
+                    "assumed_success": False,
+                    "rule": "skip_trade_on_missing_free_data_never_fake",
+                }
             smatch = rep.get("strategy_match") or self.strategies.match_report(rep)
             if smatch.get("blocked_by_disabled_strategies"):
                 return {

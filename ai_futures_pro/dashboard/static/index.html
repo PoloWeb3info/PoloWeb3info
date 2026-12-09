@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=14" />
+  <link rel="stylesheet" href="/static/app.css?v=15" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 8 — Security · Testing · Production Launch</p>
+    <p class="eyebrow">Phase 8 — Security · Testing · Launch · Free Architecture</p>
     <h1>AI Expert Futures Trading System</h1>
-    <p class="sub">Argon2id · secure session · 2FA · rate limit · paper</p>
+    <p class="sub">Argon2id · free-only stack · zero paid API · paper</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <input id="totp" type="text" inputmode="numeric" placeholder="2FA code (if enabled)" autocomplete="one-time-code" class="hidden" />
@@ -197,6 +197,40 @@
           <table class="th-table" id="launchTable">
             <thead>
               <tr><th>#</th><th>Stage</th><th>Now</th><th>Live</th><th>Notes</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="admin-auth" id="freeArch" aria-label="Free Architecture">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.6 — Free / Zero Paid Subscription</p>
+          <h2>Free-Only Architecture</h2>
+          <p id="freeArchMeta" class="muted">Binance free data · local ML · own indicators · self-hosted dashboard</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Paid API</span><strong id="freePaidApi">None</strong></div>
+          <div><span>Paid AI</span><strong id="freePaidAi">None</strong></div>
+          <div><span>CoinGlass</span><strong id="freeCg">Free/Unused</strong></div>
+          <div><span>Fake Data</span><strong id="freeFake">Forbidden</strong></div>
+          <div><span>Missing Data</span><strong id="freeMiss">Skip Trade</strong></div>
+          <div><span>Audit</span><strong id="freeAudit">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Policy (10)</h3>
+          <p id="freeArchNote" class="muted">Exchange trading fee &amp; funding fee allowed — not subscriptions.</p>
+          <ol id="freePolicyList" class="muted" style="margin:0.5rem 0 0;padding-left:1.2rem;font-size:0.85rem;line-height:1.45"></ol>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Free Stack</h3>
+          <table class="th-table" id="freeStackTable">
+            <thead>
+              <tr><th>Service</th><th>Our use</th></tr>
             </thead>
             <tbody></tbody>
           </table>

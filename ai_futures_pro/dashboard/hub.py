@@ -147,3 +147,6 @@ class Hub:
 
     def reapply_conservative_risk(self) -> dict[str, Any]:
         return self.core.reapply_conservative_risk()
+
+    def free_architecture_snapshot(self) -> dict[str, Any]:
+        return self.core.free_architecture_snapshot()
