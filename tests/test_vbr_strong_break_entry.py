@@ -68,7 +68,7 @@ def test_strong_break_on_forming_candle_only() -> None:
 
 
 def test_extended_break_does_not_chase_past_hh_ll() -> None:
-    """Close far past HH/LL → miss chase; wait retouch at break level."""
+    """Close far past HH/LL → arm waiting_retest (place later in ±0.05%), not hard miss."""
     rows = _base_with_resistance()
     rows.append(_c(40, 98, 120, 97.8, 118.0, v=400))
     snap = compute_breakout_retest(
@@ -84,9 +84,9 @@ def test_extended_break_does_not_chase_past_hh_ll() -> None:
         require_hh_ll=False,
     )
     assert snap.ok is False
-    assert snap.reason == "vbr_entry_zone_missed"
-    assert "no_chase_past_hh_ll" in snap.rejects
-    assert "wait_retouch_at_level" in snap.notes
+    assert snap.reason == "vbr_waiting_retest"
+    assert "wait_place_in_band" in snap.rejects
+    assert "wait_place_zone_0.05pct" in snap.notes
     assert snap.signal_id is not None
 
 

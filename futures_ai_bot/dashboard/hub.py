@@ -945,28 +945,20 @@ class BotHub:
             )
             consume_meta["gate"] = "signal_already_placed"
 
-        # Left breakout entry zone → miss this signal forever (one signal → one shot)
-        if (
-            str(vbr.reason or "") == "vbr_entry_zone_missed"
-            and live_sid
-            and live_sid not in hard_ids
-        ):
-            from futures_ai_bot.analysis.consumed_signals import record_consumed
-
-            self._consumed_signals = record_consumed(
-                self._consumed_signals,
-                symbol=sym,
-                signal_id=str(live_sid),
-                now=now_ts,
-            )
-            self.persist_consumed_signals()
-            consume_meta["gate"] = "entry_zone_missed"
-            consume_meta["hard_blocked"] = True
+        # Outside ±0.05% on break bar is waiting_retest / place-band wait — do NOT consume.
+        # Place gate (vbr_level_price_miss) blocks orders until mark re-enters the band.
+        if str(vbr.reason or "") == "vbr_entry_zone_missed" and live_sid:
+            consume_meta["gate"] = "wait_place_in_band"
+            consume_meta["hard_blocked"] = False
             await self.log_activity(
-                f"signal_missed {sym} id={live_sid} — left entry zone after breakout "
-                "(one signal, no chase)",
-                level="warn",
-                extra={"symbol": sym, "signal_id": live_sid, "event": "entry_zone_missed"},
+                f"wait_place_zone {sym} id={live_sid} — signal ok path waits for "
+                "mark inside VBR ±0.05% (not consumed)",
+                level="info",
+                extra={
+                    "symbol": sym,
+                    "signal_id": live_sid,
+                    "event": "wait_place_in_band",
+                },
             )
 
         mark = float(candles_s[-1].get("close") or 0)

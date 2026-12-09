@@ -310,13 +310,33 @@
       },
       need_vbr_level_price: {
         icon: "EZ",
-        cls: "bad",
-        text: "Mark not at VBR level ±0.05% — no place",
+        cls: "wait",
+        text: "Waiting mark inside VBR ±0.05% to place",
       },
       vbr_level_price_miss: {
         icon: "EZ",
-        cls: "bad",
-        text: "Order blocked — price outside VBR ±0.05%",
+        cls: "wait",
+        text: "Signal ok — place when price returns to VBR ±0.05%",
+      },
+      wait_place_in_band: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Waiting place zone VBR ±0.05%",
+      },
+      "wait_place_zone_0.05pct": {
+        icon: "EZ",
+        cls: "wait",
+        text: "Break armed — place only inside ±0.05%",
+      },
+      signal_1m_ok: {
+        icon: "1m",
+        cls: "ok",
+        text: "1m strong confirm — signal ready",
+      },
+      place_when_in_0.05pct_band: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Place only when mark is in VBR ±0.05%",
       },
       vbr_choch_and: { icon: "VC", cls: "wait", text: "CHoCH removed — unused" },
       vbr_choch_confirmed: { icon: "VC", cls: "wait", text: "CHoCH removed — unused" },
@@ -395,15 +415,19 @@
       },
       entry_zone_miss: {
         icon: "EZ",
-        cls: "bad",
-        text: "Left entry zone — trade missed",
+        cls: "wait",
+        text: "Outside place band — waiting return to ±0.05%",
       },
       vbr_entry_zone_missed: {
         icon: "EZ",
-        cls: "bad",
-        text: "Breakout left small range — miss (no chase)",
+        cls: "wait",
+        text: "Outside ±0.05% — wait place zone (not a hard miss)",
       },
-      left_entry_zone: { icon: "EZ", cls: "bad", text: "Price left entry zone" },
+      left_entry_zone: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Price left place band — waiting re-entry",
+      },
       trade_missed: { icon: "MS", cls: "bad", text: "Trade missed for this signal" },
       no_retest: { icon: "VB", cls: "ok", text: "Placed without retest (strong break)" },
       tight_sl: { icon: "SL", cls: "ok", text: "Tight SL at level + ATR risk cap" },
@@ -641,11 +665,21 @@
       return { step: "live", side, note: note(side, reason || "place ready") };
     }
 
-    const missReasons = new Set([
+    // Place-band wait is NOT a hard miss — show wait step until mark re-enters ±0.05%
+    const placeWaitReasons = new Set([
       "vbr_entry_zone_missed",
       "left_entry_zone",
-      "no_chase_past_hh_ll",
+      "wait_place_in_band",
       "wait_retouch_at_level",
+      "vbr_level_price_miss",
+      "need_vbr_level_price",
+    ]);
+    if (placeWaitReasons.has(reason) || placeWaitReasons.has(vReason)) {
+      return { step: "vbr", side, note: note(side, volTxt, "wait ±0.05% place") };
+    }
+
+    const missReasons = new Set([
+      "no_chase_past_hh_ll",
       "trade_missed",
       "signal_already_placed",
       "signal_discarded",

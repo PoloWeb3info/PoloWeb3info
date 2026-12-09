@@ -1,4 +1,4 @@
-"""1m strong-candle entry gate for VBR break + retouch at level ±0.05%."""
+"""1m strong-candle SIGNAL gate; ±0.05% is place-only (hub)."""
 
 from __future__ import annotations
 
@@ -69,17 +69,19 @@ def test_break_confirmed_with_1m_strong_near_level() -> None:
     )
     candles = [
         _bar(0, 100.0, 100.02, 99.98, 100.01),
-        _bar(1, 100.0, 100.05, 99.99, 100.04),  # strong, inside ±0.05%
+        _bar(1, 100.0, 100.05, 99.99, 100.04),  # strong 1m
         _bar(2, 100.04, 100.05, 100.03, 100.04),
     ]
     out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert out.ok is True
     assert out.reason == "vbr_strong_break_1m"
     assert out.confirm_tf == "1m"
-    assert "at_vbr_level" in out.notes
+    assert "signal_1m_ok" in out.notes
+    assert "place_when_in_0.05pct_band" in out.notes
 
 
-def test_break_rejects_1m_strong_outside_005() -> None:
+def test_break_signals_1m_strong_even_outside_005() -> None:
+    """1m close outside ±0.05% still signals; place gate is separate."""
     snap = VbrSnapshot(
         ok=True,
         state="ENTRY_SIGNAL",
@@ -95,13 +97,16 @@ def test_break_rejects_1m_strong_outside_005() -> None:
     )
     candles = [
         _bar(0, 100.0, 100.1, 99.9, 100.05),
-        _bar(1, 100.1, 100.5, 100.05, 100.42),  # strong but 0.42% away
+        _bar(1, 100.1, 100.5, 100.05, 100.42),  # strong, 0.42% away from level
         _bar(2, 100.4, 100.5, 100.3, 100.45),
     ]
     out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
-    assert out.ok is False
-    assert out.reason == "vbr_entry_zone_missed"
-    assert "need_vbr_level_price" in out.rejects
+    assert out.ok is True
+    assert out.reason == "vbr_strong_break_1m"
+    assert "signal_1m_ok" in out.notes
+    assert "place_when_in_0.05pct_band" in out.notes
+    # Place helper still rejects that far mark
+    assert in_place_band(100.42, level_px=100.0, max_place_pct=0.0005) is False
 
 
 def test_retest_hold_needs_1m_confirm() -> None:
@@ -125,7 +130,7 @@ def test_retest_hold_needs_1m_confirm() -> None:
 
     strong = [
         _bar(0, 100.0, 100.02, 99.98, 100.01),
-        _bar(1, 99.98, 100.05, 99.97, 100.04),  # strong bounce inside ±0.05%
+        _bar(1, 99.98, 100.05, 99.97, 100.04),  # strong bounce
         _bar(2, 100.04, 100.05, 100.03, 100.04),
     ]
     out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong, enabled=True, max_place_pct=0.0005)
@@ -168,7 +173,7 @@ def test_1m_retouch_promotes_waiting_break() -> None:
     candles = [
         _recent(0, 100.2, 100.3, 100.1, 100.2),
         _recent(1, 100.1, 100.15, 99.97, 100.0),  # tags HH band
-        _recent(2, 100.0, 100.06, 99.98, 100.04),  # strong bounce inside ±0.05%
+        _recent(2, 100.0, 100.06, 99.98, 100.04),  # strong bounce
         _recent(3, 100.04, 100.05, 100.03, 100.04),  # forming
     ]
     out = apply_1m_entry_gate(
@@ -184,7 +189,8 @@ def test_1m_retouch_promotes_waiting_break() -> None:
     assert out.reason == "vbr_1m_retouch"
     assert out.confirm_tf == "1m"
     assert "fresh_retouch" in out.notes
-    assert "at_vbr_level" in out.notes
+    assert "signal_1m_ok" in out.notes
+    assert "place_when_in_0.05pct_band" in out.notes
 
 
 def test_newest_retouch_wins_over_stale() -> None:
@@ -223,7 +229,7 @@ def test_newest_retouch_wins_over_stale() -> None:
         _t(80, 100.1, 100.2, 99.96, 100.04),  # old strong retouch (stale)
         _t(70, 100.1, 100.15, 100.0, 100.1),
         _t(3, 100.05, 100.1, 99.97, 100.0),  # fresh tag
-        _t(2, 100.0, 100.06, 99.98, 100.04),  # fresh strong in ±0.05%
+        _t(2, 100.0, 100.06, 99.98, 100.04),  # fresh strong
         _t(0, 100.04, 100.05, 100.03, 100.04),  # forming
     ]
     out = apply_1m_entry_gate(

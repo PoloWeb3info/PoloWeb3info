@@ -1,8 +1,8 @@
 """VBR entry gate: strong **1m** candle for break + retouch.
 
 1h HH/LL + vol≥1.5× arms the setup.
-- Strong-break place: strong 1m continuation candle **and** close at VBR level ±0.05%
-- Retouch place: zone tag + strong 1m confirmation candle **and** close at VBR level ±0.05%
+- Signal: fresh strong 1m candle after break / retouch (close does NOT need ±0.05%)
+- Place: only when mark is inside VBR level ±0.05% (hub place gate)
 """
 
 from __future__ import annotations
@@ -162,8 +162,8 @@ def find_retouch_strong(
         atr=atr,
         touch_pct=touch_pct,
     )
-    place_lo, place_hi = place_band(level_px=lvl, max_place_pct=max_place_pct)
-    # Newest-first — old bounce must not hide a fresh 1m confirm (live signal starve bug)
+    # Newest-first — old bounce must not hide a fresh 1m confirm
+    # Signal does NOT require close inside ±0.05% (place gate is separate).
     for i in range(len(window) - 1, -1, -1):
         bar = window[i]
         lo = float(bar.get("low") or 0)
@@ -174,19 +174,17 @@ def find_retouch_strong(
             tagged = hi >= zlo and hi <= zhi
         if not tagged:
             continue
-        # Confirm on touch bar, else next closed bar (newer)
         candidates = [bar]
         if i + 1 < len(window):
             candidates.append(window[i + 1])
-        # Prefer the newest strong candidate
         for cand in reversed(candidates):
             if not is_strong_candle(cand, side=side, min_body_frac=min_body_frac):
                 continue
             c = float(cand.get("close") or 0)
-            # Must reclaim break side inside hard place band (±0.05%)
-            if side == "BUY" and c < place_lo:
+            # Soft reclaim of break side of level (not ±0.05% place band)
+            if side == "BUY" and c < lvl:
                 continue
-            if side == "SELL" and c > place_hi:
+            if side == "SELL" and c > lvl:
                 continue
             return {
                 "time": _t_sec(cand.get("open_time")),
@@ -220,7 +218,7 @@ def apply_1m_entry_gate(
     retouch_touch_pct: float = 0.004,
     max_place_pct: float = 0.0005,
 ) -> VbrSnapshot:
-    """1m strong-candle confirm; place only when close is at VBR level ± max_place_pct."""
+    """1m strong-candle = SIGNAL. Place zone (±0.05%) is enforced only at order time."""
     if not enabled:
         return snap
     if snap.side not in {"BUY", "SELL"}:
@@ -243,14 +241,6 @@ def apply_1m_entry_gate(
 
     level_px = float((snap.level or {}).get("price") or 0)
     place_pct = max(0.0005, float(max_place_pct))
-
-    def _near_level(px: float) -> bool:
-        if level_px <= 0:
-            # Fall back to snap zone if level missing
-            if snap.zone_low is None or snap.zone_high is None:
-                return False
-            return float(snap.zone_low) <= float(px) <= float(snap.zone_high)
-        return in_place_band(px, level_px=level_px, max_place_pct=place_pct)
 
     # --- Already ENTRY from 1h path ---
     if snap.ok and snap.state == "ENTRY_SIGNAL":
@@ -288,26 +278,7 @@ def apply_1m_entry_gate(
                 confirm_time=None,
                 score=0.0,
             )
-        # Hard: confirm close must be at VBR level ±0.05%
-        if not _near_level(float(hit["close"])):
-            return replace(
-                snap,
-                ok=False,
-                state="BREAK_WATCH",
-                reason="vbr_entry_zone_missed",
-                rejects=("left_entry_zone", "no_chase_past_hh_ll", "need_vbr_level_price"),
-                notes=tuple(
-                    [
-                        *snap.notes,
-                        "1m_too_far_from_level",
-                        "wait_retouch_at_level",
-                        f"place_band_pct={place_pct * 100:.3f}",
-                    ]
-                ),
-                confirm_time=None,
-                score=0.0,
-                late_pump=True,
-            )
+        # Signal only — do NOT require 1m close inside ±0.05% (place gate is separate)
         markers = list(snap.markers or [])
         markers.append(
             {
@@ -331,7 +302,8 @@ def apply_1m_entry_gate(
                     *snap.notes,
                     path_note,
                     "entry_gate",
-                    "at_vbr_level",
+                    "signal_1m_ok",
+                    "place_when_in_0.05pct_band",
                     f"place_band_pct={place_pct * 100:.3f}",
                 ]
             ),
@@ -395,26 +367,7 @@ def apply_1m_entry_gate(
                 confirm_tf=retouch_tf,
             )
 
-        # Hard place band at VBR level ±0.05% (not the wide detection band)
-        if not _near_level(float(hit["close"] or 0)):
-            return replace(
-                snap,
-                ok=False,
-                state="BREAK_WATCH",
-                reason="vbr_entry_zone_missed",
-                rejects=("retouch_too_far_from_level", "no_chase_past_hh_ll", "need_vbr_level_price"),
-                notes=tuple(
-                    [
-                        *snap.notes,
-                        "stale_or_extended_retouch",
-                        "wait_near_level_bounce",
-                        f"place_band_pct={place_pct * 100:.3f}",
-                    ]
-                ),
-                confirm_tf=retouch_tf,
-                late_pump=True,
-            )
-
+        # Signal only — 1m strong after retouch; ±0.05% is place-time only
         markers = list(snap.markers or [])
         markers.append(
             {
@@ -454,9 +407,10 @@ def apply_1m_entry_gate(
                     *snap.notes,
                     "break_ok",
                     "1m_retouch",
-                    "1m_confirm_entry",
+                    "1m_confirm_signal",
                     "fresh_retouch",
-                    "at_vbr_level",
+                    "signal_1m_ok",
+                    "place_when_in_0.05pct_band",
                     f"place_band_pct={place_pct * 100:.3f}",
                     f"vol={float(snap.break_volume_ratio or 0):.2f}",
                 ]

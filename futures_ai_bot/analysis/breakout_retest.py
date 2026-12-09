@@ -504,7 +504,7 @@ def compute_breakout_retest(
     allow_retest_entry: bool = True,  # retouch/retest place (1m confirm gated upstream)
     break_entry_max_age_bars: int = 0,  # 0 = only forming break candle (no next-bar signal)
     break_sl_atr: float = 0.15,
-    entry_zone_atr: float = 0.45,  # place only inside level ± this; outside = miss
+    entry_zone_atr: float = 0.45,  # legacy pad; hard place band uses max_chase_pct (±0.05%)
     max_risk_atr: float = 0.75,
     max_risk_pct: float | None = None,  # e.g. $0.55 / $30 notional ≈ 1.83%
     rr_tp: float = 1.5,
@@ -1599,19 +1599,19 @@ def _strong_break_snapshot(
             chart_lines=lines,
             markers=markers,
         )
-    # Outside VBR level ± chase% → no place; wait retouch back to level
+    # Outside ±place band on break bar → still arm setup (signal via 1m); place waits for zone
     if mark < float(entry_lo) or mark > float(entry_hi):
         ext = abs(mark - level_px) / atr if atr else 0.0
         return VbrSnapshot(
             ok=False,
             state="BREAK_WATCH",
             side=side,
-            reason="vbr_entry_zone_missed",
-            rejects=["left_entry_zone", "no_chase_past_hh_ll"],
+            reason="vbr_waiting_retest",
+            rejects=["wait_place_in_band", "no_chase_past_hh_ll"],
             notes=(
                 "break_ok",
-                "entry_zone_miss",
-                "wait_retouch_at_level",
+                "strong_break_armed",
+                "wait_place_zone_0.05pct",
                 f"vol={vol_r:.2f}",
                 f"ext_atr={ext:.2f}",
             ),
