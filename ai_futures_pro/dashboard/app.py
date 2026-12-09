@@ -29,7 +29,7 @@ auth = AuthSessions(
     settings.admin_username, settings.admin_password, settings.session_secret
 )
 hub = Hub(settings)
-app = FastAPI(title="AI Expert Futures Trading System", version="0.3.2")
+app = FastAPI(title="AI Expert Futures Trading System", version="0.3.3")
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
@@ -78,14 +78,14 @@ def health() -> dict:
         "ok": True,
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
-        "version": "0.3.2",
+        "version": "0.3.3",
         "phase": 3,
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase3_candle_behavior",
-        "step": "3.3",
-        "steps": ["3.1", "3.2", "3.3"],
+        "step": "3.4",
+        "steps": ["3.1", "3.2", "3.3", "3.4"],
         "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
         "app_root": str(settings.app_root),
@@ -125,8 +125,8 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 3,
         "version": st.get("version"),
-        "step": "3.3",
-        "steps": ["3.1", "3.2", "3.3"],
+        "step": "3.4",
+        "steps": ["3.1", "3.2", "3.3", "3.4"],
         "components": st.get("architecture_map"),
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
@@ -203,6 +203,25 @@ def architecture(
                 "level_touch_alone_never_places",
                 "liquidity_sweep_requires_structure_confirmation",
             ],
+        },
+        "technical_indicators": {
+            "set": [
+                "EMA 9",
+                "EMA 21",
+                "EMA 50",
+                "EMA 200",
+                "RSI 14",
+                "MACD",
+                "ATR 14",
+                "VWAP",
+                "Bollinger Bands",
+                "ADX",
+                "Stochastic RSI",
+                "Volume MA",
+            ],
+            "feature_selection": True,
+            "correlation_analysis": True,
+            "rule": "correlated_indicators_count_once_per_family",
         },
         "resource_rule": "Calculations run on candle close, event triggers, and configured intervals — not every tick.",
     }

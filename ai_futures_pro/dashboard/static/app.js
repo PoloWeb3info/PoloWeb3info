@@ -167,6 +167,33 @@ function renderDetail(state) {
       ? `Sweep + structure confirmed · ${(sc.reasons || []).join(", ")}`
       : `Level touch alone never places · ${(sc.reasons || ["waiting sweep+CHoCH/BOS"]).join(", ")}`;
   }
+  const tech = r.technical || (r.layers || {}).technical || {};
+  const ind = tech.indicators || {};
+  const fs = tech.feature_selection || {};
+  if ($("techBox")) {
+    $("techBox").innerHTML = [
+      ["EMA9", ind.ema9 != null ? Number(ind.ema9).toFixed(4) : "—"],
+      ["EMA21", ind.ema21 != null ? Number(ind.ema21).toFixed(4) : "—"],
+      ["EMA50", ind.ema50 != null ? Number(ind.ema50).toFixed(4) : "—"],
+      ["EMA200", ind.ema200 != null ? Number(ind.ema200).toFixed(4) : "—"],
+      ["RSI14", ind.rsi14 != null ? Number(ind.rsi14).toFixed(1) : "—"],
+      ["MACD hist", ind.macd_hist != null ? Number(ind.macd_hist).toFixed(5) : "—"],
+      ["ATR14", ind.atr14 != null ? Number(ind.atr14).toFixed(5) : "—"],
+      ["VWAP", ind.vwap != null ? Number(ind.vwap).toFixed(4) : "—"],
+      ["ADX", ind.adx != null ? Number(ind.adx).toFixed(1) : "—"],
+      ["StochRSI", ind.stoch_rsi_k != null ? Number(ind.stoch_rsi_k).toFixed(1) : "—"],
+      ["Vol MA", ind.rel_volume != null ? Number(ind.rel_volume).toFixed(2) + "x" : "—"],
+      ["Tech bias", (tech.tech_score || {}).bias],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("techNote")) {
+    const dropped = (fs.dropped_as_redundant || []).map((x) => x.feature).join(", ");
+    $("techNote").textContent = dropped
+      ? `Feature selection · kept ${(fs.selected || []).join(", ")} · dropped redundant: ${dropped}`
+      : `Feature selection · kept ${(fs.selected || []).join(", ") || "—"} · correlated indicators count once`;
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -179,6 +206,7 @@ function renderDetail(state) {
       market_structure: ms,
       liquidity: liq,
       smart_money: sm,
+      technical: tech,
       reasons: r.reasons,
       structure: r.structure,
       momentum: r.momentum,

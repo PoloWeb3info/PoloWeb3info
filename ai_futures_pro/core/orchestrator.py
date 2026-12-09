@@ -33,7 +33,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.3.2"
+    VERSION = "0.3.3"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -104,6 +104,7 @@ class CoreOrchestrator:
             "Candle Anatomy 3.1": "candle_behavior_v1",
             "Market Structure 3.2": "market_structure_v2",
             "Liquidity & SMC 3.3": "liquidity_smart_money_v1",
+            "Technical Indicators 3.4": "technical_indicator_v1",
             "Futures Intelligence": self.futures_intel.name,
             "Technical Engine": self.technical.name,
             "Price Action Engine": self.price_action.name,

@@ -13,6 +13,37 @@ from ai_futures_pro.price_action.engine import PriceActionEngine
 from ai_futures_pro.technical.engine import TechnicalEngine
 
 
+_BULL = {
+    "structure_bull",
+    "candle_bull",
+    "zone_demand",
+    "volume",
+    "pattern_bull",
+    "liquidity_bull",
+    "tech_trend_bull",
+    "tech_momentum_bull",
+    "tech_volume_price_bull",
+}
+_BEAR = {
+    "structure_bear",
+    "candle_bear",
+    "zone_supply",
+    "volume",
+    "pattern_bear",
+    "liquidity_bear",
+    "tech_trend_bear",
+    "tech_momentum_bear",
+    "tech_volume_price_bear",
+}
+# Raw TA confirms replaced by feature-selected tech_* families
+_DROP_WHEN_TECH = {
+    "momentum_bull",
+    "momentum_bear",
+    "macd_bull",
+    "macd_bear",
+}
+
+
 class AIDecisionEngine:
     name = "ai_decision_engine"
 
@@ -59,28 +90,40 @@ class AIDecisionEngine:
             candle_behavior=behavior,
         )
         out = rep.to_dict()
+        confs: list[dict[str, Any]] = [
+            c if isinstance(c, dict) else {"name": getattr(c, "name", ""), "ok": getattr(c, "ok", False), "detail": getattr(c, "detail", "")}
+            for c in (out.get("confirmations") or [])
+        ]
 
-        # Step 3.3: liquidity layer can add ONE confirm only when sweep+structure confirmed
-        confs = list(out.get("confirmations") or [])
+        # Drop raw correlated TA — Step 3.4 families replace them
+        confs = [c for c in confs if c.get("name") not in _DROP_WHEN_TECH]
+
+        # Step 3.4 feature-selected technical families (one vote each)
+        fs = tech.get("feature_selection") or {}
+        for fam, fv in (fs.get("family_votes") or {}).items():
+            if fam == "volatility":
+                continue
+            if fv.get("side") == "bull":
+                confs.append(
+                    {"name": f"tech_{fam}_bull", "ok": True, "detail": f"primary={fv.get('primary')}"}
+                )
+            elif fv.get("side") == "bear":
+                confs.append(
+                    {"name": f"tech_{fam}_bear", "ok": True, "detail": f"primary={fv.get('primary')}"}
+                )
+
+        # Step 3.3 liquidity confirm only after sweep + structure
         sc = liq.get("structure_confirmation") or {}
         if liq.get("entry_eligible") and sc.get("confirmed"):
             bull_sw = any(s.get("side") == "bullish_sweep" for s in (liq.get("sweeps") or []))
             bear_sw = any(s.get("side") == "bearish_sweep" for s in (liq.get("sweeps") or []))
             if bull_sw:
                 confs.append(
-                    {
-                        "name": "liquidity_bull",
-                        "ok": True,
-                        "detail": "ssl_sweep+structure_confirmation",
-                    }
+                    {"name": "liquidity_bull", "ok": True, "detail": "ssl_sweep+structure_confirmation"}
                 )
             elif bear_sw:
                 confs.append(
-                    {
-                        "name": "liquidity_bear",
-                        "ok": True,
-                        "detail": "bsl_sweep+structure_confirmation",
-                    }
+                    {"name": "liquidity_bear", "ok": True, "detail": "bsl_sweep+structure_confirmation"}
                 )
         else:
             confs.append(
@@ -92,76 +135,49 @@ class AIDecisionEngine:
                     else str((sc.get("reasons") or ["no_confirmed_sweep"])[:2]),
                 }
             )
-        out["confirmations"] = confs
 
-        # Recompute side counts including liquidity confirm
-        side_bull = sum(
-            1
-            for c in confs
-            if c.get("ok")
-            and c.get("name")
-            in {
-                "structure_bull",
-                "momentum_bull",
-                "candle_bull",
-                "zone_demand",
-                "macd_bull",
-                "volume",
-                "pattern_bull",
-                "liquidity_bull",
-            }
-        )
-        side_bear = sum(
-            1
-            for c in confs
-            if c.get("ok")
-            and c.get("name")
-            in {
-                "structure_bear",
-                "momentum_bear",
-                "candle_bear",
-                "zone_supply",
-                "macd_bear",
-                "volume",
-                "pattern_bear",
-                "liquidity_bear",
-            }
-        )
-        decision = "WAIT"
-        score = 50.0
-        reasons = list(out.get("reasons") or [])
+        side_bull = sum(1 for c in confs if c.get("ok") and c.get("name") in _BULL)
+        side_bear = sum(1 for c in confs if c.get("ok") and c.get("name") in _BEAR)
         if side_bull >= self.min_confirmations and side_bull > side_bear:
-            decision = "LONG"
-            score = min(99.0, 55 + side_bull * 8)
-            reasons = [f"multi_confirm_long={side_bull}"] + [
-                r for r in reasons if not r.startswith("multi_confirm")
-            ]
+            decision, score = "LONG", min(99.0, 55 + side_bull * 8)
+            reasons = [f"multi_confirm_long={side_bull}", "feature_selected_technicals"]
         elif side_bear >= self.min_confirmations and side_bear > side_bull:
-            decision = "SHORT"
-            score = min(99.0, 55 + side_bear * 8)
-            reasons = [f"multi_confirm_short={side_bear}"] + [
-                r for r in reasons if not r.startswith("multi_confirm")
-            ]
+            decision, score = "SHORT", min(99.0, 55 + side_bear * 8)
+            reasons = [f"multi_confirm_short={side_bear}", "feature_selected_technicals"]
         else:
+            decision, score = "WAIT", 50.0
             reasons = [
-                f"need>={self.min_confirmations}_independent confirms (bull={side_bull} bear={side_bear})"
-            ] + [r for r in reasons if not r.startswith("need>=")]
+                f"need>={self.min_confirmations}_independent confirms (bull={side_bull} bear={side_bear})",
+                "feature_selected_technicals",
+            ]
 
-        # Hard block: near liquidity/OB/FVG touch without sweep+structure confirm
-        # does not by itself allow a trade (already WAIT unless multi-confirm elsewhere)
-        if liq.get("touch_only_blocked") and decision in {"LONG", "SHORT"}:
-            # Only block if decision leaned solely on zone proximity without liquidity confirm
-            has_liq = any(
-                c.get("ok") and c.get("name") in {"liquidity_bull", "liquidity_bear"} for c in confs
-            )
-            if not has_liq and side_bull < self.min_confirmations + 1 and side_bear < self.min_confirmations + 1:
-                # Keep decision if other confirms are strong enough (>= min); touch is not enough alone
-                pass
+        boost = 0.0
+        pc = behavior.get("pattern_context") or {}
+        if pc.get("usable"):
+            if decision == "LONG" and pc.get("bias") == "bull":
+                boost += min(6.0, float(pc.get("score") or 0) / 20.0)
+            elif decision == "SHORT" and pc.get("bias") == "bear":
+                boost += min(6.0, float(pc.get("score") or 0) / 20.0)
+        if liq.get("entry_eligible"):
+            if decision == "LONG" and any(s.get("side") == "bullish_sweep" for s in (liq.get("sweeps") or [])):
+                boost += 5
+            if decision == "SHORT" and any(s.get("side") == "bearish_sweep" for s in (liq.get("sweeps") or [])):
+                boost += 5
+        if oflow.get("buy_pressure") and decision == "LONG":
+            boost += 2
+        if (not oflow.get("buy_pressure")) and decision == "SHORT":
+            boost += 2
+        # Mild boost from selected tech family majority (not raw indicator pile-on)
+        ts = tech.get("tech_score") or {}
+        if decision == "LONG" and ts.get("bias") == "bull":
+            boost += min(4.0, float(ts.get("bull_families") or 0))
+        if decision == "SHORT" and ts.get("bias") == "bear":
+            boost += min(4.0, float(ts.get("bear_families") or 0))
 
+        out["confirmations"] = confs
         out["decision"] = decision
-        out["score"] = round(score, 1)
+        out["score"] = min(99.0, float(score) + boost)
         out["reasons"] = reasons
-
         out["layers"] = {
             "technical": tech,
             "price_action": pa,
@@ -188,28 +204,6 @@ class AIDecisionEngine:
                 "available": htf_closed is not None,
             },
         }
-
-        boost = 0.0
-        pc = behavior.get("pattern_context") or {}
-        if pc.get("usable"):
-            if out["decision"] == "LONG" and pc.get("bias") == "bull":
-                boost += min(6.0, float(pc.get("score") or 0) / 20.0)
-            elif out["decision"] == "SHORT" and pc.get("bias") == "bear":
-                boost += min(6.0, float(pc.get("score") or 0) / 20.0)
-        if liq.get("entry_eligible"):
-            if out["decision"] == "LONG" and any(
-                s.get("side") == "bullish_sweep" for s in (liq.get("sweeps") or [])
-            ):
-                boost += 5
-            if out["decision"] == "SHORT" and any(
-                s.get("side") == "bearish_sweep" for s in (liq.get("sweeps") or [])
-            ):
-                boost += 5
-        if oflow.get("buy_pressure") and out["decision"] == "LONG":
-            boost += 2
-        if (not oflow.get("buy_pressure")) and out["decision"] == "SHORT":
-            boost += 2
-        out["score"] = min(99.0, float(out["score"]) + boost)
         out["anatomy"] = behavior.get("anatomy") or out.get("anatomy")
         out["patterns"] = behavior.get("patterns") or []
         out["pattern_context"] = pc
@@ -217,13 +211,16 @@ class AIDecisionEngine:
         out["market_structure"] = pa.get("market_structure") or structure
         out["liquidity"] = liq
         out["smart_money"] = out["layers"]["smart_money"]
+        out["technical"] = tech
         out["engine"] = "ai_decision_v3_phase3"
         out["phase"] = 3
-        out["step"] = "3.3"
-        out["steps"] = ["3.1", "3.2", "3.3"]
+        out["step"] = "3.4"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
             "liquidity_sweep_requires_structure_confirmation",
+            "correlated_indicators_count_once_per_family",
+            "all_indicators_together_do_not_increase_accuracy",
         ]
         return out
