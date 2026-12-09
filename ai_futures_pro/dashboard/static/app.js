@@ -883,6 +883,46 @@ function renderAdminAuth(state) {
   }
 }
 
+function renderWsReliability(state) {
+  const page = state.websocket_reliability || {};
+  if ($("wsLink")) $("wsLink").textContent = page.connected ? "Connected" : "Down";
+  if ($("wsHb")) $("wsHb").textContent = page.heartbeat_ok ? "OK" : "Stale";
+  if ($("wsGaps")) $("wsGaps").textContent = String(page.gap_count ?? 0);
+  if ($("wsDupes")) $("wsDupes").textContent = String(page.duplicate_filtered ?? 0);
+  if ($("wsRe")) $("wsRe").textContent = String(page.reconnect_count ?? 0);
+  if ($("wsTrade")) {
+    $("wsTrade").textContent = page.trading_allowed ? "Allowed" : "Blocked";
+    $("wsTrade").className = page.trading_allowed ? "out-win" : "out-loss";
+  }
+  if ($("wsMeta")) {
+    const reason = page.block_reason ? ` · ${page.block_reason}` : "";
+    $("wsMeta").textContent =
+      `Reconnect · heartbeat · gap · dedupe · REST reconcile · private orders${reason}`;
+  }
+}
+
+async function wsReconcile() {
+  const r = await api("/api/ws/reconcile", { method: "POST", body: "{}" });
+  if ($("wsMsg")) $("wsMsg").textContent = r.ok ? "REST reconcile + account recovery done" : (r.error || "failed");
+  await refresh();
+}
+
+async function wsReconnect() {
+  const r = await api("/api/ws/reconnect", { method: "POST", body: "{}" });
+  if ($("wsMsg")) $("wsMsg").textContent = r.ok ? "Reconnected + recovered" : (r.error || "failed");
+  await refresh();
+}
+
+async function wsDisconnectSim() {
+  const r = await api("/api/recovery/ws-disconnect", { method: "POST", body: "{}" });
+  if ($("wsMsg")) {
+    $("wsMsg").textContent = r.ok
+      ? "Disconnected — new trades blocked until recover"
+      : (r.error || "failed");
+  }
+  await refresh();
+}
+
 function renderApiSecurity(state) {
   const page = state.api_security || {};
   const creds = page.credentials || {};
@@ -1435,10 +1475,11 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 8} · step 8.2 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · step 8.3 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderAdminAuth(state);
   renderApiSecurity(state);
+  renderWsReliability(state);
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
@@ -1532,6 +1573,9 @@ if ($("pwSave")) {
     }
   };
 }
+if ($("wsReconcileBtn")) $("wsReconcileBtn").onclick = () => wsReconcile();
+if ($("wsReconnectBtn")) $("wsReconnectBtn").onclick = () => wsReconnect();
+if ($("wsDisconnectBtn")) $("wsDisconnectBtn").onclick = () => wsDisconnectSim();
 if ($("totpSetup")) {
   $("totpSetup").onclick = async () => {
     try {

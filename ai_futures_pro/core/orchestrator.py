@@ -29,6 +29,7 @@ from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.market_data.engine import MarketDataEngine
+from ai_futures_pro.market_data.ws_reliability import WebSocketReliability
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
 from ai_futures_pro.positions.manager import PositionManager
 from ai_futures_pro.price_action.engine import PriceActionEngine
@@ -44,7 +45,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.1"
+    VERSION = "0.8.2"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -88,6 +89,8 @@ class CoreOrchestrator:
         )
         self.api_security.harden_databases()
         self.client = BinancePublicClient(settings.futures_rest)
+        # Step 8.3 — WebSocket reliability (reconnect/heartbeat/gap/dedupe/reconcile)
+        self.ws_reliability = WebSocketReliability(paper_mode=settings.paper_mode)
 
         self.market_data = MarketDataEngine(self.client, self.cache)
         self.candles = CandleEngine()
@@ -242,6 +245,7 @@ class CoreOrchestrator:
             "Trade History & Performance 7.6": self.trade_history.name,
             "Admin Authentication 8.1": "admin_auth_v1",
             "API Security 8.2": "api_security_v1",
+            "WebSocket Reliability 8.3": self.ws_reliability.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -261,6 +265,14 @@ class CoreOrchestrator:
         except Exception as exc:  # noqa: BLE001
             self.recovery.block_new_trades(f"recovery_failed:{exc}")
             self.audit.log_action("position_recovery_error", {"error": str(exc)})
+        # Step 8.3 — bring up WS reliability streams (paper-simulated when paper_mode)
+        try:
+            self.ws_reliability.connect()
+            self._ws_rest_reconcile(trigger="orchestrator_start")
+        except Exception as exc:  # noqa: BLE001
+            self.ws_reliability.disconnect(reason=f"start_failed:{exc}")
+            self.recovery.block_new_trades(f"ws_start_failed:{exc}")
+            self.audit.log_action("ws_reliability_start_error", {"error": str(exc)})
         self.audit.log_action(
             "orchestrator_start",
             {
@@ -268,6 +280,7 @@ class CoreOrchestrator:
                 "architecture": self.architecture,
                 "recovery": (self.last_recovery or {}).get("ready"),
                 "new_trades_blocked": not self.recovery.new_trades_allowed(),
+                "ws_connected": self.ws_reliability.health().get("connected"),
             },
         )
         self._thread = threading.Thread(target=self._loop, name="afp-core", daemon=True)
@@ -284,6 +297,22 @@ class CoreOrchestrator:
         while not self._stop.is_set():
             now = time.time()
             try:
+                # Step 8.3 — heartbeat + automatic reconnection + health gate
+                prev = self.ws_reliability.health()
+                was_connected = bool(prev.get("connected"))
+                ws_health = self.ws_reliability.tick()
+                if was_connected and not ws_health.get("connected"):
+                    self.recovery.on_websocket_disconnect()
+                    self._ws_rest_reconcile(trigger="ws_heartbeat_timeout")
+                    try:
+                        self.run_position_recovery(trigger="websocket_disconnect")
+                    except Exception as exc:  # noqa: BLE001
+                        self.audit.log_action(
+                            "ws_disconnect_recovery_error", {"error": str(exc)}
+                        )
+                elif (not was_connected) and ws_health.get("connected"):
+                    self._on_ws_reconnected(trigger="automatic_reconnection")
+
                 if self.policy.due(self._last_scan_ts, self.policy.scan_interval_sec, now):
                     self.refresh_scan(trigger="interval")
                     self._last_scan_ts = now
@@ -628,10 +657,117 @@ class CoreOrchestrator:
         return report
 
     def notify_websocket_disconnect(self) -> dict[str, Any]:
+        ws = self.ws_reliability.disconnect(reason="admin_or_feed_loss")
         ev = self.recovery.on_websocket_disconnect()
-        self.audit.log_action("websocket_disconnect", ev)
-        # Immediately re-sync from exchange/persisted state
-        return self.run_position_recovery(trigger="websocket_disconnect")
+        self.audit.log_action(
+            "websocket_disconnect",
+            {"recovery": ev, "ws_reliability": ws},
+        )
+        reconcile = self._ws_rest_reconcile(trigger="websocket_disconnect")
+        # Immediately re-sync positions — never trade on stale WS cache
+        recovery = self.run_position_recovery(trigger="websocket_disconnect")
+        return {
+            "ok": True,
+            "step": "8.3",
+            "ws_reliability": self.ws_reliability.health(),
+            "reconcile": reconcile,
+            "position_recovery": recovery,
+            "rule": "no_new_trades_on_stale_ws_price_or_position_data",
+        }
+
+    def _ws_rest_reconcile(self, *, trigger: str) -> dict[str, Any]:
+        """REST snapshot reconciliation + account state recovery."""
+        with self._lock:
+            positions = self.broker.open_positions_dicts()
+            orders = self.broker.working_orders()
+            account = {
+                "capital": float(self.broker.capital),
+                "available_margin": float(self.broker.available_margin()),
+                "used_margin": max(
+                    0.0,
+                    float(self.broker.capital) - float(self.broker.available_margin()),
+                ),
+                "wallet_balance": float(self.broker.capital),
+                "paper_mode": bool(self.settings.paper_mode),
+            }
+            marks: dict[str, float] = {}
+            for p in positions:
+                sym = str(p.get("symbol") or "")
+                if not sym:
+                    continue
+                px = self.market_data.mark_price(sym)
+                if px:
+                    marks[sym] = float(px)
+            selected = self.selected
+        if selected and selected not in marks:
+            px = self.market_data.mark_price(selected)
+            if px:
+                marks[selected] = float(px)
+        report = self.ws_reliability.reconcile_rest(
+            trigger=trigger,
+            positions=positions,
+            orders=orders,
+            account=account,
+            marks=marks,
+            resolve_gap=True,
+        )
+        acct = self.ws_reliability.recover_account_state(
+            trigger=trigger,
+            account=account,
+            positions=positions,
+        )
+        self.audit.log_action(
+            "ws_rest_reconcile",
+            {"reconcile": report, "account_recovery": acct},
+        )
+        return {"reconcile": report, "account_recovery": acct}
+
+    def _on_ws_reconnected(self, *, trigger: str) -> dict[str, Any]:
+        self.recovery.on_websocket_reconnect()
+        reconcile = self._ws_rest_reconcile(trigger=trigger)
+        recovery = self.run_position_recovery(trigger=f"ws_reconnect:{trigger}")
+        self.audit.log_action(
+            "ws_reconnected",
+            {"trigger": trigger, "reconcile": reconcile, "recovery_ready": recovery.get("ready")},
+        )
+        return {
+            "ok": True,
+            "trigger": trigger,
+            "ws_reliability": self.ws_reliability.health(),
+            "reconcile": reconcile,
+            "position_recovery": recovery,
+        }
+
+    def ws_ingest_event(
+        self,
+        *,
+        event_id: str,
+        seq: int | None = None,
+        stream: str = "public",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        result = self.ws_reliability.ingest_event(
+            event_id=event_id,
+            seq=seq,
+            stream=stream,
+            payload=payload,
+        )
+        if result.get("needs_reconcile"):
+            reconcile = self._ws_rest_reconcile(trigger="sequence_gap")
+            result = {**result, "reconcile": reconcile}
+            # After gap fill, if WS still healthy, recovery may unblock
+            if self.ws_reliability.trading_allowed() and self.recovery.trade_block_status().get(
+                "block_reason"
+            ) == "sequence_gap_detected":
+                pass
+        return result
+
+    def ws_force_reconnect(self) -> dict[str, Any]:
+        health = self.ws_reliability.attempt_reconnect()
+        return self._on_ws_reconnected(trigger="manual_reconnect")
+
+    def websocket_reliability(self) -> dict[str, Any]:
+        return self.ws_reliability.snapshot()
 
     def _exchange_api_ping(self, *, force: bool = False) -> tuple[bool | None, str | None]:
         """Cache public exchange_info ping so /api/state does not hammer Binance."""
@@ -674,6 +810,7 @@ class CoreOrchestrator:
             paper = bool(self.settings.paper_mode)
             rec = self.recovery.snapshot()
             risk_ok = self.risk.daily_ok(equity=capital)
+            ws_rel = self.ws_reliability.health()
 
         cc = build_control_center(
             capital=capital,
@@ -691,6 +828,7 @@ class CoreOrchestrator:
             paper_mode=paper,
             exchange_api_ok=api_ok,
             exchange_api_error=api_err,
+            websocket_reliability=ws_rel,
         )
         # Surface latest analysis decision summary so nothing important is hidden
         with self._lock:
@@ -1231,6 +1369,7 @@ class CoreOrchestrator:
                 "risk_control_center": risk_cc,
                 "trade_history": trade_hist,
                 "api_security": self.api_security.snapshot(),
+                "websocket_reliability": self.ws_reliability.snapshot(),
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1257,6 +1396,17 @@ class CoreOrchestrator:
                     "step": "6.6",
                     "trade_gate": gate,
                     "assumed_success": False,
+                }
+            # Step 8.3 — never trade on disconnected / stale WebSocket data
+            ws_gate = self.ws_reliability.trade_gate()
+            if not ws_gate.get("allowed"):
+                return {
+                    "ok": False,
+                    "error": "websocket_unreliable_blocks_new_trades",
+                    "step": "8.3",
+                    "ws_gate": ws_gate,
+                    "assumed_success": False,
+                    "rule": "no_new_trades_on_stale_ws_price_or_position_data",
                 }
             # Step 8.2 — withdrawal disabled + futures-only permissions
             try:

@@ -107,6 +107,37 @@
       </div>
     </section>
 
+    <section class="admin-auth" id="wsReliability" aria-label="WebSocket Reliability">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.3 — WebSocket Reliability</p>
+          <h2>Stream Health</h2>
+          <p id="wsMeta" class="muted">Reconnect · heartbeat · gap · dedupe · REST reconcile · no stale trades</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Link</span><strong id="wsLink">—</strong></div>
+          <div><span>Heartbeat</span><strong id="wsHb">—</strong></div>
+          <div><span>Gaps</span><strong id="wsGaps">—</strong></div>
+          <div><span>Dupes</span><strong id="wsDupes">—</strong></div>
+          <div><span>Reconnects</span><strong id="wsRe">—</strong></div>
+          <div><span>Trade</span><strong id="wsTrade">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Controls</h3>
+          <button type="button" id="wsReconcileBtn">REST Reconcile</button>
+          <button type="button" id="wsReconnectBtn">Force Reconnect</button>
+          <button type="button" id="wsDisconnectBtn" class="danger">Simulate Disconnect</button>
+          <p id="wsMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Rule</h3>
+          <p class="muted">WebSocket বন্ধ বা stale হলে নতুন Trade ব্লক — ভুল Price / পুরোনো Position Data দিয়ে Entry নয়।</p>
+        </div>
+      </div>
+    </section>
+
     <section class="control-center" aria-label="Admin Control Center">
       <div class="cc-head">
         <h2>Control Center</h2>

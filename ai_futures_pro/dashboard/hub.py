@@ -111,3 +111,24 @@ class Hub:
             signed=signed,
             listen_key_present=listen_key_present,
         )
+
+    def websocket_reliability(self) -> dict[str, Any]:
+        return self.core.websocket_reliability()
+
+    def ws_force_reconnect(self) -> dict[str, Any]:
+        return self.core.ws_force_reconnect()
+
+    def ws_ingest_event(
+        self,
+        *,
+        event_id: str,
+        seq: int | None = None,
+        stream: str = "public",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.core.ws_ingest_event(
+            event_id=event_id, seq=seq, stream=stream, payload=payload
+        )
+
+    def ws_rest_reconcile(self, trigger: str = "manual") -> dict[str, Any]:
+        return self.core._ws_rest_reconcile(trigger=trigger)

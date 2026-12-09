@@ -246,7 +246,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase8_security_testing_launch",
-        "step": "8.2",
+        "step": "8.3",
         "steps": [
             "3.1",
             "3.2",
@@ -279,6 +279,7 @@ def health() -> dict:
             "8",
             "8.1",
             "8.2",
+            "8.3",
         ],
         "auth": {
             "features": list(AUTH_FEATURES),
@@ -293,6 +294,12 @@ def health() -> dict:
             "https_mandatory": True,
             "https_enforced": settings.require_https,
             "ip_whitelist_enabled": hub.core.api_security.ip_whitelist_enabled,
+        },
+        "websocket_reliability": {
+            "features": 8,
+            "trading_allowed": hub.core.ws_reliability.trading_allowed(),
+            "connected": hub.core.ws_reliability.health().get("connected"),
+            "rule": "no_new_trades_on_stale_ws_price_or_position_data",
         },
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -439,7 +446,62 @@ def state(
     st = hub.state()
     st["admin_authentication"] = auth.snapshot()
     st["api_security"] = hub.api_security_snapshot()
+    st["websocket_reliability"] = hub.websocket_reliability()
     return _safe_json(st)
+
+
+class WsEventBody(BaseModel):
+    event_id: str
+    seq: int | None = None
+    stream: str = "public"
+    payload: dict | None = None
+
+
+@app.get("/api/ws/reliability")
+def ws_reliability(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.3 — WebSocket Reliability health + controls snapshot."""
+    _require(authorization, x_session_token)
+    return _safe_json({"ok": True, "step": "8.3", **hub.websocket_reliability()})
+
+
+@app.post("/api/ws/reconcile")
+def ws_reconcile(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.3 — REST snapshot reconciliation + account state recovery."""
+    _require_admin(authorization, x_session_token)
+    return _safe_json({"ok": True, "step": "8.3", **hub.ws_rest_reconcile(trigger="manual_api")})
+
+
+@app.post("/api/ws/reconnect")
+def ws_reconnect(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.3 — force automatic reconnection path + recover."""
+    _require_admin(authorization, x_session_token)
+    return _safe_json(hub.ws_force_reconnect())
+
+
+@app.post("/api/ws/event")
+def ws_event(
+    body: WsEventBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.3 — ingest stream event (dedupe + gap detection)."""
+    _require_admin(authorization, x_session_token)
+    result = hub.ws_ingest_event(
+        event_id=body.event_id,
+        seq=body.seq,
+        stream=body.stream,
+        payload=body.payload,
+    )
+    return _safe_json({"step": "8.3", **result})
 
 
 @app.get("/api/security/api")
@@ -1009,6 +1071,30 @@ def architecture(
             "snapshot": st.get("api_security") or hub.api_security_snapshot(),
             "rule": "secrets_are_fernet_encrypted_redacted_from_browser_and_logs",
         },
+        "websocket_reliability": {
+            "step": "8.3",
+            "engine": "websocket_reliability_v1",
+            "endpoint": "/api/ws/reliability",
+            "controls": [
+                "automatic_reconnection",
+                "heartbeat",
+                "sequence_gap_detection",
+                "duplicate_event_filtering",
+                "rest_snapshot_reconciliation",
+                "private_order_stream",
+                "account_state_recovery",
+                "connection_health_monitoring",
+            ],
+            "actions": [
+                "GET /api/ws/reliability",
+                "POST /api/ws/reconcile",
+                "POST /api/ws/reconnect",
+                "POST /api/ws/event",
+                "POST /api/recovery/ws-disconnect",
+            ],
+            "snapshot": st.get("websocket_reliability") or hub.websocket_reliability(),
+            "rule": "no_new_trades_on_stale_ws_price_or_position_data",
+        },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
         "tech": {
@@ -1017,7 +1103,7 @@ def architecture(
             "postgresql": "optional_via_DATABASE_URL",
             "sqlite_default": True,
             "redis": "optional_via_REDIS_URL",
-            "websocket": "ready_mark_feed_later",
+            "websocket": "reliability_v1_paper_simulated",
             "admin_ui": "fastapi_static_reactish",
             "binance": True,
             "coinglass": "key_optional",

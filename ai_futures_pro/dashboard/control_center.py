@@ -61,6 +61,7 @@ def build_control_center(
     paper_mode: bool,
     exchange_api_ok: bool | None = None,
     exchange_api_error: str | None = None,
+    websocket_reliability: dict[str, Any] | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """Assemble first-page Control Center payload — all fields always present."""
@@ -123,14 +124,28 @@ def build_control_center(
         scanner_status["trade_candidates_n"] = len(scan["trade_candidates"])
 
     rec = recovery or {}
-    ws_connected = rec.get("ws_connected")
+    ws_rel = websocket_reliability or {}
+    ws_connected = ws_rel.get("connected")
+    if ws_connected is None:
+        ws_connected = rec.get("ws_connected")
     if ws_connected is None:
         ws_connected = True
+    ws_trading = ws_rel.get("trading_allowed")
+    if ws_trading is None:
+        ws_trading = bool(ws_connected) and not bool(rec.get("new_trades_blocked"))
     websocket_status = {
         "status": "connected" if ws_connected else "disconnected",
-        "new_trades_blocked": bool(rec.get("new_trades_blocked")),
+        "heartbeat_ok": ws_rel.get("heartbeat_ok"),
+        "reconnect_count": ws_rel.get("reconnect_count"),
+        "gap_count": ws_rel.get("gap_count"),
+        "duplicate_filtered": ws_rel.get("duplicate_filtered"),
+        "reconciling": ws_rel.get("reconciling"),
+        "trading_allowed": bool(ws_trading),
+        "new_trades_blocked": bool(rec.get("new_trades_blocked")) or not bool(ws_trading),
         "recovery_ready": bool(rec.get("ready", True)),
-        "block_reason": rec.get("block_reason"),
+        "block_reason": ws_rel.get("block_reason") or rec.get("block_reason"),
+        "step": "8.3",
+        "rule": "no_new_trades_on_stale_ws_price_or_position_data",
     }
 
     if exchange_api_ok is None:
