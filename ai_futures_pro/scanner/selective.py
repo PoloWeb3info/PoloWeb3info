@@ -1,11 +1,11 @@
-"""Phase 5 — AI Selective Scanner & Decision ranking.
+"""Phase 5 / Step 5.1 — Market-Wide AI Scanner.
 
-Two-pass, resource-aware:
-  Pass 1 — light: primary candles + decision (no futures intel) across universe
-  Pass 2 — deep: futures intel re-eval on top shortlist
+1) Scan eligible USDT-M futures pairs
+2) Apply 10 filters (volume → RR)
+3) Select Top 5–10 watchlist + trade candidates
 
-Outputs watchlist + trade_candidates (which coins should be traded).
-Scan ≠ take trades; idle / empty candidates are valid.
+Two-pass resource-aware: light evaluate → deep futures on shortlist.
+Scan ≠ take trades; idle days valid.
 """
 
 from __future__ import annotations
@@ -19,6 +19,11 @@ from ai_futures_pro.decision.engine import AIDecisionEngine
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.market_data.engine import MarketDataEngine
+from ai_futures_pro.scanner.filters import (
+    FILTER_NAMES,
+    evaluate_pair_filters,
+    summarize_filter_board,
+)
 from ai_futures_pro.scanner.rank import (
     MAX_TRADE_CANDIDATES,
     score_trade_worthiness,
@@ -34,11 +39,15 @@ class ScanResult:
     trade_candidates: list[dict[str, Any]] = field(default_factory=list)
     selection: dict[str, Any] = field(default_factory=dict)
     deep_scanned: int = 0
+    eligible_pairs: int = 0
+    filter_board: dict[str, Any] = field(default_factory=dict)
+    filtered_out: int = 0
     phase: int = 5
+    step: str = "5.1"
 
 
 class SelectiveScanner:
-    name = "ai_selective_scanner_v1"
+    name = "ai_market_wide_scanner_v1"
 
     def __init__(
         self,
@@ -54,10 +63,11 @@ class SelectiveScanner:
         futures_intel: FuturesIntelligenceEngine | None = None,
         deep_multiplier: int = 2,
         max_trade_candidates: int = MAX_TRADE_CANDIDATES,
+        filter_cfg: dict[str, Any] | None = None,
     ):
         self.client = client
         self.universe_size = universe_size
-        self.watchlist_size = watchlist_size
+        self.watchlist_size = max(5, min(10, watchlist_size))
         self.min_quote = min_quote
         self.min_confirmations = min_confirmations
         self.timeframe = timeframe
@@ -67,16 +77,19 @@ class SelectiveScanner:
         self.candle = CandleEngine()
         self.deep_multiplier = max(1, deep_multiplier)
         self.max_trade_candidates = max_trade_candidates
+        self.filter_cfg = {"min_quote_volume_usdt": min_quote, **(filter_cfg or {})}
 
     def run(self) -> ScanResult:
+        # --- Eligible futures pairs (USDT-M universe) ---
         if self.market_data:
             universe = self.market_data.universe(self.universe_size, self.min_quote)
         else:
             universe = self.client.top_usdt_perp_by_quote_volume(
                 self.universe_size, self.min_quote
             )
+        eligible_pairs = len(universe)
 
-        # --- Pass 1: light scan (no futures intel / no MTF stack) ---
+        # --- Pass 1: light scan ---
         light_rows: list[dict[str, Any]] = []
         for row in universe:
             sym = row["symbol"]
@@ -96,47 +109,50 @@ class SelectiveScanner:
                     item = self._from_report(rep_obj, pass_name="light")
                 item["quote_volume"] = row.get("quote_volume")
                 item["change_pct"] = row.get("change_pct")
+                item = self._attach_filters(item)
                 light_rows.append(item)
             except Exception as exc:  # noqa: BLE001
-                light_rows.append(
-                    {
-                        "symbol": sym,
-                        "decision": "WAIT",
-                        "score": 0.0,
-                        "last_close": float(row.get("last") or 0),
-                        "reasons": [f"scan_error:{type(exc).__name__}"],
-                        "confirmations": [],
-                        "trade_ready": False,
+                err = {
+                    "symbol": sym,
+                    "decision": "WAIT",
+                    "score": 0.0,
+                    "last_close": float(row.get("last") or 0),
+                    "quote_volume": row.get("quote_volume"),
+                    "reasons": [f"scan_error:{type(exc).__name__}"],
+                    "confirmations": [],
+                    "trade_ready": False,
+                    "should_trade": False,
+                    "pass": "light",
+                    "filter_passed": False,
+                    "trade_worthiness": {
                         "should_trade": False,
-                        "pass": "light",
-                        "trade_worthiness": {
-                            "should_trade": False,
-                            "priority": 0.0,
-                            "why_not": [f"scan_error:{type(exc).__name__}"],
-                        },
-                    }
-                )
+                        "priority": 0.0,
+                        "why_not": [f"scan_error:{type(exc).__name__}"],
+                    },
+                }
+                err = self._attach_filters(err)
+                light_rows.append(err)
 
+        # Prefer filter-passed + actionable for deep shortlist
         light_rows.sort(
             key=lambda r: (
+                0 if r.get("filter_passed") else 1,
                 0 if r.get("decision") in {"LONG", "SHORT"} else 1,
-                -float(r.get("score") or 0),
+                -float(r.get("priority") or r.get("score") or 0),
             )
         )
-        deep_n = min(len(light_rows), max(self.watchlist_size * self.deep_multiplier, self.watchlist_size))
+        deep_n = min(
+            len(light_rows),
+            max(self.watchlist_size * self.deep_multiplier, self.watchlist_size),
+        )
         deep_syms = {r["symbol"] for r in light_rows[:deep_n]}
 
-        # --- Pass 2: deep futures intel on shortlist only ---
+        # --- Pass 2: deep futures intel on shortlist ---
         deep_rows: list[dict[str, Any]] = []
         deep_scanned = 0
         for row in light_rows:
             sym = row["symbol"]
             if sym not in deep_syms or not self.futures_intel or not self.decision:
-                # Keep light result; still attach worthiness
-                tw = score_trade_worthiness(row)
-                row["trade_worthiness"] = tw
-                row["should_trade"] = tw["should_trade"]
-                row["priority"] = tw["priority"]
                 deep_rows.append(row)
                 continue
             try:
@@ -147,33 +163,63 @@ class SelectiveScanner:
                 item = self._from_dict(rep, pass_name="deep")
                 item["quote_volume"] = row.get("quote_volume")
                 item["change_pct"] = row.get("change_pct")
+                item = self._attach_filters(item)
                 deep_rows.append(item)
                 deep_scanned += 1
             except Exception as exc:  # noqa: BLE001
                 row = dict(row)
-                row["reasons"] = list(row.get("reasons") or []) + [f"deep_error:{type(exc).__name__}"]
-                tw = score_trade_worthiness(row)
-                row["trade_worthiness"] = tw
+                row["reasons"] = list(row.get("reasons") or []) + [
+                    f"deep_error:{type(exc).__name__}"
+                ]
                 row["should_trade"] = False
-                row["priority"] = tw["priority"]
                 row["pass"] = "deep_failed"
+                row = self._attach_filters(row)
                 deep_rows.append(row)
 
-        deep_rows.sort(
+        # --- Filter then Top 5–10 ---
+        passed = [r for r in deep_rows if r.get("filter_passed")]
+        failed = [r for r in deep_rows if not r.get("filter_passed")]
+        passed.sort(
             key=lambda r: (
                 0 if r.get("should_trade") else 1,
                 0 if r.get("decision") in {"LONG", "SHORT"} else 1,
-                -float(r.get("priority") or r.get("score") or 0),
+                -float(r.get("priority") or 0),
+                -float(r.get("score") or 0),
             )
         )
-        watchlist = deep_rows[: self.watchlist_size]
+        # If too few passed, fill watchlist with best soft-fails (still tagged)
+        if len(passed) < self.watchlist_size:
+            failed_sorted = sorted(
+                failed,
+                key=lambda r: -float(r.get("priority") or r.get("score") or 0),
+            )
+            for r in failed_sorted:
+                if len(passed) >= self.watchlist_size:
+                    break
+                r = dict(r)
+                r["watchlist_soft_fill"] = True
+                passed.append(r)
+
+        watchlist = passed[: self.watchlist_size]
+        # Trade candidates only from true filter passes
+        trade_pool = [r for r in watchlist if r.get("filter_passed")]
         selection = select_trade_candidates(
-            deep_rows, max_candidates=self.max_trade_candidates
+            trade_pool, max_candidates=self.max_trade_candidates
         )
-        # Annotate watchlist with selection flags
         trade_set = {c["symbol"] for c in selection.get("trade_candidates") or []}
         for w in watchlist:
             w["selected_for_trade"] = w.get("symbol") in trade_set
+
+        board = summarize_filter_board(deep_rows)
+        selection = {
+            **selection,
+            "step": "5.1",
+            "filters": FILTER_NAMES,
+            "filter_board": board,
+            "eligible_pairs": eligible_pairs,
+            "filtered_out": len(failed),
+            "rule": "market_wide_ten_filters_then_top_5_10",
+        }
 
         return ScanResult(
             watchlist=watchlist,
@@ -182,8 +228,43 @@ class SelectiveScanner:
             trade_candidates=list(selection.get("trade_candidates") or []),
             selection=selection,
             deep_scanned=deep_scanned,
+            eligible_pairs=eligible_pairs,
+            filter_board=board,
+            filtered_out=len(failed),
             phase=5,
+            step="5.1",
         )
+
+    def _attach_filters(self, item: dict[str, Any]) -> dict[str, Any]:
+        fr = evaluate_pair_filters(
+            symbol=str(item.get("symbol") or ""),
+            quote_volume=_to_float(item.get("quote_volume")),
+            last_close=_to_float(item.get("last_close")),
+            order_book=(item.get("futures_intel") or {}).get("order_book"),
+            report=item,
+            futures_intel=item.get("futures_intel") or {},
+            cfg=self.filter_cfg,
+        )
+        item["market_filters"] = fr
+        item["filter_passed"] = bool(fr.get("passed"))
+        # Blend filter boost into priority for ranking
+        base_pri = float(item.get("priority") or item.get("score") or 0)
+        item["priority"] = round(base_pri + float(fr.get("score_boost") or 0), 3)
+        if not fr.get("passed"):
+            item["should_trade"] = False
+            item["trade_ready"] = False
+            tw = dict(item.get("trade_worthiness") or {})
+            tw["should_trade"] = False
+            reasons = list(tw.get("why_not") or [])
+            for name in fr.get("hard_failed") or []:
+                reasons.append(f"filter_fail:{name}")
+            if fr.get("soft_passed", 0) < fr.get("soft_needed", 0):
+                reasons.append(
+                    f"soft_filters={fr.get('soft_passed')}<{fr.get('soft_needed')}"
+                )
+            tw["why_not"] = reasons
+            item["trade_worthiness"] = tw
+        return item
 
     def _klines(self, symbol: str) -> list:
         if self.market_data:
@@ -208,8 +289,10 @@ class SelectiveScanner:
             "futures_intel": r.futures_intel,
             "anatomy": r.anatomy,
             "psychology": r.psychology,
+            "technical": getattr(r, "technical", None),
             "pass": pass_name,
             "phase": 5,
+            "step": "5.1",
         }
         tw = score_trade_worthiness(d)
         d["trade_worthiness"] = tw
@@ -233,6 +316,7 @@ class SelectiveScanner:
             "market_structure": r.get("market_structure")
             or (layers.get("price_action") or {}).get("market_structure"),
             "momentum": r.get("momentum") or layers.get("technical"),
+            "technical": r.get("technical") or layers.get("technical"),
             "volume": r.get("volume"),
             "volatility": r.get("volatility"),
             "zones": r.get("zones"),
@@ -242,11 +326,13 @@ class SelectiveScanner:
             "multi_timeframe": r.get("multi_timeframe") or layers.get("multi_timeframe"),
             "special_signals": r.get("special_signals") or layers.get("special_signals"),
             "data_quality": r.get("data_quality") or layers.get("data_quality"),
-            "liquidation_heatmap": r.get("liquidation_heatmap") or layers.get("liquidation_heatmap"),
+            "liquidation_heatmap": r.get("liquidation_heatmap")
+            or layers.get("liquidation_heatmap"),
             "risk_class": r.get("risk_class"),
             "risk_size_mult": r.get("risk_size_mult"),
             "signal_cancelled": r.get("signal_cancelled"),
-            "anatomy": r.get("anatomy") or (layers.get("candle_behavior") or {}).get("anatomy"),
+            "anatomy": r.get("anatomy")
+            or (layers.get("candle_behavior") or {}).get("anatomy"),
             "patterns": r.get("patterns")
             or (layers.get("candle_behavior") or {}).get("patterns")
             or [],
@@ -254,7 +340,7 @@ class SelectiveScanner:
             or (layers.get("candle_behavior") or {}).get("pattern_context"),
             "psychology": r.get("psychology"),
             "layers": layers,
-            "step": r.get("step"),
+            "step": "5.1",
             "pass": pass_name,
             "phase": 5,
         }
@@ -264,3 +350,10 @@ class SelectiveScanner:
         d["priority"] = tw["priority"]
         d["trade_ready"] = tw["should_trade"]
         return d
+
+
+def _to_float(v: Any) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0

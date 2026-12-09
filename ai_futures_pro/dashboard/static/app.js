@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Phase 5 · AI Scanner & Decision (candle/event/interval)", 12, 18);
+  ctx.fillText("Step 5.1 · Market-Wide Scanner (10 filters → Top 5–10)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -56,7 +56,9 @@ function renderWatch(list, selected) {
     const li = document.createElement("li");
     if (w.symbol === selected) li.classList.add("active");
     const tradeTag = w.selected_for_trade || w.should_trade ? " ★" : "";
-    li.innerHTML = `<span>${w.symbol}${tradeTag}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${Number(w.score || 0).toFixed(0)}</span>`;
+    const filt = w.filter_passed === false ? " · filt✗" : w.filter_passed ? " · filt✓" : "";
+    const soft = w.watchlist_soft_fill ? " · soft" : "";
+    li.innerHTML = `<span>${w.symbol}${tradeTag}${filt}${soft}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${Number(w.priority || w.score || 0).toFixed(0)}</span>`;
     li.onclick = async () => {
       await api("/api/select", { method: "POST", body: JSON.stringify({ symbol: w.symbol }) });
       await refresh();
@@ -415,13 +417,22 @@ async function refresh() {
   const ls = state.last_scan || {};
   const tc = state.trade_candidates || ls.trade_candidates || [];
   $("scanMeta").textContent = ls.ts
-    ? `Phase 5 · ${ls.trigger || "—"} · univ ${ls.universe_size} · light ${ls.scanned} · deep ${ls.deep_scanned ?? "—"} · trade ${tc.length}${ls.idle ? " · idle" : ""}`
+    ? `5.1 · ${ls.trigger || "—"} · eligible ${ls.eligible_pairs ?? ls.universe_size} · light ${ls.scanned} · deep ${ls.deep_scanned ?? "—"} · out ${ls.filtered_out ?? "—"} · top ${ls.watchlist_size ?? (state.watchlist || []).length} · trade ${tc.length}${ls.idle ? " · idle" : ""}`
     : "scanning…";
+  const fm = $("filterMeta");
+  if (fm) {
+    const board = ls.filter_board || {};
+    const passed = board.pairs_passed;
+    fm.textContent =
+      passed != null
+        ? `Filters passed ${passed}/${board.pairs_evaluated ?? "—"} · Top 5–10 from market-wide scan`
+        : "10 filters: volume · book · spread · vol · trend · funding · OI · tech · MTF · R:R";
+  }
   const fs = $("flowStatus");
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 5} · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 5} · step 5.1 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);

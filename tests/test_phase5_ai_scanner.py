@@ -129,6 +129,12 @@ def test_scanner_two_pass_returns_selection():
                 "confirmations": confs,
                 "risk_class": "standard" if side == "LONG" else "none",
                 "signal_cancelled": False,
+                "structure": {"bias": "bullish" if side == "LONG" else "range"},
+                "volatility": {"atr": 1.0},
+                "technical": {
+                    "indicators": {"atr14": 1.0},
+                    "tech_score": {"bias": "bull" if side == "LONG" else "neutral"},
+                },
                 "multi_timeframe": {
                     "classification": {"alignment": "aligned_trend" if side == "LONG" else "no_setup"}
                 },
@@ -143,7 +149,7 @@ def test_scanner_two_pass_returns_selection():
     scan = SelectiveScanner(
         _Client(),
         universe_size=2,
-        watchlist_size=2,
+        watchlist_size=8,
         market_data=_FakeMD(),
         decision=_Dec(),
         futures_intel=None,
@@ -151,7 +157,9 @@ def test_scanner_two_pass_returns_selection():
     )
     result = scan.run()
     assert result.phase == 5
+    assert result.step == "5.1"
     assert result.scanned == 2
+    assert result.eligible_pairs == 2
     assert result.selection["engine"] == "ai_scanner_decision_v1"
     assert any(c["symbol"] == "AAAUSDT" for c in result.trade_candidates)
-    assert result.selection["rule"] == "scan_ne_take_trades_idle_days_valid"
+    assert "market_wide_ten_filters" in result.selection["rule"]

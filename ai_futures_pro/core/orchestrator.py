@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.5.0"
+    VERSION = "0.5.1"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -118,8 +118,9 @@ class CoreOrchestrator:
             "Liquidity Engine": self.liquidity.name,
             "Order Flow Engine": self.order_flow.name,
             "AI Decision Engine": self.decision.name,
-            "AI Scanner 5": "ai_selective_scanner_v1",
-            "Coin Scanner": "ai_selective_scanner_v1",
+            "AI Scanner 5": "ai_market_wide_scanner_v1",
+            "Market-Wide Scanner 5.1": "ai_market_wide_scanner_v1",
+            "Coin Scanner": "ai_market_wide_scanner_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -193,9 +194,14 @@ class CoreOrchestrator:
                 "ts": time.time(),
                 "trigger": trigger,
                 "phase": 5,
+                "step": "5.1",
                 "universe_size": result.universe_size,
+                "eligible_pairs": result.eligible_pairs,
                 "scanned": result.scanned,
                 "deep_scanned": result.deep_scanned,
+                "filtered_out": result.filtered_out,
+                "filter_board": dict(result.filter_board or {}),
+                "watchlist_size": len(result.watchlist),
                 "actionable": sum(
                     1 for w in result.watchlist if w.get("decision") in {"LONG", "SHORT"}
                 ),
@@ -206,7 +212,7 @@ class CoreOrchestrator:
                     "scan_interval_sec": self.policy.scan_interval_sec,
                     "mode": "candle_close_event_interval",
                 },
-                "rule": "scan_ne_take_trades_idle_days_valid",
+                "rule": "market_wide_ten_filters_then_top_5_10",
             }
             self.error = None
             # Prefer best trade candidate for detail focus; else top watchlist
