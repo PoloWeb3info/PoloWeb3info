@@ -2712,8 +2712,14 @@
           hasDual ? "Break lvl" : "Level",
           { axisTag: !hudOpen && (regLines.base || []).length > 0 }
         );
-        setRegNamed(regUpSeries, upPts, "HH ↑", { axisTag: !hudOpen });
-        setRegNamed(regDownSeries, dnPts, "LL ↓", { axisTag: !hudOpen });
+        const hhLab = String((vl.hh && vl.hh.structure_label) || "HH").toUpperCase();
+        const llLab = String((vl.ll && vl.ll.structure_label) || "LL").toUpperCase();
+        const upTitle =
+          hhLab === "HH" ? "HH ↑" : hhLab === "LH" ? "LH ↑" : `${hhLab || "LVL"} ↑`;
+        const dnTitle =
+          llLab === "LL" ? "LL ↓" : llLab === "HL" ? "HL ↓" : `${llLab || "LVL"} ↓`;
+        setRegNamed(regUpSeries, upPts, upTitle, { axisTag: !hudOpen });
+        setRegNamed(regDownSeries, dnPts, dnTitle, { axisTag: !hudOpen });
         const regTf = confirmTfLabel || "1h";
         setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${regTf} Reg base`);
         setRegNamed(reg30UpSeries, regLinesConfirm.up, `${regTf} Reg up`);

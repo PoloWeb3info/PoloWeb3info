@@ -569,7 +569,7 @@ def compute_breakout_retest(
         mode=level_mode,
         require_hh_ll=require_hh_ll,
     )
-    # Raw (any swing) levels — chart + Miss when HL/LH breaks while HH/LL gate is on.
+    # Raw (any swing) extreme — used when no HH/LL exists, and for Miss only if HH/LL exists above/below.
     raw_resistance = (
         find_resistance_level(
             structure_candles,
@@ -596,16 +596,26 @@ def compute_breakout_retest(
         if require_hh_ll
         else support
     )
+    # Prefer HH/LL for place; if none in lookback, use extreme swing (no false MISS like JUP LH).
+    place_resistance = resistance
+    place_support = support
+    if require_hh_ll:
+        if place_resistance is None and raw_resistance is not None:
+            place_resistance = raw_resistance
+            base_notes.append("hh_fallback_extreme")
+        if place_support is None and raw_support is not None:
+            place_support = raw_support
+            base_notes.append("ll_fallback_extreme")
 
     # Strong-break: only while the *forming* candle is the break candle (same bar).
-    # Next candle after close → no ENTRY from this path (CHoCH gated upstream).
+    # Next candle after close → no ENTRY from this path.
     if allow_break_entry and len(structure_candles) >= 2:
         form_i = len(structure_candles) - 1
         form_buy = _bar_break_at(
             structure_candles,
             form_i,
             side="BUY",
-            level=resistance,
+            level=place_resistance,
             atr=atr,
             vol_mult=vol_mult,
             min_break_atr=min_break_atr,
@@ -614,7 +624,7 @@ def compute_breakout_retest(
             structure_candles,
             form_i,
             side="SELL",
-            level=support,
+            level=place_support,
             atr=atr,
             vol_mult=vol_mult,
             min_break_atr=min_break_atr,
@@ -640,12 +650,12 @@ def compute_breakout_retest(
                     htf_tf=htf_tf,
                     htf_ok=True,
                 )
-                # Keep BOTH HH + LL on chart while highlighting the broken side
-                snap.resistance_level = resistance
-                snap.support_level = support
+                # Keep BOTH sides on chart while highlighting the broken side
+                snap.resistance_level = place_resistance
+                snap.support_level = place_support
                 snap.chart_lines = _dual_hh_ll_chart_lines(
-                    resistance=resistance,
-                    support=support,
+                    resistance=place_resistance,
+                    support=place_support,
                     candles=structure_candles,
                     active=snap.level,
                     atr=atr,
@@ -659,8 +669,8 @@ def compute_breakout_retest(
                 snap.notes = tuple([*extra, *list(snap.notes or ())])
                 return snap
 
-        # Volume break of HL/LH (or unlabeled) swing → clear Miss, never Live/ENTRY.
-        if require_hh_ll:
+        # Miss ONLY when a real HH/LL exists and price broke a lower LH / higher HL instead.
+        if require_hh_ll and (resistance is not None or support is not None):
             raw_buy = _bar_break_at(
                 structure_candles,
                 form_i,
@@ -685,7 +695,13 @@ def compute_breakout_retest(
                 lvl = rb.get("level") or {}
                 lab = str(lvl.get("structure_label") or "") or None
                 side_r: Side = rb["side"]  # type: ignore[assignment]
-                if side_r == "BUY" and lab != "HH":
+                # BUY: HH exists, broke a different LH below it → miss
+                if (
+                    side_r == "BUY"
+                    and resistance is not None
+                    and lab != "HH"
+                    and float(lvl.get("price") or 0) < float(resistance.get("price") or 0) - 1e-12
+                ):
                     return _non_hh_ll_miss_snapshot(
                         rb,
                         structure_candles=structure_candles,
@@ -699,7 +715,13 @@ def compute_breakout_retest(
                         struct_marks=struct_marks,
                         extra_notes=tuple(base_notes),
                     )
-                if side_r == "SELL" and lab != "LL":
+                # SELL: LL exists, broke a different HL above it → miss
+                if (
+                    side_r == "SELL"
+                    and support is not None
+                    and lab != "LL"
+                    and float(lvl.get("price") or 0) > float(support.get("price") or 0) + 1e-12
+                ):
                     return _non_hh_ll_miss_snapshot(
                         rb,
                         structure_candles=structure_candles,
@@ -718,7 +740,7 @@ def compute_breakout_retest(
     buy_break = _scan_break(
         closed,
         side="BUY",
-        level=resistance,
+        level=place_resistance,
         atr=atr,
         vol_mult=vol_mult,
         min_break_atr=min_break_atr,
@@ -727,7 +749,7 @@ def compute_breakout_retest(
     sell_break = _scan_break(
         closed,
         side="SELL",
-        level=support,
+        level=place_support,
         atr=atr,
         vol_mult=vol_mult,
         min_break_atr=min_break_atr,
@@ -737,19 +759,20 @@ def compute_breakout_retest(
     # Prefer the more recent break
     candidates = [c for c in (buy_break, sell_break) if c is not None]
     if not candidates:
-        # Idle: always draw BOTH place levels — HH (up/BUY) + LL (down/SELL)
-        place_res = resistance
-        place_sup = support
+        # Idle: always draw BOTH place levels — resistance (up/BUY) + support (down/SELL)
+        place_res = place_resistance
+        place_sup = place_support
         wait_reason = "vbr_waiting_break"
         wait_rejects: list[str] = ["no_volume_breakout"]
         if require_hh_ll and place_res is None and place_sup is None:
             wait_reason = "vbr_waiting_hh_ll"
             wait_rejects = ["no_hh_resistance", "no_ll_support"]
-            # Context only — raw swings (not place-eligible HL/LH)
-            place_res = raw_resistance
-            place_sup = raw_support
         elif require_hh_ll:
-            if place_res is None:
+            if resistance is None and place_res is not None:
+                wait_rejects = ["no_hh_using_extreme", "watching_break"]
+            elif support is None and place_sup is not None:
+                wait_rejects = ["no_ll_using_extreme", "watching_break"]
+            elif place_res is None:
                 wait_rejects = ["no_hh_resistance", "watching_ll_only"]
             elif place_sup is None:
                 wait_rejects = ["no_ll_support", "watching_hh_only"]
