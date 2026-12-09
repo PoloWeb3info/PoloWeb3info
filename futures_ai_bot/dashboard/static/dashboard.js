@@ -1317,9 +1317,18 @@
     const vbr = a.vbr || {};
     const level = vbr.level || {};
     const state = vbr.state || "IDLE";
-    const levelTxt = level.price != null
-      ? `${level.structure_label || level.kind || "level"} @ ${fmtNum(level.price, 6)}`
-      : "no level yet";
+    const vbrLevels = a.vbr_levels || {};
+    const hhLvl = vbrLevels.hh || vbr.resistance_level || {};
+    const llLvl = vbrLevels.ll || vbr.support_level || {};
+    const levelTxt = (() => {
+      const bits = [];
+      if (hhLvl.price != null) bits.push(`HH↑ ${fmtNum(hhLvl.price, 6)}`);
+      if (llLvl.price != null) bits.push(`LL↓ ${fmtNum(llLvl.price, 6)}`);
+      if (bits.length) return bits.join(" · ");
+      if (level.price != null)
+        return `${level.structure_label || level.kind || "level"} @ ${fmtNum(level.price, 6)}`;
+      return "no HH/LL yet";
+    })();
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
@@ -1891,7 +1900,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "Zone high",
+      title: "HH ↑",
       ...REG_OVERLAY,
     });
     regDownSeries = tvChart.addLineSeries({
@@ -1901,7 +1910,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "Zone low",
+      title: "LL ↓",
       ...REG_OVERLAY,
     });
     // Chart-only 1h Regression Trend (cooler colors; not place path)
@@ -2639,10 +2648,16 @@
       };
       const isVbr = (state?.analysis?.strategy || "vbr") === "vbr";
       if (isVbr) {
-        // VBR Level/Zone (place path) + chart-only 1h Regression Trend overlay
-        setRegNamed(regBaseSeries, regLines.base, "Level", { axisTag: !hudOpen });
-        setRegNamed(regUpSeries, regLines.up, "Zone high", { axisTag: !hudOpen });
-        setRegNamed(regDownSeries, regLines.down, "Zone low", { axisTag: !hudOpen });
+        // Both-side VBR: HH (up break) + LL (down break); optional active Level
+        const hasDual = (regLines.up || []).length || (regLines.down || []).length;
+        setRegNamed(
+          regBaseSeries,
+          regLines.base,
+          hasDual ? "Break lvl" : "Level",
+          { axisTag: !hudOpen && (regLines.base || []).length > 0 }
+        );
+        setRegNamed(regUpSeries, regLines.up, "HH ↑", { axisTag: !hudOpen });
+        setRegNamed(regDownSeries, regLines.down, "LL ↓", { axisTag: !hudOpen });
         const regTf = confirmTfLabel || "1h";
         setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${regTf} Reg base`);
         setRegNamed(reg30UpSeries, regLinesConfirm.up, `${regTf} Reg up`);

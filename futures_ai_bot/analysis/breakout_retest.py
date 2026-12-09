@@ -329,6 +329,9 @@ class VbrSnapshot:
     score: float = 0.0
     signal_id: str | None = None
     level: dict[str, Any] | None = None
+    # Both-side place levels (HH resistance + LL support) always tracked together
+    resistance_level: dict[str, Any] | None = None
+    support_level: dict[str, Any] | None = None
     zone_low: float | None = None
     zone_high: float | None = None
     break_time: int | None = None
@@ -402,7 +405,7 @@ def _chart_level_lines(
 ) -> dict[str, list[dict[str, float | int]]]:
     closed = candles[:-1] if len(candles) > 1 else list(candles)
     if not closed:
-        return {"level": [], "zone_high": [], "zone_low": []}
+        return {"level": [], "zone_high": [], "zone_low": [], "hh": [], "ll": []}
     i0 = max(0, min(from_index, len(closed) - 1))
     t0 = _t_sec(closed[i0].get("open_time"))
     t1 = _t_sec(closed[-1].get("open_time"))
@@ -413,7 +416,71 @@ def _chart_level_lines(
         "level": [{"time": t0, "value": level}, {"time": t1, "value": level}],
         "zone_high": [{"time": t0, "value": zone_high}, {"time": t1, "value": zone_high}],
         "zone_low": [{"time": t0, "value": zone_low}, {"time": t1, "value": zone_low}],
+        "hh": [],
+        "ll": [],
     }
+
+
+def _horizontal_line(
+    candles: list[dict[str, Any]], *, price: float, from_index: int
+) -> list[dict[str, float | int]]:
+    closed = candles[:-1] if len(candles) > 1 else list(candles)
+    if not closed or price <= 0:
+        return []
+    i0 = max(0, min(int(from_index), len(closed) - 1))
+    t0 = _t_sec(closed[i0].get("open_time"))
+    t1 = _t_sec(closed[-1].get("open_time"))
+    if t1 <= t0:
+        t1 = t0 + 3600
+    return [{"time": t0, "value": float(price)}, {"time": t1, "value": float(price)}]
+
+
+def _dual_hh_ll_chart_lines(
+    *,
+    resistance: dict[str, Any] | None,
+    support: dict[str, Any] | None,
+    candles: list[dict[str, Any]],
+    active: dict[str, Any] | None = None,
+    zone_atr_k: float = 0.2,
+    atr: float | None = None,
+) -> dict[str, list[dict[str, float | int]]]:
+    """Both-side VBR levels: HH (up/break buy) + LL (down/break sell)."""
+    hh = (
+        _horizontal_line(
+            candles, price=float(resistance["price"]), from_index=int(resistance["index"])
+        )
+        if resistance and resistance.get("price") is not None
+        else []
+    )
+    ll = (
+        _horizontal_line(
+            candles, price=float(support["price"]), from_index=int(support["index"])
+        )
+        if support and support.get("price") is not None
+        else []
+    )
+    out: dict[str, list[dict[str, float | int]]] = {
+        "hh": hh,
+        "ll": ll,
+        # Hub maps up→HH, down→LL for dual display
+        "zone_high": hh,
+        "zone_low": ll,
+        "level": [],
+    }
+    # Optional active break level + thin zone around it
+    if active and active.get("price") is not None and atr and atr > 0:
+        px = float(active["price"])
+        zpad = float(zone_atr_k) * float(atr)
+        out["level"] = _horizontal_line(
+            candles, price=px, from_index=int(active.get("index") or 0)
+        )
+        out["zone_high"] = hh or _horizontal_line(
+            candles, price=px + zpad, from_index=int(active.get("index") or 0)
+        )
+        out["zone_low"] = ll or _horizontal_line(
+            candles, price=px - zpad, from_index=int(active.get("index") or 0)
+        )
+    return out
 
 
 def compute_breakout_retest(
@@ -571,10 +638,23 @@ def compute_breakout_retest(
                     htf_tf=htf_tf,
                     htf_ok=True,
                 )
+                # Keep BOTH HH + LL on chart while highlighting the broken side
+                snap.resistance_level = resistance
+                snap.support_level = support
+                snap.chart_lines = _dual_hh_ll_chart_lines(
+                    resistance=resistance,
+                    support=support,
+                    candles=structure_candles,
+                    active=snap.level,
+                    atr=atr,
+                    zone_atr_k=zone_atr_k,
+                )
                 # Merge HH/HL/LH/LL structure markers with break/ENTRY markers
                 snap.markers = list(struct_marks) + list(snap.markers or [])
+                extra = ["both_side_hh_ll"]
                 if require_hh_ll:
-                    snap.notes = tuple([*base_notes, *list(snap.notes or ()), "hh_ll_ok"])
+                    extra = [*base_notes, "hh_ll_ok", "both_side_hh_ll"]
+                snap.notes = tuple([*extra, *list(snap.notes or ())])
                 return snap
 
         # Volume break of HL/LH (or unlabeled) swing → clear Miss, never Live/ENTRY.
@@ -655,51 +735,59 @@ def compute_breakout_retest(
     # Prefer the more recent break
     candidates = [c for c in (buy_break, sell_break) if c is not None]
     if not candidates:
-        # Idle with nearest place-eligible level drawn (HH/LL when gate on)
-        level = resistance or support
-        lines: dict[str, list[dict[str, float | int]]] = {}
-        markers: list[dict[str, Any]] = list(struct_marks)
-        zone_low = zone_high = None
+        # Idle: always draw BOTH place levels — HH (up/BUY) + LL (down/SELL)
+        place_res = resistance
+        place_sup = support
         wait_reason = "vbr_waiting_break"
         wait_rejects: list[str] = ["no_volume_breakout"]
-        if require_hh_ll and level is None:
+        if require_hh_ll and place_res is None and place_sup is None:
             wait_reason = "vbr_waiting_hh_ll"
             wait_rejects = ["no_hh_resistance", "no_ll_support"]
-            # Still draw raw swing for context (not place-eligible)
-            level = raw_resistance or raw_support
-        if level:
-            zpad = zone_atr_k * atr
-            zone_low = float(level["price"]) - zpad
-            zone_high = float(level["price"]) + zpad
-            lines = _chart_level_lines(
-                level=float(level["price"]),
-                zone_low=zone_low,
-                zone_high=zone_high,
-                candles=structure_candles,
-                from_index=int(level["index"]),
-            )
-            tag = _level_tag(level)
+            # Context only — raw swings (not place-eligible HL/LH)
+            place_res = raw_resistance
+            place_sup = raw_support
+        elif require_hh_ll:
+            if place_res is None:
+                wait_rejects = ["no_hh_resistance", "watching_ll_only"]
+            elif place_sup is None:
+                wait_rejects = ["no_ll_support", "watching_hh_only"]
+        markers: list[dict[str, Any]] = list(struct_marks)
+        for lvl, default_side in ((place_res, "BUY"), (place_sup, "SELL")):
+            if not lvl:
+                continue
+            tag = _level_tag(lvl)
             markers.append(
                 {
-                    "time": int(level["time"]),
-                    "price": float(level["price"]),
-                    "position": "aboveBar" if level["kind"] == "resistance" else "belowBar",
-                    "color": "#e6c07b",
+                    "time": int(lvl["time"]),
+                    "price": float(lvl["price"]),
+                    "position": "aboveBar" if lvl.get("kind") == "resistance" else "belowBar",
+                    "color": "#3ecf8e" if tag == "HH" else "#f07178" if tag == "LL" else "#e6c07b",
                     "shape": "circle",
                     "text": tag,
                     "kind": "hh_ll" if tag in {"HH", "HL", "LH", "LL"} else "vbr",
-                    "structure_label": level.get("structure_label"),
-                    "side": "BUY" if level["kind"] == "resistance" else "SELL",
+                    "structure_label": lvl.get("structure_label"),
+                    "side": default_side,
                 }
             )
+        lines = _dual_hh_ll_chart_lines(
+            resistance=place_res,
+            support=place_sup,
+            candles=structure_candles,
+            atr=atr,
+            zone_atr_k=zone_atr_k,
+        )
+        zone_low = float(place_sup["price"]) if place_sup else None
+        zone_high = float(place_res["price"]) if place_res else None
         return VbrSnapshot(
             ok=False,
             state="IDLE",
             side=None,
             reason=wait_reason,
             rejects=tuple(wait_rejects),
-            notes=tuple(base_notes),
-            level=level,
+            notes=tuple([*base_notes, "both_side_hh_ll"]),
+            level=place_res or place_sup,
+            resistance_level=place_res,
+            support_level=place_sup,
             zone_low=zone_low,
             zone_high=zone_high,
             atr=atr,

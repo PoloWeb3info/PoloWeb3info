@@ -954,12 +954,21 @@ class BotHub:
             )
 
         lines = vbr.chart_lines or {}
-        # Map VBR lines onto legacy chart keys so UI can draw Level/Zone
-        regression_lines = {
-            "base": lines.get("level") or [],
-            "up": lines.get("zone_high") or [],
-            "down": lines.get("zone_low") or [],
-        }
+        # Dual HH (up/BUY) + LL (down/SELL) when present; else legacy single Level/Zone
+        hh_line = lines.get("hh") or []
+        ll_line = lines.get("ll") or []
+        if hh_line or ll_line:
+            regression_lines = {
+                "base": lines.get("level") or [],
+                "up": hh_line or lines.get("zone_high") or [],
+                "down": ll_line or lines.get("zone_low") or [],
+            }
+        else:
+            regression_lines = {
+                "base": lines.get("level") or [],
+                "up": lines.get("zone_high") or [],
+                "down": lines.get("zone_low") or [],
+            }
         empty_lines = {"base": [], "up": [], "down": []}
         # Chart-only 1h Regression Trend (same fit as legacy Reg — not used for place)
         from futures_ai_bot.analysis.regression import compute_regression_trend
@@ -1039,6 +1048,11 @@ class BotHub:
             "choch_chart_only": not require_choch,
             "vbr_require_choch": require_choch,
             "vbr": vbr.as_dict(),
+            "vbr_levels": {
+                "hh": (vbr.resistance_level or {}),
+                "ll": (vbr.support_level or {}),
+                "both_sides": True,
+            },
             "regression": {},
             "regression_confirm": (reg_chart.as_dict() if reg_chart is not None else {}),
             "regression_30m": {},
