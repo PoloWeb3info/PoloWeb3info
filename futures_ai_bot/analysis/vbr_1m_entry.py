@@ -181,11 +181,7 @@ def find_retouch_strong(
             if not is_strong_candle(cand, side=side, min_body_frac=min_body_frac):
                 continue
             c = float(cand.get("close") or 0)
-            # Soft reclaim of break side of level (not ±0.05% place band)
-            if side == "BUY" and c < lvl:
-                continue
-            if side == "SELL" and c > lvl:
-                continue
+            # Strong 1m after tag = signal (no level reclaim / no ±0.05% close)
             return {
                 "time": _t_sec(cand.get("open_time")),
                 "touch_time": _t_sec(bar.get("open_time")),

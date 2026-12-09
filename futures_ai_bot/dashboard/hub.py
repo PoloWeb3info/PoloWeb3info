@@ -126,6 +126,7 @@ class BotHub:
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
+    _place_band_miss_log_ts: dict[str, float] = field(default_factory=dict)
     # Legacy Reg arm slot (unused on VBR path; cleared in analyze_symbol)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
@@ -861,24 +862,33 @@ class BotHub:
                 ),
                 max_place_pct=place_pct,
             )
-        # Fixed % exits (user: SL 0.7% / TP 1.2%) when structure exits off
+        # Fixed % exits (user: SL 0.7% / TP 1.2%) only when mark is in place band
+        mark_px_pre = float((candles_s[-1] or {}).get("close") or 0)
+        level_px_pre = float((vbr.level or {}).get("price") or 0)
+        in_place_pre = False
+        if level_px_pre > 0 and mark_px_pre > 0:
+            in_place_pre = (
+                level_px_pre * (1.0 - place_pct)
+                <= mark_px_pre
+                <= level_px_pre * (1.0 + place_pct)
+            )
         if (
             not bool(getattr(settings, "vbr_structure_exits", False))
             and vbr.ok
             and vbr.side in {"BUY", "SELL"}
+            and in_place_pre
         ):
             from dataclasses import replace as dc_replace
 
-            mark_px = float((candles_s[-1] or {}).get("close") or 0)
             sl_pct = max(0.1, float(self.controls.stop_loss_pct)) / 100.0
             tp_pct = max(0.1, float(self.controls.take_profit_pct)) / 100.0
-            if mark_px > 0:
+            if mark_px_pre > 0:
                 if vbr.side == "BUY":
-                    sl_px = mark_px * (1.0 - sl_pct)
-                    tp_px = mark_px * (1.0 + tp_pct)
+                    sl_px = mark_px_pre * (1.0 - sl_pct)
+                    tp_px = mark_px_pre * (1.0 + tp_pct)
                 else:
-                    sl_px = mark_px * (1.0 + sl_pct)
-                    tp_px = mark_px * (1.0 - tp_pct)
+                    sl_px = mark_px_pre * (1.0 + sl_pct)
+                    tp_px = mark_px_pre * (1.0 - tp_pct)
                 vbr = dc_replace(
                     vbr,
                     sl=round(sl_px, 8),
@@ -898,6 +908,44 @@ class BotHub:
         )
 
         now_ts = time.time()
+        mark = float(candles_s[-1].get("close") or 0)
+        level_px_gate = float((vbr.level or {}).get("price") or 0)
+
+        # 1m signal may be ready on vbr, but Live/place only when mark is in ±0.05%
+        if decision.ok and level_px_gate > 0 and mark > 0:
+            lo_gate = level_px_gate * (1.0 - place_pct)
+            hi_gate = level_px_gate * (1.0 + place_pct)
+            if mark < lo_gate or mark > hi_gate:
+                from dataclasses import replace as dc_replace
+
+                dist_pct = abs(mark - level_px_gate) / level_px_gate * 100.0
+                decision = dc_replace(
+                    decision,
+                    ok=False,
+                    reason="waiting_place_zone",
+                    tier="watch",
+                    rejects=tuple(
+                        dict.fromkeys(
+                            [
+                                "waiting_place_zone",
+                                "need_vbr_level_price",
+                                "place_when_in_0.05pct_band",
+                                *list(decision.rejects),
+                            ]
+                        )
+                    ),
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                "signal_1m_ok",
+                                "waiting_place_zone",
+                                f"place_dist_pct={dist_pct:.3f}",
+                            ]
+                        )
+                    ),
+                )
+
         self.ensure_consumed_loaded()
         hard_mode = bool(
             getattr(settings, "hard_one_place_per_signal", True) and hard_one_place_per_signal()
@@ -945,23 +993,10 @@ class BotHub:
             )
             consume_meta["gate"] = "signal_already_placed"
 
-        # Outside ±0.05% on break bar is waiting_retest / place-band wait — do NOT consume.
-        # Place gate (vbr_level_price_miss) blocks orders until mark re-enters the band.
-        if str(vbr.reason or "") == "vbr_entry_zone_missed" and live_sid:
+        if str(decision.reason or "") == "waiting_place_zone":
             consume_meta["gate"] = "wait_place_in_band"
             consume_meta["hard_blocked"] = False
-            await self.log_activity(
-                f"wait_place_zone {sym} id={live_sid} — signal ok path waits for "
-                "mark inside VBR ±0.05% (not consumed)",
-                level="info",
-                extra={
-                    "symbol": sym,
-                    "signal_id": live_sid,
-                    "event": "wait_place_in_band",
-                },
-            )
-
-        mark = float(candles_s[-1].get("close") or 0)
+            consume_meta["signal_armed"] = True
         state = vbr.state
         level = vbr.level or {}
         struct_lab = str(level.get("structure_label") or "").upper()
@@ -2332,22 +2367,30 @@ class BotHub:
             hi_pre = level_pre * (1.0 + chase_pre)
             if use_mark < lo_pre or use_mark > hi_pre:
                 dist_pct = abs(use_mark - level_pre) / level_pre * 100.0
-                await self.log_activity(
-                    f"{label} entry blocked — mark {use_mark:.6g} outside VBR level "
-                    f"{level_pre:.6g} ±{chase_pre * 100:.3f}% (dist {dist_pct:.3f}%)",
-                    level="warn",
-                    extra={
-                        "symbol": sym,
-                        "mark": use_mark,
-                        "vbr_level": level_pre,
-                        "place_band_pct": chase_pre * 100.0,
-                        "event": "vbr_level_price_miss",
-                    },
-                )
+                # Rate-limit spam: same symbol place-band miss at most every 5 min
+                miss_key = f"place_band_miss:{sym}"
+                if not hasattr(self, "_place_band_miss_log_ts") or self._place_band_miss_log_ts is None:
+                    self._place_band_miss_log_ts = {}
+                last_miss = float(self._place_band_miss_log_ts.get(miss_key) or 0)
+                now_miss = time.time()
+                if now_miss - last_miss >= 300:
+                    self._place_band_miss_log_ts[miss_key] = now_miss
+                    await self.log_activity(
+                        f"{label} wait place zone — mark {use_mark:.6g} vs VBR "
+                        f"{level_pre:.6g} ±{chase_pre * 100:.3f}% (dist {dist_pct:.3f}%)",
+                        level="info",
+                        extra={
+                            "symbol": sym,
+                            "mark": use_mark,
+                            "vbr_level": level_pre,
+                            "place_band_pct": chase_pre * 100.0,
+                            "event": "vbr_level_price_miss",
+                        },
+                    )
                 return {
                     "ok": False,
                     "reason": "vbr_level_price_miss",
-                    "rejects": ["need_vbr_level_price", "no_chase_past_hh_ll"],
+                    "rejects": ["need_vbr_level_price", "waiting_place_zone"],
                     "vbr_level": level_pre,
                     "mark": use_mark,
                     "place_band_pct": chase_pre * 100.0,

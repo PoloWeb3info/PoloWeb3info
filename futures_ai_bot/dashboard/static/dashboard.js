@@ -323,6 +323,11 @@
         cls: "wait",
         text: "Waiting place zone VBR ±0.05%",
       },
+      waiting_place_zone: {
+        icon: "EZ",
+        cls: "wait",
+        text: "1m signal ok — waiting mark in VBR ±0.05% to place",
+      },
       "wait_place_zone_0.05pct": {
         icon: "EZ",
         cls: "wait",
@@ -670,12 +675,13 @@
       "vbr_entry_zone_missed",
       "left_entry_zone",
       "wait_place_in_band",
+      "waiting_place_zone",
       "wait_retouch_at_level",
       "vbr_level_price_miss",
       "need_vbr_level_price",
     ]);
     if (placeWaitReasons.has(reason) || placeWaitReasons.has(vReason)) {
-      return { step: "vbr", side, note: note(side, volTxt, "wait ±0.05% place") };
+      return { step: "vbr", side, note: note(side, volTxt, "1m ok · wait ±0.05% place") };
     }
 
     const missReasons = new Set([
