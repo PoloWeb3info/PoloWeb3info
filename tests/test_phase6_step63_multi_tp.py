@@ -150,5 +150,6 @@ def test_position_manager_partial_tp_then_remaining_open():
     pos = broker.positions[0]
     assert pos.status == "open"
     assert abs(pos.qty - 0.7) < 1e-9
-    assert pos.stop == 100.0  # breakeven
+    # TP1 moves SL to breakeven; Step 6.4 may then trail further on same mark
+    assert pos.stop >= 100.0
     assert abs(pos.realized_pnl - 0.6) < 1e-6

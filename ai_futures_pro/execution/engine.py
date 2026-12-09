@@ -24,6 +24,7 @@ class ExecutionEngine:
         tps: list[dict],
         notional: float = 25.0,
         multi_tp: dict | None = None,
+        stop_mgmt: dict | None = None,
     ) -> dict[str, Any]:
         if self.live_armed:
             return {
@@ -39,6 +40,7 @@ class ExecutionEngine:
             tps=tps,
             notional=notional,
             multi_tp=multi_tp,
+            stop_mgmt=stop_mgmt,
         )
         result["engine"] = self.name
         result["mode"] = "paper"

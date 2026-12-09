@@ -22,6 +22,7 @@ class PaperPosition:
     realized_pnl: float = 0.0
     initial_qty: float = 0.0
     multi_tp: dict[str, Any] | None = None
+    stop_mgmt: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.initial_qty:
@@ -54,6 +55,7 @@ class PaperBroker:
         tps: list[dict],
         notional: float = 25.0,
         multi_tp: dict[str, Any] | None = None,
+        stop_mgmt: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self.trading_enabled and not self.paper_mode:
             return {"ok": False, "error": "live_blocked_until_phase8"}
@@ -71,6 +73,7 @@ class PaperBroker:
             opened_at=time.time(),
             initial_qty=qty,
             multi_tp=multi_tp,
+            stop_mgmt=stop_mgmt,
         )
         self.positions.append(pos)
         rec = {"event": "paper_open", "position": asdict(pos)}
@@ -86,6 +89,7 @@ class PaperBroker:
         realized_pnl_delta: float,
         new_stop: float | None = None,
         multi_tp: dict[str, Any] | None = None,
+        stop_mgmt: dict[str, Any] | None = None,
         close_all: bool = False,
     ) -> dict[str, Any]:
         pos = next((p for p in self.positions if p.id == position_id), None)
@@ -110,6 +114,10 @@ class PaperBroker:
                 }
                 for t in (multi_tp.get("targets") or [])
             ]
+        if stop_mgmt is not None:
+            pos.stop_mgmt = stop_mgmt
+            if stop_mgmt.get("effective_stop") is not None and new_stop is None:
+                pos.stop = float(stop_mgmt["effective_stop"])
         if close_all or pos.qty <= 1e-12:
             pos.qty = 0.0
             pos.status = "closed"
