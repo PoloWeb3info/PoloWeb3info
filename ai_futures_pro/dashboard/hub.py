@@ -22,7 +22,8 @@ class Hub:
         self.core.stop()
 
     def refresh_scan(self) -> dict[str, Any]:
-        return self.core.refresh_scan(trigger="manual")
+        # Manual Scan click: ticker pair list first (fast), deep analysis in background
+        return self.core.refresh_scan(trigger="manual", mode="fast")
 
     def select(self, symbol: str) -> None:
         self.core.select(symbol)

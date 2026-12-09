@@ -18,17 +18,18 @@ class BinancePublicClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.spot_base_url = spot_base_url.rstrip("/")
-        headers = {"User-Agent": "ai-futures-pro/0.8.9"}
+        headers = {"User-Agent": "ai-futures-pro/0.9.0"}
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout, headers=headers)
         self._spot = httpx.Client(base_url=self.spot_base_url, timeout=timeout, headers=headers)
 
-    def _get(self, path: str, params: dict[str, Any] | None = None, *, retries: int = 3) -> Any:
+    def _get(self, path: str, params: dict[str, Any] | None = None, *, retries: int = 2) -> Any:
         last_exc: Exception | None = None
         for attempt in range(max(1, retries)):
             try:
                 r = self._client.get(path, params=params or {})
                 if r.status_code in {418, 429, 403, 451}:
-                    time.sleep(0.85 * (attempt + 1))
+                    # Fail fast under IP ban — long sleeps freeze admin Scan/Market
+                    time.sleep(0.25 * (attempt + 1))
                     last_exc = httpx.HTTPStatusError(
                         f"binance_{r.status_code}", request=r.request, response=r
                     )
@@ -37,7 +38,7 @@ class BinancePublicClient:
                 return r.json()
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
-                time.sleep(0.45 * (attempt + 1))
+                time.sleep(0.2 * (attempt + 1))
         if last_exc:
             raise last_exc
         return None

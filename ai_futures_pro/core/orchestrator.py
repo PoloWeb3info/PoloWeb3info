@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.9"
+    VERSION = "0.9.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -483,7 +483,26 @@ class CoreOrchestrator:
             # Sleep short slices so candle-close window is catchable without busy loop
             self._stop.wait(2.0)
 
-    def refresh_scan(self, trigger: str = "manual") -> dict[str, Any]:
+    def refresh_scan(
+        self, trigger: str = "manual", *, mode: str = "full"
+    ) -> dict[str, Any]:
+        # Fast path for UI Scan button: ticker top-50 immediately, deepen in background
+        if mode == "fast":
+            seeded = self.seed_watchlist_from_ticker(trigger=f"fast:{trigger}")
+            if not getattr(self, "_deep_scan_lock", None):
+                self._deep_scan_lock = threading.Lock()
+
+            def _bg() -> None:
+                if not self._deep_scan_lock.acquire(blocking=False):
+                    return
+                try:
+                    self.refresh_scan(trigger=f"bg:{trigger}", mode="full")
+                finally:
+                    self._deep_scan_lock.release()
+
+            threading.Thread(target=_bg, name="afp-scan-deep", daemon=True).start()
+            return (seeded or {}).get("last_scan") or dict(self.last_scan)
+
         scanner = SelectiveScanner(
             self.client,
             universe_size=self.settings.scan_universe_size,
@@ -1390,7 +1409,9 @@ class CoreOrchestrator:
         cc["hidden_from_admin"] = False
         return cc
 
-    def ai_analysis_page(self, symbol: str | None = None) -> dict[str, Any]:
+    def ai_analysis_page(
+        self, symbol: str | None = None, *, refresh: bool = True
+    ) -> dict[str, Any]:
         """Step 7.2 — advanced per-coin AI Analysis Page."""
         from ai_futures_pro.dashboard.ai_analysis import build_ai_analysis_page
 
@@ -1400,7 +1421,11 @@ class CoreOrchestrator:
             detail = self.detail
             klines = list(self.klines[-80:])
         target = sym or selected
-        if target and (not detail or (detail.get("report") or {}).get("symbol") != target):
+        if (
+            refresh
+            and target
+            and (not detail or (detail.get("report") or {}).get("symbol") != target)
+        ):
             # Refresh detail for requested coin when mismatched / empty
             if target != selected or detail is None:
                 try:
@@ -1884,7 +1909,10 @@ class CoreOrchestrator:
         # Sync live wallet before KPI assembly (never invent fills)
         live_acct = _safe("live_account", lambda: self.sync_live_account(force=False))
         cc = _safe("control_center", self.control_center)
-        analysis_page = _safe("ai_analysis", self.ai_analysis_page)
+        # Never block admin poll on Binance klines — Analysis page refreshes on demand
+        analysis_page = _safe(
+            "ai_analysis", lambda: self.ai_analysis_page(refresh=False)
+        )
         live_trading = _safe("live_trading", self.live_trading_page)
         strategy_mgmt = _safe("strategy_management", self.strategy_management)
         risk_cc = _safe("risk_control_center", self.risk_control_center)
