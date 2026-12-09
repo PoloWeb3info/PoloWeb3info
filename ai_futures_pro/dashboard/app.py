@@ -85,7 +85,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase6_execution_brain",
-        "step": "6.2",
+        "step": "6.3",
         "steps": [
             "3.1",
             "3.2",
@@ -104,6 +104,7 @@ def health() -> dict:
             "6",
             "6.1",
             "6.2",
+            "6.3",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -145,7 +146,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 6,
         "version": st.get("version"),
-        "step": "6.2",
+        "step": "6.3",
         "steps": [
             "3.1",
             "3.2",
@@ -164,6 +165,7 @@ def architecture(
             "6",
             "6.1",
             "6.2",
+            "6.3",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -226,6 +228,18 @@ def architecture(
             "allocations": {"E1": "40%", "E2": "35%", "E3": "25%"},
             "fills_guaranteed": False,
             "rule": "recalc_remaining_risk_before_each_entry",
+        },
+        "multi_tp": {
+            "step": "6.3",
+            "engine": "multi_tp_engine_v1",
+            "allocations": {"TP1": "30%", "TP2": "30%", "TP3": "25%", "TP4": "15%"},
+            "on_tp1_hit": [
+                "partial_position_close",
+                "realized_pnl_update",
+                "remaining_position_risk_recalculate",
+                "stop_loss_adjust",
+            ],
+            "rule": "partial_close_pnl_recalc_sl_adjust",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

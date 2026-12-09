@@ -18,6 +18,7 @@ from ai_futures_pro.engine.paper_broker import PaperBroker
 from ai_futures_pro.engine.position_plan import build_scaled_plan
 from ai_futures_pro.execution.engine import ExecutionEngine
 from ai_futures_pro.execution.multi_entry import MultiEntryEngine
+from ai_futures_pro.execution.multi_tp import MultiTPEngine
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
@@ -35,7 +36,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.6.1"
+    VERSION = "0.6.2"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -87,7 +88,10 @@ class CoreOrchestrator:
         )
         self.execution = ExecutionEngine(self.broker, live_armed=settings.live_armed)
         self.multi_entry = MultiEntryEngine()
-        self.positions = PositionManager(self.broker, self.market_data.mark_price)
+        self.multi_tp = MultiTPEngine()
+        self.positions = PositionManager(
+            self.broker, self.market_data.mark_price, multi_tp=self.multi_tp
+        )
         self.audit = AuditEngine(self.store)
 
         self.watchlist: list[dict[str, Any]] = []
@@ -139,6 +143,7 @@ class CoreOrchestrator:
             "Execution Brain 6": "expert_trade_execution_v1",
             "Position Sizing 6.1": "position_sizing_v1",
             "Multi-Entry Engine 6.2": self.multi_entry.name,
+            "Multi-TP Engine 6.3": self.multi_tp.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -290,6 +295,7 @@ class CoreOrchestrator:
         risk = None
         multi_entry = None
         next_entry = None
+        multi_tp = None
         if report.get("decision") in {"LONG", "SHORT"}:
             plan_obj = build_scaled_plan(report["decision"], float(report["last_close"]), atr)
             plan = plan_obj.to_dict()
@@ -312,6 +318,16 @@ class CoreOrchestrator:
             next_entry = self.multi_entry.size_next_entry(multi_entry)
             if next_entry.get("ok"):
                 multi_entry = next_entry.get("plan") or multi_entry
+            # Step 6.3 — multi-TP plan preview (qty from next-entry sizing when available)
+            preview_qty = float((next_entry or {}).get("qty") or 0.0)
+            if preview_qty <= 0 and risk:
+                preview_qty = float((risk.get("sizing") or {}).get("qty") or 0.0)
+            multi_tp = self.multi_tp.from_scaled_plan(
+                plan,
+                quantity=preview_qty or 1.0,
+                entry=float(report["last_close"]),
+                symbol=symbol,
+            )
         # Step 5.3 — refresh trade decision with plan/risk for RR + invalidation
         from ai_futures_pro.decision.trade_decision import build_trade_decision
 
@@ -333,6 +349,7 @@ class CoreOrchestrator:
             "position_sizing": (risk or {}).get("sizing") if risk else None,
             "multi_entry": multi_entry,
             "next_entry": next_entry,
+            "multi_tp": multi_tp,
             "trade_decision": trade_decision.get("output") or trade_decision,
             "engine": report.get("engine"),
             "trigger": trigger,
@@ -445,6 +462,14 @@ class CoreOrchestrator:
                 }
             notional = float(next_leg.get("notional") or 0.0)
             entry_px = float(next_leg.get("price") or rep["last_close"])
+            qty = float(next_leg.get("qty") or 0.0)
+            # Step 6.3 — attach multi-TP plan sized to this fill qty
+            tp_plan = self.multi_tp.from_scaled_plan(
+                plan,
+                quantity=qty,
+                entry=entry_px,
+                symbol=rep["symbol"],
+            )
             result = self.execution.place(
                 symbol=rep["symbol"],
                 side=rep["decision"],
@@ -452,13 +477,14 @@ class CoreOrchestrator:
                 stop=float(plan["stop_loss"]),
                 tps=list(plan["take_profits"]),
                 notional=notional,
+                multi_tp=tp_plan,
             )
             if result.get("ok"):
                 filled = self.multi_entry.apply_fill(
                     next_leg.get("plan") or me_plan or {},
                     label=str(next_leg.get("label") or "E1"),
                     fill_price=entry_px,
-                    qty=float(next_leg.get("qty") or 0),
+                    qty=qty,
                     stop_loss=float(plan["stop_loss"]),
                 )
                 if filled.get("ok"):
@@ -466,6 +492,7 @@ class CoreOrchestrator:
                     self.detail["next_entry"] = self.multi_entry.size_next_entry(
                         filled["plan"]
                     )
+                self.detail["multi_tp"] = tp_plan
                 result["multi_entry_fill"] = {
                     "label": next_leg.get("label"),
                     "risk_usdt": next_leg.get("risk_usdt"),
@@ -473,6 +500,14 @@ class CoreOrchestrator:
                         "remaining_risk_usdt"
                     ),
                     "fills_guaranteed": False,
+                }
+                result["multi_tp"] = {
+                    "step": "6.3",
+                    "targets": [
+                        {"label": t["label"], "exit_pct": t["exit_pct"], "price": t["price"]}
+                        for t in tp_plan.get("targets") or []
+                    ],
+                    "rule": tp_plan.get("rule"),
                 }
         if result.get("ok") and result.get("position"):
             pos = result["position"]

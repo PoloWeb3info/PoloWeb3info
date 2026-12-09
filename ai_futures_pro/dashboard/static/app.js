@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 6.2 · Multi-Entry (E1 40% · E2 35% · E3 25% · recalc remaining risk)", 12, 18);
+  ctx.fillText("Step 6.3 · Multi-TP (TP1 30% · TP2 30% · TP3 25% · TP4 15% · partial + SL adjust)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -489,6 +489,30 @@ function renderDetail(state) {
     $("meNote").textContent = me.note
       || "Step 6.2 · E1 40% / E2 35% / E3 25% · remaining risk recalculated before each entry · fills not guaranteed";
   }
+  const mtp = d.multi_tp || {};
+  if ($("mtpBox")) {
+    const rows = [
+      ["Entry", mtp.entry != null ? mtp.entry : "—"],
+      ["Remaining qty", mtp.remaining_qty != null ? mtp.remaining_qty : "—"],
+      ["Realized PnL", mtp.realized_pnl != null ? `$${Number(mtp.realized_pnl).toFixed(4)}` : "—"],
+      ["Remaining risk $", mtp.remaining_risk_usdt != null ? `$${Number(mtp.remaining_risk_usdt).toFixed(2)}` : "—"],
+      ["Stop", mtp.stop_loss != null ? mtp.stop_loss : "—"],
+      ["Closed?", mtp.closed ? "YES" : "NO"],
+    ];
+    (mtp.targets || []).forEach((t) => {
+      rows.push([
+        `${t.label} ${t.exit_pct}%`,
+        `${t.status || "pending"} @ ${t.filled_price ?? t.price ?? "—"}`,
+      ]);
+    });
+    $("mtpBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("mtpNote")) {
+    $("mtpNote").textContent = mtp.note
+      || "Step 6.3 · TP hit → partial close · realized PnL · remaining risk recalc · SL adjust (BE after TP1, trail after)";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -530,6 +554,7 @@ function renderDetail(state) {
       position_sizing: sizing,
       multi_entry: me,
       next_entry: nextE,
+      multi_tp: mtp,
       plan: d.plan,
       rules: r.rules,
     },
@@ -581,7 +606,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 6} · step 6.2 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 6} · step 6.3 · risk ${state.risk_per_trade_pct ?? 0.5}% · ${state.architecture} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
