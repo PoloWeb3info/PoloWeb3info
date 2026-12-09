@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=35" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=36" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -113,6 +113,7 @@
               <span class="leg"><i class="sw reg"></i>HH/LL</span>
               <span class="leg"><i class="sw reg30"></i>15m</span>
               <span class="leg"><i class="sw stoch-k"></i>30m</span>
+              <span class="leg"><i class="sw zone"></i>Human zone</span>
               <span class="leg"><i class="sw ext"></i>Ext cap</span>
               <span class="leg"><i class="sw guard"></i>Guard</span>
               <span class="leg"><i class="sw entry"></i>Entry</span>
@@ -147,10 +148,12 @@
           </div>
           <div class="tv-chart-wrap">
             <div id="chart-analysis" class="chart-analysis" hidden>
-              <div class="ca-title">Live analysis</div>
+              <div class="ca-title">Live analysis · human</div>
               <div class="ca-row" id="ca-trend">Trend —</div>
               <div class="ca-row" id="ca-structure">Structure —</div>
-              <div class="ca-row" id="ca-high">Human / High-rev —</div>
+              <div class="ca-row" id="ca-human">Human —</div>
+              <div class="ca-row" id="ca-high">High-rev —</div>
+              <div class="ca-row" id="ca-zone">Zone —</div>
               <div class="ca-row" id="ca-metrics">RSI · range · ext —</div>
               <div class="ca-row" id="ca-place">Place —</div>
             </div>
@@ -309,6 +312,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=135"></script>
+  <script src="/static/dashboard.js?v=136"></script>
 </body>
 </html>

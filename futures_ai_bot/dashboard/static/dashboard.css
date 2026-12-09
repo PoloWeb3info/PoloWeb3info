@@ -423,6 +423,7 @@ button.pair-chip:hover { border-color: var(--accent); }
 .chart-legend .sw.entry { background: #3d9cfd; height: 3px; width: 12px; border-style: dotted; }
 .chart-legend .sw.ext { background: #e5a84b; height: 3px; width: 12px; border-style: dashed; }
 .chart-legend .sw.guard { background: #c678dd; height: 3px; width: 12px; border-style: dashed; }
+.chart-legend .sw.zone { background: #7dd3c0; height: 3px; width: 12px; border-style: dashed; }
 .tv-chart-wrap {
   position: relative;
 }

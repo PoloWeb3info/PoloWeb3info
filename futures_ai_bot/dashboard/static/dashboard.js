@@ -22,6 +22,8 @@
   let analysisExtLine = null;
   let analysisGuard15Line = null;
   let analysisGuard30Line = null;
+  let analysisZoneHiLine = null;
+  let analysisZoneLoLine = null;
   let lastHudSig = "";
   let lastChartAnalysisSig = "";
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
@@ -1657,6 +1659,15 @@
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
         <span class="meta-pill"><span class="reason-ico">T</span>15m ${(a.trend_bias_15m || (a.mtf_trend && a.mtf_trend.bias_a) || "—")}</span>
         <span class="meta-pill"><span class="reason-ico">T</span>30m ${(a.trend_bias_30m || (a.mtf_trend && a.mtf_trend.bias_b) || "—")}</span>
+        <span class="meta-pill"><span class="reason-ico">P</span>Human ${
+          a.chart_analysis && a.chart_analysis.human_ok === true
+            ? "OK"
+            : a.chart_analysis && a.chart_analysis.human_ok === false
+              ? humanReason(a.chart_analysis.human_reason || "wait")
+              : a.human_entry && a.human_entry.ok === false
+                ? humanReason(a.human_entry.reason || "wait")
+                : "—"
+        }</span>
         <span class="meta-pill"><span class="reason-ico">H</span>High-rev ${
           a.chart_analysis && a.chart_analysis.high_reversal_ok === true
             ? "OK"
@@ -2503,14 +2514,22 @@
   function clearAnalysisLines() {
     if (!candleSeries) {
       analysisExtLine = analysisGuard15Line = analysisGuard30Line = null;
+      analysisZoneHiLine = analysisZoneLoLine = null;
       lastChartAnalysisSig = "";
       return;
     }
-    [analysisExtLine, analysisGuard15Line, analysisGuard30Line].forEach((line) => {
+    [
+      analysisExtLine,
+      analysisGuard15Line,
+      analysisGuard30Line,
+      analysisZoneHiLine,
+      analysisZoneLoLine,
+    ].forEach((line) => {
       if (!line) return;
       try { candleSeries.removePriceLine(line); } catch (_) {}
     });
     analysisExtLine = analysisGuard15Line = analysisGuard30Line = null;
+    analysisZoneHiLine = analysisZoneLoLine = null;
     lastChartAnalysisSig = "";
   }
 
@@ -2598,21 +2617,41 @@
         (ca.guard_15m != null ? ` · g15 ${fmtNum(ca.guard_15m, 6)}` : "") +
         (ca.guard_30m != null ? ` · g30 ${fmtNum(ca.guard_30m, 6)}` : "");
     }
-    const hiEl = $("ca-high");
-    if (hiEl) {
-      const hum = a.human_entry || {};
-      const humOk = ca.human_ok != null ? ca.human_ok : hum.ok;
-      const humReason = ca.human_reason || hum.reason || "—";
-      const style = ca.entry_style || "human_pullback";
-      const hcls = humOk === true ? "ok" : humOk === false ? "wait" : "flat";
-      const cls = hrOk === true ? "ok" : hrOk === false ? "wait" : "flat";
-      hiEl.innerHTML =
-        `${style === "human_pullback" ? "Human" : "Entry"} <b class="${hcls}">${
+    const hum = a.human_entry || {};
+    const humOk = ca.human_ok != null ? ca.human_ok : hum.ok;
+    const humReason = ca.human_reason || hum.reason || "—";
+    const humMetrics = hum.metrics || {};
+    const style = ca.entry_style || "human_pullback";
+    const hcls = humOk === true ? "ok" : humOk === false ? "wait" : "flat";
+    const humEl = $("ca-human");
+    if (humEl) {
+      humEl.innerHTML =
+        `Human <b class="${hcls}">${
           humOk === true ? "OK" : humOk === false ? "WAIT" : "—"
         }</b> · ${humanReason(humReason)}` +
-        `<br/>High-rev <b class="${cls}">${
-          hrOk === true ? "OK" : hrOk === false ? "WAIT" : "—"
-        }</b> · ${humanReason(hrReason)}`;
+        (style ? ` · <span class="flat">${style}</span>` : "");
+    }
+    const hiEl = $("ca-high");
+    if (hiEl) {
+      const cls = hrOk === true ? "ok" : hrOk === false ? "wait" : "flat";
+      hiEl.innerHTML = `High-rev <b class="${cls}">${
+        hrOk === true ? "OK" : hrOk === false ? "WAIT" : "—"
+      }</b> · ${humanReason(hrReason)}`;
+    }
+    const zoneEl = $("ca-zone");
+    if (zoneEl) {
+      const dist =
+        humMetrics.dist_pct != null
+          ? humMetrics.dist_pct
+          : ca.extension_pct;
+      const pull =
+        humMetrics.pull_atr != null ? fmtNum(humMetrics.pull_atr, 2) + "ATR" : "—";
+      zoneEl.innerHTML =
+        `Zone ±<b>${
+          ca.human_zone_pct != null ? fmtNum(ca.human_zone_pct, 2) : "0.45"
+        }%</b>` +
+        ` · dist <b>${dist != null ? fmtNum(dist, 3) + "%" : "—"}</b>` +
+        ` · pull <b>${pull}</b>`;
     }
     const metEl = $("ca-metrics");
     if (metEl) {
@@ -2629,19 +2668,43 @@
         inv.inverted && inv.raw_side
           ? ` · <b class="ok">INV ${inv.raw_side}→${inv.side || d.side}</b>`
           : "";
+      const steps = [
+        b15 !== "—" && b30 !== "—" ? "trend" : null,
+        humOk === true ? "pullback" : humOk === false ? "waitPB" : null,
+        hrOk === true ? "cool" : hrOk === false ? "ext" : null,
+        place ? "1m✓" : null,
+      ]
+        .filter(Boolean)
+        .join("→");
       plEl.innerHTML = place
-        ? `<b class="ok">PLACE ${d.side || ""}</b>${invTxt} · ${humanReason(d.reason)}`
-        : `<b class="wait">WAIT</b>${invTxt} · ${humanReason(d.reason || a.status || "—")}`;
+        ? `<b class="ok">PLACE ${d.side || ""}</b>${invTxt} · ${humanReason(d.reason)}` +
+          (steps ? `<br/><span class="flat">${steps}</span>` : "")
+        : `<b class="wait">WAIT</b>${invTxt} · ${humanReason(d.reason || a.status || "—")}` +
+          (steps ? `<br/><span class="flat">${steps}</span>` : "");
     }
 
     const lines = ca.lines || {};
-    const side = String(hr.side || (a.vbr && a.vbr.side) || d.side || "").toUpperCase();
+    const side = String(
+      hum.side || hr.side || (a.vbr && a.vbr.side) || d.side || ""
+    ).toUpperCase();
     let extPx = null;
     if (side === "BUY") extPx = lines.ext_cap_buy;
     else if (side === "SELL") extPx = lines.ext_cap_sell;
     else extPx = lines.ext_cap_buy || lines.ext_cap_sell;
-    const sig = `${extPx}:${lines.guard_15m}:${lines.guard_30m}:${side}`;
+    const sig = `${extPx}:${lines.guard_15m}:${lines.guard_30m}:${lines.zone_hi}:${lines.zone_lo}:${side}`;
     if (candleSeries) {
+      analysisZoneHiLine = upsertAnalysisLine(
+        analysisZoneHiLine,
+        lines.zone_hi,
+        "#7dd3c0",
+        "Z↑"
+      );
+      analysisZoneLoLine = upsertAnalysisLine(
+        analysisZoneLoLine,
+        lines.zone_lo,
+        "#7dd3c0",
+        "Z↓"
+      );
       analysisExtLine = upsertAnalysisLine(
         analysisExtLine,
         extPx,
@@ -3050,7 +3113,9 @@
         if (
           line === analysisExtLine ||
           line === analysisGuard15Line ||
-          line === analysisGuard30Line
+          line === analysisGuard30Line ||
+          line === analysisZoneHiLine ||
+          line === analysisZoneLoLine
         )
           return;
         try {
@@ -3065,6 +3130,8 @@
         analysisExtLine,
         analysisGuard15Line,
         analysisGuard30Line,
+        analysisZoneHiLine,
+        analysisZoneLoLine,
       ].filter(Boolean);
       lastMarkerSig = markerSig;
     }
