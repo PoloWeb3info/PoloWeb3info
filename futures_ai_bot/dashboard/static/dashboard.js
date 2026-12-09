@@ -338,7 +338,7 @@
         cls: "ok",
         text: "1m strong confirm — signal ready",
       },
-      place_when_in_0.05pct_band: {
+      "place_when_in_0.05pct_band": {
         icon: "EZ",
         cls: "wait",
         text: "Place only when mark is in VBR ±0.05%",
