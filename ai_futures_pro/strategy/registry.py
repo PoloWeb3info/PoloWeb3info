@@ -55,8 +55,8 @@ DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
     {
         "id": "counter_trend",
         "name": "Counter-Trend",
-        "enabled": False,
-        "description": "Counter-trend setups with elevated risk class",
+        "enabled": True,
+        "description": "Counter-trend setups with elevated risk class (reduced size)",
         "tags": ["counter_trend", "reversal"],
     },
 )

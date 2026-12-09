@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 
-MIN_TRADE_SCORE = 75.0  # Step 5.3 Qualified Setup floor (pending backtest)
+MIN_TRADE_SCORE = 68.0  # Pilot floor (was 75) — matches qualified_setup_min
 MAX_TRADE_CANDIDATES = 3  # $300 paper capital — few concurrent ideas
 
 
@@ -31,12 +31,12 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
 
     td = report.get("trade_decision") or {}
     classification = td.get("classification")
+    # Counter-trend allowed at reduced size (risk_size_mult) — not a hard block
     gates = {
         "side_long_or_short": decision in {"LONG", "SHORT"},
         "score_ok": score >= MIN_TRADE_SCORE,
         "not_cancelled": not cancelled,
         "data_quality_ok": not bool(dq.get("cancel_signal")),
-        "not_counter_trend_elevated": risk_class != "counter_trend_elevated",
         "multi_confirm_present": conf_ok >= 3,
         "classification_tradeable": classification
         in {None, "strong_setup_candidate", "qualified_setup"}
@@ -64,8 +64,8 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
         priority -= 2
         why.append("risk_class_reduced_size")
     elif risk_class == "counter_trend_elevated":
-        priority -= 15
-        why_not.append("risk_class_counter_trend_elevated")
+        priority -= 8
+        why.append("risk_class_counter_trend_reduced_size")
 
     if cancelled:
         why_not.append("signal_cancelled_data_quality")
