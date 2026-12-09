@@ -163,7 +163,9 @@ def find_retouch_strong(
         touch_pct=touch_pct,
     )
     place_lo, place_hi = place_band(level_px=lvl, max_place_pct=max_place_pct)
-    for i, bar in enumerate(window):
+    # Newest-first — old bounce must not hide a fresh 1m confirm (live signal starve bug)
+    for i in range(len(window) - 1, -1, -1):
+        bar = window[i]
         lo = float(bar.get("low") or 0)
         hi = float(bar.get("high") or 0)
         if side == "BUY":
@@ -172,10 +174,12 @@ def find_retouch_strong(
             tagged = hi >= zlo and hi <= zhi
         if not tagged:
             continue
+        # Confirm on touch bar, else next closed bar (newer)
         candidates = [bar]
         if i + 1 < len(window):
             candidates.append(window[i + 1])
-        for cand in candidates:
+        # Prefer the newest strong candidate
+        for cand in reversed(candidates):
             if not is_strong_candle(cand, side=side, min_body_frac=min_body_frac):
                 continue
             c = float(cand.get("close") or 0)

@@ -187,6 +187,63 @@ def test_1m_retouch_promotes_waiting_break() -> None:
     assert "at_vbr_level" in out.notes
 
 
+def test_newest_retouch_wins_over_stale() -> None:
+    """Oldest bounce must not starve a fresh 1m confirm at level."""
+    import time
+
+    now_ms = int(time.time() * 1000)
+    step = 60_000
+
+    def _t(mins_ago: int, o: float, h: float, l: float, c: float) -> dict:
+        return {
+            "open_time": now_ms - mins_ago * step,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "volume": 10.0,
+        }
+
+    break_ts = int((now_ms - 90 * step) / 1000)
+    snap = VbrSnapshot(
+        ok=False,
+        state="BREAK_WATCH",
+        side="BUY",
+        reason="vbr_waiting_retest",
+        notes=("break_ok",),
+        break_time=break_ts,
+        break_volume_ratio=2.0,
+        atr=1.0,
+        zone_low=99.95,
+        zone_high=100.05,
+        level={"price": 100.0, "time": break_ts - 3600},
+        markers=[],
+    )
+    candles = [
+        _t(80, 100.1, 100.2, 99.96, 100.04),  # old strong retouch (stale)
+        _t(70, 100.1, 100.15, 100.0, 100.1),
+        _t(3, 100.05, 100.1, 99.97, 100.0),  # fresh tag
+        _t(2, 100.0, 100.06, 99.98, 100.04),  # fresh strong in ±0.05%
+        _t(0, 100.04, 100.05, 100.03, 100.04),  # forming
+    ]
+    out = apply_1m_entry_gate(
+        snap,
+        candles,
+        candles_retouch=candles,
+        enabled=True,
+        retouch_body_frac=0.45,
+        retouch_touch_pct=0.004,
+        max_place_pct=0.0005,
+        lookback_retouch=90,
+    )
+    assert out.ok is True, (out.reason, out.rejects, out.notes)
+    assert out.reason == "vbr_1m_retouch"
+    assert "fresh_retouch" in out.notes
+    # Confirm time must be the fresh candle (~2m ago), not the 80m-old one
+    assert out.confirm_time is not None
+    assert abs(float(time.time()) - float(out.confirm_time)) < 10 * 60
+
+
 def test_gate_disabled_passthrough() -> None:
     snap = VbrSnapshot(
         ok=True,
