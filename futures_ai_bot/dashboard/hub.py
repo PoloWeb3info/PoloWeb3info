@@ -221,8 +221,8 @@ class BotHub:
             "mark_price": self.mark_price,
             "market": dict(self.market),
             "account": dict(self.account_summary),
-            "analysis": dict(self.analysis),
-            "analyses": dict(self.analyses),
+            "analysis": self.slim_analysis_payload(self.analysis, full=True),
+            "analyses": self.analyses_for_clients(),
             "analysis_history": list(self.analysis_history)[-20:],
             "api_keys": api_key_status().as_dict(),
             "signals": list(self.signals)[-30:],
@@ -548,6 +548,127 @@ class BotHub:
             "initial_sl": init_sl,
             "strong": bool((trade or {}).get("trail_strong")),
         }
+
+    @staticmethod
+    def _slim_vbr(vbr: dict[str, Any] | None) -> dict[str, Any]:
+        """Keep pipeline/chart essentials; drop bulky candle-derived arrays."""
+        src = dict(vbr or {})
+        keep = {
+            "ok",
+            "state",
+            "side",
+            "reason",
+            "rejects",
+            "notes",
+            "score",
+            "level",
+            "zone_low",
+            "zone_high",
+            "break_time",
+            "break_volume_ratio",
+            "confirm_time",
+            "confirm_tf",
+            "signal_id",
+            "sl",
+            "tp",
+            "r_multiple",
+            "atr",
+            "htf_ok",
+            "structure_tf",
+            "resistance_level",
+            "support_level",
+            "chart_lines",
+            "markers",
+        }
+        out = {k: src[k] for k in keep if k in src}
+        # Cap markers (pair strip / miss tabs don't need dozens of history marks)
+        marks = list(out.get("markers") or [])
+        if len(marks) > 12:
+            out["markers"] = marks[-12:]
+        return out
+
+    def slim_analysis_payload(
+        self, payload: dict[str, Any] | None, *, full: bool = False
+    ) -> dict[str, Any]:
+        """WS/API strip view — whitelist fields so top-100 stays under ~100KB."""
+        src = dict(payload or {})
+        keys = (
+            "ts",
+            "symbol",
+            "status",
+            "why",
+            "strategy",
+            "bias",
+            "mark",
+            "last",
+            "decision",
+            "vbr",
+            "mtf_trend",
+            "high_reversal",
+            "human_entry",
+            "signal_invert",
+            "chart_analysis",
+            "trend_bias_15m",
+            "trend_bias_30m",
+            "signal_ready",
+            "place_ready",
+            "why_place",
+            "why_reject",
+            "confirmation_character",
+            "direction_character",
+            "consume",
+            "structure_tf",
+            "confirm_tf",
+            "entry_confirm_tf",
+            "htf_tf",
+            "smart_exits",
+        )
+        out = {k: src[k] for k in keys if k in src}
+        if isinstance(out.get("vbr"), dict):
+            out["vbr"] = self._slim_vbr(out["vbr"])
+        # Strip nested bulk from gates
+        for gate_key in ("high_reversal", "human_entry", "mtf_trend"):
+            g = out.get(gate_key)
+            if not isinstance(g, dict):
+                continue
+            g = dict(g)
+            met = dict(g.get("metrics") or {})
+            slim_met: dict[str, Any] = {}
+            for mk in ("dist_pct", "pull_atr", "extension_pct", "range_pos_pct", "rsi"):
+                if mk in met:
+                    slim_met[mk] = met[mk]
+            if isinstance(met.get("rsi"), dict) and "rsi" in met["rsi"]:
+                slim_met["rsi"] = met["rsi"]["rsi"]
+            if isinstance(met.get("range"), dict) and "range_pos_pct" in met["range"]:
+                slim_met["range_pos_pct"] = met["range"]["range_pos_pct"]
+            if isinstance(met.get("extension"), dict) and "extension_pct" in met["extension"]:
+                slim_met["extension_pct"] = met["extension"]["extension_pct"]
+            if "metrics" in g:
+                g["metrics"] = slim_met
+            # Drop bulky detail blobs on strip view
+            g.pop("tf_a_detail", None)
+            g.pop("tf_b_detail", None)
+            out[gate_key] = g
+        if full:
+            tl = dict(src.get("trend_lines") or {})
+            out["trend_lines"] = {
+                "ema_a": (tl.get("ema_a") or [])[-3:],
+                "ema_b": (tl.get("ema_b") or [])[-3:],
+            }
+        else:
+            out["trend_lines"] = {"ema_a": [], "ema_b": []}
+        return out
+
+    def analyses_for_clients(self) -> dict[str, dict[str, Any]]:
+        focus = str(self.controls.symbol or "").upper()
+        out: dict[str, dict[str, Any]] = {}
+        for sym, payload in (self.analyses or {}).items():
+            if not isinstance(payload, dict):
+                continue
+            out[sym] = self.slim_analysis_payload(
+                payload, full=(str(sym).upper() == focus)
+            )
+        return out
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         dead: list[Any] = []
@@ -1792,7 +1913,11 @@ class BotHub:
             )
             self._last_analysis_fetch = time.time()
             await self.broadcast(
-                {"type": "analysis", "analysis": payload, "analyses": dict(self.analyses)}
+                {
+                    "type": "analysis",
+                    "analysis": self.slim_analysis_payload(payload, full=True),
+                    "analyses": self.analyses_for_clients(),
+                }
             )
         except Exception as exc:  # noqa: BLE001
             err = {"ts": time.time(), "symbol": sym, "status": "error", "why": str(exc)[:180]}
@@ -2006,8 +2131,8 @@ class BotHub:
             await self.broadcast(
                 {
                     "type": "analysis",
-                    "analysis": self.analysis,
-                    "analyses": dict(self.analyses),
+                    "analysis": self.slim_analysis_payload(self.analysis, full=True),
+                    "analyses": self.analyses_for_clients(),
                     "scan": {
                         "pairs": len(chunk),
                         "ms": round(elapsed_ms, 0),
@@ -2327,8 +2452,8 @@ class BotHub:
                         "price": self.last_price,
                         "mark_price": self.mark_price,
                         "market": self.market,
-                        "analysis": self.analysis,
-                        "analyses": self.analyses,
+                        "analysis": self.slim_analysis_payload(self.analysis, full=True),
+                        # Do NOT attach full analyses on 1Hz price ticks (~1MB) — kills UI
                         "scan": {
                             "ms": round(float(self._last_scan_ms or 0), 0),
                             "pairs": int(self._last_scan_pairs or 0),

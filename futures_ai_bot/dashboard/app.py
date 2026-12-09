@@ -209,7 +209,12 @@ def create_app() -> FastAPI:
                 "Trading STARTED" if ctrl.trading_enabled else "Trading STOPPED",
                 level="trade",
             )
-        out = {"ok": True, "controls": ctrl.as_dict(), "analyses": dict(HUB.analyses)}
+        out = {
+            "ok": True,
+            "controls": ctrl.as_dict(),
+            "analysis": HUB.slim_analysis_payload(HUB.analysis, full=True),
+            "analyses": HUB.analyses_for_clients(),
+        }
         if snap_chart is not None:
             out["chart"] = snap_chart
         if live_block:
