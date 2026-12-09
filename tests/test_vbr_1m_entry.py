@@ -111,23 +111,40 @@ def test_5m_retouch_promotes_waiting_break() -> None:
         notes=("break_ok",),
         break_time=1_700_000_000,
         break_volume_ratio=1.8,
+        atr=1.0,
         zone_low=99.8,
         zone_high=100.2,
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
+    # closed bars only — last is forming and ignored
     candles = [
         _bar(0, 100.5, 100.7, 100.4, 100.6),
-        _bar(1, 100.4, 100.5, 99.9, 100.0),
-        _bar(2, 100.0, 100.9, 99.95, 100.85),
-        _bar(3, 100.85, 100.9, 100.8, 100.88),
+        _bar(1, 100.4, 100.5, 99.85, 100.05),  # tags HH band
+        _bar(2, 100.05, 100.55, 100.0, 100.50),  # strong bounce reclaim
+        _bar(3, 100.50, 100.55, 100.45, 100.52),  # forming
     ]
-    out = apply_1m_entry_gate(snap, candles, candles_retouch=candles, enabled=True)
+    out = apply_1m_entry_gate(
+        snap,
+        candles,
+        candles_retouch=candles,
+        enabled=True,
+        retouch_body_frac=0.45,
+        retouch_touch_pct=0.004,
+    )
     assert out.ok is True
     assert out.reason == "vbr_5m_retouch"
     assert out.confirm_tf == "5m"
     assert find_retouch_strong(
-        candles, side="BUY", after_ts=1_700_000_000, zone_low=99.8, zone_high=100.2
+        candles,
+        side="BUY",
+        after_ts=1_700_000_000,
+        zone_low=99.8,
+        zone_high=100.2,
+        level_px=100.0,
+        atr=1.0,
+        min_body_frac=0.45,
+        closed_only=True,
     )
 
 

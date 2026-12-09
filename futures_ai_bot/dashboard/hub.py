@@ -831,11 +831,11 @@ class BotHub:
         )
         candles_5m: list[Any] = []
         if armed_entry:
-            rows_5m = await self._paced_public_klines(sym, entry_tf, limit=60)
+            rows_5m = await self._paced_public_klines(sym, entry_tf, limit=99)
             candles_5m = parse_kline_rows(rows_5m)
             candles_retouch = candles_5m
             if retouch_tf != entry_tf:
-                rows_rt = await self._paced_public_klines(sym, retouch_tf, limit=60)
+                rows_rt = await self._paced_public_klines(sym, retouch_tf, limit=99)
                 candles_retouch = parse_kline_rows(rows_rt)
             from futures_ai_bot.analysis.vbr_1m_entry import apply_1m_entry_gate
 
@@ -845,8 +845,14 @@ class BotHub:
                 candles_retouch=candles_retouch,
                 enabled=True,
                 min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
+                retouch_body_frac=float(getattr(settings, "vbr_retouch_body_frac", 0.45)),
+                lookback_retouch=48,
                 break_tf=entry_tf,
                 retouch_tf=retouch_tf,
+                retouch_touch_pct=max(
+                    0.0015,
+                    float(getattr(settings, "vbr_retouch_touch_pct", 0.4) or 0.4) / 100.0,
+                ),
             )
         # Fixed % exits (user: SL 1.5% / TP 1.5% both sides) when structure exits off
         if (

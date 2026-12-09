@@ -104,7 +104,9 @@ class FuturesSettings:
     vbr_require_1m_entry: bool = True  # gate on; name kept for env compat
     vbr_entry_confirm_tf: str = "5m"
     vbr_retouch_confirm_tf: str = "5m"
-    vbr_1m_body_frac: float = 0.55  # body/range for "strong" confirm candle
+    vbr_1m_body_frac: float = 0.55  # body/range for strong break confirm
+    vbr_retouch_body_frac: float = 0.45  # softer bounce-back 5m candle
+    vbr_retouch_touch_pct: float = 0.4  # % around HH/LL for bounce tag (0.4%)
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -341,6 +343,8 @@ def load_settings() -> FuturesSettings:
         vbr_entry_confirm_tf=(os.getenv("VBR_ENTRY_CONFIRM_TF") or "5m").strip() or "5m",
         vbr_retouch_confirm_tf=(os.getenv("VBR_RETOUCH_CONFIRM_TF") or "5m").strip() or "5m",
         vbr_1m_body_frac=min(0.95, max(0.35, _env_float("VBR_1M_BODY_FRAC", 0.55))),
+        vbr_retouch_body_frac=min(0.95, max(0.30, _env_float("VBR_RETOUCH_BODY_FRAC", 0.45))),
+        vbr_retouch_touch_pct=max(0.15, min(1.5, _env_float("VBR_RETOUCH_TOUCH_PCT", 0.4))),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
         trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),

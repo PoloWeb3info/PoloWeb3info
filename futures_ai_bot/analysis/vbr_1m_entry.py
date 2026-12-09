@@ -88,6 +88,29 @@ def find_strong_candle(
 find_strong_1m = find_strong_candle
 
 
+def retouch_band(
+    *,
+    level_px: float,
+    zone_low: float | None = None,
+    zone_high: float | None = None,
+    atr: float | None = None,
+    touch_pct: float = 0.004,
+) -> tuple[float, float]:
+    """Wide band around HH/LL for bounce-back detection (not tiny chase entry zone)."""
+    lvl = float(level_px or 0)
+    if lvl <= 0:
+        zlo = float(zone_low or 0)
+        zhi = float(zone_high or 0)
+        return (min(zlo, zhi), max(zlo, zhi))
+    pads = [lvl * max(0.002, float(touch_pct))]
+    if zone_low is not None and zone_high is not None:
+        pads.append(abs(float(zone_high) - float(zone_low)) * 0.5)
+    if atr is not None and float(atr) > 0:
+        pads.append(float(atr) * 0.25)
+    pad = max(pads)
+    return (lvl - pad, lvl + pad)
+
+
 def find_retouch_strong(
     candles: list[dict[str, Any]],
     *,
@@ -95,40 +118,65 @@ def find_retouch_strong(
     after_ts: int,
     zone_low: float,
     zone_high: float,
-    min_body_frac: float = 0.55,
-    lookback: int = 24,
+    min_body_frac: float = 0.45,
+    lookback: int = 48,
+    level_px: float | None = None,
+    atr: float | None = None,
+    touch_pct: float = 0.004,
+    closed_only: bool = True,
 ) -> dict[str, Any] | None:
-    """Retouch: wick tags VBR zone, then same/next bar is strong in place side."""
-    bars = _bars_after(candles, after_ts=after_ts, include_forming=True)
+    """Bounce-back: 5m wick tags HH/LL band, then strong closed candle in place side."""
+    bars = _bars_after(candles, after_ts=after_ts, include_forming=not closed_only)
+    if closed_only and candles and len(candles) > 1:
+        # Prefer closed bars only (drop forming)
+        form_t = _t_sec(candles[-1].get("open_time"))
+        bars = [b for b in bars if _t_sec(b.get("open_time")) != form_t]
     if len(bars) < 1:
         return None
     window = bars[-max(2, int(lookback)) :]
-    zlo = float(zone_low)
-    zhi = float(zone_high)
-    pad = max(0.0, (zhi - zlo) * 0.25)
+    lvl = float(level_px) if level_px is not None else (float(zone_low) + float(zone_high)) / 2.0
+    zlo, zhi = retouch_band(
+        level_px=lvl,
+        zone_low=zone_low,
+        zone_high=zone_high,
+        atr=atr,
+        touch_pct=touch_pct,
+    )
     for i, bar in enumerate(window):
         lo = float(bar.get("low") or 0)
         hi = float(bar.get("high") or 0)
         if side == "BUY":
-            tagged = lo <= zhi + pad and lo >= zlo - pad
+            # Pullback into/near HH from above
+            tagged = lo <= zhi and lo >= zlo
         else:
-            tagged = hi >= zlo - pad and hi <= zhi + pad
+            # Rally into/near LL from below
+            tagged = hi >= zlo and hi <= zhi
         if not tagged:
             continue
+        # Confirm on touch bar or next closed bar
         candidates = [bar]
         if i + 1 < len(window):
             candidates.append(window[i + 1])
         for cand in candidates:
-            if is_strong_candle(cand, side=side, min_body_frac=min_body_frac):
-                return {
-                    "time": _t_sec(cand.get("open_time")),
-                    "touch_time": _t_sec(bar.get("open_time")),
-                    "open": float(cand.get("open") or 0),
-                    "high": float(cand.get("high") or 0),
-                    "low": float(cand.get("low") or 0),
-                    "close": float(cand.get("close") or 0),
-                    "path": "retouch",
-                }
+            if not is_strong_candle(cand, side=side, min_body_frac=min_body_frac):
+                continue
+            c = float(cand.get("close") or 0)
+            # Bounce must reclaim break side of level
+            if side == "BUY" and c < lvl:
+                continue
+            if side == "SELL" and c > lvl:
+                continue
+            return {
+                "time": _t_sec(cand.get("open_time")),
+                "touch_time": _t_sec(bar.get("open_time")),
+                "open": float(cand.get("open") or 0),
+                "high": float(cand.get("high") or 0),
+                "low": float(cand.get("low") or 0),
+                "close": c,
+                "path": "retouch",
+                "band_low": zlo,
+                "band_high": zhi,
+            }
     return None
 
 
@@ -142,12 +190,14 @@ def apply_1m_entry_gate(
     candles_retouch: list[dict[str, Any]] | None = None,
     enabled: bool = True,
     min_body_frac: float = 0.55,
+    retouch_body_frac: float | None = None,
     lookback_break: int = 12,
-    lookback_retouch: int = 24,
+    lookback_retouch: int = 48,
     break_tf: str = "5m",
     retouch_tf: str = "5m",
+    retouch_touch_pct: float = 0.004,
 ) -> VbrSnapshot:
-    """5m strong-candle confirm for strong-break and retouch/retest place."""
+    """5m strong-candle confirm for strong-break and bounce-back retouch place."""
     if not enabled:
         return snap
     if snap.side not in {"BUY", "SELL"}:
@@ -263,14 +313,19 @@ def apply_1m_entry_gate(
         and snap.zone_high is not None
         and after > 0
     ):
+        r_frac = float(retouch_body_frac if retouch_body_frac is not None else 0.45)
         hit = find_retouch_strong(
             retouch_candles,
             side=side,
             after_ts=after,
             zone_low=float(snap.zone_low),
             zone_high=float(snap.zone_high),
-            min_body_frac=min_body_frac,
+            min_body_frac=r_frac,
             lookback=lookback_retouch,
+            level_px=level_px or None,
+            atr=float(snap.atr) if snap.atr else None,
+            touch_pct=float(retouch_touch_pct),
+            closed_only=True,
         )
         if hit is None:
             if snap.break_time and "need_5m_retouch" not in snap.notes:
