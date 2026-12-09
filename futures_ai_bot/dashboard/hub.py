@@ -953,22 +953,70 @@ class BotHub:
                 f"score={decision.score:.1f}"
             )
 
-        lines = vbr.chart_lines or {}
-        # Dual HH (up/BUY) + LL (down/SELL) when present; else legacy single Level/Zone
-        hh_line = lines.get("hh") or []
-        ll_line = lines.get("ll") or []
-        if hh_line or ll_line:
-            regression_lines = {
-                "base": lines.get("level") or [],
-                "up": hh_line or lines.get("zone_high") or [],
-                "down": ll_line or lines.get("zone_low") or [],
-            }
-        else:
-            regression_lines = {
-                "base": lines.get("level") or [],
-                "up": lines.get("zone_high") or [],
-                "down": lines.get("zone_low") or [],
-            }
+        # Always rebuild both-side HH↑ / LL↓ chart lines for UI (every VBR state).
+        from futures_ai_bot.analysis.breakout_retest import (
+            _dual_hh_ll_chart_lines,
+            atr_wilder,
+            find_resistance_level,
+            find_support_level,
+        )
+
+        hh_lvl = vbr.resistance_level
+        ll_lvl = vbr.support_level
+        try:
+            atr_ui = atr_wilder(candles_s, int(settings.smart_sl_atr_length))
+            if hh_lvl is None:
+                hh_lvl = find_resistance_level(
+                    candles_s,
+                    pivot_n=int(settings.vbr_pivot_n),
+                    lookback=int(settings.vbr_level_lookback),
+                    atr=atr_ui,
+                    min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
+                    mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
+                    require_hh_ll=require_hh_ll,
+                )
+            if ll_lvl is None:
+                ll_lvl = find_support_level(
+                    candles_s,
+                    pivot_n=int(settings.vbr_pivot_n),
+                    lookback=int(settings.vbr_level_lookback),
+                    atr=atr_ui,
+                    min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
+                    mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
+                    require_hh_ll=require_hh_ll,
+                )
+            dual_lines = _dual_hh_ll_chart_lines(
+                resistance=hh_lvl,
+                support=ll_lvl,
+                candles=candles_s,
+                active=vbr.level if (vbr.break_time is not None) else None,
+                atr=atr_ui,
+                zone_atr_k=float(settings.vbr_zone_atr_k),
+            )
+        except Exception:  # noqa: BLE001
+            dual_lines = dict(vbr.chart_lines or {})
+            hh_lvl = hh_lvl or (vbr.resistance_level if vbr.resistance_level else None)
+            ll_lvl = ll_lvl or (vbr.support_level if vbr.support_level else None)
+
+        # Force HH/LL onto the snapshot so payload/API always expose both sides
+        try:
+            from dataclasses import replace as dc_replace
+
+            vbr = dc_replace(
+                vbr,
+                resistance_level=hh_lvl,
+                support_level=ll_lvl,
+                chart_lines=dual_lines,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+        lines = dual_lines or vbr.chart_lines or {}
+        regression_lines = {
+            "base": lines.get("level") or [],
+            "up": lines.get("hh") or lines.get("zone_high") or [],
+            "down": lines.get("ll") or lines.get("zone_low") or [],
+        }
         empty_lines = {"base": [], "up": [], "down": []}
         # Chart-only 1h Regression Trend (same fit as legacy Reg — not used for place)
         from futures_ai_bot.analysis.regression import compute_regression_trend

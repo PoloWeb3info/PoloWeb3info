@@ -2062,7 +2062,18 @@
       if (snapped == null) return;
       m.set(snapped, { time: snapped, value: Number(p.value) });
     });
-    return [...m.values()].sort((a, b) => a.time - b.time);
+    let out = [...m.values()].sort((a, b) => a.time - b.time);
+    // Horizontal HH/LL: if snap dropped points, stretch value across visible candles
+    if (out.length < 2 && rows.length && candleTimes.length >= 2) {
+      const val = Number(rows[rows.length - 1].value);
+      if (Number.isFinite(val)) {
+        out = [
+          { time: candleTimes[0], value: val },
+          { time: candleTimes[candleTimes.length - 1], value: val },
+        ];
+      }
+    }
+    return out;
   }
 
   function updateStochSeries(ohlcData, sig) {
@@ -2615,13 +2626,16 @@
         : state?.analyses?.[focus]?.mark || state?.mark_price;
     syncMarkLine(markPx);
 
-    // Regression: 1h place + HTF display channels — redraw when either changes
-    const regLines = state?.analysis?.regression_lines || {};
+    // Prefer focused-pair analysis (state.analysis can lag behind chart symbol)
+    const focusAnalysis =
+      (state?.analyses && focus && state.analyses[focus]) || state?.analysis || {};
+    // Regression: VBR HH/LL + chart-only 1h Reg — redraw when either changes
+    const regLines = focusAnalysis.regression_lines || {};
     const regLinesConfirm =
-      state?.analysis?.regression_lines_confirm || state?.analysis?.regression_lines_30m || {};
-    const reg = state?.analysis?.regression;
-    const regConfirm = state?.analysis?.regression_confirm || state?.analysis?.regression_30m;
-    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "1h";
+      focusAnalysis.regression_lines_confirm || focusAnalysis.regression_lines_30m || {};
+    const reg = focusAnalysis.regression;
+    const regConfirm = focusAnalysis.regression_confirm || focusAnalysis.regression_30m;
+    const confirmTfLabel = focusAnalysis.regression_confirm_tf || "1h";
     const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const candleTimes = data.map((c) => c.time);
@@ -2646,18 +2660,36 @@
           autoscaleInfoProvider: () => null,
         });
       };
-      const isVbr = (state?.analysis?.strategy || "vbr") === "vbr";
+      const isVbr = (focusAnalysis.strategy || state?.analysis?.strategy || "vbr") === "vbr";
       if (isVbr) {
         // Both-side VBR: HH (up break) + LL (down break); optional active Level
-        const hasDual = (regLines.up || []).length || (regLines.down || []).length;
+        // Also accept vbr_levels prices if line series empty (rebuild client-side)
+        let upPts = regLines.up || [];
+        let dnPts = regLines.down || [];
+        const vl = focusAnalysis.vbr_levels || {};
+        const t0 = candleTimes[0];
+        const t1 = candleTimes[candleTimes.length - 1];
+        if ((!upPts || upPts.length < 2) && vl.hh && vl.hh.price != null && t0 != null && t1 != null) {
+          upPts = [
+            { time: t0, value: Number(vl.hh.price) },
+            { time: t1, value: Number(vl.hh.price) },
+          ];
+        }
+        if ((!dnPts || dnPts.length < 2) && vl.ll && vl.ll.price != null && t0 != null && t1 != null) {
+          dnPts = [
+            { time: t0, value: Number(vl.ll.price) },
+            { time: t1, value: Number(vl.ll.price) },
+          ];
+        }
+        const hasDual = upPts.length || dnPts.length;
         setRegNamed(
           regBaseSeries,
           regLines.base,
           hasDual ? "Break lvl" : "Level",
           { axisTag: !hudOpen && (regLines.base || []).length > 0 }
         );
-        setRegNamed(regUpSeries, regLines.up, "HH ↑", { axisTag: !hudOpen });
-        setRegNamed(regDownSeries, regLines.down, "LL ↓", { axisTag: !hudOpen });
+        setRegNamed(regUpSeries, upPts, "HH ↑", { axisTag: !hudOpen });
+        setRegNamed(regDownSeries, dnPts, "LL ↓", { axisTag: !hudOpen });
         const regTf = confirmTfLabel || "1h";
         setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${regTf} Reg base`);
         setRegNamed(reg30UpSeries, regLinesConfirm.up, `${regTf} Reg up`);
