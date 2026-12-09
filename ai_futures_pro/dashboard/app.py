@@ -125,7 +125,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase7_admin_control_center",
-        "step": "7.5",
+        "step": "7.6",
         "steps": [
             "3.1",
             "3.2",
@@ -154,6 +154,7 @@ def health() -> dict:
             "7.3",
             "7.4",
             "7.5",
+            "7.6",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -325,6 +326,17 @@ def risk_controls_emergency_stop(
     return hub.set_emergency_stop(body.active)
 
 
+@app.get("/api/trade-history")
+def trade_history(
+    limit: int = Query(default=50, ge=1, le=500),
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 7.6 — Trade History & Performance."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.trade_history_performance(limit=limit))
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),
@@ -336,7 +348,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 7,
         "version": st.get("version"),
-        "step": "7.5",
+        "step": "7.6",
         "steps": [
             "3.1",
             "3.2",
@@ -365,6 +377,7 @@ def architecture(
             "7.3",
             "7.4",
             "7.5",
+            "7.6",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -602,6 +615,41 @@ def architecture(
             },
             "snapshot": st.get("risk_control_center"),
             "rule": "emergency_pause_never_cancels_protective_orders",
+        },
+        "trade_history_performance": {
+            "step": "7.6",
+            "engine": "trade_history_performance_v1",
+            "endpoint": "/api/trade-history",
+            "fields": [
+                "signal_generation_time",
+                "analysis_snapshot",
+                "entry_reason",
+                "entry_price",
+                "sl_tp_levels",
+                "exit_price",
+                "fees",
+                "funding",
+                "slippage",
+                "realized_pnl",
+                "strategy_name",
+                "ai_model_version",
+                "trade_outcome",
+            ],
+            "metrics": [
+                "win_rate",
+                "profit_factor",
+                "average_win",
+                "average_loss",
+                "expectancy",
+                "maximum_drawdown",
+                "sharpe_ratio",
+                "sortino_ratio",
+                "consecutive_wins_losses",
+                "strategy_wise_performance",
+            ],
+            "snapshot": st.get("trade_history"),
+            "profitability_promised": False,
+            "rule": "history_supports_strategy_keep_or_disable_decisions",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

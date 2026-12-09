@@ -22,6 +22,7 @@ from ai_futures_pro.execution.multi_tp import MultiTPEngine
 from ai_futures_pro.execution.position_recovery import PositionRecovery
 from ai_futures_pro.execution.safety import TradeExecutionSafety, SAFETY_CHECKS
 from ai_futures_pro.execution.stop_loss import StopLossManager
+from ai_futures_pro.performance.history import TradeHistoryStore
 from ai_futures_pro.risk.control_center import RiskControlCenter
 from ai_futures_pro.strategy.registry import StrategyManager
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
@@ -41,7 +42,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.7.4"
+    VERSION = "0.7.5"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -141,6 +142,10 @@ class CoreOrchestrator:
             )
         )
         self.broker.leverage = self.risk.leverage
+        self.trade_history = TradeHistoryStore(
+            data_dir=settings.data_dir,
+            start_equity=float(settings.initial_capital_usdt),
+        )
         self.audit = AuditEngine(self.store)
         self.last_recovery: dict[str, Any] | None = None
 
@@ -202,6 +207,7 @@ class CoreOrchestrator:
             "Live Trading Page 7.3": "live_trading_page_v1",
             "Strategy Management 7.4": self.strategies.name,
             "Risk Control Center 7.5": self.risk_controls.name,
+            "Trade History & Performance 7.6": self.trade_history.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -257,6 +263,7 @@ class CoreOrchestrator:
                     fired = self.positions.check_exits()
                     self._last_pos_ts = now
                     for ev in fired:
+                        self._record_exit_history(ev)
                         self.audit.log_action("position_exit", ev, symbol=ev.get("symbol"))
                         self.bus.publish("position_exit", ev)
             except Exception as exc:  # noqa: BLE001
@@ -792,6 +799,64 @@ class CoreOrchestrator:
         )
         return {**result, "step": "7.5", "risk_control_center": self.risk_control_center()}
 
+    def trade_history_performance(self, *, limit: int = 50) -> dict[str, Any]:
+        """Step 7.6 — Trade History & Performance snapshot."""
+        return self.trade_history.snapshot(limit=limit)
+
+    def _resolve_strategy_name(self, smatch: dict[str, Any] | None) -> str:
+        sm = smatch or {}
+        ids = list(sm.get("matched_enabled") or sm.get("matched") or [])
+        if not ids:
+            return "Unassigned"
+        sid = ids[0]
+        row = self.strategies.get(str(sid))
+        if row:
+            return str(row.get("name") or sid)
+        return str(sid)
+
+    def _record_exit_history(self, ev: dict[str, Any]) -> None:
+        """Update trade history from mark-path exits (TP/SL). Never invent fills."""
+        pid = str(ev.get("position_id") or "")
+        if not pid:
+            return
+        mark = ev.get("mark") or ev.get("fill_price") or ev.get("exit_price")
+        if mark is None:
+            return
+        pnl_delta = ev.get("realized_pnl_delta")
+        if pnl_delta is None:
+            pnl_delta = ev.get("pnl") or 0.0
+        closed_qty = ev.get("closed_qty")
+        remaining = ev.get("remaining_qty")
+        fully = (
+            bool(ev.get("close_all"))
+            or remaining is not None
+            and float(remaining) <= 1e-12
+            or str(ev.get("event") or "").startswith("stop")
+            or str(ev.get("rule") or "") in {"exchange_side_protective_stop", "emergency_exit"}
+        )
+        # Multi-TP may partially close
+        if not fully and remaining is not None and float(remaining) > 1e-12:
+            self.trade_history.record_partial(
+                position_id=pid,
+                exit_price=float(mark),
+                closed_qty=float(closed_qty or 0),
+                realized_pnl_delta=float(pnl_delta),
+                remaining_qty=float(remaining),
+                reason=str(ev.get("label") or ev.get("event") or "partial"),
+            )
+            return
+        closed = self.trade_history.close_trade(
+            position_id=pid,
+            exit_price=float(mark),
+            realized_pnl_delta=float(pnl_delta),
+            closed_qty=float(closed_qty) if closed_qty is not None else None,
+            reason=str(ev.get("rule") or ev.get("event") or "exit"),
+        )
+        if closed:
+            self.risk_controls.record_trade_result(
+                win=float(closed.get("realized_pnl") or 0) >= 0
+            )
+
     def manual_close_position(self, position_id: str) -> dict[str, Any]:
         """Close entire paper position at mark — never invent fills."""
         if not self.settings.paper_mode:
@@ -840,7 +905,15 @@ class CoreOrchestrator:
                     "closed",
                     pos_row,
                 )
-                self.risk_controls.record_trade_result(win=pnl >= 0)
+                hist = self.trade_history.close_trade(
+                    position_id=position_id,
+                    exit_price=float(mark),
+                    realized_pnl_delta=pnl,
+                    closed_qty=qty,
+                    reason="manual_close",
+                )
+                net = float((hist or {}).get("realized_pnl") or pnl)
+                self.risk_controls.record_trade_result(win=net >= 0)
                 self.audit.log_action(
                     "manual_close",
                     {**applied, "mark": mark, "fills_invented": False},
@@ -857,6 +930,7 @@ class CoreOrchestrator:
             "live_trading": self.live_trading_page(),
             "emergency_close": "admin_controlled",
             "protective_orders_cancelled": False,
+            "trade_history": self.trade_history_performance(limit=20),
         }
 
     def partial_close_position(
@@ -942,6 +1016,25 @@ class CoreOrchestrator:
                     "closed" if close_all else "open",
                     pos_row,
                 )
+                if close_all:
+                    hist = self.trade_history.close_trade(
+                        position_id=position_id,
+                        exit_price=float(mark),
+                        realized_pnl_delta=pnl,
+                        closed_qty=close_qty,
+                        reason="partial_close_final",
+                    )
+                    net = float((hist or {}).get("realized_pnl") or pnl)
+                    self.risk_controls.record_trade_result(win=net >= 0)
+                else:
+                    self.trade_history.record_partial(
+                        position_id=position_id,
+                        exit_price=float(mark),
+                        closed_qty=close_qty,
+                        realized_pnl_delta=pnl,
+                        remaining_qty=remaining,
+                        reason="partial_close",
+                    )
                 self.audit.log_action(
                     "partial_close",
                     {
@@ -1067,6 +1160,7 @@ class CoreOrchestrator:
         live_trading = self.live_trading_page()
         strategy_mgmt = self.strategy_management()
         risk_cc = self.risk_control_center()
+        trade_hist = self.trade_history_performance()
         with self._lock:
             return {
                 "ok": True,
@@ -1101,6 +1195,7 @@ class CoreOrchestrator:
                 "live_trading": live_trading,
                 "strategy_management": strategy_mgmt,
                 "risk_control_center": risk_cc,
+                "trade_history": trade_hist,
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1334,6 +1429,34 @@ class CoreOrchestrator:
             self.store.upsert_position(
                 pos["id"], pos["symbol"], pos["side"], pos["status"], pos
             )
+            # Step 7.6 — open trade history row with analysis snapshot
+            hist = self.trade_history.open_trade(
+                position_id=pos["id"],
+                symbol=pos["symbol"],
+                side=pos["side"],
+                entry_price=float(pos.get("entry") or entry_px),
+                stop=float(sl_plan.get("effective_stop") or plan["stop_loss"]),
+                take_profits=list(plan.get("take_profits") or []),
+                qty=float(pos.get("qty") or qty),
+                report=rep,
+                signal_generation_time=float(
+                    rep.get("signal_ts") or rep.get("ts") or time.time()
+                ),
+                notional=notional,
+                strategy_name=self._resolve_strategy_name(smatch),
+                ai_model_version=str(
+                    ((rep.get("ai_models") or {}).get("engine"))
+                    or ((rep.get("models") or {}).get("engine"))
+                    or "ai_model_stack_v1"
+                ),
+            )
+            result["trade_history_row"] = {
+                "id": hist.get("id"),
+                "strategy_name": hist.get("strategy_name"),
+                "ai_model_version": hist.get("ai_model_version"),
+                "fees": hist.get("fees"),
+                "step": "7.6",
+            }
             self.audit.log_action("paper_place", result, symbol=pos["symbol"])
             self.bus.publish("paper_place", result)
         return result

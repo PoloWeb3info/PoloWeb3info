@@ -79,6 +79,9 @@ class Hub:
     def set_emergency_stop(self, active: bool) -> dict[str, Any]:
         return self.core.set_emergency_stop(active)
 
+    def trade_history_performance(self, limit: int = 50) -> dict[str, Any]:
+        return self.core.trade_history_performance(limit=limit)
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

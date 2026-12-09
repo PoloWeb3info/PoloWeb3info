@@ -840,6 +840,86 @@ async function rcEmergencyStop(active) {
   await refresh();
 }
 
+function renderTradeHistory(state) {
+  const page = state.trade_history || {};
+  const perf = page.performance || {};
+  const wr = (perf.win_rate || {}).value_pct;
+  if ($("thClosed")) $("thClosed").textContent = String(page.closed_count ?? 0);
+  if ($("thOpen")) $("thOpen").textContent = String(page.open_count ?? 0);
+  if ($("thNet")) {
+    $("thNet").textContent = money(perf.net_pnl);
+    $("thNet").className = pnlClass(perf.net_pnl);
+  }
+  if ($("thWin")) $("thWin").textContent = wr != null ? `${wr}%` : "—";
+  if ($("thMeta")) {
+    $("thMeta").textContent = page.note
+      || "Per-trade archive · strategy keep/disable signal · not a profit promise";
+  }
+  if ($("thDisclaimer")) {
+    $("thDisclaimer").textContent =
+      "Paper fees/slippage modelled · funding 0 until live feed · metrics sample-limited · not a profitability promise.";
+  }
+  const metrics = page.metrics_table || [];
+  if ($("thMetrics")) {
+    $("thMetrics").innerHTML = metrics
+      .map((m) => {
+        const v = m.value == null ? "—" : m.value;
+        const unit = m.unit && m.value != null ? ` ${m.unit}` : "";
+        return `<div class="th-metric"><span>${m.label}</span><strong>${v}${unit}</strong></div>`;
+      })
+      .join("");
+  }
+  const stratBody = $("thStratTable") && $("thStratTable").querySelector("tbody");
+  if (stratBody) {
+    const rows = page.strategy_wise || [];
+    stratBody.innerHTML = rows
+      .map((r) => {
+        const rec = r.recommendation || "insufficient_sample";
+        const sigCls =
+          rec === "review_keep" ? "sig-keep" : rec === "consider_disable" ? "sig-disable" : "sig-sample";
+        const sigLabel =
+          rec === "review_keep"
+            ? "Review keep"
+            : rec === "consider_disable"
+              ? "Consider disable"
+              : "Need sample";
+        const pf =
+          r.profit_factor_undefined ? "∞*" : r.profit_factor != null ? r.profit_factor : "—";
+        return `<tr>
+          <td><b>${r.strategy_name || "—"}</b></td>
+          <td>${r.trades ?? 0}</td>
+          <td>${r.win_rate_pct != null ? r.win_rate_pct : "—"}</td>
+          <td class="${pnlClass(r.net_pnl)}">${money(r.net_pnl)}</td>
+          <td>${pf}</td>
+          <td class="${sigCls}">${sigLabel}</td>
+        </tr>`;
+      })
+      .join("") || `<tr><td colspan="6">No closed trades yet — place &amp; close paper trades to populate.</td></tr>`;
+  }
+  const tradeBody = $("thTradeTable") && $("thTradeTable").querySelector("tbody");
+  if (tradeBody) {
+    const rows = page.table || [];
+    tradeBody.innerHTML = rows
+      .map((t) => {
+        const out = t.trade_outcome || t.status || "—";
+        const outCls =
+          out === "win" ? "out-win" : out === "loss" ? "out-loss" : "";
+        return `<tr>
+          <td><b>${t.symbol || "—"}</b></td>
+          <td>${t.side || "—"}</td>
+          <td>${t.entry_price ?? "—"}</td>
+          <td>${t.exit_price ?? "—"}</td>
+          <td class="${pnlClass(t.realized_pnl)}">${t.status === "open" ? money(t.realized_pnl) + "*" : money(t.realized_pnl)}</td>
+          <td>${t.fees != null ? Number(t.fees).toFixed(4) : "—"}</td>
+          <td>${t.strategy_name || "—"}</td>
+          <td>${t.ai_model_version || "—"}</td>
+          <td class="${outCls}">${out}</td>
+        </tr>`;
+      })
+      .join("") || `<tr><td colspan="9">No trades recorded</td></tr>`;
+  }
+}
+
 function renderRiskControl(state) {
   const page = state.risk_control_center || {};
   const lim = page.limits || {};
@@ -1262,12 +1342,13 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 7} · step 7.5 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 7} · step 7.6 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
   renderRiskControl(state);
+  renderTradeHistory(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);

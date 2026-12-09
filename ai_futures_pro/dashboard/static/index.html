@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=12" />
+  <link rel="stylesheet" href="/static/app.css?v=13" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 7 — Control · Analysis · Live · Strategies · Risk</p>
+    <p class="eyebrow">Phase 7 — Control · Analysis · Live · Strategies · Risk · History</p>
     <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · full bot control center</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -22,7 +22,7 @@
       <div>
         <p class="eyebrow">Phase 7 — Complete Admin Dashboard</p>
         <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">Control · Analysis · Live · Strategies · Risk · paper</p>
+        <p class="sub">Control · Analysis · Live · Strategies · Risk · History · paper</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -176,6 +176,55 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <section class="trade-history" id="tradeHistory" aria-label="Trade History and Performance">
+      <div class="th-head">
+        <div>
+          <p class="eyebrow">Step 7.6 — Trade History &amp; Performance</p>
+          <h2>Closed Trades · Live Metrics</h2>
+          <p id="thMeta" class="muted">Per-trade archive · strategy keep/disable signal · not a profit promise</p>
+        </div>
+        <div class="th-summary">
+          <div><span>Closed</span><strong id="thClosed">—</strong></div>
+          <div><span>Open</span><strong id="thOpen">—</strong></div>
+          <div><span>Net PnL</span><strong id="thNet">—</strong></div>
+          <div><span>Win %</span><strong id="thWin">—</strong></div>
+        </div>
+      </div>
+      <div class="th-metrics" id="thMetrics"></div>
+      <h3 class="th-sub">Strategy-wise Performance</h3>
+      <table class="th-table" id="thStratTable">
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Trades</th>
+            <th>Win %</th>
+            <th>Net PnL</th>
+            <th>PF</th>
+            <th>Signal</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <h3 class="th-sub">Trade History</h3>
+      <table class="th-table" id="thTradeTable">
+        <thead>
+          <tr>
+            <th>Symbol</th>
+            <th>Side</th>
+            <th>Entry</th>
+            <th>Exit</th>
+            <th>PnL</th>
+            <th>Fees</th>
+            <th>Strategy</th>
+            <th>Model</th>
+            <th>Outcome</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="thDisclaimer" class="aa-disclaimer muted"></p>
     </section>
 
     <section class="kpi-row" aria-label="Architecture KPIs">
@@ -343,6 +392,6 @@
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=28"></script>
+  <script src="/static/app.js?v=29"></script>
 </body>
 </html>
