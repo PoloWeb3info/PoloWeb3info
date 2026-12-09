@@ -94,7 +94,7 @@ def test_decision_exposes_mtf_layer():
     }
     rep = AIDecisionEngine(min_confirmations=3).evaluate(primary, mtf_series=mtf)
     assert "3.5" in rep["steps"]
-    assert rep["step"] in {"3.5", "4.1", "4.2", "4.3", "4.4", "5", "5.1", "5.2"}
+    assert rep["step"] in {"3.5", "4.1", "4.2", "4.3", "4.4", "5", "5.1", "5.2", "5.3"}
     assert "multi_timeframe" in rep["layers"]
     assert rep["multi_timeframe"]["classification"]["risk_class"] in {
         "standard",

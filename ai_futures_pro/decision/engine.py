@@ -450,6 +450,25 @@ class AIDecisionEngine:
         out["scoring"] = ai_score
         out["score"] = float(ai_score["total"])
 
+        # Step 5.3 — classify setup + structured trade decision output
+        from ai_futures_pro.decision.trade_decision import build_trade_decision
+
+        trade_decision = build_trade_decision(out)
+        out["trade_decision"] = trade_decision
+        out["setup_score"] = trade_decision.get("setup_score")
+        out["classification"] = trade_decision.get("classification")
+        out["classification_label"] = trade_decision.get("classification_label")
+        out["market_trend"] = trade_decision.get("market_trend")
+        out["entry_confirmation"] = trade_decision.get("entry_confirmation")
+        out["risk_reward"] = trade_decision.get("risk_reward")
+        out["invalidation"] = trade_decision.get("invalidation")
+        # Merge human reasons (keep engine reasons too)
+        td_reasons = list(trade_decision.get("reasons") or [])
+        for r in td_reasons:
+            if r not in reasons:
+                reasons.append(r)
+        out["reasons"] = reasons
+
         # Phase 5 — attach trade-worthiness for scanner selection
         from ai_futures_pro.scanner.rank import score_trade_worthiness
 
@@ -459,6 +478,7 @@ class AIDecisionEngine:
                 "score": out["score"],
                 "confirm_score": confirm_score,
                 "ai_score": ai_score,
+                "trade_decision": trade_decision,
                 "signal_cancelled": signal_cancelled,
                 "risk_class": mtf_cls.get("risk_class"),
                 "multi_timeframe": mtf,
@@ -468,11 +488,26 @@ class AIDecisionEngine:
                 "special_signals": special,
             }
         )
+        # 5.3 classification is authoritative for should_trade when present
+        if trade_decision.get("should_trade") is not None:
+            worth = dict(worth)
+            worth["should_trade"] = bool(trade_decision["should_trade"])
+            worth["classification"] = trade_decision.get("classification")
+            if trade_decision["should_trade"]:
+                why = list(worth.get("why") or [])
+                why.append(f"classification_{trade_decision.get('classification')}")
+                worth["why"] = why
+            else:
+                why_not = list(worth.get("why_not") or [])
+                why_not.append(
+                    f"classification_{trade_decision.get('classification')}_not_tradeable"
+                )
+                worth["why_not"] = why_not
         out["trade_worthiness"] = worth
         out["should_trade"] = worth.get("should_trade")
         out["engine"] = "ai_decision_v5_phase5"
         out["phase"] = 5
-        out["step"] = "5.2"
+        out["step"] = "5.3"
         out["steps"] = [
             "3.1",
             "3.2",
@@ -486,6 +521,7 @@ class AIDecisionEngine:
             "5",
             "5.1",
             "5.2",
+            "5.3",
         ]
         out["rules"] = [
             "pattern_alone_never_places",
@@ -503,5 +539,6 @@ class AIDecisionEngine:
             "scan_ne_take_trades_idle_days_valid",
             "interval_or_select_never_every_tick",
             "engineering_weights_pending_oos_training",
+            "classification_thresholds_pending_backtest",
         ]
         return out

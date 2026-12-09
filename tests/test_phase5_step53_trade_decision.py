@@ -1,0 +1,119 @@
+"""Step 5.3 — Trade Decision classification + output schema."""
+
+from ai_futures_pro.decision.trade_decision import (
+    THRESHOLDS,
+    build_trade_decision,
+    classify_setup_score,
+)
+from ai_futures_pro.decision.engine import AIDecisionEngine
+from ai_futures_pro.candles.engine import CandleEngine
+
+
+def test_classification_bands():
+    assert classify_setup_score(88)["id"] == "strong_setup_candidate"
+    assert classify_setup_score(80)["id"] == "qualified_setup"
+    assert classify_setup_score(65)["id"] == "watch_wait"
+    assert classify_setup_score(40)["id"] == "no_trade"
+    assert THRESHOLDS["strong_setup_min"] == 85
+    assert THRESHOLDS["qualified_setup_min"] == 75
+    assert THRESHOLDS["watch_wait_min"] == 60
+
+
+def test_output_schema_shape_example_contract():
+    td = build_trade_decision(
+        {
+            "symbol": "ETHUSDT",
+            "decision": "LONG",
+            "score": 88,
+            "ai_score": {"total": 88},
+            "last_close": 3500.0,
+            "market_structure": {"bias": "bullish"},
+            "confirmations": [{"ok": True}] * 3,
+            "liquidity": {
+                "entry_eligible": True,
+                "sweeps": [{"side": "bullish_sweep"}],
+            },
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": True},
+            "multi_timeframe": {
+                "classification": {"alignment": "aligned_trend", "opportunity": "LONG"}
+            },
+            "technical": {"indicators": {"atr14": 35.0}},
+            "risk_class": "standard",
+            "signal_cancelled": False,
+            "data_quality": {"cancel_signal": False},
+        }
+    )
+    out = td["output"]
+    assert set(out.keys()) == {
+        "symbol",
+        "decision",
+        "setup_score",
+        "market_trend",
+        "entry_confirmation",
+        "risk_reward",
+        "invalidation",
+        "reasons",
+    }
+    assert out["symbol"] == "ETHUSDT"
+    assert out["decision"] == "LONG"
+    assert out["setup_score"] == 88
+    assert out["market_trend"] == "BULLISH"
+    assert out["entry_confirmation"] is True
+    assert out["risk_reward"] is not None and out["risk_reward"] > 0
+    assert out["invalidation"] is not None
+    assert isinstance(out["reasons"], list) and len(out["reasons"]) >= 1
+    assert td["classification"] == "strong_setup_candidate"
+    assert td["should_trade"] is True
+    assert td["threshold_type"] == "initial_pending_backtest"
+
+
+def test_watch_and_no_trade_not_should_trade():
+    watch = build_trade_decision(
+        {
+            "symbol": "X",
+            "decision": "LONG",
+            "ai_score": {"total": 68},
+            "confirmations": [{"ok": True}] * 3,
+            "market_structure": {"bias": "bullish"},
+            "last_close": 10.0,
+            "technical": {"indicators": {"atr14": 0.1}},
+        }
+    )
+    assert watch["classification"] == "watch_wait"
+    assert watch["should_trade"] is False
+
+    none = build_trade_decision(
+        {
+            "symbol": "Y",
+            "decision": "LONG",
+            "ai_score": {"total": 40},
+            "confirmations": [{"ok": True}] * 3,
+            "last_close": 10.0,
+        }
+    )
+    assert none["classification"] == "no_trade"
+    assert none["should_trade"] is False
+
+
+def test_decision_engine_exposes_trade_decision():
+    rows = []
+    px = 100.0
+    t = 1_700_000_000_000
+    for i in range(80):
+        c = px + 0.25
+        rows.append([t + i * 900_000, str(px), str(c + 0.2), str(px - 0.2), str(c), "40"])
+        px = c
+    series = CandleEngine().parse("BTCUSDT", "15m", rows)
+    rep = AIDecisionEngine(min_confirmations=3).evaluate(series)
+    assert rep["step"] == "5.3"
+    assert "trade_decision" in rep
+    assert "classification" in rep
+    out = rep["trade_decision"]["output"]
+    assert out["symbol"] == "BTCUSDT"
+    assert out["decision"] in {"LONG", "SHORT", "WAIT"}
+    assert "setup_score" in out
+    assert "market_trend" in out
+    assert "entry_confirmation" in out
+    assert "reasons" in out
+    assert "classification_thresholds_pending_backtest" in rep["rules"]

@@ -82,4 +82,4 @@ def test_decision_cancels_long_short_when_quality_fails():
     assert rep["decision"] == "WAIT"
     assert rep["signal_cancelled"] is True
     assert "missing_critical_futures_data_cancels_signal" in rep["rules"]
-    assert rep["step"] in {"4.4", "5", "5.1", "5.2"}
+    assert rep["step"] in {"4.4", "5", "5.1", "5.2", "5.3"}

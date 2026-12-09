@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 5.2 · AI Scoring (engineering weights · not P&L proven)", 12, 18);
+  ctx.fillText("Step 5.3 · Trade Decision (Strong / Qualified / Watch / No Trade)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -102,8 +102,9 @@ function renderDetail(state) {
   }
   const r = d.report;
   const should = r.should_trade ? "SHOULD TRADE" : "watch/idle";
-  const aiTot = r.ai_score?.total ?? r.scoring?.total ?? r.score;
-  $("decision").textContent = `${r.decision} · AI ${Number(aiTot || 0).toFixed(1)} · ${r.timeframe} · step ${r.step || "5.2"} · ${should}`;
+  const aiTot = r.setup_score ?? r.ai_score?.total ?? r.scoring?.total ?? r.score;
+  const cls = r.classification_label || r.classification || "—";
+  $("decision").textContent = `${r.decision} · ${cls} · AI ${Number(aiTot || 0).toFixed(1)} · ${r.timeframe} · step ${r.step || "5.3"} · ${should}`;
   $("confirms").innerHTML = (r.confirmations || [])
     .map((c) => `<span class="${c.ok ? "ok" : ""}">${c.name}${c.ok ? " ✓" : ""}</span>`)
     .join("");
@@ -378,6 +379,37 @@ function renderDetail(state) {
     $("scoreNote").textContent = ai.note
       || "Step 5.2 · Engineering weights (not profitability-proven) · trainable via OOS later";
   }
+  const td = r.trade_decision || d.trade_decision || {};
+  const tdOut = td.output || {
+    symbol: td.symbol || r.symbol,
+    decision: td.decision || r.decision,
+    setup_score: td.setup_score ?? r.setup_score,
+    market_trend: td.market_trend || r.market_trend,
+    entry_confirmation: td.entry_confirmation ?? r.entry_confirmation,
+    risk_reward: td.risk_reward ?? r.risk_reward,
+    invalidation: td.invalidation ?? r.invalidation,
+    reasons: td.reasons || r.reasons || [],
+  };
+  if ($("tdBox")) {
+    $("tdBox").innerHTML = [
+      ["Class", r.classification_label || td.classification_label || td.classification || "—"],
+      ["Setup score", tdOut.setup_score != null ? Number(tdOut.setup_score).toFixed(1) : "—"],
+      ["Trend", tdOut.market_trend || "—"],
+      ["Entry conf", tdOut.entry_confirmation ? "YES" : "NO"],
+      ["R:R", tdOut.risk_reward != null ? Number(tdOut.risk_reward).toFixed(2) : "—"],
+      ["Invalidation", tdOut.invalidation != null ? tdOut.invalidation : "—"],
+      ["Should trade", (td.should_trade ?? r.should_trade) ? "YES" : "NO"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("tdOutput")) {
+    $("tdOutput").textContent = JSON.stringify(tdOut, null, 2);
+  }
+  if ($("tdNote")) {
+    $("tdNote").textContent = td.note
+      || "Step 5.3 · Initial thresholds pending backtest before live · output schema example shape";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -398,6 +430,8 @@ function renderDetail(state) {
       liquidation_heatmap: heat,
       data_quality: dq,
       ai_score: ai,
+      trade_decision: tdOut,
+      classification: r.classification,
       confirm_score: r.confirm_score,
       signal_cancelled: r.signal_cancelled,
       risk_class: r.risk_class,
@@ -458,7 +492,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 5} · step 5.2 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 5} · step 5.3 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);

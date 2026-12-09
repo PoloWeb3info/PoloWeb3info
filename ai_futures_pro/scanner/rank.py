@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 
-MIN_TRADE_SCORE = 70.0
+MIN_TRADE_SCORE = 75.0  # Step 5.3 Qualified Setup floor (pending backtest)
 MAX_TRADE_CANDIDATES = 3  # $300 paper capital — few concurrent ideas
 
 
@@ -29,6 +29,8 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
     conf_ok = sum(1 for c in confs if c.get("ok"))
     dq = report.get("data_quality") or (report.get("futures_intel") or {}).get("data_quality") or {}
 
+    td = report.get("trade_decision") or {}
+    classification = td.get("classification")
     gates = {
         "side_long_or_short": decision in {"LONG", "SHORT"},
         "score_ok": score >= MIN_TRADE_SCORE,
@@ -36,6 +38,10 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
         "data_quality_ok": not bool(dq.get("cancel_signal")),
         "not_counter_trend_elevated": risk_class != "counter_trend_elevated",
         "multi_confirm_present": conf_ok >= 3,
+        "classification_tradeable": classification
+        in {None, "strong_setup_candidate", "qualified_setup"}
+        if classification
+        else score >= MIN_TRADE_SCORE,
     }
     why: list[str] = []
     why_not: list[str] = []
@@ -122,11 +128,17 @@ def select_trade_candidates(
 
     for row in ranked_rows:
         tw = row.get("trade_worthiness") or score_trade_worthiness(row)
+        td = row.get("trade_decision") or {}
         item = {
             "symbol": row.get("symbol"),
             "decision": row.get("decision"),
             "score": row.get("score"),
+            "setup_score": td.get("setup_score") or row.get("setup_score") or row.get("score"),
+            "classification": td.get("classification") or row.get("classification"),
+            "classification_label": td.get("classification_label")
+            or row.get("classification_label"),
             "ai_score": row.get("ai_score") or row.get("scoring"),
+            "trade_decision": td.get("output") or td or None,
             "priority": tw.get("priority"),
             "should_trade": tw.get("should_trade"),
             "risk_class": tw.get("risk_class") or row.get("risk_class"),

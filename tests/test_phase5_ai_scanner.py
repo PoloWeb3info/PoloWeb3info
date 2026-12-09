@@ -90,8 +90,9 @@ def test_decision_exposes_should_trade():
     series = CandleEngine().parse("SOLUSDT", "15m", rows)
     rep = AIDecisionEngine(min_confirmations=3).evaluate(series)
     assert rep["phase"] == 5
-    assert rep["step"] in {"5", "5.2"}
+    assert rep["step"] in {"5", "5.2", "5.3"}
     assert "ai_score" in rep
+    assert "trade_decision" in rep
     assert "should_trade" in rep
     assert "trade_worthiness" in rep
     assert "scan_ne_take_trades_idle_days_valid" in rep["rules"]

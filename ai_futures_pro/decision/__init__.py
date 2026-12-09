@@ -1,4 +1,16 @@
 from ai_futures_pro.decision.engine import AIDecisionEngine
 from ai_futures_pro.decision.scoring import ENGINEERING_WEIGHTS, compute_ai_score
+from ai_futures_pro.decision.trade_decision import (
+    THRESHOLDS,
+    build_trade_decision,
+    classify_setup_score,
+)
 
-__all__ = ["AIDecisionEngine", "ENGINEERING_WEIGHTS", "compute_ai_score"]
+__all__ = [
+    "AIDecisionEngine",
+    "ENGINEERING_WEIGHTS",
+    "THRESHOLDS",
+    "build_trade_decision",
+    "classify_setup_score",
+    "compute_ai_score",
+]

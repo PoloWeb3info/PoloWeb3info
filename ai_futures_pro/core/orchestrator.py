@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.5.2"
+    VERSION = "0.5.3"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -121,6 +121,7 @@ class CoreOrchestrator:
             "AI Scanner 5": "ai_market_wide_scanner_v1",
             "Market-Wide Scanner 5.1": "ai_market_wide_scanner_v1",
             "AI Scoring 5.2": "ai_scoring_model_v1",
+            "Trade Decision 5.3": "ai_trade_decision_v1",
             "Coin Scanner": "ai_market_wide_scanner_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
@@ -282,10 +283,25 @@ class CoreOrchestrator:
                 risk_class=report.get("risk_class"),
                 risk_size_mult=float(report.get("risk_size_mult") or 1.0),
             )
+        # Step 5.3 — refresh trade decision with plan/risk for RR + invalidation
+        from ai_futures_pro.decision.trade_decision import build_trade_decision
+
+        trade_decision = build_trade_decision(report, plan=plan, risk=risk)
+        report = dict(report)
+        report["trade_decision"] = trade_decision
+        report["setup_score"] = trade_decision.get("setup_score")
+        report["classification"] = trade_decision.get("classification")
+        report["classification_label"] = trade_decision.get("classification_label")
+        report["market_trend"] = trade_decision.get("market_trend")
+        report["entry_confirmation"] = trade_decision.get("entry_confirmation")
+        report["risk_reward"] = trade_decision.get("risk_reward")
+        report["invalidation"] = trade_decision.get("invalidation")
+        report["should_trade"] = trade_decision.get("should_trade")
         detail = {
             "report": report,
             "plan": plan,
             "risk": risk,
+            "trade_decision": trade_decision.get("output") or trade_decision,
             "engine": report.get("engine"),
             "trigger": trigger,
             "legacy": False,
@@ -357,6 +373,14 @@ class CoreOrchestrator:
             from ai_futures_pro.scanner.rank import score_trade_worthiness
 
             worth = score_trade_worthiness(rep)
+            td = rep.get("trade_decision") or {}
+            if td and not td.get("should_trade"):
+                return {
+                    "ok": False,
+                    "error": "classification_not_tradeable",
+                    "trade_decision": td.get("output") or td,
+                    "classification": td.get("classification"),
+                }
             if not worth.get("should_trade"):
                 return {
                     "ok": False,
