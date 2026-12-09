@@ -18,7 +18,7 @@ class BinancePublicClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.spot_base_url = spot_base_url.rstrip("/")
-        headers = {"User-Agent": "ai-futures-pro/0.9.0"}
+        headers = {"User-Agent": "ai-futures-pro/0.9.1"}
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout, headers=headers)
         self._spot = httpx.Client(base_url=self.spot_base_url, timeout=timeout, headers=headers)
 
@@ -140,19 +140,35 @@ class BinancePublicClient:
     def top_usdt_perp_by_quote_volume(
         self, n: int = 40, min_quote: float = 1_000_000.0
     ) -> list[dict[str, Any]]:
-        info = self.exchange_info()
-        tradable = {
-            s["symbol"]
-            for s in info.get("symbols", [])
-            if s.get("contractType") == "PERPETUAL"
-            and s.get("quoteAsset") == "USDT"
-            and s.get("status") == "TRADING"
-        }
+        # Prefer ticker first — exchangeInfo alone can 418 and blank the whole pair list
+        try:
+            tickers = self.ticker_24hr()
+        except Exception:  # noqa: BLE001
+            tickers = []
+        tradable: set[str] | None = None
+        try:
+            info = self.exchange_info()
+            tradable = {
+                s["symbol"]
+                for s in info.get("symbols", [])
+                if s.get("contractType") == "PERPETUAL"
+                and s.get("quoteAsset") == "USDT"
+                and s.get("status") == "TRADING"
+            }
+            if not tradable:
+                tradable = None
+        except Exception:  # noqa: BLE001
+            tradable = None
         rows = []
-        for t in self.ticker_24hr():
-            sym = t.get("symbol") or ""
-            if sym not in tradable:
-                continue
+        for t in tickers:
+            sym = str(t.get("symbol") or "")
+            if tradable is not None:
+                if sym not in tradable:
+                    continue
+            else:
+                # Fallback without exchangeInfo: USDT-quoted linear symbols only
+                if not sym.endswith("USDT") or "_" in sym or sym.endswith("USDTUSDT"):
+                    continue
             try:
                 qv = float(t.get("quoteVolume") or 0)
             except (TypeError, ValueError):

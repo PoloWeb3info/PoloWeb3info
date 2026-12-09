@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.9.0"
+    VERSION = "0.9.1"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -386,6 +386,17 @@ class CoreOrchestrator:
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc), "trigger": trigger}
+        if not universe:
+            # Keep any existing pair list — never wipe UI to empty on transient 418
+            with self._lock:
+                existing = len(self.watchlist or [])
+            return {
+                "ok": existing > 0,
+                "error": "universe_empty_rate_limited",
+                "trigger": trigger,
+                "watchlist_size": existing,
+                "last_scan": dict(self.last_scan or {}),
+            }
         rows = []
         for row in universe[: self.settings.watchlist_size]:
             qv = float(row.get("quote_volume") or 0)
@@ -490,8 +501,10 @@ class CoreOrchestrator:
         # Fast path for UI Scan button: ticker top-50 immediately, deepen in background
         if mode == "fast":
             seeded = self.seed_watchlist_from_ticker(trigger=f"fast:{trigger}")
-            if not getattr(self, "_deep_scan_lock", None):
-                self._deep_scan_lock = threading.Lock()
+            last = (seeded or {}).get("last_scan") or dict(self.last_scan or {})
+            # If ticker seed failed, still try one full scan in-thread so UI is not empty
+            if not (seeded or {}).get("ok") or not self.watchlist:
+                return self.refresh_scan(trigger=f"fallback:{trigger}", mode="full")
 
             def _bg() -> None:
                 if not self._deep_scan_lock.acquire(blocking=False):
@@ -502,7 +515,7 @@ class CoreOrchestrator:
                     self._deep_scan_lock.release()
 
             threading.Thread(target=_bg, name="afp-scan-deep", daemon=True).start()
-            return (seeded or {}).get("last_scan") or dict(self.last_scan)
+            return last
 
         scanner = SelectiveScanner(
             self.client,

@@ -29,8 +29,12 @@ class MarketDataEngine:
         hit = self.cache.get(key)
         if hit is not None:
             return hit
-        rows = self.client.top_usdt_perp_by_quote_volume(n, min_quote)
-        self.cache.set(key, rows, ttl_sec=self.ticker_ttl_sec)
+        try:
+            rows = self.client.top_usdt_perp_by_quote_volume(n, min_quote)
+        except Exception:  # noqa: BLE001
+            rows = []
+        if rows:
+            self.cache.set(key, rows, ttl_sec=self.ticker_ttl_sec)
         return rows
 
     def klines(self, symbol: str, interval: str, limit: int = 120) -> list[list[Any]]:
