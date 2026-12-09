@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Install AI Futures Pro (paper) on droplet — greenfield path, never imports futures_ai_bot.
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-/opt/ai-futures-pro}"
+REPO_URL="${REPO_URL:-https://github.com/PoloWeb3info/PoloWeb3info.git}"
+BRANCH="${BRANCH:-cursor/ai-futures-pro-phase2-bfd9}"
+PORT="${DASHBOARD_PORT:-8080}"
+SERVICE_NAME="ai-futures-pro"
+
+mkdir -p "$APP_DIR"
+if [[ -d "$APP_DIR/.git" ]]; then
+  git -C "$APP_DIR" fetch origin "$BRANCH"
+  git -C "$APP_DIR" checkout "$BRANCH"
+  git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
+else
+  git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$APP_DIR"
+fi
+
+python3 -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/pip" install -U pip
+"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
+
+ENV_FILE="$APP_DIR/.env"
+if [[ ! -f "$ENV_FILE" ]]; then
+  PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
+  SECRET="$(openssl rand -hex 24)"
+  cat > "$ENV_FILE" <<EOF
+BOT_ADMIN_USERNAME=admin
+BOT_ADMIN_PASSWORD=${PASS}
+BOT_SESSION_SECRET=${SECRET}
+DASHBOARD_HOST=0.0.0.0
+DASHBOARD_PORT=${PORT}
+BOT_TRADING_ENABLED=false
+BOT_PAPER_MODE=true
+BOT_MAX_DAILY_LOSS_PCT=2
+BOT_INITIAL_CAPITAL_USDT=300
+SCAN_UNIVERSE_SIZE=40
+WATCHLIST_SIZE=8
+MIN_CONFIRMATIONS=3
+MIN_QUOTE_VOLUME_USDT=1000000
+AI_FUTURES_PRO_ROOT=${APP_DIR}
+EOF
+  chmod 600 "$ENV_FILE"
+  echo "Created $ENV_FILE (admin password stored only on server)"
+fi
+
+cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
+[Unit]
+Description=AI Futures Pro (paper)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=${APP_DIR}
+EnvironmentFile=${ENV_FILE}
+Environment=PYTHONPATH=${APP_DIR}
+Environment=AI_FUTURES_PRO_ROOT=${APP_DIR}
+ExecStart=${APP_DIR}/.venv/bin/python -m ai_futures_pro.dashboard.app
+Restart=on-failure
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now "$SERVICE_NAME"
+systemctl restart "$SERVICE_NAME"
+sleep 2
+systemctl --no-pager --full status "$SERVICE_NAME" | head -n 25
+curl -fsS "http://127.0.0.1:${PORT}/api/health" || true
+echo

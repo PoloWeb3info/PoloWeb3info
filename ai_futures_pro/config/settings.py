@@ -1,0 +1,87 @@
+"""Environment settings — paper defaults; live requires Phase 8 yes."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name) or default)
+    except ValueError:
+        return default
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name) or default)
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    admin_username: str
+    admin_password: str
+    session_secret: str
+    dashboard_host: str
+    dashboard_port: int
+    trading_enabled: bool
+    paper_mode: bool
+    max_daily_loss_pct: float
+    initial_capital_usdt: float
+    futures_rest: str
+    coinglass_api_key: str
+    binance_api_key: str
+    binance_api_secret: str
+    scan_universe_size: int
+    watchlist_size: int
+    min_confirmations: int
+    min_quote_volume_usdt: float
+    data_dir: Path
+
+    @property
+    def live_armed(self) -> bool:
+        return (
+            self.trading_enabled
+            and not self.paper_mode
+            and bool(self.binance_api_key)
+            and bool(self.binance_api_secret)
+        )
+
+
+def load_settings() -> Settings:
+    root = Path(os.getenv("AI_FUTURES_PRO_ROOT") or Path.cwd())
+    data = Path(os.getenv("AI_FUTURES_PRO_DATA") or (root / "data"))
+    data.mkdir(parents=True, exist_ok=True)
+    return Settings(
+        admin_username=(os.getenv("BOT_ADMIN_USERNAME") or "admin").strip(),
+        admin_password=(os.getenv("BOT_ADMIN_PASSWORD") or "changeme").strip(),
+        session_secret=(os.getenv("BOT_SESSION_SECRET") or "dev-session-secret").strip(),
+        dashboard_host=(os.getenv("DASHBOARD_HOST") or "0.0.0.0").strip(),
+        dashboard_port=_int("DASHBOARD_PORT", 8080),
+        trading_enabled=_bool("BOT_TRADING_ENABLED", False),
+        paper_mode=_bool("BOT_PAPER_MODE", True),
+        max_daily_loss_pct=_float("BOT_MAX_DAILY_LOSS_PCT", 2.0),
+        initial_capital_usdt=_float("BOT_INITIAL_CAPITAL_USDT", 300.0),
+        futures_rest=(os.getenv("BINANCE_FUTURES_REST") or "https://fapi.binance.com").rstrip(
+            "/"
+        ),
+        coinglass_api_key=(os.getenv("COINGLASS_API_KEY") or "").strip(),
+        binance_api_key=(os.getenv("BINANCE_API_KEY") or "").strip(),
+        binance_api_secret=(os.getenv("BINANCE_API_SECRET") or "").strip(),
+        scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 40))),
+        watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 8))),
+        min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
+        min_quote_volume_usdt=_float("MIN_QUOTE_VOLUME_USDT", 1_000_000.0),
+        data_dir=data,
+    )

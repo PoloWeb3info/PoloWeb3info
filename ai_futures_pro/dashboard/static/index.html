@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Futures Pro</title>
+  <link rel="stylesheet" href="/static/app.css?v=1" />
+</head>
+<body>
+  <div id="login" class="panel login">
+    <h1>AI Futures Pro</h1>
+    <p class="sub">Greenfield · paper-first · zero legacy bot</p>
+    <input id="user" placeholder="admin" />
+    <input id="pass" type="password" placeholder="password" />
+    <button id="loginBtn">Enter</button>
+    <p id="loginErr" class="err"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <div>
+        <h1>AI Futures Pro</h1>
+        <p class="sub">Selective 5–10 · Deep candle multi-confirm · Paper mode</p>
+      </div>
+      <div class="stats">
+        <div><span>Balance</span><strong id="bal">—</strong></div>
+        <div><span>Open</span><strong id="openN">—</strong></div>
+        <div><span>Mode</span><strong id="mode">PAPER</strong></div>
+        <div><span>Risk</span><strong id="risk">Normal</strong></div>
+      </div>
+    </header>
+
+    <section class="grid">
+      <aside>
+        <div class="row">
+          <h2>Scanner</h2>
+          <button id="scanBtn">Rescan</button>
+        </div>
+        <p id="scanMeta" class="muted"></p>
+        <ul id="watch"></ul>
+      </aside>
+      <main>
+        <div class="row">
+          <h2 id="symTitle">Select a coin</h2>
+          <button id="paperBtn">Paper place</button>
+        </div>
+        <canvas id="chart" width="900" height="320"></canvas>
+        <div id="decision" class="decision"></div>
+        <div id="confirms" class="confirms"></div>
+        <pre id="detail"></pre>
+      </main>
+    </section>
+  </div>
+  <script src="/static/app.js?v=1"></script>
+</body>
+</html>

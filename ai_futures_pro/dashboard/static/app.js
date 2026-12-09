@@ -1,0 +1,153 @@
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("afp_token") || "";
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  if (token) headers["X-Session-Token"] = token;
+  const res = await fetch(path, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+}
+
+function drawChart(klines, detail) {
+  const canvas = $("chart");
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!klines || klines.length < 2) return;
+  const closes = klines.map((k) => +k[4]);
+  const highs = klines.map((k) => +k[2]);
+  const lows = klines.map((k) => +k[3]);
+  const min = Math.min(...lows);
+  const max = Math.max(...highs);
+  const pad = (max - min) * 0.05 || 1;
+  const y0 = min - pad;
+  const y1 = max + pad;
+  const n = klines.length;
+  const x = (i) => (i / (n - 1)) * (w - 20) + 10;
+  const y = (p) => h - ((p - y0) / (y1 - y0)) * (h - 20) - 10;
+  ctx.strokeStyle = "#3dcf8e";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  closes.forEach((c, i) => {
+    const X = x(i);
+    const Y = y(c);
+    if (i === 0) ctx.moveTo(X, Y);
+    else ctx.lineTo(X, Y);
+  });
+  ctx.stroke();
+  // mark last decision
+  const dec = detail?.report?.decision;
+  ctx.fillStyle = dec === "LONG" ? "#3dcf8e" : dec === "SHORT" ? "#e06b6b" : "#e6b35a";
+  ctx.beginPath();
+  ctx.arc(x(n - 1), y(closes[n - 1]), 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#8aa396";
+  ctx.font = "12px sans-serif";
+  ctx.fillText("NEW engine · ai_futures_pro (not legacy)", 12, 18);
+}
+
+function renderWatch(list, selected) {
+  const ul = $("watch");
+  ul.innerHTML = "";
+  (list || []).forEach((w) => {
+    const li = document.createElement("li");
+    if (w.symbol === selected) li.classList.add("active");
+    li.innerHTML = `<span>${w.symbol}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${w.score}</span>`;
+    li.onclick = async () => {
+      await api("/api/select", { method: "POST", body: JSON.stringify({ symbol: w.symbol }) });
+      await refresh();
+    };
+    ul.appendChild(li);
+  });
+}
+
+function renderDetail(state) {
+  const d = state.detail;
+  $("symTitle").textContent = state.selected || "Select a coin";
+  if (!d) {
+    $("decision").textContent = "Waiting for first scan…";
+    $("confirms").innerHTML = "";
+    $("detail").textContent = "";
+    return;
+  }
+  const r = d.report;
+  $("decision").textContent = `${r.decision} · score ${r.score} · ${r.timeframe} · multi-confirm`;
+  $("confirms").innerHTML = (r.confirmations || [])
+    .map((c) => `<span class="${c.ok ? "ok" : ""}">${c.name}${c.ok ? " ✓" : ""}</span>`)
+    .join("");
+  $("detail").textContent = JSON.stringify(
+    {
+      engine: d.engine,
+      legacy: d.legacy,
+      reasons: r.reasons,
+      structure: r.structure,
+      momentum: r.momentum,
+      volume: r.volume,
+      plan: d.plan,
+      futures_intel: r.futures_intel,
+    },
+    null,
+    2
+  );
+  drawChart(state.klines, d);
+}
+
+async function refresh() {
+  const state = await api("/api/state");
+  $("bal").textContent = `$${Number(state.capital).toFixed(2)}`;
+  $("openN").textContent = String((state.broker.open_positions || []).length);
+  $("mode").textContent = state.paper_mode ? "PAPER" : "LIVE?";
+  $("risk").textContent = state.trading_enabled ? "Armed" : "Safe";
+  const ls = state.last_scan || {};
+  $("scanMeta").textContent = ls.ts
+    ? `universe ${ls.universe_size} · scanned ${ls.scanned} · actionable ${ls.actionable}`
+    : "scanning…";
+  renderWatch(state.watchlist, state.selected);
+  renderDetail(state);
+}
+
+$("loginBtn").onclick = async () => {
+  try {
+    $("loginErr").textContent = "";
+    const data = await api("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ username: $("user").value || "admin", password: $("pass").value }),
+    });
+    token = data.token;
+    localStorage.setItem("afp_token", token);
+    $("login").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    await refresh();
+    setInterval(() => refresh().catch(() => {}), 15000);
+  } catch (e) {
+    $("loginErr").textContent = String(e.message || e);
+  }
+};
+
+$("scanBtn").onclick = async () => {
+  await api("/api/scan", { method: "POST", body: "{}" });
+  await refresh();
+};
+
+$("paperBtn").onclick = async () => {
+  const r = await api("/api/paper/place", { method: "POST", body: "{}" });
+  alert(r.ok ? `Paper opened ${r.position.id}` : r.error || "failed");
+  await refresh();
+};
+
+if (token) {
+  api("/api/state")
+    .then(() => {
+      $("login").classList.add("hidden");
+      $("app").classList.remove("hidden");
+      refresh();
+      setInterval(() => refresh().catch(() => {}), 15000);
+    })
+    .catch(() => {
+      token = "";
+      localStorage.removeItem("afp_token");
+    });
+}
