@@ -100,7 +100,7 @@ class FuturesSettings:
     invert_signal_side: bool = False
     # Human-style: trend → level → pullback → 1m confirm (no tip-chase break entry)
     vbr_human_entry: bool = True
-    vbr_human_zone_pct: float = 0.45  # mark must be within this % of HH/LL
+    vbr_human_zone_pct: float = 0.8  # mark must be within this % of HH/LL
     vbr_human_pullback_atr: float = 0.35  # min pull from local extreme
     vbr_human_lookback: int = 24
     # Don't buy the tip: max overrun past HH/LL + 5m exhaustion / cool-down
@@ -372,7 +372,7 @@ def load_settings() -> FuturesSettings:
         invert_signal_side=_env_bool("INVERT_SIGNAL_SIDE", False),
         vbr_human_entry=_env_bool("VBR_HUMAN_ENTRY", True),
         vbr_human_zone_pct=max(
-            0.1, min(2.0, _env_float("VBR_HUMAN_ZONE_PCT", 0.45))
+            0.1, min(2.0, _env_float("VBR_HUMAN_ZONE_PCT", 0.8))
         ),
         vbr_human_pullback_atr=max(
             0.1, min(2.0, _env_float("VBR_HUMAN_PULLBACK_ATR", 0.35))

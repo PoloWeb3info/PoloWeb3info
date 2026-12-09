@@ -214,8 +214,16 @@ def apply_1m_entry_gate(
     retouch_touch_pct: float = 0.004,
     max_place_pct: float = 0.0005,
     signal_max_age_sec: float = 60.0,
+    human_mode: bool = False,
+    human_zone_pct: float = 0.8,
+    mark: float | None = None,
 ) -> VbrSnapshot:
-    """1m strong-candle = SIGNAL+PLACE window (same minute only)."""
+    """1m strong-candle = SIGNAL+PLACE window (same minute only).
+
+    Human mode: after break, wait until mark is near HH/LL, then accept a
+    fresh strong 1m in-zone (no tip chase). Slightly longer age/lookback so
+    pullback + confirm can both complete.
+    """
     if not enabled:
         return snap
     if snap.side not in {"BUY", "SELL"}:
@@ -241,7 +249,10 @@ def apply_1m_entry_gate(
     import time as _time
 
     now = float(_time.time())
+    # Human pullback needs a bit more than one 60s candle to finish the dip
     max_age = max(5.0, float(signal_max_age_sec))
+    if human_mode:
+        max_age = max(max_age, 120.0)
 
     # Expire stale 1m confirms — signal is only that candle's minute
     if snap.confirm_time is not None:
@@ -361,6 +372,8 @@ def apply_1m_entry_gate(
         "waiting_1m_strong",
         "waiting_5m_confirm",
         "signal_1m_expired",
+        "waiting_pullback_to_level",
+        "vbr_1m_human_zone",
     } or snap.state in {"BREAK_WATCH", "RETEST_TOUCH"}
     if (
         waiting
@@ -370,21 +383,78 @@ def apply_1m_entry_gate(
         and after > 0
     ):
         r_frac = float(retouch_body_frac if retouch_body_frac is not None else 0.45)
-        # Only the last ~2 minutes of bars — never revive an old retouch
-        hit = find_retouch_strong(
-            retouch_candles,
-            side=side,
-            after_ts=after,
-            zone_low=float(snap.zone_low),
-            zone_high=float(snap.zone_high),
-            min_body_frac=r_frac,
-            lookback=min(3, max(2, int(lookback_retouch))),
-            level_px=level_px or None,
-            atr=float(snap.atr) if snap.atr else None,
-            touch_pct=float(retouch_touch_pct),
-            closed_only=False,  # place inside the same 1m candle
-            max_place_pct=place_pct,
-        )
+        touch_pct = float(retouch_touch_pct)
+        lb = min(3, max(2, int(lookback_retouch)))
+        mark_px = float(mark) if mark is not None and float(mark) > 0 else 0.0
+        if mark_px <= 0 and retouch_candles:
+            mark_px = float((retouch_candles[-1] or {}).get("close") or 0)
+        in_human_zone = False
+        if human_mode and level_px > 0 and mark_px > 0:
+            band = level_px * max(0.002, float(human_zone_pct) / 100.0)
+            in_human_zone = abs(mark_px - level_px) <= band
+            # Align retouch band with human zone; keep a few minutes of lookback
+            touch_pct = max(touch_pct, max(0.002, float(human_zone_pct) / 100.0))
+            lb = max(lb, min(8, max(3, int(lookback_retouch))))
+
+        hit = None
+        # Human path: do NOT tip-chase a retouch while mark is still extended.
+        # Wait until price is in the HH/LL zone, then take a fresh strong 1m.
+        if human_mode and not in_human_zone:
+            notes = list(snap.notes)
+            if "waiting_human_zone" not in notes:
+                notes.append("waiting_human_zone")
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH" if snap.break_time else snap.state,
+                reason="waiting_pullback_to_level",
+                rejects=("waiting_pullback_to_level", "need_human_zone"),
+                notes=tuple(notes),
+                confirm_time=None,
+                confirm_tf=retouch_tf,
+                score=0.0,
+            )
+        if human_mode and in_human_zone:
+            hit = find_strong_candle(
+                retouch_candles,
+                side=side,
+                after_ts=after,
+                min_body_frac=r_frac,
+                lookback=lb,
+            )
+            if hit is not None:
+                hit = {**hit, "path": "human_in_zone", "touch_time": hit["time"]}
+        if hit is None and not human_mode:
+            hit = find_retouch_strong(
+                retouch_candles,
+                side=side,
+                after_ts=after,
+                zone_low=float(snap.zone_low),
+                zone_high=float(snap.zone_high),
+                min_body_frac=r_frac,
+                lookback=lb,
+                level_px=level_px or None,
+                atr=float(snap.atr) if snap.atr else None,
+                touch_pct=touch_pct,
+                closed_only=False,  # place inside the same 1m candle
+                max_place_pct=place_pct,
+            )
+        if hit is None and human_mode and in_human_zone:
+            # In zone but no strong 1m yet — keep seeking (don't expire the setup)
+            notes = list(snap.notes)
+            if "need_1m_in_zone" not in notes:
+                notes.append("need_1m_in_zone")
+            return replace(
+                snap,
+                ok=False,
+                state="BREAK_WATCH" if snap.break_time else snap.state,
+                reason="waiting_1m_strong",
+                rejects=("waiting_1m_strong_candle", "human_in_zone"),
+                notes=tuple(notes),
+                confirm_time=None,
+                confirm_tf=retouch_tf,
+                score=0.0,
+            )
         if hit is None:
             if snap.break_time and "need_1m_retouch" not in snap.notes:
                 return replace(
@@ -439,17 +509,22 @@ def apply_1m_entry_gate(
         confirm_t = int(hit["time"])
         break_t = int(snap.break_time or after or confirm_t)
         place_sid = f"{side}:vbr_break:{break_t}:1m:{confirm_t}"
+        ok_reason = (
+            "vbr_1m_human_zone"
+            if hit.get("path") == "human_in_zone"
+            else "vbr_1m_retouch"
+        )
         return replace(
             snap,
             ok=True,
             state="ENTRY_SIGNAL",
-            reason="vbr_1m_retouch",
+            reason=ok_reason,
             rejects=(),
             notes=tuple(
                 [
                     *snap.notes,
                     "break_ok",
-                    "1m_retouch",
+                    "1m_retouch" if hit.get("path") != "human_in_zone" else "human_in_zone_1m",
                     "1m_confirm_signal",
                     "fresh_retouch",
                     "signal_1m_ok",
@@ -460,7 +535,7 @@ def apply_1m_entry_gate(
                 ]
             ),
             score=round(min(96.0, score), 1),
-            retest_time=int(hit["touch_time"]),
+            retest_time=int(hit.get("touch_time") or confirm_t),
             confirm_time=confirm_t,
             confirm_tf=retouch_tf,
             signal_id=place_sid,

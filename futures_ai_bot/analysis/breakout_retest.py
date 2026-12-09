@@ -512,6 +512,9 @@ def compute_breakout_retest(
     require_htf: bool = True,
     require_hh_ll: bool = True,  # BUY only prior HH; SELL only prior LL
     max_chase_pct: float = 0.0005,  # hard place: VBR level ±0.05% only
+    # Human pullback: allow shallow reclaim through zone while waiting for dip.
+    # Fail only when close pierces level by this % (0 = legacy strict zone_low/high).
+    fail_through_pct: float = 0.0,
 ) -> VbrSnapshot:
     """Evaluate VBR on structure TF (default 15m) with optional 5m confirm + 1h filter."""
     base_notes: list[str] = []
@@ -915,9 +918,18 @@ def compute_breakout_retest(
         )
 
     # Failed break: close back through level after break
+    # Human pullback softens this — shallow dips into the zone are the entry, not a fail.
+    lvl_px = float((level or {}).get("price") or 0)
+    fail_pct = max(0.0, float(fail_through_pct or 0.0)) / 100.0
+    if fail_pct > 0 and lvl_px > 0:
+        buy_fail_under = lvl_px * (1.0 - fail_pct)
+        sell_fail_over = lvl_px * (1.0 + fail_pct)
+    else:
+        buy_fail_under = float(zone_low)
+        sell_fail_over = float(zone_high)
     for j in range(break_i + 1, len(closed)):
         c = float(closed[j].get("close") or 0)
-        if side == "BUY" and c < zone_low:
+        if side == "BUY" and c < buy_fail_under:
             return VbrSnapshot(
                 ok=False,
                 state="INVALID",
@@ -939,7 +951,7 @@ def compute_breakout_retest(
                 chart_lines=lines,
                 markers=markers,
             )
-        if side == "SELL" and c > zone_high:
+        if side == "SELL" and c > sell_fail_over:
             return VbrSnapshot(
                 ok=False,
                 state="INVALID",
@@ -963,12 +975,15 @@ def compute_breakout_retest(
             )
 
     # Forming bar already reclaimed zone → setup invalid (don't keep ENTRY alive)
+    # Human mode uses the same soft fail-through band as closed-bar retest fail.
     forming_early = structure_candles[-1] if structure_candles else None
     if forming_early is not None:
         fc = float(forming_early.get("close") or 0)
         fh = float(forming_early.get("high") or 0)
         fl = float(forming_early.get("low") or 0)
-        if side == "BUY" and (fc < zone_low or fl < zone_low - 0.1 * atr):
+        buy_wick_fail = buy_fail_under - 0.1 * atr
+        sell_wick_fail = sell_fail_over + 0.1 * atr
+        if side == "BUY" and (fc < buy_fail_under or fl < buy_wick_fail):
             return VbrSnapshot(
                 ok=False,
                 state="INVALID",
@@ -990,7 +1005,7 @@ def compute_breakout_retest(
                 chart_lines=lines,
                 markers=markers,
             )
-        if side == "SELL" and (fc > zone_high or fh > zone_high + 0.1 * atr):
+        if side == "SELL" and (fc > sell_fail_over or fh > sell_wick_fail):
             return VbrSnapshot(
                 ok=False,
                 state="INVALID",

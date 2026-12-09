@@ -264,3 +264,113 @@ def test_gate_disabled_passthrough() -> None:
     out = apply_1m_entry_gate(snap, [], enabled=False)
     assert out.ok is True
     assert out.reason == "vbr_strong_break"
+
+
+def test_human_mode_waits_when_extended() -> None:
+    """Human path must not tip-chase a 1m confirm far above HH."""
+    import time
+
+    now_ms = int(time.time() * 1000)
+    step = 60_000
+    break_ts = int((now_ms - 5 * step) / 1000)
+    snap = VbrSnapshot(
+        ok=False,
+        state="BREAK_WATCH",
+        side="BUY",
+        reason="vbr_waiting_retest",
+        notes=("break_ok",),
+        break_time=break_ts,
+        break_volume_ratio=2.0,
+        atr=1.0,
+        zone_low=99.95,
+        zone_high=100.05,
+        level={"price": 100.0, "time": break_ts - 3600},
+        markers=[],
+    )
+    candles = [
+        {
+            "open_time": now_ms - step,
+            "open": 100.8,
+            "high": 101.0,
+            "low": 100.7,
+            "close": 100.95,
+            "volume": 10,
+        },
+        {
+            "open_time": now_ms,
+            "open": 100.9,
+            "high": 101.1,
+            "low": 100.85,
+            "close": 101.05,
+            "volume": 10,
+        },
+    ]
+    out = apply_1m_entry_gate(
+        snap,
+        candles,
+        enabled=True,
+        human_mode=True,
+        human_zone_pct=0.8,
+        mark=101.05,
+        lookback_retouch=6,
+        signal_max_age_sec=120,
+    )
+    assert out.ok is False
+    assert out.reason == "waiting_pullback_to_level"
+    assert "waiting_human_zone" in out.notes
+
+
+def test_human_mode_places_when_in_zone_strong_1m() -> None:
+    """Once mark is near HH, a fresh strong 1m is enough (no tip chase)."""
+    import time
+
+    now_ms = int(time.time() * 1000)
+    step = 60_000
+    break_ts = int((now_ms - 10 * step) / 1000)
+    snap = VbrSnapshot(
+        ok=False,
+        state="BREAK_WATCH",
+        side="BUY",
+        reason="waiting_pullback_to_level",
+        notes=("break_ok", "waiting_human_zone"),
+        break_time=break_ts,
+        break_volume_ratio=2.0,
+        atr=1.0,
+        zone_low=99.9,
+        zone_high=100.1,
+        level={"price": 100.0, "time": break_ts - 3600},
+        markers=[],
+    )
+    candles = [
+        {
+            "open_time": now_ms - step,
+            "open": 100.2,
+            "high": 100.3,
+            "low": 100.05,
+            "close": 100.1,
+            "volume": 10,
+        },
+        {
+            "open_time": now_ms,
+            "open": 100.0,
+            "high": 100.08,
+            "low": 99.97,
+            "close": 100.06,
+            "volume": 10,
+        },
+    ]
+    out = apply_1m_entry_gate(
+        snap,
+        candles,
+        enabled=True,
+        human_mode=True,
+        human_zone_pct=0.8,
+        mark=100.06,
+        lookback_retouch=6,
+        retouch_body_frac=0.45,
+        signal_max_age_sec=120,
+    )
+    assert out.ok is True, (out.reason, out.rejects, out.notes)
+    assert out.reason == "vbr_1m_human_zone"
+    assert "human_in_zone_1m" in out.notes
+    assert "signal_1m_ok" in out.notes

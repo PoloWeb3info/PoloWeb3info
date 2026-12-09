@@ -791,6 +791,8 @@ class BotHub:
             "active": None,
         }
 
+        human_on = bool(getattr(settings, "vbr_human_entry", True))
+        human_zone_pct = float(getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8)
         vbr = compute_breakout_retest(
             candles_s,
             candles_c,
@@ -809,7 +811,7 @@ class BotHub:
             level_mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
             allow_break_entry=(
                 False
-                if bool(getattr(settings, "vbr_human_entry", True))
+                if human_on
                 else bool(getattr(settings, "vbr_allow_break_entry", True))
             ),
             allow_retest_entry=bool(getattr(settings, "vbr_allow_retest_entry", True)),
@@ -826,6 +828,8 @@ class BotHub:
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),
             require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
+            # Soft fail so pullback into HH/LL zone doesn't kill the setup
+            fail_through_pct=human_zone_pct if human_on else 0.0,
         )
         # Break + retouch both confirm on 1m strong candle → place instantly
         require_1m = bool(getattr(settings, "vbr_require_1m_entry", True))
@@ -837,6 +841,14 @@ class BotHub:
             if require_place_band
             else 0.0
         )
+        # Human pullback needs a wider place window than one 60s candle
+        sig_age = float(getattr(settings, "signal_max_age_sec", 60) or 60)
+        if human_on:
+            sig_age = max(sig_age, 120.0)
+            if int(getattr(settings, "signal_max_age_sec", 60) or 60) < 120:
+                from dataclasses import replace as _dc_age
+
+                settings = _dc_age(settings, signal_max_age_sec=120)
         armed_entry = bool(
             require_1m
             and vbr.side in {"BUY", "SELL"}
@@ -844,6 +856,8 @@ class BotHub:
                 vbr.ok
                 or vbr.break_time is not None
                 or vbr.state in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"}
+                or str(vbr.reason or "")
+                in {"signal_1m_expired", "waiting_1m_strong", "waiting_pullback_to_level"}
             )
         )
         candles_1m: list[Any] = []
@@ -856,6 +870,7 @@ class BotHub:
                 candles_retouch = parse_kline_rows(rows_rt)
             from futures_ai_bot.analysis.vbr_1m_entry import apply_1m_entry_gate
 
+            mark_1m = float((candles_1m[-1] or {}).get("close") or 0) if candles_1m else 0.0
             vbr = apply_1m_entry_gate(
                 vbr,
                 candles_1m,
@@ -863,7 +878,7 @@ class BotHub:
                 enabled=True,
                 min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
                 retouch_body_frac=float(getattr(settings, "vbr_retouch_body_frac", 0.45)),
-                lookback_retouch=3,  # only the live 1m window — never revive old confirms
+                lookback_retouch=6 if human_on else 3,
                 break_tf=entry_tf,
                 retouch_tf=retouch_tf,
                 retouch_touch_pct=max(
@@ -871,7 +886,10 @@ class BotHub:
                     float(getattr(settings, "vbr_retouch_touch_pct", 0.4) or 0.4) / 100.0,
                 ),
                 max_place_pct=place_pct,
-                signal_max_age_sec=float(getattr(settings, "signal_max_age_sec", 60) or 60),
+                signal_max_age_sec=sig_age,
+                human_mode=human_on,
+                human_zone_pct=human_zone_pct,
+                mark=mark_1m or None,
             )
         # Fixed % exits (user: SL 0.7% / TP 1.2%) as soon as 1m signal is ok
         mark_px_pre = float((candles_s[-1] or {}).get("close") or 0)
@@ -1060,7 +1078,7 @@ class BotHub:
                         getattr(settings, "vbr_human_pullback_atr", 0.35) or 0.35
                     ),
                     max_level_dist_pct=float(
-                        getattr(settings, "vbr_human_zone_pct", 0.45) or 0.45
+                        getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8
                     ),
                 )
                 human_meta = {"enabled": True, "side": side_hr, **human_gate.as_dict()}
@@ -1166,7 +1184,7 @@ class BotHub:
             if level_px_gate > 0
             else None
         )
-        human_zone = float(getattr(settings, "vbr_human_zone_pct", 0.45) or 0.45)
+        human_zone = float(getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8)
         chart_analysis: dict[str, Any] = {
             "mode": trend_mode,
             "entry_style": "human_pullback"
