@@ -35,6 +35,18 @@ class BinancePublicClient:
         data = r.json()
         return data if isinstance(data, list) else []
 
+    def premium_index(self, symbol: str) -> dict[str, Any]:
+        r = self._client.get("/fapi/v1/premiumIndex", params={"symbol": symbol})
+        r.raise_for_status()
+        data = r.json()
+        return data if isinstance(data, dict) else {}
+
+    def open_interest(self, symbol: str) -> dict[str, Any]:
+        r = self._client.get("/fapi/v1/openInterest", params={"symbol": symbol})
+        r.raise_for_status()
+        data = r.json()
+        return data if isinstance(data, dict) else {}
+
     def top_usdt_perp_by_quote_volume(
         self, n: int = 40, min_quote: float = 1_000_000.0
     ) -> list[dict[str, Any]]:

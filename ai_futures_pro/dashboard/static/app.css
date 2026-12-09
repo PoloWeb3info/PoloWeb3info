@@ -42,6 +42,30 @@
   border: 1px solid var(--line);
   background: color-mix(in oklab, var(--bg1) 90%, black);
 }
+.arch-map {
+  margin: 1rem 1.5rem 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  background: color-mix(in oklab, var(--bg1) 88%, #0a1a14);
+}
+.arch-map h2 { margin: 0 0 .75rem; font-family: var(--display); font-size: 1.05rem; }
+.arch-map ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: .45rem;
+}
+.arch-map li {
+  border: 1px solid var(--line);
+  padding: .45rem .55rem;
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+}
+.arch-map b { font-size: .78rem; }
+.arch-map span { color: var(--muted); font-size: .72rem; word-break: break-all; }
 .flow h2 { margin: 0 0 .75rem; font-family: var(--display); font-size: 1.05rem; }
 .flow-steps {
   list-style: none;

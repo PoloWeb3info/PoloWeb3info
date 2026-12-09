@@ -47,6 +47,12 @@ class Settings:
     watchlist_size: int
     min_confirmations: int
     min_quote_volume_usdt: float
+    primary_timeframe: str
+    scan_interval_sec: int
+    futures_intel_interval_sec: int
+    position_mark_interval_sec: int
+    database_url: str
+    redis_url: str
     data_dir: Path
     db_namespace: str
     app_root: Path
@@ -92,6 +98,13 @@ def load_settings() -> Settings:
         watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 8))),
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
         min_quote_volume_usdt=_float("MIN_QUOTE_VOLUME_USDT", 1_000_000.0),
+        primary_timeframe=(os.getenv("PRIMARY_TIMEFRAME") or "15m").strip(),
+        # Resource-aware defaults for ~2GB droplet — not every tick
+        scan_interval_sec=max(30, _int("SCAN_INTERVAL_SEC", 90)),
+        futures_intel_interval_sec=max(30, _int("FUTURES_INTEL_INTERVAL_SEC", 120)),
+        position_mark_interval_sec=max(5, _int("POSITION_MARK_INTERVAL_SEC", 15)),
+        database_url=(os.getenv("DATABASE_URL") or "").strip(),
+        redis_url=(os.getenv("REDIS_URL") or "").strip(),
         data_dir=data,
         db_namespace=namespace,
         app_root=root,

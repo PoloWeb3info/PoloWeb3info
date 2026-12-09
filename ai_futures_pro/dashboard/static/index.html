@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=2" />
+  <link rel="stylesheet" href="/static/app.css?v=3" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">New System — Clean Architecture</p>
+    <p class="eyebrow">Phase 2 — Core Architecture</p>
     <h1>AI Expert Futures Trading System</h1>
-    <p class="sub">Greenfield · paper-first · zero legacy bot</p>
+    <p class="sub">Greenfield · paper-first · candle/event/interval calc</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Enter Command Center</button>
@@ -20,9 +20,9 @@
   <div id="app" class="hidden">
     <header>
       <div>
-        <p class="eyebrow">New System — Clean Architecture</p>
+        <p class="eyebrow">Phase 2 — Core Architecture</p>
         <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">Selective 5–10 · Deep candle multi-confirm · 24/7 monitoring · Paper mode</p>
+        <p class="sub">14 engines · selective 5–10 · multi-confirm · paper · not every tick</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -33,10 +33,15 @@
     </header>
 
     <section class="kpi-row" aria-label="Architecture KPIs">
-      <div><strong>8</strong><span>Development Phases</span></div>
-      <div><strong>15+</strong><span>Core Modules</span></div>
+      <div><strong id="kpiPhase">2</strong><span>Phase Live</span></div>
+      <div><strong id="kpiEngines">14</strong><span>Core Engines</span></div>
       <div><strong>5–10</strong><span>Selected Coins</span></div>
-      <div><strong>24/7</strong><span>Market Monitoring</span></div>
+      <div><strong id="kpiSched">Interval</strong><span id="kpiSchedLabel">Scan cadence</span></div>
+    </section>
+    <section class="arch-map" aria-label="Engine map">
+      <h2>Core Engines</h2>
+      <ul id="archList"></ul>
+      <p id="schedMeta" class="muted"></p>
     </section>
 
     <section class="flow" aria-label="System Flow">
@@ -73,6 +78,6 @@
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

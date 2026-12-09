@@ -1,11 +1,11 @@
-"""AI Futures Pro command center — greenfield FastAPI app."""
+"""AI Futures Pro command center — Phase 2 Admin API (FastAPI)."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -29,7 +29,7 @@ auth = AuthSessions(
     settings.admin_username, settings.admin_password, settings.session_secret
 )
 hub = Hub(settings)
-app = FastAPI(title="AI Expert Futures Trading System", version="0.1.1")
+app = FastAPI(title="AI Expert Futures Trading System", version="0.2.0")
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
@@ -78,13 +78,21 @@ def health() -> dict:
         "ok": True,
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
-        "version": "0.1.2",
+        "version": "0.2.0",
+        "phase": 2,
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
-        "architecture": "clean",
+        "architecture": "phase2_core",
+        "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
         "app_root": str(settings.app_root),
+        "storage": {
+            "database_url_set": bool(settings.database_url),
+            "redis_url_set": bool(settings.redis_url),
+            "default_db": "sqlite_unless_DATABASE_URL",
+            "default_cache": "memory_unless_REDIS_URL",
+        },
     }
 
 
@@ -102,6 +110,45 @@ def state(
 ) -> JSONResponse:
     _require(authorization, x_session_token)
     return JSONResponse(hub.state())
+
+
+@app.get("/api/architecture")
+def architecture(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    st = hub.state()
+    return {
+        "ok": True,
+        "phase": 2,
+        "version": st.get("version"),
+        "components": st.get("architecture_map"),
+        "schedule": st.get("schedule"),
+        "storage": st.get("storage"),
+        "tech": {
+            "python": True,
+            "fastapi": True,
+            "postgresql": "optional_via_DATABASE_URL",
+            "sqlite_default": True,
+            "redis": "optional_via_REDIS_URL",
+            "websocket": "ready_mark_feed_later",
+            "admin_ui": "fastapi_static_reactish",
+            "binance": True,
+            "coinglass": "key_optional",
+        },
+        "resource_rule": "Calculations run on candle close, event triggers, and configured intervals — not every tick.",
+    }
+
+
+@app.get("/api/audit")
+def audit(
+    limit: int = Query(default=50, ge=1, le=200),
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return {"ok": True, **hub.audit_history(limit)}
 
 
 @app.post("/api/select")

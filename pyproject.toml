@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-futures-pro"
-version = "0.1.0"
+version = "0.2.0"
 description = "Greenfield AI Selective Futures bot (paper-first). No profitability promise. Zero legacy futures_ai_bot imports."
 readme = "README.md"
 requires-python = ">=3.11"

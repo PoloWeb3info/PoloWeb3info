@@ -1,0 +1,316 @@
+"""Core orchestrator — wires Phase 2 engines with candle/event/interval triggers."""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+from ai_futures_pro.audit.engine import AuditEngine
+from ai_futures_pro.candles.engine import CandleEngine
+from ai_futures_pro.config.settings import Settings
+from ai_futures_pro.core.events import EventBus
+from ai_futures_pro.core.scheduler import SchedulePolicy
+from ai_futures_pro.decision.engine import AIDecisionEngine
+from ai_futures_pro.engine.paper_broker import PaperBroker
+from ai_futures_pro.engine.position_plan import build_scaled_plan
+from ai_futures_pro.execution.engine import ExecutionEngine
+from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
+from ai_futures_pro.liquidity.engine import LiquidityEngine
+from ai_futures_pro.market_data.binance_public import BinancePublicClient
+from ai_futures_pro.market_data.engine import MarketDataEngine
+from ai_futures_pro.order_flow.engine import OrderFlowEngine
+from ai_futures_pro.positions.manager import PositionManager
+from ai_futures_pro.price_action.engine import PriceActionEngine
+from ai_futures_pro.risk.engine import RiskEngine
+from ai_futures_pro.scanner.selective import SelectiveScanner
+from ai_futures_pro.storage.cache import build_cache
+from ai_futures_pro.storage.db import build_store
+from ai_futures_pro.technical.engine import TechnicalEngine
+
+
+class CoreOrchestrator:
+    """Single composition root for Phase 2 engines."""
+
+    VERSION = "0.2.0"
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.policy = SchedulePolicy(
+            primary_timeframe=settings.primary_timeframe,
+            scan_interval_sec=settings.scan_interval_sec,
+            futures_intel_interval_sec=settings.futures_intel_interval_sec,
+            position_mark_interval_sec=settings.position_mark_interval_sec,
+        )
+        self.bus = EventBus()
+        self.cache = build_cache(settings.redis_url)
+        self.store = build_store(settings.data_dir, settings.database_url)
+        self.client = BinancePublicClient(settings.futures_rest)
+
+        self.market_data = MarketDataEngine(self.client, self.cache)
+        self.candles = CandleEngine()
+        self.technical = TechnicalEngine()
+        self.price_action = PriceActionEngine()
+        self.liquidity = LiquidityEngine()
+        self.order_flow = OrderFlowEngine()
+        self.futures_intel = FuturesIntelligenceEngine(
+            self.client,
+            self.cache,
+            coinglass_api_key=settings.coinglass_api_key,
+            ttl_sec=float(settings.futures_intel_interval_sec),
+        )
+        self.decision = AIDecisionEngine(
+            min_confirmations=settings.min_confirmations,
+            candle=self.candles,
+            technical=self.technical,
+            price_action=self.price_action,
+            liquidity=self.liquidity,
+            order_flow=self.order_flow,
+        )
+        self.risk = RiskEngine(
+            capital=settings.initial_capital_usdt,
+            max_daily_loss_pct=settings.max_daily_loss_pct,
+        )
+        self.broker = PaperBroker(
+            capital=settings.initial_capital_usdt,
+            trading_enabled=settings.trading_enabled,
+            paper_mode=settings.paper_mode,
+        )
+        self.execution = ExecutionEngine(self.broker, live_armed=settings.live_armed)
+        self.positions = PositionManager(self.broker, self.market_data.mark_price)
+        self.audit = AuditEngine(self.store)
+
+        self.watchlist: list[dict[str, Any]] = []
+        self.last_scan: dict[str, Any] = {}
+        self.selected: str | None = None
+        self.detail: dict[str, Any] | None = None
+        self.klines: list[list[Any]] = []
+        self.error: str | None = None
+        self.architecture = self._architecture_map()
+
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_scan_ts: float | None = None
+        self._last_detail_candle_open: int | None = None
+        self._last_intel_ts: float | None = None
+        self._last_pos_ts: float | None = None
+
+    def _architecture_map(self) -> dict[str, str]:
+        return {
+            "Market Data Engine": self.market_data.name,
+            "Candle Engine": self.candles.name,
+            "Futures Intelligence": self.futures_intel.name,
+            "Technical Engine": self.technical.name,
+            "Price Action Engine": self.price_action.name,
+            "Liquidity Engine": self.liquidity.name,
+            "Order Flow Engine": self.order_flow.name,
+            "AI Decision Engine": self.decision.name,
+            "Coin Scanner": "selective_scanner",
+            "Risk Engine": self.risk.name,
+            "Execution Engine": self.execution.name,
+            "Position Manager": self.positions.name,
+            "Admin API": "fastapi_dashboard",
+            "Audit Engine": self.audit.name,
+            "Cache": self.cache.backend,
+            "Database": self.store.backend,
+            "Schedule": "candle_close_event_interval",
+        }
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self.audit.log_action(
+            "orchestrator_start",
+            {"version": self.VERSION, "architecture": self.architecture},
+        )
+        self._thread = threading.Thread(target=self._loop, name="afp-core", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.client.close()
+        self.store.close()
+        self.audit.log_action("orchestrator_stop", {"version": self.VERSION})
+
+    def _loop(self) -> None:
+        # Immediate first scan, then resource-aware cadence
+        while not self._stop.is_set():
+            now = time.time()
+            try:
+                if self.policy.due(self._last_scan_ts, self.policy.scan_interval_sec, now):
+                    self.refresh_scan(trigger="interval")
+                    self._last_scan_ts = now
+                elif self.policy.is_near_candle_close(now):
+                    # Candle-close trigger: refresh selected detail only
+                    with self._lock:
+                        sym = self.selected
+                    if sym:
+                        self._refresh_detail(sym, trigger="candle_close")
+                if self.policy.due(self._last_pos_ts, self.policy.position_mark_interval_sec, now):
+                    fired = self.positions.check_exits()
+                    self._last_pos_ts = now
+                    for ev in fired:
+                        self.audit.log_action("position_exit", ev, symbol=ev.get("symbol"))
+                        self.bus.publish("position_exit", ev)
+            except Exception as exc:  # noqa: BLE001
+                with self._lock:
+                    self.error = f"{type(exc).__name__}: {exc}"
+                self.audit.log_action("loop_error", {"error": str(exc)})
+            # Sleep short slices so candle-close window is catchable without busy loop
+            self._stop.wait(2.0)
+
+    def refresh_scan(self, trigger: str = "manual") -> None:
+        scanner = SelectiveScanner(
+            self.client,
+            universe_size=self.settings.scan_universe_size,
+            watchlist_size=self.settings.watchlist_size,
+            min_quote=self.settings.min_quote_volume_usdt,
+            min_confirmations=self.settings.min_confirmations,
+            timeframe=self.settings.primary_timeframe,
+            market_data=self.market_data,
+            decision=self.decision,
+            futures_intel=self.futures_intel,
+        )
+        result = scanner.run()
+        with self._lock:
+            self.watchlist = result.watchlist
+            self.last_scan = {
+                "ts": time.time(),
+                "trigger": trigger,
+                "universe_size": result.universe_size,
+                "scanned": result.scanned,
+                "actionable": sum(
+                    1 for w in result.watchlist if w.get("decision") in {"LONG", "SHORT"}
+                ),
+                "schedule": {
+                    "scan_interval_sec": self.policy.scan_interval_sec,
+                    "mode": "candle_close_event_interval",
+                },
+            }
+            self.error = None
+            if not self.selected and result.watchlist:
+                self.selected = result.watchlist[0]["symbol"]
+            selected = self.selected
+        self.bus.publish("scan_complete", self.last_scan)
+        self.audit.log_action("scan", self.last_scan)
+        if selected:
+            self._refresh_detail(selected, trigger=f"scan:{trigger}")
+
+    def _refresh_detail(self, symbol: str, trigger: str = "select") -> None:
+        raw = self.market_data.klines(symbol, self.settings.primary_timeframe, 120)
+        series = self.candles.parse(symbol, self.settings.primary_timeframe, raw)
+        # Skip duplicate work if still on same closed candle (unless manual select)
+        open_t = series.last_close_time_ms()
+        if (
+            trigger.startswith("candle_close")
+            and open_t is not None
+            and open_t == self._last_detail_candle_open
+        ):
+            return
+        intel = self.futures_intel.snapshot(symbol)
+        report = self.decision.evaluate(series, futures_intel=intel)
+        atr = float(
+            (report.get("layers") or {}).get("technical", {}).get("atr")
+            or (report.get("volatility") or {}).get("atr")
+            or report.get("last_close", 0) * 0.01
+        )
+        plan = None
+        risk = None
+        if report.get("decision") in {"LONG", "SHORT"}:
+            plan_obj = build_scaled_plan(report["decision"], float(report["last_close"]), atr)
+            plan = plan_obj.to_dict()
+            risk = self.risk.evaluate_plan(
+                report["decision"], float(report["last_close"]), plan["stop_loss"], plan["take_profits"]
+            )
+        detail = {
+            "report": report,
+            "plan": plan,
+            "risk": risk,
+            "engine": report.get("engine"),
+            "trigger": trigger,
+            "legacy": False,
+            "layers_present": list((report.get("layers") or {}).keys()),
+        }
+        with self._lock:
+            self.selected = symbol
+            self.klines = self.candles.to_klines(series)
+            self.detail = detail
+            self._last_detail_candle_open = open_t
+        self.audit.log_decision(report)
+        self.bus.publish("detail_refresh", {"symbol": symbol, "trigger": trigger})
+
+    def select(self, symbol: str) -> None:
+        self._refresh_detail(symbol.upper(), trigger="select")
+
+    def state(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "ok": True,
+                "product": "AI Expert Futures Trading System",
+                "version": self.VERSION,
+                "phase": 2,
+                "architecture": "phase2_core",
+                "architecture_map": dict(self.architecture),
+                "db_namespace": self.settings.db_namespace,
+                "app_root": str(self.settings.app_root),
+                "data_dir": str(self.settings.data_dir),
+                "legacy_bot": False,
+                "paper_mode": self.settings.paper_mode,
+                "trading_enabled": self.settings.trading_enabled,
+                "live_armed": self.settings.live_armed,
+                "capital": self.settings.initial_capital_usdt,
+                "watchlist": list(self.watchlist),
+                "last_scan": dict(self.last_scan),
+                "selected": self.selected,
+                "detail": self.detail,
+                "klines": self.klines[-80:],
+                "broker": self.broker.snapshot(),
+                "positions": self.positions.snapshot(),
+                "storage": {
+                    "cache": self.cache.stats(),
+                    "db": self.store.stats(),
+                },
+                "schedule": {
+                    "primary_timeframe": self.policy.primary_timeframe,
+                    "scan_interval_sec": self.policy.scan_interval_sec,
+                    "futures_intel_interval_sec": self.policy.futures_intel_interval_sec,
+                    "position_mark_interval_sec": self.policy.position_mark_interval_sec,
+                    "policy": "candle_close_event_interval_not_every_tick",
+                    "seconds_to_next_candle_close": self.policy.seconds_to_next_candle_close(),
+                },
+                "events_tail": self.bus.recent(20),
+                "error": self.error,
+            }
+
+    def paper_place_selected(self) -> dict[str, Any]:
+        with self._lock:
+            if not self.detail or not self.detail.get("plan"):
+                return {"ok": False, "error": "no_trade_ready_plan"}
+            rep = self.detail["report"]
+            plan = self.detail["plan"]
+            risk = self.detail.get("risk") or {}
+            if rep.get("decision") not in {"LONG", "SHORT"}:
+                return {"ok": False, "error": "wait_only"}
+            if risk and not risk.get("allowed", True):
+                return {"ok": False, "error": "risk_blocked", "risk": risk}
+            notional = float(((risk.get("sizing") or {}).get("notional")) or 25.0)
+            result = self.execution.place(
+                symbol=rep["symbol"],
+                side=rep["decision"],
+                entry=float(rep["last_close"]),
+                stop=float(plan["stop_loss"]),
+                tps=list(plan["take_profits"]),
+                notional=notional,
+            )
+        if result.get("ok") and result.get("position"):
+            pos = result["position"]
+            self.store.upsert_position(
+                pos["id"], pos["symbol"], pos["side"], pos["status"], pos
+            )
+            self.audit.log_action("paper_place", result, symbol=pos["symbol"])
+            self.bus.publish("paper_place", result)
+        return result
+
+    def audit_history(self, limit: int = 50) -> dict[str, Any]:
+        return self.audit.history(limit)

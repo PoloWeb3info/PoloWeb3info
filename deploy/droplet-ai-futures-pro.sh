@@ -39,7 +39,15 @@ SCAN_UNIVERSE_SIZE=40
 WATCHLIST_SIZE=8
 MIN_CONFIRMATIONS=3
 MIN_QUOTE_VOLUME_USDT=1000000
+PRIMARY_TIMEFRAME=15m
+SCAN_INTERVAL_SEC=90
+FUTURES_INTEL_INTERVAL_SEC=120
+POSITION_MARK_INTERVAL_SEC=15
+# Optional heavy deps on 2GB droplet — leave empty to use SQLite + memory cache
+# DATABASE_URL=postgresql://user:pass@127.0.0.1:5432/ai_futures_pro
+# REDIS_URL=redis://127.0.0.1:6379/0
 AI_FUTURES_PRO_ROOT=${APP_DIR}
+AI_FUTURES_PRO_DB_NAMESPACE=ai_futures_pro
 EOF
   chmod 600 "$ENV_FILE"
   echo "Created $ENV_FILE (admin password stored only on server)"

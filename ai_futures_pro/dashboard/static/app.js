@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("NEW engine · ai_futures_pro (not legacy)", 12, 18);
+  ctx.fillText("Phase 2 · ai_futures_pro (candle/event/interval)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -81,18 +81,41 @@ function renderDetail(state) {
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
+      trigger: d.trigger,
       legacy: d.legacy,
+      layers: d.layers_present,
       reasons: r.reasons,
       structure: r.structure,
       momentum: r.momentum,
       volume: r.volume,
+      liquidity: (r.layers || {}).liquidity,
+      order_flow: (r.layers || {}).order_flow,
+      risk: d.risk,
       plan: d.plan,
-      futures_intel: r.futures_intel,
+      futures_intel: r.futures_intel || (r.layers || {}).futures_intel,
     },
     null,
     2
   );
   drawChart(state.klines, d);
+}
+
+function renderArch(state) {
+  const ul = $("archList");
+  if (!ul) return;
+  const map = state.architecture_map || {};
+  ul.innerHTML = Object.entries(map)
+    .map(([k, v]) => `<li><b>${k}</b><span>${v}</span></li>`)
+    .join("");
+  const sch = state.schedule || {};
+  const meta = $("schedMeta");
+  if (meta) {
+    meta.textContent = `Schedule: ${sch.policy || "candle_close_event_interval"} · scan ${sch.scan_interval_sec || "—"}s · mark ${sch.position_mark_interval_sec || "—"}s · next candle close ~${Math.round(sch.seconds_to_next_candle_close || 0)}s`;
+  }
+  if ($("kpiSched")) $("kpiSched").textContent = `${sch.scan_interval_sec || 90}s`;
+  if ($("kpiSchedLabel")) $("kpiSchedLabel").textContent = "Scan interval (not every tick)";
+  if ($("kpiEngines")) $("kpiEngines").textContent = String(Object.keys(map).length || 14);
+  if ($("kpiPhase")) $("kpiPhase").textContent = String(state.phase || 2);
 }
 
 async function refresh() {
@@ -103,14 +126,15 @@ async function refresh() {
   $("risk").textContent = state.trading_enabled ? "Armed" : "Safe";
   const ls = state.last_scan || {};
   $("scanMeta").textContent = ls.ts
-    ? `universe ${ls.universe_size} · scanned ${ls.scanned} · actionable ${ls.actionable}`
+    ? `trigger ${ls.trigger || "—"} · universe ${ls.universe_size} · scanned ${ls.scanned} · actionable ${ls.actionable}`
     : "scanning…";
   const fs = $("flowStatus");
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Clean architecture active · engine ${state.detail?.engine || "ai_futures_pro"} · watchlist ${(state.watchlist || []).length} · 24/7 scan loop`;
+      : `Phase ${state.phase || 2} · ${state.architecture} · ${state.detail?.engine || "ai_decision_v2_phase2"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
+  renderArch(state);
   renderWatch(state.watchlist, state.selected);
   renderDetail(state);
 }
