@@ -138,6 +138,37 @@
       </div>
     </section>
 
+    <section class="admin-auth" id="testingCenter" aria-label="Testing Center">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.4 — Testing</p>
+          <h2>Validation Suites</h2>
+          <p id="testMeta" class="muted">Unit · backtest · walk-forward · stress · execution · recovery · paper · gated live</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Passed</span><strong id="testPassed">—</strong></div>
+          <div><span>Total</span><strong id="testTotal">—</strong></div>
+          <div><span>Live</span><strong id="testLive">Blocked</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Run</h3>
+          <button type="button" id="testRunAll">Run all suites</button>
+          <p id="testMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Last results</h3>
+          <table class="th-table" id="testTable">
+            <thead>
+              <tr><th>Suite</th><th>OK</th><th>Detail</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section class="control-center" aria-label="Admin Control Center">
       <div class="cc-head">
         <h2>Control Center</h2>

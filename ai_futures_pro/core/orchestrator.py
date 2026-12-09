@@ -31,6 +31,7 @@ from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.market_data.engine import MarketDataEngine
 from ai_futures_pro.market_data.ws_reliability import WebSocketReliability
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
+from ai_futures_pro.testing.center import TestingCenter
 from ai_futures_pro.positions.manager import PositionManager
 from ai_futures_pro.price_action.engine import PriceActionEngine
 from ai_futures_pro.risk.engine import RiskEngine
@@ -45,7 +46,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.2"
+    VERSION = "0.8.3"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -91,6 +92,12 @@ class CoreOrchestrator:
         self.client = BinancePublicClient(settings.futures_rest)
         # Step 8.3 — WebSocket reliability (reconnect/heartbeat/gap/dedupe/reconcile)
         self.ws_reliability = WebSocketReliability(paper_mode=settings.paper_mode)
+        # Step 8.4 — Testing Center (hooks filled after methods exist via lazy bind)
+        self.testing = TestingCenter(
+            paper_mode=settings.paper_mode,
+            live_armed=settings.live_armed,
+            controlled_live_allowed=settings.controlled_live_test_allowed,
+        )
 
         self.market_data = MarketDataEngine(self.client, self.cache)
         self.candles = CandleEngine()
@@ -201,6 +208,13 @@ class CoreOrchestrator:
         self._last_intel_ts: float | None = None
         self._last_pos_ts: float | None = None
 
+        # Bind Step 8.4 testing hooks now that recovery / place paths exist
+        self.testing.paper_place_fn = self.paper_place_selected
+        self.testing.notify_ws_disconnect_fn = self.notify_websocket_disconnect
+        self.testing.run_recovery_fn = lambda trigger: self.run_position_recovery(
+            trigger=trigger
+        )
+
     def _architecture_map(self) -> dict[str, str]:
         return {
             "Market Data Engine": self.market_data.name,
@@ -246,6 +260,7 @@ class CoreOrchestrator:
             "Admin Authentication 8.1": "admin_auth_v1",
             "API Security 8.2": "api_security_v1",
             "WebSocket Reliability 8.3": self.ws_reliability.name,
+            "Testing Center 8.4": self.testing.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -768,6 +783,34 @@ class CoreOrchestrator:
 
     def websocket_reliability(self) -> dict[str, Any]:
         return self.ws_reliability.snapshot()
+
+    def testing_snapshot(self) -> dict[str, Any]:
+        return self.testing.snapshot()
+
+    def run_testing(self, suite: str | None = None) -> dict[str, Any]:
+        """Step 8.4 — run one suite or all suites."""
+        if suite:
+            result = self.testing.run_suite(suite)
+            # Keep last_run as single-suite wrap for UI
+            self.testing._last = {
+                "ok": bool(result.get("ok")),
+                "step": "8.4",
+                "engine": self.testing.name,
+                "suites": [suite],
+                "passed": 1 if result.get("ok") else 0,
+                "total": 1,
+                "results": [result],
+                "live_order_placed": False,
+                "profitability_promised": False,
+            }
+            self.audit.log_action("testing_suite", {"suite": suite, "ok": result.get("ok")})
+            return {"ok": bool(result.get("ok")), "step": "8.4", **result}
+        report = self.testing.run_all()
+        self.audit.log_action(
+            "testing_all",
+            {"passed": report.get("passed"), "total": report.get("total"), "ok": report.get("ok")},
+        )
+        return report
 
     def _exchange_api_ping(self, *, force: bool = False) -> tuple[bool | None, str | None]:
         """Cache public exchange_info ping so /api/state does not hammer Binance."""
@@ -1370,6 +1413,7 @@ class CoreOrchestrator:
                 "trade_history": trade_hist,
                 "api_security": self.api_security.snapshot(),
                 "websocket_reliability": self.ws_reliability.snapshot(),
+                "testing": self.testing.snapshot(),
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),

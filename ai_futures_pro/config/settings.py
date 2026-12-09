@@ -55,6 +55,7 @@ class Settings:
     https_allow_private: bool
     admin_ip_whitelist: str
     trust_proxy_headers: bool
+    controlled_live_test_allowed: bool
     scan_universe_size: int
     watchlist_size: int
     min_confirmations: int
@@ -126,6 +127,8 @@ def load_settings() -> Settings:
         https_allow_private=_bool("BOT_HTTPS_ALLOW_PRIVATE", True),
         admin_ip_whitelist=(os.getenv("BOT_ADMIN_IP_WHITELIST") or "").strip(),
         trust_proxy_headers=_bool("BOT_TRUST_PROXY_HEADERS", True),
+        # Step 8.4 — controlled live test still requires user yes + live_armed
+        controlled_live_test_allowed=_bool("BOT_CONTROLLED_LIVE_TEST_ALLOWED", False),
         scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 40))),
         watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 8))),
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),

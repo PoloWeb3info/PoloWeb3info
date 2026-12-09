@@ -883,6 +883,54 @@ function renderAdminAuth(state) {
   }
 }
 
+function renderTesting(state) {
+  const page = state.testing || {};
+  const last = page.last_run || {};
+  if ($("testPassed")) $("testPassed").textContent = last.passed != null ? String(last.passed) : "—";
+  if ($("testTotal")) $("testTotal").textContent = last.total != null ? String(last.total) : "8";
+  if ($("testLive")) {
+    $("testLive").textContent = last.live_order_placed ? "PLACED" : "Blocked";
+  }
+  if ($("testMeta")) {
+    $("testMeta").textContent =
+      "Unit · backtest · walk-forward · stress · execution · recovery · paper · gated live (no auto live)";
+  }
+  const tbody = $("testTable") && $("testTable").querySelector("tbody");
+  if (tbody) {
+    const rows = last.results || [];
+    tbody.innerHTML = rows.length
+      ? rows
+          .map((r) => {
+            const detail =
+              r.passed != null
+                ? `${r.passed}/${r.total}`
+                : r.status || r.error || (r.performance ? "sim ok" : "—");
+            return `<tr>
+              <td>${r.suite || "—"}</td>
+              <td class="${r.ok ? "out-win" : "out-loss"}">${r.ok ? "yes" : "no"}</td>
+              <td>${detail}</td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="3">No run yet — click Run all suites</td></tr>`;
+  }
+}
+
+async function testingRunAll() {
+  if ($("testMsg")) $("testMsg").textContent = "Running…";
+  try {
+    const r = await api("/api/testing/run", { method: "POST", body: "{}" });
+    if ($("testMsg")) {
+      $("testMsg").textContent = r.ok
+        ? `Passed ${r.passed}/${r.total} · live orders placed: ${!!r.live_order_placed}`
+        : `Finished with failures ${r.passed}/${r.total}`;
+    }
+  } catch (e) {
+    if ($("testMsg")) $("testMsg").textContent = String(e.message || e);
+  }
+  await refresh();
+}
+
 function renderWsReliability(state) {
   const page = state.websocket_reliability || {};
   if ($("wsLink")) $("wsLink").textContent = page.connected ? "Connected" : "Down";
@@ -1475,11 +1523,12 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 8} · step 8.3 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · step 8.4 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderAdminAuth(state);
   renderApiSecurity(state);
   renderWsReliability(state);
+  renderTesting(state);
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
@@ -1576,6 +1625,7 @@ if ($("pwSave")) {
 if ($("wsReconcileBtn")) $("wsReconcileBtn").onclick = () => wsReconcile();
 if ($("wsReconnectBtn")) $("wsReconnectBtn").onclick = () => wsReconnect();
 if ($("wsDisconnectBtn")) $("wsDisconnectBtn").onclick = () => wsDisconnectSim();
+if ($("testRunAll")) $("testRunAll").onclick = () => testingRunAll();
 if ($("totpSetup")) {
   $("totpSetup").onclick = async () => {
     try {

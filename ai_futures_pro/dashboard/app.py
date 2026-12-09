@@ -18,6 +18,7 @@ from ai_futures_pro.dashboard.hub import Hub
 from ai_futures_pro.security.api_security import client_ip_from_headers
 from ai_futures_pro.security.auth import AUTH_FEATURES, AuthSessions
 from ai_futures_pro.security.redact import install_redacting_filter, sanitize_mapping
+from ai_futures_pro.testing.center import TESTING_SUITES
 
 # Load .env if present (simple parser — no python-dotenv dependency)
 _env = Path(os.getenv("AI_FUTURES_PRO_ROOT") or Path.cwd()) / ".env"
@@ -246,7 +247,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase8_security_testing_launch",
-        "step": "8.3",
+        "step": "8.4",
         "steps": [
             "3.1",
             "3.2",
@@ -280,6 +281,7 @@ def health() -> dict:
             "8.1",
             "8.2",
             "8.3",
+            "8.4",
         ],
         "auth": {
             "features": list(AUTH_FEATURES),
@@ -300,6 +302,11 @@ def health() -> dict:
             "trading_allowed": hub.core.ws_reliability.trading_allowed(),
             "connected": hub.core.ws_reliability.health().get("connected"),
             "rule": "no_new_trades_on_stale_ws_price_or_position_data",
+        },
+        "testing": {
+            "suites": list(TESTING_SUITES),
+            "controlled_live_allowed": settings.controlled_live_test_allowed,
+            "live_order_placed": False,
         },
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -447,7 +454,36 @@ def state(
     st["admin_authentication"] = auth.snapshot()
     st["api_security"] = hub.api_security_snapshot()
     st["websocket_reliability"] = hub.websocket_reliability()
+    st["testing"] = hub.testing_snapshot()
     return _safe_json(st)
+
+
+class TestingRunBody(BaseModel):
+    suite: str | None = None
+
+
+@app.get("/api/testing")
+def testing_status(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.4 — Testing Center status / last run."""
+    _require(authorization, x_session_token)
+    return _safe_json({"ok": True, "step": "8.4", **hub.testing_snapshot()})
+
+
+@app.post("/api/testing/run")
+def testing_run(
+    body: TestingRunBody | None = None,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.4 — run all suites or one suite. Never places live orders without yes."""
+    _require_admin(authorization, x_session_token)
+    suite = (body.suite if body else None) or None
+    if suite and suite not in TESTING_SUITES:
+        raise HTTPException(status_code=400, detail={"error": "unknown_suite", "suites": list(TESTING_SUITES)})
+    return _safe_json(hub.run_testing(suite=suite))
 
 
 class WsEventBody(BaseModel):
@@ -1094,6 +1130,15 @@ def architecture(
             ],
             "snapshot": st.get("websocket_reliability") or hub.websocket_reliability(),
             "rule": "no_new_trades_on_stale_ws_price_or_position_data",
+        },
+        "testing": {
+            "step": "8.4",
+            "engine": "testing_center_v1",
+            "endpoint": "/api/testing",
+            "suites": list(TESTING_SUITES),
+            "actions": ["GET /api/testing", "POST /api/testing/run"],
+            "snapshot": st.get("testing") or hub.testing_snapshot(),
+            "rule": "controlled_live_requires_explicit_yes_no_auto_live_orders",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

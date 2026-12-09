@@ -132,3 +132,9 @@ class Hub:
 
     def ws_rest_reconcile(self, trigger: str = "manual") -> dict[str, Any]:
         return self.core._ws_rest_reconcile(trigger=trigger)
+
+    def testing_snapshot(self) -> dict[str, Any]:
+        return self.core.testing_snapshot()
+
+    def run_testing(self, suite: str | None = None) -> dict[str, Any]:
+        return self.core.run_testing(suite=suite)
