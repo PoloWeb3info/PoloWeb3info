@@ -18,6 +18,70 @@
   font-size: .72rem;
   font-weight: 600;
 }
+.control-center {
+  margin: 1rem 1.5rem 0;
+  padding: 1rem 1.1rem 1.15rem;
+  border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--line));
+  background:
+    linear-gradient(180deg, color-mix(in oklab, #163528 70%, transparent), transparent),
+    color-mix(in oklab, var(--bg1) 92%, #0a1612);
+}
+.cc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  margin-bottom: .85rem;
+}
+.cc-head h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.15rem;
+}
+.cc-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: .55rem;
+}
+.cc-cell {
+  border: 1px solid var(--line);
+  padding: .55rem .6rem;
+  background: color-mix(in oklab, var(--bg0) 55%, #122019);
+  min-height: 4.2rem;
+}
+.cc-cell span {
+  display: block;
+  color: var(--muted);
+  font-size: .68rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  margin-bottom: .35rem;
+}
+.cc-cell strong {
+  display: block;
+  font-family: var(--display);
+  font-size: 1.05rem;
+  color: var(--ink);
+  word-break: break-word;
+}
+.cc-cell strong.pos { color: var(--accent); }
+.cc-cell strong.neg { color: var(--bad); }
+.cc-cell strong.warn { color: var(--warn); }
+.cc-analysis {
+  margin-top: .85rem;
+  padding: .65rem .75rem;
+  border: 1px dashed color-mix(in oklab, var(--accent) 40%, var(--line));
+  font-size: .82rem;
+  color: var(--muted);
+}
+.cc-analysis b { color: var(--ink); }
+@media (max-width: 1200px) {
+  .cc-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .cc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cc-head { flex-direction: column; align-items: start; }
+}
 .kpi-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

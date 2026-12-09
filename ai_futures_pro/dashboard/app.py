@@ -80,12 +80,12 @@ def health() -> dict:
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
         "version": __version__,
-        "phase": 6,
+        "phase": 7,
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
-        "architecture": "phase6_execution_brain",
-        "step": "6.6",
+        "architecture": "phase7_admin_control_center",
+        "step": "7.1",
         "steps": [
             "3.1",
             "3.2",
@@ -108,6 +108,8 @@ def health() -> dict:
             "6.4",
             "6.5",
             "6.6",
+            "7",
+            "7.1",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -138,6 +140,16 @@ def state(
     return JSONResponse(hub.state())
 
 
+@app.get("/api/control-center")
+def control_center(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Phase 7 first-page Control Center KPIs — nothing important hidden."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.control_center(force_api_ping=True))
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),
@@ -147,9 +159,9 @@ def architecture(
     st = hub.state()
     return {
         "ok": True,
-        "phase": st.get("phase") or 6,
+        "phase": st.get("phase") or 7,
         "version": st.get("version"),
-        "step": "6.6",
+        "step": "7.1",
         "steps": [
             "3.1",
             "3.2",
@@ -172,6 +184,8 @@ def architecture(
             "6.4",
             "6.5",
             "6.6",
+            "7",
+            "7.1",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -294,6 +308,30 @@ def architecture(
             "snapshot": st.get("position_recovery"),
             "new_trades_allowed": st.get("new_trades_allowed"),
             "rule": "exchange_positions_orders_are_source_of_truth",
+        },
+        "admin_control_center": {
+            "step": "7.1",
+            "engine": "admin_control_center_v1",
+            "endpoint": "/api/control-center",
+            "fields": [
+                "total_account_balance",
+                "available_balance",
+                "used_margin",
+                "unrealized_pnl",
+                "realized_pnl",
+                "daily_profit_loss",
+                "weekly_profit_loss",
+                "monthly_profit_loss",
+                "active_positions",
+                "open_orders",
+                "ai_scanner_status",
+                "websocket_status",
+                "exchange_api_status",
+                "current_risk_status",
+            ],
+            "snapshot": st.get("control_center"),
+            "hidden_from_admin": False,
+            "rule": "analysis_engine_decisions_never_hidden_from_admin",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

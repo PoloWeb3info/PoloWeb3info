@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=7" />
+  <link rel="stylesheet" href="/static/app.css?v=8" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 3 — Full Candle Analysis Stack</p>
+    <p class="eyebrow">Phase 7 — Admin Control Center</p>
     <h1>AI Expert Futures Trading System</h1>
-    <p class="sub">Greenfield · paper-first · candle/event/interval calc</p>
+    <p class="sub">Greenfield · paper-first · full bot control center</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Enter Command Center</button>
@@ -20,9 +20,9 @@
   <div id="app" class="hidden">
     <header>
       <div>
-        <p class="eyebrow">Phase 3 — Steps 3.1–3.4</p>
+        <p class="eyebrow">Phase 7 — Complete Admin Dashboard</p>
         <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">Anatomy · Structure · SMC · Feature-selected TA · paper</p>
+        <p class="sub">Control Center · Analysis decisions never hidden · paper</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -32,9 +32,33 @@
       </div>
     </header>
 
+    <section class="control-center" aria-label="Admin Control Center">
+      <div class="cc-head">
+        <h2>Control Center</h2>
+        <p id="ccNote" class="muted">All KPIs · Analysis Engine decisions visible to admin</p>
+      </div>
+      <div class="cc-grid" id="ccGrid">
+        <div class="cc-cell"><span>Total Account Balance</span><strong id="ccTotalBal">—</strong></div>
+        <div class="cc-cell"><span>Available Balance</span><strong id="ccAvailBal">—</strong></div>
+        <div class="cc-cell"><span>Used Margin</span><strong id="ccUsedMargin">—</strong></div>
+        <div class="cc-cell"><span>Unrealized PnL</span><strong id="ccUnreal">—</strong></div>
+        <div class="cc-cell"><span>Realized PnL</span><strong id="ccReal">—</strong></div>
+        <div class="cc-cell"><span>Daily Profit/Loss</span><strong id="ccDaily">—</strong></div>
+        <div class="cc-cell"><span>Weekly Profit/Loss</span><strong id="ccWeekly">—</strong></div>
+        <div class="cc-cell"><span>Monthly Profit/Loss</span><strong id="ccMonthly">—</strong></div>
+        <div class="cc-cell"><span>Active Positions</span><strong id="ccPos">—</strong></div>
+        <div class="cc-cell"><span>Open Orders</span><strong id="ccOrders">—</strong></div>
+        <div class="cc-cell"><span>AI Scanner Status</span><strong id="ccScanner">—</strong></div>
+        <div class="cc-cell"><span>WebSocket Status</span><strong id="ccWs">—</strong></div>
+        <div class="cc-cell"><span>Exchange API Status</span><strong id="ccApi">—</strong></div>
+        <div class="cc-cell"><span>Current Risk Status</span><strong id="ccRisk">—</strong></div>
+      </div>
+      <div id="ccAnalysis" class="cc-analysis" aria-label="Visible analysis decision"></div>
+    </section>
+
     <section class="kpi-row" aria-label="Architecture KPIs">
-      <div><strong id="kpiPhase">2</strong><span>Phase Live</span></div>
-      <div><strong id="kpiEngines">14</strong><span>Core Engines</span></div>
+      <div><strong id="kpiPhase">7</strong><span>Phase Live</span></div>
+      <div><strong id="kpiEngines">15</strong><span>Core Engines</span></div>
       <div><strong>5–10</strong><span>Selected Coins</span></div>
       <div><strong id="kpiSched">Interval</strong><span id="kpiSchedLabel">Scan cadence</span></div>
     </section>
@@ -52,7 +76,7 @@
         <li class="on" data-step="3"><b>3. AI Scanner &amp; Ranking</b><span>Step 5.1 · 10 filters · Top 5–10</span></li>
         <li class="on" data-step="4"><b>4. Trade Decision Engine</b><span>Step 5.3 · Strong/Qualified/Watch/No Trade</span></li>
         <li class="on" data-step="5"><b>5. Execution &amp; Position Manager</b><span>Phase 6 · Position recovery</span></li>
-        <li class="on" data-step="6"><b>6. Admin Dashboard + Reports + Security</b><span>Controls · History · Kill switch · Paper defaults</span></li>
+        <li class="on" data-step="6"><b>6. Admin Control Center</b><span>Phase 7 · Full KPIs · No hidden decisions</span></li>
       </ol>
       <p id="flowStatus" class="muted"></p>
     </section>
@@ -136,11 +160,14 @@
           <h3>Position Recovery (Step 6.6)</h3>
           <div id="recBox" class="anatomy-grid"></div>
           <p id="recNote" class="muted"></p>
+          <h3>Admin Control Center (Step 7.1)</h3>
+          <div id="ccBox" class="anatomy-grid"></div>
+          <p id="ccPanelNote" class="muted"></p>
         </section>
         <pre id="detail"></pre>
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

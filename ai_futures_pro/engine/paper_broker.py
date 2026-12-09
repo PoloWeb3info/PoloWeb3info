@@ -39,6 +39,7 @@ class PaperBroker:
     positions: list[PaperPosition] = field(default_factory=list)
     open_orders: list[dict[str, Any]] = field(default_factory=list)
     journal: list[dict[str, Any]] = field(default_factory=list)
+    pnl_ledger: list[dict[str, Any]] = field(default_factory=list)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -48,10 +49,31 @@ class PaperBroker:
             "position_mode": self.position_mode,
             "leverage": self.leverage,
             "available_margin": self.available_margin(),
+            "used_margin": round(max(0.0, float(self.capital) - self.available_margin()), 4),
             "open_positions": [asdict(p) for p in self.positions if p.status == "open"],
             "open_orders": list(self.open_orders),
+            "pnl_ledger_tail": self.pnl_ledger[-50:],
             "journal_tail": self.journal[-20:],
         }
+
+    def record_realized_pnl(
+        self,
+        *,
+        pnl: float,
+        symbol: str | None = None,
+        position_id: str | None = None,
+        reason: str = "close",
+    ) -> None:
+        row = {
+            "ts": time.time(),
+            "pnl": float(pnl),
+            "symbol": symbol,
+            "position_id": position_id,
+            "reason": reason,
+        }
+        self.pnl_ledger.append(row)
+        self.capital = round(float(self.capital) + float(pnl), 6)
+        self.journal.append({"event": "realized_pnl", **row})
 
     def available_margin(self) -> float:
         used = 0.0
@@ -219,6 +241,15 @@ class PaperBroker:
 
         pos.qty = max(0.0, pos.qty - float(closed_qty))
         pos.realized_pnl = round(pos.realized_pnl + float(realized_pnl_delta), 6)
+        if abs(float(realized_pnl_delta)) > 0:
+            self.record_realized_pnl(
+                pnl=float(realized_pnl_delta),
+                symbol=pos.symbol,
+                position_id=pos.id,
+                reason="partial_close" if not close_all else "close",
+            )
+            # record_realized_pnl already added to capital — avoid double-count if called
+            # only once here. Capital adjustment lives solely in record_realized_pnl.
         if new_stop is not None:
             pos.stop = float(new_stop)
         if multi_tp is not None:

@@ -580,11 +580,43 @@ function renderDetail(state) {
     $("recNote").textContent = rec.note
       || "Step 6.6 · On restart/disconnect: reload positions · sync orders · missing protective · no duplicate · block until ready";
   }
+  const cc = state.control_center || {};
+  if ($("ccBox")) {
+    const scan = cc.ai_scanner_status || {};
+    const ws = cc.websocket_status || {};
+    const api = cc.exchange_api_status || {};
+    const risk = cc.current_risk_status || {};
+    const rows = [
+      ["Total balance", cc.total_account_balance],
+      ["Available", cc.available_balance],
+      ["Used margin", cc.used_margin],
+      ["Unrealized", cc.unrealized_pnl],
+      ["Realized", cc.realized_pnl],
+      ["Daily P/L", cc.daily_profit_loss],
+      ["Weekly P/L", cc.weekly_profit_loss],
+      ["Monthly P/L", cc.monthly_profit_loss],
+      ["Positions", cc.active_positions],
+      ["Orders", cc.open_orders],
+      ["Scanner", scan.status],
+      ["WebSocket", ws.status],
+      ["Exchange API", api.status],
+      ["Risk", risk.status],
+      ["Hidden from admin?", cc.hidden_from_admin ? "YES" : "NO"],
+    ];
+    $("ccBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("ccPanelNote")) {
+    $("ccPanelNote").textContent = cc.note
+      || "Step 7.1 · Control Center KPIs always on first page · Analysis Engine decisions not hidden";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
       trigger: d.trigger,
       legacy: d.legacy,
+      control_center: cc,
       layers: d.layers_present,
       anatomy,
       patterns,
@@ -634,6 +666,78 @@ function renderDetail(state) {
   drawChart(state.klines, d);
 }
 
+function money(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  const s = `$${n.toFixed(2)}`;
+  return s;
+}
+
+function pnlClass(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) return "";
+  return n > 0 ? "pos" : "neg";
+}
+
+function setCcMoney(id, v) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = money(v);
+  el.className = pnlClass(v);
+}
+
+function renderControlCenter(state) {
+  const cc = state.control_center || {};
+  setCcMoney("ccTotalBal", cc.total_account_balance);
+  setCcMoney("ccAvailBal", cc.available_balance);
+  setCcMoney("ccUsedMargin", cc.used_margin);
+  setCcMoney("ccUnreal", cc.unrealized_pnl);
+  setCcMoney("ccReal", cc.realized_pnl);
+  setCcMoney("ccDaily", cc.daily_profit_loss);
+  setCcMoney("ccWeekly", cc.weekly_profit_loss);
+  setCcMoney("ccMonthly", cc.monthly_profit_loss);
+  if ($("ccPos")) $("ccPos").textContent = String(cc.active_positions ?? "—");
+  if ($("ccOrders")) $("ccOrders").textContent = String(cc.open_orders ?? "—");
+
+  const scan = cc.ai_scanner_status || {};
+  const ws = cc.websocket_status || {};
+  const api = cc.exchange_api_status || {};
+  const risk = cc.current_risk_status || {};
+
+  if ($("ccScanner")) {
+    const age = scan.last_scan_age_sec != null ? ` · ${scan.last_scan_age_sec}s` : "";
+    $("ccScanner").textContent = `${scan.status || "—"}${age}`;
+    $("ccScanner").className = scan.status === "error" ? "neg" : scan.status === "ok" ? "pos" : "";
+  }
+  if ($("ccWs")) {
+    $("ccWs").textContent = ws.status || "—";
+    $("ccWs").className = ws.status === "connected" ? "pos" : "neg";
+  }
+  if ($("ccApi")) {
+    const mode = api.mode ? ` · ${api.mode}` : "";
+    $("ccApi").textContent = `${api.status || "—"}${mode}`;
+    $("ccApi").className = api.status === "ok" || api.status === "paper_simulated" ? "pos" : api.status === "error" ? "neg" : "warn";
+  }
+  if ($("ccRisk")) {
+    $("ccRisk").textContent = risk.status || "—";
+    $("ccRisk").className = risk.status === "normal" ? "pos" : "neg";
+  }
+  if ($("ccNote")) {
+    $("ccNote").textContent = cc.note || "Control Center — Analysis Engine decisions are not hidden from admin";
+  }
+
+  const box = $("ccAnalysis");
+  if (box) {
+    const a = cc.analysis_decision_visible;
+    if (!a) {
+      box.textContent = "Analysis decision: none selected yet — scanner/detail will appear here (never hidden).";
+    } else {
+      const reasons = Array.isArray(a.reasons) ? a.reasons.slice(0, 3).join(" · ") : "";
+      box.innerHTML = `Analysis visible · <b>${a.symbol || "—"}</b> · ${a.classification || a.decision || "—"} · score ${a.setup_score ?? "—"} · trade ${a.should_trade ? "YES" : "no"} · risk ${a.risk_class || "—"} · cancelled ${a.signal_cancelled ? "YES" : "no"}${reasons ? ` · ${reasons}` : ""}`;
+    }
+  }
+}
+
 function renderArch(state) {
   const ul = $("archList");
   if (!ul) return;
@@ -648,16 +752,18 @@ function renderArch(state) {
   }
   if ($("kpiSched")) $("kpiSched").textContent = `${sch.scan_interval_sec || 90}s`;
   if ($("kpiSchedLabel")) $("kpiSchedLabel").textContent = "Scan interval (not every tick)";
-  if ($("kpiEngines")) $("kpiEngines").textContent = String(Object.keys(map).length || 14);
-  if ($("kpiPhase")) $("kpiPhase").textContent = String(state.phase || 2);
+  if ($("kpiEngines")) $("kpiEngines").textContent = String(Object.keys(map).length || 15);
+  if ($("kpiPhase")) $("kpiPhase").textContent = String(state.phase || 7);
 }
 
 async function refresh() {
   const state = await api("/api/state");
-  $("bal").textContent = `$${Number(state.capital).toFixed(2)}`;
-  $("openN").textContent = String((state.broker.open_positions || []).length);
+  const cc = state.control_center || {};
+  $("bal").textContent = money(cc.total_account_balance != null ? cc.total_account_balance : state.capital);
+  $("openN").textContent = String(cc.active_positions != null ? cc.active_positions : (state.broker.open_positions || []).length);
   $("mode").textContent = state.paper_mode ? "PAPER" : "LIVE?";
-  $("risk").textContent = state.trading_enabled ? "Armed" : "Safe";
+  const riskSt = (cc.current_risk_status || {}).status;
+  $("risk").textContent = riskSt || (state.trading_enabled ? "Armed" : "Safe");
   const ls = state.last_scan || {};
   const tc = state.trade_candidates || ls.trade_candidates || [];
   $("scanMeta").textContent = ls.ts
@@ -676,8 +782,9 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 6} · step 6.6 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 7} · step 7.1 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
+  renderControlCenter(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);

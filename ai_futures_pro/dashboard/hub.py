@@ -30,6 +30,9 @@ class Hub:
     def state(self) -> dict[str, Any]:
         return self.core.state()
 
+    def control_center(self, *, force_api_ping: bool = False) -> dict[str, Any]:
+        return self.core.control_center(force_api_ping=force_api_ping)
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

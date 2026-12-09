@@ -39,7 +39,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.6.5"
+    VERSION = "0.7.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -168,6 +168,7 @@ class CoreOrchestrator:
             "Stop Loss Management 6.4": self.stop_loss_mgr.name,
             "Trade Execution Safety 6.5": self.execution_safety.name,
             "Position Recovery 6.6": self.recovery.name,
+            "Admin Control Center 7": "admin_control_center_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -546,14 +547,107 @@ class CoreOrchestrator:
         # Immediately re-sync from exchange/persisted state
         return self.run_position_recovery(trigger="websocket_disconnect")
 
+    def _exchange_api_ping(self, *, force: bool = False) -> tuple[bool | None, str | None]:
+        """Cache public exchange_info ping so /api/state does not hammer Binance."""
+        now = time.time()
+        cache = getattr(self, "_api_ping_cache", None)
+        if (
+            not force
+            and isinstance(cache, dict)
+            and (now - float(cache.get("ts") or 0)) < 30.0
+        ):
+            return cache.get("ok"), cache.get("error")
+        api_ok: bool | None = None
+        api_err: str | None = None
+        try:
+            self.client.exchange_info()
+            api_ok = True
+        except Exception as exc:  # noqa: BLE001
+            api_ok = False
+            api_err = str(exc)
+        self._api_ping_cache = {"ts": now, "ok": api_ok, "error": api_err}
+        return api_ok, api_err
+
+    def control_center(self, *, force_api_ping: bool = False) -> dict[str, Any]:
+        """Phase 7 first-page Control Center — all KPIs always exposed."""
+        from ai_futures_pro.dashboard.control_center import build_control_center
+
+        api_ok, api_err = self._exchange_api_ping(force=force_api_ping)
+
+        with self._lock:
+            scan = dict(self.last_scan)
+            # Attach live lists for scanner status counts
+            scan["watchlist"] = list(self.watchlist)
+            scan["trade_candidates"] = list(self.trade_candidates)
+            open_pos = self.broker.open_positions_dicts()
+            open_ord = self.broker.working_orders()
+            ledger = list(self.broker.pnl_ledger)
+            capital = float(self.broker.capital)
+            avail = self.broker.available_margin()
+            lev = float(self.broker.leverage)
+            paper = bool(self.settings.paper_mode)
+            rec = self.recovery.snapshot()
+            risk_ok = self.risk.daily_ok(equity=capital)
+
+        cc = build_control_center(
+            capital=capital,
+            available_margin=avail,
+            leverage=lev,
+            open_positions=open_pos,
+            open_orders=open_ord,
+            pnl_ledger=ledger,
+            mark_fn=self.market_data.mark_price,
+            last_scan=scan,
+            recovery=rec,
+            risk_ok=risk_ok,
+            risk_per_trade_pct=self.settings.risk_per_trade_pct,
+            max_daily_loss_pct=self.settings.max_daily_loss_pct,
+            paper_mode=paper,
+            exchange_api_ok=api_ok,
+            exchange_api_error=api_err,
+        )
+        # Surface latest analysis decision summary so nothing important is hidden
+        with self._lock:
+            detail = self.detail
+            selected = self.selected
+        analysis_visible = None
+        if detail and detail.get("report"):
+            r = detail["report"]
+            ai_score = r.get("ai_score")
+            if r.get("setup_score") is not None:
+                setup_score = r.get("setup_score")
+            elif isinstance(ai_score, dict):
+                setup_score = ai_score.get("total")
+            else:
+                setup_score = None
+            analysis_visible = {
+                "symbol": selected,
+                "decision": r.get("decision"),
+                "classification": r.get("classification_label") or r.get("classification"),
+                "setup_score": setup_score,
+                "should_trade": r.get("should_trade"),
+                "confirm_score": r.get("confirm_score"),
+                "risk_class": r.get("risk_class"),
+                "reasons": r.get("reasons"),
+                "calibrated_probability": r.get("calibrated_probability"),
+                "signal_cancelled": r.get("signal_cancelled"),
+                "layers_present": detail.get("layers_present"),
+                "trade_decision": detail.get("trade_decision"),
+                "hidden_from_admin": False,
+            }
+        cc["analysis_decision_visible"] = analysis_visible
+        cc["hidden_from_admin"] = False
+        return cc
+
     def state(self) -> dict[str, Any]:
+        cc = self.control_center()
         with self._lock:
             return {
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
-                "phase": 6,
-                "architecture": "phase6_execution_brain",
+                "phase": 7,
+                "architecture": "phase7_admin_control_center",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),
@@ -562,7 +656,7 @@ class CoreOrchestrator:
                 "paper_mode": self.settings.paper_mode,
                 "trading_enabled": self.settings.trading_enabled,
                 "live_armed": self.settings.live_armed,
-                "capital": self.settings.initial_capital_usdt,
+                "capital": self.broker.capital,
                 "risk_per_trade_pct": self.settings.risk_per_trade_pct,
                 "position_leverage": self.settings.position_leverage,
                 "position_sizing": self.risk.risk_schedule(),
@@ -576,6 +670,7 @@ class CoreOrchestrator:
                 "positions": self.positions.snapshot(),
                 "position_recovery": self.recovery.snapshot(),
                 "new_trades_allowed": self.recovery.new_trades_allowed(),
+                "control_center": cc,
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
