@@ -106,8 +106,11 @@ class Hub:
             return {
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
-                "version": "0.1.1",
+                "version": "0.1.2",
                 "architecture": "clean",
+                "db_namespace": self.settings.db_namespace,
+                "app_root": str(self.settings.app_root),
+                "data_dir": str(self.settings.data_dir),
                 "legacy_bot": False,
                 "paper_mode": self.settings.paper_mode,
                 "trading_enabled": self.settings.trading_enabled,

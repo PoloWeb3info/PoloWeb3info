@@ -78,11 +78,13 @@ def health() -> dict:
         "ok": True,
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
-        "version": "0.1.1",
+        "version": "0.1.2",
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "clean",
+        "db_namespace": settings.db_namespace,
+        "app_root": str(settings.app_root),
     }
 
 

@@ -48,6 +48,8 @@ class Settings:
     min_confirmations: int
     min_quote_volume_usdt: float
     data_dir: Path
+    db_namespace: str
+    app_root: Path
 
     @property
     def live_armed(self) -> bool:
@@ -61,8 +63,15 @@ class Settings:
 
 def load_settings() -> Settings:
     root = Path(os.getenv("AI_FUTURES_PRO_ROOT") or Path.cwd())
-    data = Path(os.getenv("AI_FUTURES_PRO_DATA") or (root / "data"))
+    namespace = (os.getenv("AI_FUTURES_PRO_DB_NAMESPACE") or "ai_futures_pro").strip()
+    # Isolated data plane — never share paths with legacy /opt/futures-ai-bot
+    data = Path(
+        os.getenv("AI_FUTURES_PRO_DATA") or (root / "data" / namespace)
+    )
     data.mkdir(parents=True, exist_ok=True)
+    marker = data / ".namespace"
+    if not marker.exists():
+        marker.write_text(f"{namespace}\n", encoding="utf-8")
     return Settings(
         admin_username=(os.getenv("BOT_ADMIN_USERNAME") or "admin").strip(),
         admin_password=(os.getenv("BOT_ADMIN_PASSWORD") or "changeme").strip(),
@@ -84,4 +93,6 @@ def load_settings() -> Settings:
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
         min_quote_volume_usdt=_float("MIN_QUOTE_VOLUME_USDT", 1_000_000.0),
         data_dir=data,
+        db_namespace=namespace,
+        app_root=root,
     )
