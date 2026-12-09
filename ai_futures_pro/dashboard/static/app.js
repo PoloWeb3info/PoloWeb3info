@@ -30,6 +30,26 @@ function showPage(page) {
     const base = window.__afpSelected || fromTvSymbol(tvSymbol) || "BTCUSDT";
     setTimeout(() => mountTradingView(base), 40);
   }
+  if (id === "analysis") {
+    // Force live analysis refresh (state poll skips heavy refresh)
+    refreshAnalysisPage().catch(() => {});
+  }
+}
+
+async function refreshAnalysisPage() {
+  const sym = window.__afpSelected || "";
+  const q = sym ? `?symbol=${encodeURIComponent(sym)}` : "";
+  if ($("aaFindings")) {
+    $("aaFindings").innerHTML = "<li>Loading analysis…</li>";
+  }
+  try {
+    const page = await api(`/api/analysis${q}`);
+    renderAiAnalysis({ selected: sym || (page.header || {}).symbol, ai_analysis: page });
+  } catch (e) {
+    if ($("aaFindings")) {
+      $("aaFindings").innerHTML = `<li>Analysis failed · ${e.message || e}</li>`;
+    }
+  }
 }
 
 /** Normalize any coin / TV symbol → bare USDT-M pair e.g. BTCUSDT */
@@ -1463,6 +1483,7 @@ function renderLiveTrading(state) {
 function renderAiAnalysis(state) {
   const page = state.ai_analysis || {};
   const h = page.header || {};
+  const rep = page.report || ((state.detail || {}).report) || {};
   if ($("aaTitle")) $("aaTitle").textContent = h.title || `Coin Analysis — ${state.selected || "—"}`;
   if ($("aaPair")) $("aaPair").textContent = h.pair_label || (state.selected ? state.selected : "Select a coin");
   if ($("aaDecision")) {
@@ -1475,10 +1496,12 @@ function renderAiAnalysis(state) {
     $("aaModelP").textContent = mp.label || "—";
   }
   if ($("aaDisclaimer")) {
+    const src = rep.candle_source || page.candle_source;
+    const srcNote = src && src !== "fapi" ? ` · candles via ${src}` : "";
     $("aaDisclaimer").textContent =
-      (h.model_probability && h.model_probability.disclaimer) ||
-      page.disclaimer ||
-      "Model Probability উদাহরণটি Live Prediction নয়";
+      ((h.model_probability && h.model_probability.disclaimer) ||
+        page.disclaimer ||
+        "Model Probability উদাহরণটি Live Prediction নয়") + srcNote;
   }
 
   const tbody = $("aaMtf") && $("aaMtf").querySelector("tbody");

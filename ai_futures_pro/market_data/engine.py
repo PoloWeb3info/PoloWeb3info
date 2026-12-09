@@ -47,8 +47,15 @@ class MarketDataEngine:
         except Exception:  # noqa: BLE001 — never break admin /api/state on ban/timeout
             return []
         if rows:
+            # Tag source for Analysis UI (spot fallback when fapi banned)
+            src = getattr(self.client, "last_klines_source", None) or "unknown"
+            meta_key = f"md:klines_src:{symbol}:{interval}:{limit}"
+            self.cache.set(meta_key, src, ttl_sec=self.kline_ttl_sec)
             self.cache.set(key, rows, ttl_sec=self.kline_ttl_sec)
         return rows
+
+    def klines_source(self, symbol: str, interval: str, limit: int = 120) -> str | None:
+        return self.cache.get(f"md:klines_src:{symbol}:{interval}:{limit}")
 
     def mark_price(self, symbol: str) -> float | None:
         """Lightweight mark for position manager — not a full analysis trigger."""

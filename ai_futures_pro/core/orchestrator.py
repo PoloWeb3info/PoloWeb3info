@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.9.1"
+    VERSION = "0.9.2"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -764,6 +764,11 @@ class CoreOrchestrator:
 
     def _refresh_detail(self, symbol: str, trigger: str = "select") -> None:
         raw = self.market_data.klines(symbol, self.settings.primary_timeframe, 120)
+        candle_source = (
+            self.market_data.klines_source(symbol, self.settings.primary_timeframe, 120)
+            or getattr(self.client, "last_klines_source", None)
+            or "unknown"
+        )
         if not raw or len(raw) < 30:
             with self._lock:
                 self.error = f"klines_unavailable:{symbol}"
@@ -776,6 +781,7 @@ class CoreOrchestrator:
                             "should_trade": False,
                             "reasons": ["klines_unavailable_or_rate_limited"],
                             "signal_cancelled": True,
+                            "candle_source": candle_source,
                         },
                         "plan": None,
                         "risk": None,
@@ -885,6 +891,17 @@ class CoreOrchestrator:
         report["risk_reward"] = trade_decision.get("risk_reward")
         report["invalidation"] = trade_decision.get("invalidation")
         report["should_trade"] = trade_decision.get("should_trade")
+        report["candle_source"] = candle_source
+        if candle_source and candle_source != "fapi":
+            report["candle_source_note"] = (
+                "Futures REST banned/limited — candles from free spot/data-api fallback "
+                "(TA only; futures intel may still be incomplete)"
+            )
+            # Spot candles are for Analysis display; never treat as guaranteed futures fill path
+            reasons = list(report.get("reasons") or [])
+            if "candle_source_spot_fallback" not in reasons:
+                reasons.append("candle_source_spot_fallback")
+            report["reasons"] = reasons
         # Step 7.4 — strategy match / enable gate (admin can disable strategies)
         strategy_match = self.strategies.match_report(report)
         report["strategy_match"] = strategy_match

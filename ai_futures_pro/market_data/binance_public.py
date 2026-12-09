@@ -18,9 +18,14 @@ class BinancePublicClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.spot_base_url = spot_base_url.rstrip("/")
-        headers = {"User-Agent": "ai-futures-pro/0.9.1"}
+        headers = {"User-Agent": "ai-futures-pro/0.9.2"}
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout, headers=headers)
         self._spot = httpx.Client(base_url=self.spot_base_url, timeout=timeout, headers=headers)
+        self._vision = httpx.Client(
+            base_url="https://data-api.binance.vision", timeout=timeout, headers=headers
+        )
+        self._fapi_ban_until = 0.0
+        self.last_klines_source: str | None = None
 
     def _get(self, path: str, params: dict[str, Any] | None = None, *, retries: int = 2) -> Any:
         last_exc: Exception | None = None
@@ -46,6 +51,39 @@ class BinancePublicClient:
     def close(self) -> None:
         self._client.close()
         self._spot.close()
+        self._vision.close()
+
+    def _mark_fapi_ban(self, response: httpx.Response | None = None) -> None:
+        until = time.time() + 60.0
+        if response is not None:
+            try:
+                msg = (response.json() or {}).get("msg") or ""
+                # "... banned until 1796858968159"
+                if "banned until" in msg:
+                    tail = msg.split("banned until", 1)[1].strip().split()[0]
+                    ms = int("".join(ch for ch in tail if ch.isdigit()) or "0")
+                    if ms > 1_000_000_000_000:
+                        until = max(until, ms / 1000.0)
+            except Exception:  # noqa: BLE001
+                pass
+        self._fapi_ban_until = max(float(self._fapi_ban_until or 0), until)
+
+    def _fapi_banned(self) -> bool:
+        return time.time() < float(self._fapi_ban_until or 0)
+
+    def _spot_klines(
+        self, symbol: str, interval: str, limit: int, *, client: httpx.Client, source: str
+    ) -> list[list[Any]]:
+        r = client.get(
+            "/api/v3/klines",
+            params={"symbol": symbol, "interval": interval, "limit": limit},
+        )
+        r.raise_for_status()
+        data = r.json()
+        if isinstance(data, list) and data:
+            self.last_klines_source = source
+            return data
+        return []
 
     def exchange_info(self) -> dict[str, Any]:
         data = self._get("/fapi/v1/exchangeInfo")
@@ -56,11 +94,34 @@ class BinancePublicClient:
         return data if isinstance(data, list) else []
 
     def klines(self, symbol: str, interval: str = "15m", limit: int = 120) -> list[list[Any]]:
-        data = self._get(
-            "/fapi/v1/klines",
-            {"symbol": symbol, "interval": interval, "limit": limit},
-        )
-        return data if isinstance(data, list) else []
+        """Futures klines with spot/data-api fallback when fapi IP-banned (418)."""
+        self.last_klines_source = None
+        params = {"symbol": symbol, "interval": interval, "limit": limit}
+        if not self._fapi_banned():
+            try:
+                r = self._client.get("/fapi/v1/klines", params=params)
+                if r.status_code in {418, 429}:
+                    self._mark_fapi_ban(r)
+                else:
+                    r.raise_for_status()
+                    data = r.json()
+                    if isinstance(data, list) and data:
+                        self.last_klines_source = "fapi"
+                        return data
+            except Exception:  # noqa: BLE001
+                pass
+        # Free fallbacks — keep Analysis candles alive while futures REST is banned
+        for client, source in (
+            (self._spot, "spot_api"),
+            (self._vision, "data_api_binance_vision"),
+        ):
+            try:
+                rows = self._spot_klines(symbol, interval, limit, client=client, source=source)
+                if rows:
+                    return rows
+            except Exception:  # noqa: BLE001
+                continue
+        return []
 
     def premium_index(self, symbol: str) -> dict[str, Any]:
         data = self._get("/fapi/v1/premiumIndex", {"symbol": symbol})

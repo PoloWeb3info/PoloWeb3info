@@ -34,8 +34,10 @@ class Hub:
     def control_center(self, *, force_api_ping: bool = False) -> dict[str, Any]:
         return self.core.control_center(force_api_ping=force_api_ping)
 
-    def ai_analysis_page(self, symbol: str | None = None) -> dict[str, Any]:
-        return self.core.ai_analysis_page(symbol)
+    def ai_analysis_page(
+        self, symbol: str | None = None, *, refresh: bool = True
+    ) -> dict[str, Any]:
+        return self.core.ai_analysis_page(symbol, refresh=refresh)
 
     def live_trading_page(self) -> dict[str, Any]:
         return self.core.live_trading_page()

@@ -548,6 +548,17 @@ def build_ai_analysis_page(
         "disclaimer": (
             "সম্পূর্ণ Analysis UI engine-derived; Model Probability Live Prediction নয়"
         ),
+        "candle_source": report.get("candle_source"),
+        "candle_source_note": report.get("candle_source_note"),
+        "report": {
+            "symbol": sym,
+            "decision": decision,
+            "setup_score": setup,
+            "should_trade": report.get("should_trade"),
+            "reasons": list(report.get("reasons") or [])[:8],
+            "candle_source": report.get("candle_source"),
+            "last_close": report.get("last_close"),
+        },
         "hidden_from_admin": False,
         "rule": "advanced_analysis_page_per_selected_coin",
     }
