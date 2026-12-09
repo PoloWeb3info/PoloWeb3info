@@ -143,6 +143,30 @@ function renderDetail(state) {
       ? `ATR-filtered · ${bits.join(" · ")}`
       : "ATR-filtered swings — waiting clear structure";
   }
+  const liq = r.liquidity || (r.layers || {}).liquidity || {};
+  const sm = r.smart_money || (r.layers || {}).smart_money || {};
+  const sc = liq.structure_confirmation || sm.structure_confirmation || {};
+  if ($("liqBox")) {
+    $("liqBox").innerHTML = [
+      ["BSL", (liq.buy_side_liquidity || sm.buy_side_liquidity || {}).level],
+      ["SSL", (liq.sell_side_liquidity || sm.sell_side_liquidity || {}).level],
+      ["EQH", (liq.equal_highs || []).slice(-2).join(", ") || "—"],
+      ["EQL", (liq.equal_lows || []).slice(-2).join(", ") || "—"],
+      ["Sweeps", (liq.sweeps || []).map((s) => s.side).join(", ") || "—"],
+      ["OB", (liq.order_blocks || []).length],
+      ["FVG", (liq.fair_value_gaps || []).filter((f) => f.unfilled).length],
+      ["P/D", (liq.premium_discount || sm.premium_discount || {}).zone],
+      ["Eligible", liq.entry_eligible ? "YES" : "NO"],
+      ["Touch-only", liq.touch_only_blocked ? "BLOCKED" : "ok"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("liqNote")) {
+    $("liqNote").textContent = sc.confirmed
+      ? `Sweep + structure confirmed · ${(sc.reasons || []).join(", ")}`
+      : `Level touch alone never places · ${(sc.reasons || ["waiting sweep+CHoCH/BOS"]).join(", ")}`;
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -153,15 +177,17 @@ function renderDetail(state) {
       patterns,
       pattern_context: pc,
       market_structure: ms,
+      liquidity: liq,
+      smart_money: sm,
       reasons: r.reasons,
       structure: r.structure,
       momentum: r.momentum,
       volume: r.volume,
-      liquidity: (r.layers || {}).liquidity,
       order_flow: (r.layers || {}).order_flow,
       risk: d.risk,
       plan: d.plan,
       futures_intel: r.futures_intel || (r.layers || {}).futures_intel,
+      rules: r.rules,
     },
     null,
     2
