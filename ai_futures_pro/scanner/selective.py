@@ -131,7 +131,11 @@ class SelectiveScanner:
             "last_close": r.get("last_close"),
             "reasons": r.get("reasons") or [],
             "confirmations": r.get("confirmations") or [],
-            "structure": r.get("structure") or (layers.get("price_action") or {}).get("structure"),
+            "structure": r.get("structure")
+            or r.get("market_structure")
+            or (layers.get("price_action") or {}).get("structure"),
+            "market_structure": r.get("market_structure")
+            or (layers.get("price_action") or {}).get("market_structure"),
             "momentum": r.get("momentum") or layers.get("technical"),
             "volume": r.get("volume"),
             "volatility": r.get("volatility"),

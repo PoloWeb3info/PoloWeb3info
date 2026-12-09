@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ai_futures_pro.analysis.indicators import atr, ema, macd, rsi
-from ai_futures_pro.analysis.structure import detect_bos_choch, label_structure, swing_pivots
+from ai_futures_pro.analysis.structure import analyze_market_structure
 
 
 @dataclass
@@ -97,9 +97,7 @@ def analyze_symbol(
         volume = candle_behavior["volume"]
     vol_ratio = float(volume.get("rel_volume") or 1.0)
 
-    piv = swing_pivots(bars["h"], bars["l"])
-    labeled = label_structure(piv)
-    structure = detect_bos_choch(labeled)
+    structure = analyze_market_structure(bars["h"], bars["l"], bars["c"])
 
     e20 = ema(bars["c"], 20)
     e50 = ema(bars["c"], 50)
@@ -148,21 +146,40 @@ def analyze_symbol(
 
     confs: list[Confirmation] = []
 
-    # Structure
-    if structure.get("bias") == "bullish" and structure.get("event") in {
-        "BOS_up",
-        "CHoCH_up",
-        None,
-    }:
-        confs.append(Confirmation("structure_bull", True, str(structure)))
-    elif structure.get("bias") == "bearish" and structure.get("event") in {
-        "BOS_down",
-        "CHoCH_down",
-        None,
-    }:
-        confs.append(Confirmation("structure_bear", True, str(structure)))
+    # Structure (Step 3.2) — range/consolidation alone is not a directional confirm
+    flags = structure.get("flags") or {}
+    if structure.get("bias") == "bullish" and (
+        flags.get("trend_continuation")
+        or structure.get("event") in {"BOS_up", "CHoCH_up"}
+        or structure.get("trend_state") == "reversal_bullish"
+    ):
+        confs.append(
+            Confirmation(
+                "structure_bull",
+                True,
+                f"{structure.get('event') or structure.get('trend_state')} {structure.get('regime')}",
+            )
+        )
+    elif structure.get("bias") == "bearish" and (
+        flags.get("trend_continuation")
+        or structure.get("event") in {"BOS_down", "CHoCH_down"}
+        or structure.get("trend_state") == "reversal_bearish"
+    ):
+        confs.append(
+            Confirmation(
+                "structure_bear",
+                True,
+                f"{structure.get('event') or structure.get('trend_state')} {structure.get('regime')}",
+            )
+        )
     else:
-        confs.append(Confirmation("structure", False, str(structure)))
+        confs.append(
+            Confirmation(
+                "structure",
+                False,
+                f"regime={structure.get('regime')} event={structure.get('event')}",
+            )
+        )
 
     # Momentum trend
     if momentum["trend"] == "up" and (r[-1] or 50) > 45:

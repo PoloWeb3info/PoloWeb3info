@@ -29,7 +29,7 @@ auth = AuthSessions(
     settings.admin_username, settings.admin_password, settings.session_secret
 )
 hub = Hub(settings)
-app = FastAPI(title="AI Expert Futures Trading System", version="0.3.0")
+app = FastAPI(title="AI Expert Futures Trading System", version="0.3.1")
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
@@ -78,13 +78,14 @@ def health() -> dict:
         "ok": True,
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
-        "version": "0.3.0",
+        "version": "0.3.1",
         "phase": 3,
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase3_candle_behavior",
-        "step": "3.1",
+        "step": "3.2",
+        "steps": ["3.1", "3.2"],
         "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
         "app_root": str(settings.app_root),
@@ -124,7 +125,8 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 3,
         "version": st.get("version"),
-        "step": "3.1",
+        "step": "3.2",
+        "steps": ["3.1", "3.2"],
         "components": st.get("architecture_map"),
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
@@ -166,6 +168,22 @@ def architecture(
             ],
             "context_required": ["location_zone", "volume", "higher_timeframe"],
             "rule": "pattern_alone_never_places",
+        },
+        "market_structure": {
+            "detects": [
+                "HH",
+                "HL",
+                "LH",
+                "LL",
+                "BOS",
+                "CHoCH",
+                "Trend Continuation",
+                "Trend Reversal",
+                "Range Market",
+                "Consolidation",
+            ],
+            "filters": ["swing_high_low", "atr_swing_filter", "atr_break_buffer"],
+            "rule": "noise_filtered_atr_structure",
         },
         "resource_rule": "Calculations run on candle close, event triggers, and configured intervals — not every tick.",
     }

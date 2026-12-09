@@ -1,11 +1,11 @@
-"""Price Action Engine — market structure + Phase 3.1 candle behavior."""
+"""Price Action Engine — Step 3.1 candle behavior + Step 3.2 market structure."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from ai_futures_pro.analysis.candle_behavior import analyze_candle_behavior
-from ai_futures_pro.analysis.structure import detect_bos_choch, label_structure, swing_pivots
+from ai_futures_pro.analysis.structure import analyze_market_structure
 from ai_futures_pro.candles.engine import CandleSeries
 
 
@@ -19,9 +19,7 @@ class PriceActionEngine:
         htf_series: CandleSeries | None = None,
         htf_bias: str | None = None,
     ) -> dict[str, Any]:
-        piv = swing_pivots(series.highs, series.lows)
-        labeled = label_structure(piv)
-        structure = detect_bos_choch(labeled)
+        structure = analyze_market_structure(series.highs, series.lows, series.closes)
         behavior = analyze_candle_behavior(
             series, htf_series=htf_series, htf_bias=htf_bias
         )
@@ -35,6 +33,8 @@ class PriceActionEngine:
             "location": behavior.get("location") or {},
             "htf_bias": behavior.get("htf_bias"),
             "candle_behavior": behavior,
-            "pivot_count": len(labeled),
+            "market_structure": structure,
+            "pivot_count": len(structure.get("pivots") or []),
             "rule": "pattern_alone_never_places",
+            "steps": ["3.1", "3.2"],
         }

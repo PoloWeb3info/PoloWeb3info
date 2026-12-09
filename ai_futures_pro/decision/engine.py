@@ -93,7 +93,10 @@ class AIDecisionEngine:
         out["anatomy"] = behavior.get("anatomy") or out.get("anatomy")
         out["patterns"] = behavior.get("patterns") or []
         out["pattern_context"] = pc
+        out["structure"] = pa.get("structure") or out.get("structure")
+        out["market_structure"] = pa.get("market_structure") or pa.get("structure")
         out["engine"] = "ai_decision_v3_phase3"
         out["phase"] = 3
-        out["step"] = "3.1"
+        out["step"] = "3.2"
+        out["steps"] = ["3.1", "3.2"]
         return out

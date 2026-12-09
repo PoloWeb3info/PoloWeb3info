@@ -112,6 +112,37 @@ function renderDetail(state) {
         : `Pattern alone never places · ${pc.reason || (pc.reasons || []).join(", ") || "waiting context"}`;
     }
   }
+  const ms = r.market_structure || r.structure || {};
+  const levels = ms.levels || {};
+  const flags = ms.flags || {};
+  if ($("structureBox")) {
+    $("structureBox").innerHTML = [
+      ["Bias", ms.bias],
+      ["Regime", ms.regime],
+      ["Event", ms.event || "—"],
+      ["Trend", ms.trend_state],
+      ["HH", levels.last_hh],
+      ["HL", levels.last_hl],
+      ["LH", levels.last_lh],
+      ["LL", levels.last_ll],
+      ["ATR", ms.atr != null ? Number(ms.atr).toFixed(6) : "—"],
+      ["Labels", (ms.labels || []).slice(-6).join(" ")],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("structureNote")) {
+    const bits = [];
+    if (flags.bos) bits.push("BOS");
+    if (flags.choch) bits.push("CHoCH");
+    if (flags.trend_continuation) bits.push("continuation");
+    if (flags.trend_reversal) bits.push("reversal");
+    if (flags.range_market) bits.push("range");
+    if (flags.consolidation) bits.push("consolidation");
+    $("structureNote").textContent = bits.length
+      ? `ATR-filtered · ${bits.join(" · ")}`
+      : "ATR-filtered swings — waiting clear structure";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -121,6 +152,7 @@ function renderDetail(state) {
       anatomy,
       patterns,
       pattern_context: pc,
+      market_structure: ms,
       reasons: r.reasons,
       structure: r.structure,
       momentum: r.momentum,
