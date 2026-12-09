@@ -314,6 +314,7 @@ class AdminAuth:
                 "exp": now + self.ttl,
                 "issued_at": now,
                 "username": username or self.username,
+                "role": "admin",
                 "ip": ip,
                 "user_agent": (user_agent or "")[:240],
             }
@@ -351,6 +352,19 @@ class AdminAuth:
         with self._lock:
             meta = self._sessions.get(token)
             return deepcopy(meta) if meta else None
+
+    def role_of(self, token: str | None) -> str | None:
+        info = self.session_info(token)
+        if not info:
+            return None
+        return str(info.get("role") or "admin")
+
+    def authorize(self, token: str | None, *, roles: tuple[str, ...] = ("admin",)) -> bool:
+        """Authentication + role authorization for Admin API (Step 8.2)."""
+        if not self.valid(token):
+            return False
+        role = (self.role_of(token) or "").lower()
+        return role in {r.lower() for r in roles}
 
     # ---- 2FA ------------------------------------------------------------
 

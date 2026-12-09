@@ -93,3 +93,21 @@ class Hub:
 
     def audit_history(self, limit: int = 50) -> dict[str, Any]:
         return self.core.audit_history(limit)
+
+    def api_security_snapshot(self) -> dict[str, Any]:
+        return self.core.api_security.snapshot()
+
+    def authorize_private_stream(
+        self,
+        *,
+        session_ok: bool,
+        stream_name: str,
+        signed: bool = False,
+        listen_key_present: bool = False,
+    ) -> dict[str, Any]:
+        return self.core.api_security.authorize_private_stream(
+            session_ok=session_ok,
+            stream_name=stream_name,
+            signed=signed,
+            listen_key_present=listen_key_present,
+        )

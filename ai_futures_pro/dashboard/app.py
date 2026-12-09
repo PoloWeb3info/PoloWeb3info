@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -9,11 +10,14 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from ai_futures_pro import __version__
 from ai_futures_pro.config.settings import load_settings
 from ai_futures_pro.dashboard.hub import Hub
+from ai_futures_pro.security.api_security import client_ip_from_headers
 from ai_futures_pro.security.auth import AUTH_FEATURES, AuthSessions
+from ai_futures_pro.security.redact import install_redacting_filter, sanitize_mapping
 
 # Load .env if present (simple parser — no python-dotenv dependency)
 _env = Path(os.getenv("AI_FUTURES_PRO_ROOT") or Path.cwd()) / ".env"
@@ -27,11 +31,12 @@ if _env.exists():
 
 settings = load_settings()
 hub = Hub(settings)
+install_redacting_filter(logging.getLogger())
 
 
 def _auth_audit(kind: str, payload: dict) -> None:
     try:
-        hub.core.audit.log_action(kind, payload)
+        hub.core.audit.log_action(kind, sanitize_mapping(payload))
     except Exception:  # noqa: BLE001
         pass
 
@@ -52,6 +57,53 @@ auth = AuthSessions(
 app = FastAPI(title="AI Expert Futures Trading System", version=__version__)
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+
+class ApiSecurityMiddleware(BaseHTTPMiddleware):
+    """Step 8.2 — IP whitelist + HTTPS enforcement (+ HSTS when HTTPS)."""
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path or ""
+        # Static assets + health stay reachable for probes
+        open_paths = path.startswith("/static") or path in {"/", "/api/health"}
+        ip = client_ip_from_headers(
+            client_host=request.client.host if request.client else None,
+            x_forwarded_for=request.headers.get("x-forwarded-for"),
+            x_real_ip=request.headers.get("x-real-ip"),
+            trust_proxy=hub.core.api_security.trust_proxy,
+        )
+        if not open_paths:
+            ip_check = hub.core.api_security.check_ip(ip)
+            if not ip_check.get("ok"):
+                return JSONResponse(
+                    {"ok": False, "error": "ip_not_whitelisted", "step": "8.2"},
+                    status_code=403,
+                )
+            https_check = hub.core.api_security.check_https(
+                scheme=request.url.scheme,
+                x_forwarded_proto=request.headers.get("x-forwarded-proto"),
+                client_ip=ip,
+            )
+            if not https_check.get("ok"):
+                return JSONResponse(
+                    {"ok": False, "error": "https_required", "step": "8.2"},
+                    status_code=403,
+                )
+        response = await call_next(request)
+        proto = (
+            request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+        ).split(",")[0].strip().lower()
+        if proto in {"https", "wss"}:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+
+app.add_middleware(ApiSecurityMiddleware)
 
 
 class LoginBody(BaseModel):
@@ -132,19 +184,39 @@ def _token(authorization: str | None, x_token: str | None) -> str | None:
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for") or ""
-    if forwarded:
-        return forwarded.split(",")[0].strip() or "unknown"
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    return client_ip_from_headers(
+        client_host=request.client.host if request.client else None,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        x_real_ip=request.headers.get("x-real-ip"),
+        trust_proxy=hub.core.api_security.trust_proxy,
+    ) or "unknown"
 
 
 def _require(authorization: str | None = None, x_session_token: str | None = None) -> str:
+    """Authentication only (read APIs)."""
     tok = _token(authorization, x_session_token)
     if not auth.valid(tok):
         raise HTTPException(status_code=401, detail="unauthorized")
     return tok or ""
+
+
+def _require_admin(
+    authorization: str | None = None, x_session_token: str | None = None
+) -> str:
+    """Authentication + Authorization for Admin API mutating routes (Step 8.2)."""
+    tok = _token(authorization, x_session_token)
+    gate = hub.core.api_security.authorize_admin(
+        authenticated=auth.valid(tok),
+        role=auth.role_of(tok),
+    )
+    if not gate.get("ok"):
+        code = 401 if gate.get("reason") == "authentication_required" else 403
+        raise HTTPException(status_code=code, detail=gate.get("reason") or "forbidden")
+    return tok or ""
+
+
+def _safe_json(payload: dict) -> JSONResponse:
+    return JSONResponse(sanitize_mapping(payload))
 
 
 @app.on_event("startup")
@@ -174,7 +246,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase8_security_testing_launch",
-        "step": "8.1",
+        "step": "8.2",
         "steps": [
             "3.1",
             "3.2",
@@ -206,11 +278,21 @@ def health() -> dict:
             "7.6",
             "8",
             "8.1",
+            "8.2",
         ],
         "auth": {
             "features": list(AUTH_FEATURES),
             "hash_alg": "argon2id",
             "session_ttl_sec": settings.session_ttl_sec,
+            "authorization": True,
+        },
+        "api_security": {
+            "encrypted_at_rest": True,
+            "secret_never_in_browser": True,
+            "withdrawal_disabled": True,
+            "https_mandatory": True,
+            "https_enforced": settings.require_https,
+            "ip_whitelist_enabled": hub.core.api_security.ip_whitelist_enabled,
         },
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -302,7 +384,7 @@ def auth_change_password(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     result = auth.change_password(
         current_password=body.current_password,
         new_password=body.new_password,
@@ -318,7 +400,7 @@ def auth_2fa_setup(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return auth.setup_2fa()
 
 
@@ -328,7 +410,7 @@ def auth_2fa_enable(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     result = auth.enable_2fa(body.totp_code)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result)
@@ -341,7 +423,7 @@ def auth_2fa_disable(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     result = auth.disable_2fa(password=body.password, code=body.totp_code)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result)
@@ -356,7 +438,65 @@ def state(
     _require(authorization, x_session_token)
     st = hub.state()
     st["admin_authentication"] = auth.snapshot()
-    return JSONResponse(st)
+    st["api_security"] = hub.api_security_snapshot()
+    return _safe_json(st)
+
+
+@app.get("/api/security/api")
+def api_security_status(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.2 — API Security checklist (no secrets in payload)."""
+    _require(authorization, x_session_token)
+    return _safe_json({"ok": True, "step": "8.2", **hub.api_security_snapshot()})
+
+
+class PrivateStreamAuthBody(BaseModel):
+    stream_name: str
+    signed: bool = False
+    listen_key_present: bool = False
+
+
+@app.post("/api/security/ws-auth")
+def api_security_ws_auth(
+    body: PrivateStreamAuthBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.2 — Private WebSocket stream authentication gate."""
+    tok = _token(authorization, x_session_token)
+    session_ok = auth.valid(tok)
+    result = hub.authorize_private_stream(
+        session_ok=session_ok,
+        stream_name=body.stream_name,
+        signed=body.signed,
+        listen_key_present=body.listen_key_present,
+    )
+    status = 200 if result.get("ok") else 401
+    return JSONResponse({"ok": bool(result.get("ok")), "step": "8.2", **result}, status_code=status)
+
+
+@app.post("/api/security/withdraw-check")
+def api_security_withdraw_check(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.2 — prove withdrawals are blocked."""
+    _require_admin(authorization, x_session_token)
+    try:
+        hub.core.api_security.block_withdrawal(action="withdraw")
+    except PermissionError as exc:
+        return _safe_json(
+            {
+                "ok": True,
+                "step": "8.2",
+                "withdrawal_disabled": True,
+                "blocked": True,
+                "error": str(exc),
+            }
+        )
+    return _safe_json({"ok": False, "step": "8.2", "withdrawal_disabled": False})
 
 
 @app.get("/api/control-center")
@@ -396,7 +536,7 @@ def live_trading_close(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.manual_close_position(body.position_id)
 
 
@@ -406,7 +546,7 @@ def live_trading_partial_close(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.partial_close_position(body.position_id, qty=body.qty, pct=body.pct)
 
 
@@ -416,7 +556,7 @@ def live_trading_modify_sl_tp(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.modify_position_sl_tp(
         body.position_id, stop=body.stop, take_profits=body.take_profits
     )
@@ -438,7 +578,7 @@ def strategies_toggle(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.set_strategy_enabled(body.strategy_id, body.enabled)
 
 
@@ -458,7 +598,7 @@ def risk_controls_limits(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     patch = {k: v for k, v in body.model_dump().items() if v is not None}
     return hub.update_risk_limits(patch)
 
@@ -469,7 +609,7 @@ def risk_controls_bot_trading(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     if body.enabled is None:
         raise HTTPException(status_code=400, detail="enabled_required")
     return hub.set_bot_trading(body.enabled)
@@ -482,7 +622,7 @@ def risk_controls_emergency_pause(
     x_session_token: str | None = Header(default=None),
 ) -> dict:
     """Pause/resume new entries only — never cancels protective orders."""
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     if body.paused is None:
         raise HTTPException(status_code=400, detail="paused_required")
     return hub.set_emergency_pause(body.paused)
@@ -494,7 +634,7 @@ def risk_controls_emergency_stop(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     if body.active is None:
         raise HTTPException(status_code=400, detail="active_required")
     return hub.set_emergency_stop(body.active)
@@ -845,6 +985,30 @@ def architecture(
             "snapshot": st.get("admin_authentication") or auth.snapshot(),
             "rule": "password_change_syncs_env_hash_and_clears_plaintext",
         },
+        "api_security": {
+            "step": "8.2",
+            "engine": "api_security_v1",
+            "endpoint": "/api/security/api",
+            "requirements": [
+                "api_key_encrypted_at_rest",
+                "api_secret_never_exposed_to_browser",
+                "withdrawal_disabled",
+                "futures_permission_only_required",
+                "ip_whitelist_if_supported",
+                "https_mandatory",
+                "websocket_private_stream_authentication",
+                "logs_no_secret_leakage",
+                "database_restricted_access",
+                "admin_api_authentication_authorization",
+            ],
+            "actions": [
+                "GET /api/security/api",
+                "POST /api/security/ws-auth",
+                "POST /api/security/withdraw-check",
+            ],
+            "snapshot": st.get("api_security") or hub.api_security_snapshot(),
+            "rule": "secrets_are_fernet_encrypted_redacted_from_browser_and_logs",
+        },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
         "tech": {
@@ -1022,7 +1186,7 @@ def select(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     hub.select(body.symbol.upper())
     return {"ok": True, "selected": body.symbol.upper()}
 
@@ -1032,7 +1196,7 @@ def scan_now(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     hub.refresh_scan()
     return {"ok": True, "last_scan": hub.state()["last_scan"]}
 
@@ -1042,7 +1206,7 @@ def paper_place(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.paper_place_selected()
 
 
@@ -1051,7 +1215,7 @@ def recovery_run(
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> dict:
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.run_position_recovery(trigger="manual_api")
 
 
@@ -1061,7 +1225,7 @@ def recovery_ws_disconnect(
     x_session_token: str | None = Header(default=None),
 ) -> dict:
     """Simulate / handle websocket disconnect → block trades + recover."""
-    _require(authorization, x_session_token)
+    _require_admin(authorization, x_session_token)
     return hub.notify_websocket_disconnect()
 
 

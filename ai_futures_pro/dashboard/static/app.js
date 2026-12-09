@@ -883,6 +883,56 @@ function renderAdminAuth(state) {
   }
 }
 
+function renderApiSecurity(state) {
+  const page = state.api_security || {};
+  const creds = page.credentials || {};
+  const configured = Object.values(creds).filter((c) => c && c.configured).length;
+  if ($("apiSecKeys")) {
+    $("apiSecKeys").textContent = page.api_key_encrypted_at_rest
+      ? `encrypted (${configured})`
+      : `${configured} set`;
+  }
+  if ($("apiSecWithdraw")) {
+    $("apiSecWithdraw").textContent = (page.withdrawal || {}).disabled ? "Disabled" : "ON";
+  }
+  if ($("apiSecHttps")) {
+    const h = page.https || {};
+    $("apiSecHttps").textContent = h.enforced ? "Enforced" : "Policy (paper)";
+  }
+  if ($("apiSecIp")) {
+    const ip = page.ip_whitelist || {};
+    $("apiSecIp").textContent = ip.enabled ? `On (${ip.entries || 0})` : "Off";
+  }
+  if ($("apiSecWs")) {
+    $("apiSecWs").textContent = (page.websocket || {}).private_stream_authentication
+      ? "Required"
+      : "—";
+  }
+  if ($("apiSecDb")) {
+    $("apiSecDb").textContent = (page.database || {}).restricted_access ? "Restricted" : "—";
+  }
+  if ($("apiSecMeta")) {
+    $("apiSecMeta").textContent =
+      "Encrypted at rest · secret never in browser · withdrawal disabled · futures-only · logs redacted · admin authz";
+  }
+  const tbody = $("apiCredTable") && $("apiCredTable").querySelector("tbody");
+  if (tbody) {
+    const names = ["binance_api_key", "binance_api_secret", "coinglass_api_key"];
+    tbody.innerHTML = names
+      .map((name) => {
+        const c = creds[name] || {};
+        return `<tr>
+          <td>${name}</td>
+          <td>${c.configured ? "yes" : "no"}</td>
+          <td>${c.encrypted_at_rest ? "yes" : "—"}</td>
+          <td>${c.fingerprint || "—"}</td>
+          <td>${c.masked || "—"}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+}
+
 function renderTradeHistory(state) {
   const page = state.trade_history || {};
   const perf = page.performance || {};
@@ -1385,9 +1435,10 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 8} · step 8.1 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · step 8.2 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderAdminAuth(state);
+  renderApiSecurity(state);
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);

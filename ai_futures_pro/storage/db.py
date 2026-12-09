@@ -7,6 +7,7 @@ Schema is shared so Postgres can be swapped in without rewriting engines.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -55,6 +56,15 @@ class SqliteStore:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
+        # Step 8.2 — restricted DB file access (owner read/write only)
+        try:
+            os.chmod(path, 0o600)
+            for suffix in ("-wal", "-shm"):
+                side = Path(str(path) + suffix)
+                if side.exists():
+                    os.chmod(side, 0o600)
+        except OSError:
+            pass
 
     def write_audit(self, kind: str, payload: dict[str, Any], symbol: str | None = None) -> None:
         with self._lock:

@@ -24,7 +24,8 @@ REQUIRED = (
 
 
 def test_version_phase7():
-    assert __version__.startswith("0.7")
+    parts = [int(x) for x in __version__.split(".")[:3]]
+    assert parts >= [0, 7, 0]
 
 
 def test_control_center_fields_complete():

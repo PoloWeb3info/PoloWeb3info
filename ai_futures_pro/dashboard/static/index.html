@@ -78,6 +78,35 @@
       </div>
     </section>
 
+    <section class="admin-auth" id="apiSecurity" aria-label="API Security">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.2 — API Security</p>
+          <h2>Exchange &amp; Admin API</h2>
+          <p id="apiSecMeta" class="muted">Encrypted keys · no browser secrets · withdrawal off · HTTPS · IP whitelist</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Keys</span><strong id="apiSecKeys">—</strong></div>
+          <div><span>Withdraw</span><strong id="apiSecWithdraw">—</strong></div>
+          <div><span>HTTPS</span><strong id="apiSecHttps">—</strong></div>
+          <div><span>IP list</span><strong id="apiSecIp">—</strong></div>
+          <div><span>WS auth</span><strong id="apiSecWs">—</strong></div>
+          <div><span>DB</span><strong id="apiSecDb">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Credential fingerprints (never plaintext)</h3>
+          <table class="th-table" id="apiCredTable">
+            <thead>
+              <tr><th>Name</th><th>Configured</th><th>Encrypted</th><th>Fingerprint</th><th>Masked</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section class="control-center" aria-label="Admin Control Center">
       <div class="cc-head">
         <h2>Control Center</h2>

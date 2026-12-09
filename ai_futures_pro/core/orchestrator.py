@@ -34,6 +34,8 @@ from ai_futures_pro.positions.manager import PositionManager
 from ai_futures_pro.price_action.engine import PriceActionEngine
 from ai_futures_pro.risk.engine import RiskEngine
 from ai_futures_pro.scanner.selective import SelectiveScanner
+from ai_futures_pro.security.api_security import ApiKeyPermissionPolicy, ApiSecurityCenter
+from ai_futures_pro.security.secrets_vault import SecretsVault
 from ai_futures_pro.storage.cache import build_cache
 from ai_futures_pro.storage.db import build_store
 from ai_futures_pro.technical.engine import TechnicalEngine
@@ -42,7 +44,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.0"
+    VERSION = "0.8.1"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -55,6 +57,36 @@ class CoreOrchestrator:
         self.bus = EventBus()
         self.cache = build_cache(settings.redis_url)
         self.store = build_store(settings.data_dir, settings.database_url)
+        # Step 8.2 — encrypt exchange API credentials at rest
+        self.secrets_vault = SecretsVault.open(
+            settings.data_dir / "api_secrets.enc.json",
+            settings.secrets_master_key,
+        )
+        self.secrets_vault.ingest_env(
+            binance_api_key=settings.binance_api_key,
+            binance_api_secret=settings.binance_api_secret,
+            coinglass_api_key=settings.coinglass_api_key,
+        )
+        db_paths = []
+        if hasattr(self.store, "path"):
+            db_paths.append(str(self.store.path))
+        self.api_security = ApiSecurityCenter(
+            vault=self.secrets_vault,
+            permissions=ApiKeyPermissionPolicy(
+                withdrawals_enabled=False,
+                futures_enabled=True,
+                reading_enabled=True,
+                spot_enabled=False,
+                transfer_enabled=False,
+                source="paper_policy",
+            ),
+            require_https=settings.require_https,
+            https_allow_private=settings.https_allow_private,
+            ip_whitelist_raw=settings.admin_ip_whitelist,
+            trust_proxy=settings.trust_proxy_headers,
+            db_paths=db_paths,
+        )
+        self.api_security.harden_databases()
         self.client = BinancePublicClient(settings.futures_rest)
 
         self.market_data = MarketDataEngine(self.client, self.cache)
@@ -209,6 +241,7 @@ class CoreOrchestrator:
             "Risk Control Center 7.5": self.risk_controls.name,
             "Trade History & Performance 7.6": self.trade_history.name,
             "Admin Authentication 8.1": "admin_auth_v1",
+            "API Security 8.2": "api_security_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -1197,6 +1230,7 @@ class CoreOrchestrator:
                 "strategy_management": strategy_mgmt,
                 "risk_control_center": risk_cc,
                 "trade_history": trade_hist,
+                "api_security": self.api_security.snapshot(),
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1222,6 +1256,16 @@ class CoreOrchestrator:
                     "error": "new_trades_blocked_during_recovery",
                     "step": "6.6",
                     "trade_gate": gate,
+                    "assumed_success": False,
+                }
+            # Step 8.2 — withdrawal disabled + futures-only permissions
+            try:
+                self.api_security.assert_trade_permission(kind="futures")
+            except PermissionError as exc:
+                return {
+                    "ok": False,
+                    "error": str(exc),
+                    "step": "8.2",
                     "assumed_success": False,
                 }
             # Step 7.5 — Risk / Emergency Control Center gate (pause ≠ cancel protective)

@@ -50,6 +50,11 @@ class Settings:
     coinglass_api_key: str
     binance_api_key: str
     binance_api_secret: str
+    secrets_master_key: str
+    require_https: bool
+    https_allow_private: bool
+    admin_ip_whitelist: str
+    trust_proxy_headers: bool
     scan_universe_size: int
     watchlist_size: int
     min_confirmations: int
@@ -111,6 +116,16 @@ def load_settings() -> Settings:
         coinglass_api_key=(os.getenv("COINGLASS_API_KEY") or "").strip(),
         binance_api_key=(os.getenv("BINANCE_API_KEY") or "").strip(),
         binance_api_secret=(os.getenv("BINANCE_API_SECRET") or "").strip(),
+        # Step 8.2 — secrets master (Fernet); falls back to session secret
+        secrets_master_key=(
+            os.getenv("BOT_SECRETS_KEY") or os.getenv("BOT_SESSION_SECRET") or "dev-session-secret"
+        ).strip(),
+        # HTTPS mandatory in policy; enforce when BOT_REQUIRE_HTTPS=true
+        # (paper droplet may stay HTTP on private IP with allow_private)
+        require_https=_bool("BOT_REQUIRE_HTTPS", False),
+        https_allow_private=_bool("BOT_HTTPS_ALLOW_PRIVATE", True),
+        admin_ip_whitelist=(os.getenv("BOT_ADMIN_IP_WHITELIST") or "").strip(),
+        trust_proxy_headers=_bool("BOT_TRUST_PROXY_HEADERS", True),
         scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 40))),
         watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 8))),
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
