@@ -127,6 +127,8 @@ class BotHub:
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
     _place_band_miss_log_ts: dict[str, float] = field(default_factory=dict)
+    # One Signal-feed push per VBR signal_id (1m confirm), even while waiting ±0.05% place
+    _pushed_signal_ids: set[str] = field(default_factory=set)
     # Legacy Reg arm slot (unused on VBR path; cleared in analyze_symbol)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
@@ -952,6 +954,13 @@ class BotHub:
             "tf_b_detail": tf_trend_b.as_dict(),
             "reason": "chart_trend",
         }
+        # 1m VBR confirm = Signal (UI feed). MTF + ±0.05% are place-only gates.
+        signal_ready = bool(decision.ok and decision.side in {"BUY", "SELL"})
+        signal_side = decision.side
+        signal_score = float(decision.score or 0.0)
+        signal_reason = str(decision.reason or "")
+        signal_breakdown = dict(decision.breakdown or {})
+
         if require_mtf_trend and decision.ok and decision.side in {"BUY", "SELL"}:
             gate = mtf_trend_allows(
                 decision.side,  # type: ignore[arg-type]
@@ -992,7 +1001,7 @@ class BotHub:
                     ),
                 )
 
-        # 1m signal may be ready on vbr, but Live/place only when mark is in ±0.05%
+        # 1m signal may be ready on vbr, but place only when mark is in ±0.05%
         if decision.ok and level_px_gate > 0 and mark > 0:
             lo_gate = level_px_gate * (1.0 - place_pct)
             hi_gate = level_px_gate * (1.0 + place_pct)
@@ -1078,6 +1087,9 @@ class BotHub:
             consume_meta["gate"] = "wait_place_in_band"
             consume_meta["hard_blocked"] = False
             consume_meta["signal_armed"] = True
+        if signal_ready:
+            consume_meta["signal_ready"] = True
+            consume_meta["place_ready"] = bool(decision.ok)
         state = vbr.state
         level = vbr.level or {}
         struct_lab = str(level.get("structure_label") or "").upper()
@@ -1287,6 +1299,8 @@ class BotHub:
             "triple": decision.triple,
             "decision": decision.as_dict(),
             "consume": consume_meta,
+            "signal_ready": bool(signal_ready),
+            "place_ready": bool(decision.ok),
             "why_place": why_place,
             "why_reject": why_reject,
             "volume_ratio": vbr.break_volume_ratio,
@@ -1296,6 +1310,38 @@ class BotHub:
             "chart_markers": list(vbr.markers or []),
             "chart_hint_interval": tf_struct,
         }
+        # Signal feed = 1m confirm (not place-ready). Dedup by signal_id.
+        if signal_ready and signal_side in {"BUY", "SELL"} and live_sid:
+            sid_key = f"{sym}:{live_sid}"
+            if sid_key not in self._pushed_signal_ids:
+                self._pushed_signal_ids.add(sid_key)
+                place_note = (
+                    "place_ready"
+                    if decision.ok
+                    else "signal_ok_wait_place_zone"
+                )
+                await self.push_signal(
+                    {
+                        "symbol": sym,
+                        "side": signal_side,
+                        "score": signal_score,
+                        "reason": signal_reason or decision.reason,
+                        "why": (
+                            why_place
+                            or (
+                                f"{signal_side} VBR 1m signal — {level_txt}; "
+                                f"{vol_txt}; {entry_1m_txt}; {place_note}"
+                            )
+                        ),
+                        "structure": state,
+                        "tf": f"{tf_struct}+{entry_tf if require_1m else tf_confirm}",
+                        "breakdown": signal_breakdown,
+                        "signal_id": live_sid,
+                        "signal_ready": True,
+                        "place_ready": bool(decision.ok),
+                        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                )
         return payload
 
     async def refresh_analysis(self, symbol: str | None = None) -> None:
@@ -2085,7 +2131,9 @@ class BotHub:
         for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
             payload = self.analyses.get(sym) or {}
             d = payload.get("decision") or {}
-            if not d.get("ok"):
+            # Place only when mark is in ±0.05% (decision.ok). Signal feed is
+            # pushed earlier from analyze_symbol on 1m confirm.
+            if not d.get("ok") and not payload.get("place_ready"):
                 continue
             side = str(d.get("side") or "").upper()
             score = float(d.get("score") or 0)
@@ -2104,18 +2152,6 @@ class BotHub:
                 or "structure"
             )
             why = payload.get("why_place") or d.get("reason")
-            sig = {
-                "symbol": sym,
-                "side": side,
-                "score": score,
-                "reason": d.get("reason"),
-                "why": why,
-                "structure": structure,
-                "tf": f"{payload.get('direction_tf')}+{payload.get('confirmation_tf')}",
-                "breakdown": d.get("breakdown") or {},
-                "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            await self.push_signal(sig)
             if existing and existing != side:
                 from futures_ai_bot.config import load_settings as _load_settings
 

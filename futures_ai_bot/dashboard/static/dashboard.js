@@ -722,19 +722,34 @@
     if (!a || !Object.keys(a).length || a.status === "warming") {
       return { step: "vol", side: "", note: "warming" };
     }
-    if (d.ok) {
+    if (d.ok || a?.place_ready) {
       return { step: "live", side, note: note(side, reason || "place ready") };
     }
 
-    // Place-band wait is NOT a hard miss — show wait step until mark re-enters ±0.05%
+    // 1m signal ready (Signal feed) — Live until mark re-enters ±0.05% to place
+    const signalArmedReasons = new Set([
+      "waiting_place_zone",
+      "wait_place_in_band",
+      "vbr_level_price_miss",
+      "need_vbr_level_price",
+    ]);
+    if (
+      a?.signal_ready ||
+      signalArmedReasons.has(reason) ||
+      signalArmedReasons.has(vReason)
+    ) {
+      return {
+        step: "live",
+        side,
+        note: note(side, volTxt, "1m signal · wait ±0.05% place"),
+      };
+    }
+
+    // Trend place-gate wait is NOT a hard miss
     const placeWaitReasons = new Set([
       "vbr_entry_zone_missed",
       "left_entry_zone",
-      "wait_place_in_band",
-      "waiting_place_zone",
       "wait_retouch_at_level",
-      "vbr_level_price_miss",
-      "need_vbr_level_price",
       "mtf_trend_against",
       "mtf_trend_unclear",
     ]);
@@ -742,7 +757,7 @@
       const trendWait =
         reason === "mtf_trend_against" || reason === "mtf_trend_unclear"
           ? "wait 15m/30m trend"
-          : "1m ok · wait ±0.05% place";
+          : "wait next gate";
       return { step: "vbr", side, note: note(side, volTxt, trendWait) };
     }
 
@@ -847,7 +862,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "HH/LL strong-break + vol≥1.5× · 1m @ ±0.05% (no CHoCH)",
+        mean: "1m signal ready — place when mark is in VBR ±0.05% + 15m∧30m trend",
         rows: [],
         group: "action",
       },

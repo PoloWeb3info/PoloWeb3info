@@ -199,15 +199,18 @@ class LiveBroker:
                 tp_trigger = _nudge(fill_px, above=True)
             if side_u == "SELL" and tp_trigger >= fill_px:
                 tp_trigger = _nudge(fill_px, above=False)
-            # After nudge, if structure SL still valid, re-assert rr from fill
-            rebuilt = _tp_from_fill_and_sl(
-                side=side_u, fill=float(fill_px), sl=float(sl_trigger), rr=rr
-            )
-            if rebuilt is not None:
-                try:
-                    tp_trigger = round_to_step(float(rebuilt), tick_size, mode="round")
-                except Exception:
-                    tp_trigger = float(rebuilt)
+            # Only rebuild TP from RR when structure/smart SL was supplied.
+            # Fixed TAKE_PROFIT_PCT must NOT be overwritten by RR_TP (VVV bug:
+            # RR_TP=1 collapsed 1.2% TP down to ~1R / ~0.7%).
+            if sl_price is not None:
+                rebuilt = _tp_from_fill_and_sl(
+                    side=side_u, fill=float(fill_px), sl=float(sl_trigger), rr=rr
+                )
+                if rebuilt is not None:
+                    try:
+                        tp_trigger = round_to_step(float(rebuilt), tick_size, mode="round")
+                    except Exception:
+                        tp_trigger = float(rebuilt)
 
         sl_resp: Any = None
         tp_resp: Any = None
