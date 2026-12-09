@@ -1,12 +1,22 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("afp_token") || "";
+let pending2fa = "";
 
 async function api(path, opts = {}) {
   const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
   if (token) headers["X-Session-Token"] = token;
   const res = await fetch(path, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || res.statusText);
+  if (!res.ok) {
+    const detail = data.detail;
+    if (detail && typeof detail === "object") {
+      const err = new Error(detail.error || detail.detail || res.statusText);
+      err.payload = detail;
+      err.status = res.status;
+      throw err;
+    }
+    throw new Error(typeof detail === "string" ? detail : res.statusText);
+  }
   return data;
 }
 
@@ -840,6 +850,39 @@ async function rcEmergencyStop(active) {
   await refresh();
 }
 
+function renderAdminAuth(state) {
+  const page = state.admin_authentication || {};
+  const sess = page.session || {};
+  const two = page.two_factor || {};
+  if ($("authHash")) $("authHash").textContent = page.hash_alg || "argon2id";
+  if ($("auth2fa")) $("auth2fa").textContent = two.enabled ? "Enabled" : "Off";
+  if ($("authSessions")) $("authSessions").textContent = String(sess.active_sessions ?? "—");
+  if ($("authTtl")) {
+    const ttl = sess.ttl_sec;
+    $("authTtl").textContent = ttl != null ? `${Math.round(ttl / 3600)}h` : "—";
+  }
+  if ($("authMeta")) {
+    $("authMeta").textContent = page.note
+      || "Argon2id · session TTL · 2FA · rate limit · login history";
+  }
+  const tbody = $("loginHistTable") && $("loginHistTable").querySelector("tbody");
+  if (tbody) {
+    const rows = page.login_history_tail || [];
+    tbody.innerHTML = rows
+      .map((e) => {
+        const t = e.ts ? new Date(e.ts * 1000).toLocaleString() : "—";
+        return `<tr>
+          <td>${t}</td>
+          <td>${e.username || "—"}</td>
+          <td>${e.ip || "—"}</td>
+          <td class="${e.success ? "out-win" : "out-loss"}">${e.success ? "yes" : "no"}</td>
+          <td>${e.reason || "—"}</td>
+        </tr>`;
+      })
+      .join("") || `<tr><td colspan="5">No login events yet</td></tr>`;
+  }
+}
+
 function renderTradeHistory(state) {
   const page = state.trade_history || {};
   const perf = page.performance || {};
@@ -1342,8 +1385,9 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 7} · step 7.6 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · step 8.1 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
+  renderAdminAuth(state);
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
@@ -1356,23 +1400,131 @@ async function refresh() {
   renderAiAnalysis(state);
 }
 
+async function finishLogin(data) {
+  token = data.token;
+  localStorage.setItem("afp_token", token);
+  pending2fa = "";
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  await refresh();
+  setInterval(() => refresh().catch(() => {}), 15000);
+}
+
 $("loginBtn").onclick = async () => {
   try {
     $("loginErr").textContent = "";
+    const totpEl = $("totp");
+    const totpVal = totpEl && !totpEl.classList.contains("hidden") ? totpEl.value : "";
+    if (pending2fa) {
+      const data = await api("/api/login/2fa", {
+        method: "POST",
+        body: JSON.stringify({ pending_2fa_token: pending2fa, totp_code: totpVal || ($("totp") || {}).value }),
+      });
+      await finishLogin(data);
+      return;
+    }
+    const body = {
+      username: $("user").value || "admin",
+      password: $("pass").value,
+    };
+    if (totpVal) body.totp_code = totpVal;
     const data = await api("/api/login", {
       method: "POST",
-      body: JSON.stringify({ username: $("user").value || "admin", password: $("pass").value }),
+      body: JSON.stringify(body),
     });
-    token = data.token;
-    localStorage.setItem("afp_token", token);
-    $("login").classList.add("hidden");
-    $("app").classList.remove("hidden");
-    await refresh();
-    setInterval(() => refresh().catch(() => {}), 15000);
+    if (data.requires_2fa && data.pending_2fa_token) {
+      pending2fa = data.pending_2fa_token;
+      if ($("totp")) {
+        $("totp").classList.remove("hidden");
+        $("totp").focus();
+      }
+      $("loginErr").textContent = "Enter 2FA code to continue";
+      return;
+    }
+    await finishLogin(data);
   } catch (e) {
-    $("loginErr").textContent = String(e.message || e);
+    const p = e.payload || {};
+    if (p.error === "requires_2fa" && p.pending_2fa_token) {
+      pending2fa = p.pending_2fa_token;
+      if ($("totp")) {
+        $("totp").classList.remove("hidden");
+        $("totp").focus();
+      }
+      $("loginErr").textContent = "Enter 2FA code to continue";
+      return;
+    }
+    if (p.error === "login_rate_limited") {
+      $("loginErr").textContent = `Too many attempts — retry in ${p.retry_after_sec || "?"}s`;
+      return;
+    }
+    $("loginErr").textContent = String(p.error || e.message || e);
   }
 };
+
+if ($("pwSave")) {
+  $("pwSave").onclick = async () => {
+    try {
+      const r = await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: $("pwCur").value,
+          new_password: $("pwNew").value,
+        }),
+      });
+      $("pwMsg").textContent = r.ok
+        ? `Password updated · env synced=${!!(r.env_sync || {}).synced} · sessions revoked`
+        : r.error || "failed";
+      $("pwCur").value = "";
+      $("pwNew").value = "";
+    } catch (e) {
+      $("pwMsg").textContent = String((e.payload && e.payload.error) || e.message || e);
+    }
+  };
+}
+if ($("totpSetup")) {
+  $("totpSetup").onclick = async () => {
+    try {
+      const r = await api("/api/auth/2fa/setup", { method: "POST", body: "{}" });
+      $("totpSecret").textContent = r.secret
+        ? `Secret (save once): ${r.secret}`
+        : "";
+      $("totpMsg").textContent = "Scan/add secret, then enter a code to enable";
+    } catch (e) {
+      $("totpMsg").textContent = String(e.message || e);
+    }
+  };
+}
+if ($("totpEnableBtn")) {
+  $("totpEnableBtn").onclick = async () => {
+    try {
+      const r = await api("/api/auth/2fa/enable", {
+        method: "POST",
+        body: JSON.stringify({ totp_code: $("totpEnable").value }),
+      });
+      $("totpMsg").textContent = r.ok ? "2FA enabled" : r.error || "failed";
+      await refresh();
+    } catch (e) {
+      $("totpMsg").textContent = String((e.payload && e.payload.error) || e.message || e);
+    }
+  };
+}
+if ($("totpDisableBtn")) {
+  $("totpDisableBtn").onclick = async () => {
+    try {
+      const r = await api("/api/auth/2fa/disable", {
+        method: "POST",
+        body: JSON.stringify({
+          password: $("totpDisablePw").value,
+          totp_code: $("totpDisableCode").value,
+        }),
+      });
+      $("totpMsg").textContent = r.ok ? "2FA disabled" : r.error || "failed";
+      await refresh();
+    } catch (e) {
+      $("totpMsg").textContent = String((e.payload && e.payload.error) || e.message || e);
+    }
+  };
+}
 
 $("scanBtn").onclick = async () => {
   await api("/api/scan", { method: "POST", body: "{}" });

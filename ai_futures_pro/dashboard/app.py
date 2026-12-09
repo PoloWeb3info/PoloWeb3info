@@ -1,11 +1,11 @@
-"""AI Futures Pro command center — Phase 2 Admin API (FastAPI)."""
+"""AI Futures Pro command center — Phase 8 Admin API (FastAPI)."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from ai_futures_pro import __version__
 from ai_futures_pro.config.settings import load_settings
 from ai_futures_pro.dashboard.hub import Hub
-from ai_futures_pro.security.auth import AuthSessions
+from ai_futures_pro.security.auth import AUTH_FEATURES, AuthSessions
 
 # Load .env if present (simple parser — no python-dotenv dependency)
 _env = Path(os.getenv("AI_FUTURES_PRO_ROOT") or Path.cwd()) / ".env"
@@ -26,10 +26,29 @@ if _env.exists():
         os.environ.setdefault(k.strip(), v.strip())
 
 settings = load_settings()
-auth = AuthSessions(
-    settings.admin_username, settings.admin_password, settings.session_secret
-)
 hub = Hub(settings)
+
+
+def _auth_audit(kind: str, payload: dict) -> None:
+    try:
+        hub.core.audit.log_action(kind, payload)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+auth = AuthSessions(
+    settings.admin_username,
+    settings.admin_password,
+    settings.session_secret,
+    data_dir=settings.data_dir,
+    password_hash=settings.admin_password_hash or None,
+    ttl_sec=settings.session_ttl_sec,
+    max_attempts=settings.login_max_attempts,
+    window_sec=settings.login_window_sec,
+    lockout_sec=settings.login_lockout_sec,
+    env_path=settings.app_root / ".env",
+    audit_fn=_auth_audit,
+)
 app = FastAPI(title="AI Expert Futures Trading System", version=__version__)
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
@@ -38,6 +57,26 @@ app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 class LoginBody(BaseModel):
     username: str
     password: str
+    totp_code: str | None = None
+
+
+class Login2FABody(BaseModel):
+    pending_2fa_token: str
+    totp_code: str
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class TotpCodeBody(BaseModel):
+    totp_code: str
+
+
+class Disable2FABody(BaseModel):
+    password: str
+    totp_code: str
 
 
 class SelectBody(BaseModel):
@@ -92,10 +131,20 @@ def _token(authorization: str | None, x_token: str | None) -> str | None:
     return None
 
 
-def _require(authorization: str | None = None, x_session_token: str | None = None) -> None:
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for") or ""
+    if forwarded:
+        return forwarded.split(",")[0].strip() or "unknown"
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _require(authorization: str | None = None, x_session_token: str | None = None) -> str:
     tok = _token(authorization, x_session_token)
     if not auth.valid(tok):
         raise HTTPException(status_code=401, detail="unauthorized")
+    return tok or ""
 
 
 @app.on_event("startup")
@@ -120,12 +169,12 @@ def health() -> dict:
         "service": "ai-futures-pro",
         "product": "AI Expert Futures Trading System",
         "version": __version__,
-        "phase": 7,
+        "phase": 8,
         "paper_mode": settings.paper_mode,
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
-        "architecture": "phase7_admin_control_center",
-        "step": "7.6",
+        "architecture": "phase8_security_testing_launch",
+        "step": "8.1",
         "steps": [
             "3.1",
             "3.2",
@@ -155,7 +204,14 @@ def health() -> dict:
             "7.4",
             "7.5",
             "7.6",
+            "8",
+            "8.1",
         ],
+        "auth": {
+            "features": list(AUTH_FEATURES),
+            "hash_alg": "argon2id",
+            "session_ttl_sec": settings.session_ttl_sec,
+        },
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
@@ -170,10 +226,126 @@ def health() -> dict:
 
 
 @app.post("/api/login")
-def login(body: LoginBody) -> dict:
-    if not auth.verify_login(body.username, body.password):
-        raise HTTPException(status_code=401, detail="bad_credentials")
-    return {"ok": True, "token": auth.issue()}
+def login(body: LoginBody, request: Request) -> dict:
+    """Step 8.1 — Argon2id + rate limit + optional TOTP."""
+    result = auth.login(
+        body.username,
+        body.password,
+        totp_code=body.totp_code,
+        ip=_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+    if result.get("ok"):
+        return result
+    err = result.get("error") or "bad_credentials"
+    if err == "login_rate_limited":
+        raise HTTPException(
+            status_code=429,
+            detail=result,
+            headers={"Retry-After": str(result.get("retry_after_sec") or 60)},
+        )
+    if err == "requires_2fa":
+        return result
+    raise HTTPException(status_code=401, detail=result)
+
+
+@app.post("/api/login/2fa")
+def login_2fa(body: Login2FABody, request: Request) -> dict:
+    result = auth.complete_2fa(
+        body.pending_2fa_token,
+        body.totp_code,
+        ip=_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+    if result.get("ok"):
+        return result
+    raise HTTPException(status_code=401, detail=result)
+
+
+@app.post("/api/logout")
+def logout(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    tok = _token(authorization, x_session_token)
+    return auth.logout(tok, ip=_client_ip(request))
+
+
+@app.get("/api/auth/security")
+def auth_security(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.1 — Admin Authentication status."""
+    _require(authorization, x_session_token)
+    return JSONResponse(auth.snapshot())
+
+
+@app.get("/api/auth/login-history")
+def auth_login_history(
+    limit: int = Query(default=50, ge=1, le=500),
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return {
+        "ok": True,
+        "step": "8.1",
+        "entries": auth.history.recent(limit),
+    }
+
+
+@app.post("/api/auth/change-password")
+def auth_change_password(
+    body: ChangePasswordBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    result = auth.change_password(
+        current_password=body.current_password,
+        new_password=body.new_password,
+        actor=settings.admin_username,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+@app.post("/api/auth/2fa/setup")
+def auth_2fa_setup(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return auth.setup_2fa()
+
+
+@app.post("/api/auth/2fa/enable")
+def auth_2fa_enable(
+    body: TotpCodeBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    result = auth.enable_2fa(body.totp_code)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+@app.post("/api/auth/2fa/disable")
+def auth_2fa_disable(
+    body: Disable2FABody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    result = auth.disable_2fa(password=body.password, code=body.totp_code)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result)
+    return result
 
 
 @app.get("/api/state")
@@ -182,7 +354,9 @@ def state(
     x_session_token: str | None = Header(default=None),
 ) -> JSONResponse:
     _require(authorization, x_session_token)
-    return JSONResponse(hub.state())
+    st = hub.state()
+    st["admin_authentication"] = auth.snapshot()
+    return JSONResponse(st)
 
 
 @app.get("/api/control-center")
@@ -346,9 +520,9 @@ def architecture(
     st = hub.state()
     return {
         "ok": True,
-        "phase": st.get("phase") or 7,
+        "phase": st.get("phase") or 8,
         "version": st.get("version"),
-        "step": "7.6",
+        "step": "8.1",
         "steps": [
             "3.1",
             "3.2",
@@ -378,6 +552,8 @@ def architecture(
             "7.4",
             "7.5",
             "7.6",
+            "8",
+            "8.1",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -650,6 +826,24 @@ def architecture(
             "snapshot": st.get("trade_history"),
             "profitability_promised": False,
             "rule": "history_supports_strategy_keep_or_disable_decisions",
+        },
+        "admin_authentication": {
+            "step": "8.1",
+            "engine": "admin_auth_v1",
+            "endpoint": "/api/auth/security",
+            "features": list(AUTH_FEATURES),
+            "actions": [
+                "POST /api/login",
+                "POST /api/login/2fa",
+                "POST /api/logout",
+                "POST /api/auth/change-password",
+                "POST /api/auth/2fa/setup",
+                "POST /api/auth/2fa/enable",
+                "POST /api/auth/2fa/disable",
+                "GET /api/auth/login-history",
+            ],
+            "snapshot": st.get("admin_authentication") or auth.snapshot(),
+            "rule": "password_change_syncs_env_hash_and_clears_plaintext",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

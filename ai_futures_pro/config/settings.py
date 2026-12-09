@@ -32,7 +32,12 @@ def _int(name: str, default: int) -> int:
 class Settings:
     admin_username: str
     admin_password: str
+    admin_password_hash: str
     session_secret: str
+    session_ttl_sec: int
+    login_max_attempts: int
+    login_window_sec: int
+    login_lockout_sec: int
     dashboard_host: str
     dashboard_port: int
     trading_enabled: bool
@@ -82,8 +87,15 @@ def load_settings() -> Settings:
         marker.write_text(f"{namespace}\n", encoding="utf-8")
     return Settings(
         admin_username=(os.getenv("BOT_ADMIN_USERNAME") or "admin").strip(),
+        # Bootstrap plaintext only — prefer BOT_ADMIN_PASSWORD_HASH / admin_auth.json
         admin_password=(os.getenv("BOT_ADMIN_PASSWORD") or "changeme").strip(),
+        admin_password_hash=(os.getenv("BOT_ADMIN_PASSWORD_HASH") or "").strip(),
         session_secret=(os.getenv("BOT_SESSION_SECRET") or "dev-session-secret").strip(),
+        # Step 8.1 — session expiration (default 8h)
+        session_ttl_sec=max(300, _int("BOT_SESSION_TTL_SEC", 28800)),
+        login_max_attempts=max(3, min(20, _int("BOT_LOGIN_MAX_ATTEMPTS", 5))),
+        login_window_sec=max(60, _int("BOT_LOGIN_WINDOW_SEC", 900)),
+        login_lockout_sec=max(60, _int("BOT_LOGIN_LOCKOUT_SEC", 900)),
         dashboard_host=(os.getenv("DASHBOARD_HOST") or "0.0.0.0").strip(),
         dashboard_port=_int("DASHBOARD_PORT", 8080),
         trading_enabled=_bool("BOT_TRADING_ENABLED", False),

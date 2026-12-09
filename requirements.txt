@@ -3,6 +3,8 @@ uvicorn[standard]>=0.27
 httpx>=0.27
 websockets>=12
 pytest>=8.0
+argon2-cffi>=23.1.0
+pyotp>=2.9.0
 # Optional (2GB droplet defaults to SQLite + in-memory cache):
 # redis>=5.0
 # psycopg[binary]>=3.1

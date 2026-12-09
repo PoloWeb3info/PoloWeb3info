@@ -42,7 +42,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.7.5"
+    VERSION = "0.8.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -208,6 +208,7 @@ class CoreOrchestrator:
             "Strategy Management 7.4": self.strategies.name,
             "Risk Control Center 7.5": self.risk_controls.name,
             "Trade History & Performance 7.6": self.trade_history.name,
+            "Admin Authentication 8.1": "admin_auth_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -1166,8 +1167,8 @@ class CoreOrchestrator:
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
-                "phase": 7,
-                "architecture": "phase7_admin_control_center",
+                "phase": 8,
+                "architecture": "phase8_security_testing_launch",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),

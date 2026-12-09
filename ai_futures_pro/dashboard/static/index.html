@@ -4,15 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=13" />
+  <link rel="stylesheet" href="/static/app.css?v=14" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 7 — Control · Analysis · Live · Strategies · Risk · History</p>
+    <p class="eyebrow">Phase 8 — Security · Testing · Production Launch</p>
     <h1>AI Expert Futures Trading System</h1>
-    <p class="sub">Greenfield · paper-first · full bot control center</p>
+    <p class="sub">Argon2id · secure session · 2FA · rate limit · paper</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
+    <input id="totp" type="text" inputmode="numeric" placeholder="2FA code (if enabled)" autocomplete="one-time-code" class="hidden" />
     <button id="loginBtn">Enter Command Center</button>
     <p id="loginErr" class="err"></p>
   </div>
@@ -20,9 +21,9 @@
   <div id="app" class="hidden">
     <header>
       <div>
-        <p class="eyebrow">Phase 7 — Complete Admin Dashboard</p>
+        <p class="eyebrow">Phase 8 — Security first · Admin Control Center</p>
         <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">Control · Analysis · Live · Strategies · Risk · History · paper</p>
+        <p class="sub">Auth · Control · Analysis · Live · Strategies · Risk · History · paper</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -31,6 +32,51 @@
         <div><span>Risk</span><strong id="risk">Normal</strong></div>
       </div>
     </header>
+
+    <section class="admin-auth" id="adminAuth" aria-label="Admin Authentication">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.1 — Admin Authentication</p>
+          <h2>Security</h2>
+          <p id="authMeta" class="muted">Argon2id · session TTL · 2FA · rate limit · login history</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Hash</span><strong id="authHash">argon2id</strong></div>
+          <div><span>2FA</span><strong id="auth2fa">—</strong></div>
+          <div><span>Sessions</span><strong id="authSessions">—</strong></div>
+          <div><span>TTL</span><strong id="authTtl">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Change password</h3>
+          <input id="pwCur" type="password" placeholder="Current password" autocomplete="current-password" />
+          <input id="pwNew" type="password" placeholder="New password (min 12)" autocomplete="new-password" />
+          <button type="button" id="pwSave">Update password</button>
+          <p id="pwMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell">
+          <h3>Two-factor (TOTP)</h3>
+          <button type="button" id="totpSetup">Setup 2FA</button>
+          <input id="totpEnable" type="text" inputmode="numeric" placeholder="Confirm code to enable" />
+          <button type="button" id="totpEnableBtn">Enable 2FA</button>
+          <input id="totpDisablePw" type="password" placeholder="Password to disable" />
+          <input id="totpDisableCode" type="text" inputmode="numeric" placeholder="TOTP to disable" />
+          <button type="button" id="totpDisableBtn" class="danger">Disable 2FA</button>
+          <p id="totpMsg" class="muted"></p>
+          <p id="totpSecret" class="muted" style="word-break:break-all;font-size:.75rem"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Login history</h3>
+          <table class="th-table" id="loginHistTable">
+            <thead>
+              <tr><th>Time</th><th>User</th><th>IP</th><th>OK</th><th>Reason</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
 
     <section class="control-center" aria-label="Admin Control Center">
       <div class="cc-head">
@@ -392,6 +438,6 @@
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=29"></script>
+  <script src="/static/app.js?v=30"></script>
 </body>
 </html>
