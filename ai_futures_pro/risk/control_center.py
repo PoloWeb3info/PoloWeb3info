@@ -28,11 +28,12 @@ RISK_CONTROL_FIELDS = (
 )
 
 DEFAULT_LIMITS: dict[str, Any] = {
+    # Step 8.5 — $300 conservative starting profile
     "maximum_risk_per_trade_pct": 0.5,
     "maximum_daily_loss_pct": 2.0,
-    "maximum_open_positions": 3,
-    "maximum_concurrent_exposure_pct": 50.0,  # % of capital in used margin
-    "maximum_leverage": 5.0,
+    "maximum_open_positions": 2,
+    "maximum_concurrent_exposure_pct": 40.0,  # % of capital in used margin
+    "maximum_leverage": 3.0,
     "maximum_spread_bps": 8.0,
     "maximum_slippage_bps": 15.0,
     "maximum_consecutive_losses": 3,

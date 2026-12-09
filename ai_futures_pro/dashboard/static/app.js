@@ -883,6 +883,61 @@ function renderAdminAuth(state) {
   }
 }
 
+function renderProductionLaunch(state) {
+  const page = state.production_launch || {};
+  const cfg = page.conservative_300 || {};
+  if ($("launchStage")) $("launchStage").textContent = page.stage || "—";
+  if ($("launchLive")) {
+    $("launchLive").textContent = page.live_trading_enabled ? "ON" : "Disabled";
+  }
+  if ($("launchRisk")) {
+    $("launchRisk").textContent =
+      cfg.maximum_risk_per_trade_usdt != null ? `$${cfg.maximum_risk_per_trade_usdt}` : "$1.50";
+  }
+  if ($("launchDaily")) {
+    $("launchDaily").textContent =
+      cfg.maximum_daily_loss_usdt != null ? `$${cfg.maximum_daily_loss_usdt}` : "$6";
+  }
+  if ($("launchLev")) $("launchLev").textContent = `${cfg.maximum_leverage ?? 3}x`;
+  if ($("launchPos")) $("launchPos").textContent = String(cfg.maximum_open_positions ?? 2);
+  if ($("launchMeta")) {
+    $("launchMeta").textContent =
+      `${(page.stage_meta || {}).label || page.stage || "—"} · live initially off · selective · no martingale`;
+  }
+  if ($("launchNote")) {
+    $("launchNote").textContent =
+      cfg.note ||
+      "Proposed initial limits — not a profit guarantee. Daily loss hit blocks new trades.";
+  }
+  const tbody = $("launchTable") && $("launchTable").querySelector("tbody");
+  if (tbody) {
+    const rows = page.sequence || [];
+    tbody.innerHTML = rows
+      .map((r) => `<tr>
+        <td>${r.order}</td>
+        <td>${r.label}</td>
+        <td class="${r.current ? "out-win" : ""}">${r.current ? "←" : r.completed ? "done" : "—"}</td>
+        <td>${r.live_orders ? (r.requires_user_yes ? "needs yes" : "yes") : "no"}</td>
+        <td>${r.description || "—"}</td>
+      </tr>`)
+      .join("") || `<tr><td colspan="5">—</td></tr>`;
+  }
+}
+
+async function launchReapplyRisk() {
+  try {
+    const r = await api("/api/launch/conservative-risk", { method: "POST", body: "{}" });
+    if ($("launchMsg")) {
+      $("launchMsg").textContent = r.ok
+        ? `Conservative $300 limits applied · lev ${((r.patch || {}).maximum_leverage) ?? 3}x`
+        : r.error || "failed";
+    }
+  } catch (e) {
+    if ($("launchMsg")) $("launchMsg").textContent = String(e.message || e);
+  }
+  await refresh();
+}
+
 function renderTesting(state) {
   const page = state.testing || {};
   const last = page.last_run || {};
@@ -1523,12 +1578,13 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 8} · step 8.4 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 8} · step 8.5 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderAdminAuth(state);
   renderApiSecurity(state);
   renderWsReliability(state);
   renderTesting(state);
+  renderProductionLaunch(state);
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
@@ -1626,6 +1682,7 @@ if ($("wsReconcileBtn")) $("wsReconcileBtn").onclick = () => wsReconcile();
 if ($("wsReconnectBtn")) $("wsReconnectBtn").onclick = () => wsReconnect();
 if ($("wsDisconnectBtn")) $("wsDisconnectBtn").onclick = () => wsDisconnectSim();
 if ($("testRunAll")) $("testRunAll").onclick = () => testingRunAll();
+if ($("launchReapply")) $("launchReapply").onclick = () => launchReapplyRisk();
 if ($("totpSetup")) {
   $("totpSetup").onclick = async () => {
     try {

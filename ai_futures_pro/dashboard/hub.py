@@ -138,3 +138,12 @@ class Hub:
 
     def run_testing(self, suite: str | None = None) -> dict[str, Any]:
         return self.core.run_testing(suite=suite)
+
+    def production_launch_snapshot(self) -> dict[str, Any]:
+        return self.core.production_launch_snapshot()
+
+    def advance_launch_stage(self, target: str) -> dict[str, Any]:
+        return self.core.advance_launch_stage(target)
+
+    def reapply_conservative_risk(self) -> dict[str, Any]:
+        return self.core.reapply_conservative_risk()

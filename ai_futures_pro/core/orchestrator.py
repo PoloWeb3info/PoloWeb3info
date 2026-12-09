@@ -31,6 +31,7 @@ from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.market_data.engine import MarketDataEngine
 from ai_futures_pro.market_data.ws_reliability import WebSocketReliability
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
+from ai_futures_pro.launch.production import ProductionLaunch
 from ai_futures_pro.testing.center import TestingCenter
 from ai_futures_pro.positions.manager import PositionManager
 from ai_futures_pro.price_action.engine import PriceActionEngine
@@ -46,7 +47,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.3"
+    VERSION = "0.8.4"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -98,6 +99,14 @@ class CoreOrchestrator:
             live_armed=settings.live_armed,
             controlled_live_allowed=settings.controlled_live_test_allowed,
         )
+        # Step 8.5 — Production Launch sequence ($300 conservative, live off)
+        self.launch = ProductionLaunch(
+            data_dir=settings.data_dir,
+            paper_mode=settings.paper_mode,
+            trading_enabled=settings.trading_enabled,
+            live_armed=settings.live_armed,
+            user_live_yes=False,  # hard rule: never without explicit yes
+        )
 
         self.market_data = MarketDataEngine(self.client, self.cache)
         self.candles = CandleEngine()
@@ -136,7 +145,8 @@ class CoreOrchestrator:
             position_mode="ONE_WAY",
             leverage=settings.position_leverage,
         )
-        self.execution_safety = TradeExecutionSafety()
+        # Step 8.5 — unlimited averaging disabled in conservative profile
+        self.execution_safety = TradeExecutionSafety(allow_add_to_same_side=False)
         self.execution = ExecutionEngine(
             self.broker,
             live_armed=settings.live_armed,
@@ -214,6 +224,24 @@ class CoreOrchestrator:
         self.testing.run_recovery_fn = lambda trigger: self.run_position_recovery(
             trigger=trigger
         )
+        # Step 8.5 — apply $300 conservative risk limits (proposed initial, not a guarantee)
+        try:
+            self.launch.apply_to_risk_center(
+                self.risk_controls, capital=float(settings.initial_capital_usdt)
+            )
+            self.risk.risk_per_trade_pct = float(
+                self.risk_controls.limits.get("maximum_risk_per_trade_pct", 0.5)
+            )
+            self.risk.max_risk_per_trade_pct = self.risk.risk_per_trade_pct
+            self.risk.max_daily_loss_pct = float(
+                self.risk_controls.limits.get("maximum_daily_loss_pct", 2.0)
+            )
+            self.risk.leverage = float(
+                self.risk_controls.limits.get("maximum_leverage", 3.0)
+            )
+            self.broker.leverage = self.risk.leverage
+        except Exception:  # noqa: BLE001
+            pass
 
     def _architecture_map(self) -> dict[str, str]:
         return {
@@ -261,6 +289,7 @@ class CoreOrchestrator:
             "API Security 8.2": "api_security_v1",
             "WebSocket Reliability 8.3": self.ws_reliability.name,
             "Testing Center 8.4": self.testing.name,
+            "Production Launch 8.5": self.launch.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -811,6 +840,29 @@ class CoreOrchestrator:
             {"passed": report.get("passed"), "total": report.get("total"), "ok": report.get("ok")},
         )
         return report
+
+    def production_launch_snapshot(self) -> dict[str, Any]:
+        return self.launch.snapshot(capital=float(self.broker.capital))
+
+    def advance_launch_stage(self, target: str) -> dict[str, Any]:
+        result = self.launch.advance_stage(target, actor="admin_api")
+        self.audit.log_action("launch_stage", result)
+        return result
+
+    def reapply_conservative_risk(self) -> dict[str, Any]:
+        result = self.launch.apply_to_risk_center(
+            self.risk_controls,
+            capital=float(self.broker.capital),
+            force=True,
+        )
+        lim = self.risk_controls.limits
+        self.risk.risk_per_trade_pct = float(lim.get("maximum_risk_per_trade_pct", 0.5))
+        self.risk.max_risk_per_trade_pct = self.risk.risk_per_trade_pct
+        self.risk.max_daily_loss_pct = float(lim.get("maximum_daily_loss_pct", 2.0))
+        self.risk.leverage = float(lim.get("maximum_leverage", 3.0))
+        self.broker.leverage = self.risk.leverage
+        self.audit.log_action("conservative_risk_reapplied", result)
+        return result
 
     def _exchange_api_ping(self, *, force: bool = False) -> tuple[bool | None, str | None]:
         """Cache public exchange_info ping so /api/state does not hammer Binance."""
@@ -1414,6 +1466,9 @@ class CoreOrchestrator:
                 "api_security": self.api_security.snapshot(),
                 "websocket_reliability": self.ws_reliability.snapshot(),
                 "testing": self.testing.snapshot(),
+                "production_launch": self.launch.snapshot(
+                    capital=float(self.broker.capital)
+                ),
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1451,6 +1506,35 @@ class CoreOrchestrator:
                     "ws_gate": ws_gate,
                     "assumed_success": False,
                     "rule": "no_new_trades_on_stale_ws_price_or_position_data",
+                }
+            # Step 8.5 — launch stage + correlated combined risk + daily loss
+            capital = float(self.broker.capital)
+            risk_pct = float(
+                self.risk_controls.limits.get(
+                    "maximum_risk_per_trade_pct", self.risk.risk_per_trade_pct
+                )
+            )
+            candidate_risk = capital * risk_pct / 100.0
+            daily_ok = bool(self.risk.daily_ok(equity=capital))
+            sym = self.selected or (
+                (self.detail or {}).get("report") or {}
+            ).get("symbol")
+            launch_gate = self.launch.trade_gate(
+                open_positions=self.broker.open_positions_dicts(),
+                candidate_symbol=str(sym) if sym else None,
+                candidate_risk_usdt=candidate_risk if sym else None,
+                capital=capital,
+                daily_loss_ok=daily_ok,
+                enabled_strategies=len(self.strategies.enabled_ids()),
+            )
+            if not launch_gate.get("allowed"):
+                return {
+                    "ok": False,
+                    "error": "production_launch_gate_blocked",
+                    "step": "8.5",
+                    "launch_gate": launch_gate,
+                    "assumed_success": False,
+                    "rule": "daily_loss_and_correlated_combined_risk_block_new_trades",
                 }
             # Step 8.2 — withdrawal disabled + futures-only permissions
             try:

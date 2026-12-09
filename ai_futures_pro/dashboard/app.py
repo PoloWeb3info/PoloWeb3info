@@ -18,6 +18,7 @@ from ai_futures_pro.dashboard.hub import Hub
 from ai_futures_pro.security.api_security import client_ip_from_headers
 from ai_futures_pro.security.auth import AUTH_FEATURES, AuthSessions
 from ai_futures_pro.security.redact import install_redacting_filter, sanitize_mapping
+from ai_futures_pro.launch.production import LAUNCH_STAGES
 from ai_futures_pro.testing.center import TESTING_SUITES
 
 # Load .env if present (simple parser — no python-dotenv dependency)
@@ -247,7 +248,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase8_security_testing_launch",
-        "step": "8.4",
+        "step": "8.5",
         "steps": [
             "3.1",
             "3.2",
@@ -282,6 +283,7 @@ def health() -> dict:
             "8.2",
             "8.3",
             "8.4",
+            "8.5",
         ],
         "auth": {
             "features": list(AUTH_FEATURES),
@@ -307,6 +309,11 @@ def health() -> dict:
             "suites": list(TESTING_SUITES),
             "controlled_live_allowed": settings.controlled_live_test_allowed,
             "live_order_placed": False,
+        },
+        "production_launch": {
+            "stage": hub.core.launch.stage,
+            "live_trading_initially": False,
+            "stages": list(LAUNCH_STAGES),
         },
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -455,7 +462,46 @@ def state(
     st["api_security"] = hub.api_security_snapshot()
     st["websocket_reliability"] = hub.websocket_reliability()
     st["testing"] = hub.testing_snapshot()
+    st["production_launch"] = hub.production_launch_snapshot()
     return _safe_json(st)
+
+
+class LaunchStageBody(BaseModel):
+    target: str
+
+
+@app.get("/api/launch")
+def launch_status(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 8.5 — Production Launch sequence + $300 conservative profile."""
+    _require(authorization, x_session_token)
+    return _safe_json({"ok": True, **hub.production_launch_snapshot()})
+
+
+@app.post("/api/launch/stage")
+def launch_advance(
+    body: LaunchStageBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Advance launch stage. Live Pilot/Production require explicit user yes."""
+    _require_admin(authorization, x_session_token)
+    result = hub.advance_launch_stage(body.target)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result)
+    return _safe_json(result)
+
+
+@app.post("/api/launch/conservative-risk")
+def launch_conservative_risk(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Re-apply $300 conservative risk limits (admin)."""
+    _require_admin(authorization, x_session_token)
+    return _safe_json({"ok": True, "step": "8.5", **hub.reapply_conservative_risk()})
 
 
 class TestingRunBody(BaseModel):
@@ -1139,6 +1185,19 @@ def architecture(
             "actions": ["GET /api/testing", "POST /api/testing/run"],
             "snapshot": st.get("testing") or hub.testing_snapshot(),
             "rule": "controlled_live_requires_explicit_yes_no_auto_live_orders",
+        },
+        "production_launch": {
+            "step": "8.5",
+            "engine": "production_launch_v1",
+            "endpoint": "/api/launch",
+            "sequence": list(LAUNCH_STAGES),
+            "actions": [
+                "GET /api/launch",
+                "POST /api/launch/stage",
+                "POST /api/launch/conservative-risk",
+            ],
+            "snapshot": st.get("production_launch") or hub.production_launch_snapshot(),
+            "rule": "live_disabled_until_user_yes_conservative_300_not_profit_guarantee",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

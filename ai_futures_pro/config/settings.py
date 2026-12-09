@@ -109,7 +109,8 @@ def load_settings() -> Settings:
         max_daily_loss_pct=_float("BOT_MAX_DAILY_LOSS_PCT", 2.0),
         # Step 6.1 — paper default 0.5% risk per trade
         risk_per_trade_pct=max(0.05, min(2.0, _float("BOT_RISK_PER_TRADE_PCT", 0.5))),
-        position_leverage=max(1.0, min(20.0, _float("BOT_POSITION_LEVERAGE", 5.0))),
+        # Step 8.5 — conservative $300 profile default leverage 3x
+        position_leverage=max(1.0, min(20.0, _float("BOT_POSITION_LEVERAGE", 3.0))),
         initial_capital_usdt=_float("BOT_INITIAL_CAPITAL_USDT", 300.0),
         futures_rest=(os.getenv("BINANCE_FUTURES_REST") or "https://fapi.binance.com").rstrip(
             "/"
@@ -130,7 +131,8 @@ def load_settings() -> Settings:
         # Step 8.4 — controlled live test still requires user yes + live_armed
         controlled_live_test_allowed=_bool("BOT_CONTROLLED_LIVE_TEST_ALLOWED", False),
         scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 40))),
-        watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 8))),
+        # Step 8.5 — maximum coins watched 10
+        watchlist_size=max(5, min(10, _int("WATCHLIST_SIZE", 10))),
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
         min_quote_volume_usdt=_float("MIN_QUOTE_VOLUME_USDT", 1_000_000.0),
         primary_timeframe=(os.getenv("PRIMARY_TIMEFRAME") or "15m").strip(),
