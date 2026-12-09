@@ -21,7 +21,7 @@ class PusherBridge:
         app_id: str = "",
         key: str = "",
         secret: str = "",
-        cluster: str = "mt1",
+        cluster: str = "",
     ):
         def _env(*names: str) -> str:
             for n in names:
@@ -33,6 +33,7 @@ class PusherBridge:
         self.app_id = (app_id or _env("app_id", "PUSHER_APP_ID")).strip()
         self.key = (key or _env("key", "PUSHER_KEY")).strip()
         self.secret = (secret or _env("secret", "PUSHER_SECRET")).strip()
+        # Empty constructor default must not mask env (cluster=ap1 etc.)
         self.cluster = (cluster or _env("cluster", "PUSHER_CLUSTER") or "mt1").strip()
         self._last: dict[str, Any] | None = None
 
