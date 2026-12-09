@@ -1,8 +1,8 @@
 """Durable signal place ledger — one signal_id → one trade forever.
 
-After a successful place (or entry-zone miss consume), that ``signal_id``
-stays blocked until a **new** VBR break id appears. The legacy soft 10-minute
-re-place window is removed.
+Place ids are per **1m confirm** (``SIDE:vbr_break:<break>:1m:<confirm>``).
+A new 1m candle on the same 1h break gets a new id and may place again.
+Legacy soft 10-minute re-place window is removed.
 """
 
 from __future__ import annotations

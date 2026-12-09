@@ -227,13 +227,16 @@ class BotHub:
 
     @staticmethod
     def _break_time_from_signal_id(signal_id: Any) -> float | None:
-        """Parse ``BUY:vbr_break:<unix>`` → break candle open time."""
+        """Parse ``BUY:vbr_break:<break>`` or ``…:vbr_break:<break>:1m:<confirm>``."""
         sid = str(signal_id or "").strip()
         if ":vbr_break:" not in sid:
             return None
         try:
-            return float(sid.rsplit(":", 1)[-1])
-        except ValueError:
+            # SIDE:vbr_break:BREAK[:1m:CONFIRM]
+            parts = sid.split(":")
+            idx = parts.index("vbr_break")
+            return float(parts[idx + 1])
+        except (ValueError, IndexError):
             return None
 
     def _entry_marker_time(self, trade: dict[str, Any], analysis: dict[str, Any]) -> float | None:
@@ -1329,7 +1332,7 @@ class BotHub:
                 place_note = (
                     "place_ready"
                     if decision.ok
-                    else "signal_ok_wait_place_zone"
+                    else str(decision.reason or "signal_1m_pending_gates")
                 )
                 await self.push_signal(
                     {

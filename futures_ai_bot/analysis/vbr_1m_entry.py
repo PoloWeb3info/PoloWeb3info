@@ -327,11 +327,16 @@ def apply_1m_entry_gate(
                 "side": side,
             }
         )
+        confirm_t = int(hit["time"])
+        break_t = int(snap.break_time or after or confirm_t)
+        # One-place key is per 1m confirm — not the whole 1h break
+        place_sid = f"{side}:vbr_break:{break_t}:1m:{confirm_t}"
         return replace(
             snap,
             ok=True,
-            confirm_time=int(hit["time"]),
+            confirm_time=confirm_t,
             confirm_tf=label,
+            signal_id=place_sid,
             notes=tuple(
                 [
                     *snap.notes,
@@ -340,6 +345,7 @@ def apply_1m_entry_gate(
                     "signal_1m_ok",
                     "signal_1m_only",
                     "place_same_1m_candle",
+                    "one_place_per_1m",
                 ]
             ),
             markers=markers,
@@ -430,6 +436,9 @@ def apply_1m_entry_gate(
         score = 84.0
         if float(snap.break_volume_ratio or 0) >= 2.0:
             score += 4.0
+        confirm_t = int(hit["time"])
+        break_t = int(snap.break_time or after or confirm_t)
+        place_sid = f"{side}:vbr_break:{break_t}:1m:{confirm_t}"
         return replace(
             snap,
             ok=True,
@@ -446,13 +455,15 @@ def apply_1m_entry_gate(
                     "signal_1m_ok",
                     "signal_1m_only",
                     "place_same_1m_candle",
+                    "one_place_per_1m",
                     f"vol={float(snap.break_volume_ratio or 0):.2f}",
                 ]
             ),
             score=round(min(96.0, score), 1),
             retest_time=int(hit["touch_time"]),
-            confirm_time=int(hit["time"]),
+            confirm_time=confirm_t,
             confirm_tf=retouch_tf,
+            signal_id=place_sid,
             markers=markers,
         )
 
