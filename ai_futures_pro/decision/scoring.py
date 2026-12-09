@@ -79,13 +79,17 @@ def _score_market_structure(report: dict[str, Any], decision: str) -> dict[str, 
         raw -= 20
         notes.append("structure_against_side")
 
-    if flags.get("bos") or flags.get("BOS") or ms.get("event") in {"bos", "BOS"}:
+    event_u = str(ms.get("event") or ms.get("last_event") or "").upper()
+    if flags.get("bos") or flags.get("BOS") or "BOS" in event_u:
         raw += 8
         notes.append("bos")
-    if flags.get("choch") or flags.get("CHoCH") or ms.get("event") in {"choch", "CHoCH"}:
+    if flags.get("choch") or flags.get("CHoCH") or "CHOCH" in event_u:
         raw += 5
         notes.append("choch")
-    if "trend" in regime or regime in {"trending", "impulse"}:
+    if flags.get("trend_continuation"):
+        raw += 4
+        notes.append("continuation")
+    if "trend" in regime or regime in {"trending", "impulse", "bullish", "bearish"}:
         raw += 5
 
     return {"raw": _clamp(raw), "notes": notes, "bias": bias}
@@ -115,16 +119,43 @@ def _score_price_action_candle(report: dict[str, Any], decision: str) -> dict[st
             notes.append("candle_bias_mismatch")
         raw += min(15.0, _f(pc.get("score")) / 8.0)
 
-    mood = (psych.get("mood") or psych.get("label") or "").lower()
+    mood = (
+        psych.get("mood")
+        or psych.get("label")
+        or psych.get("side")
+        or ""
+    ).lower()
     if decision == "LONG" and any(k in mood for k in ("bull", "demand", "absorption")):
         raw += 8
+        notes.append("psych_bull")
     if decision == "SHORT" and any(k in mood for k in ("bear", "supply", "distribution")):
         raw += 8
+        notes.append("psych_bear")
+    # Close-location strength when classic patterns are absent
+    buyer = _f(psych.get("buyer_strength"), default=-1.0)
+    seller = _f(psych.get("seller_strength"), default=-1.0)
+    if decision == "LONG" and buyer >= 0.55:
+        raw += 10
+        notes.append("buyer_strength")
+    elif decision == "SHORT" and seller >= 0.55:
+        raw += 10
+        notes.append("seller_strength")
 
     patterns = report.get("patterns") or behavior.get("patterns") or []
     if patterns:
         raw += min(10.0, 3.0 * len(patterns))
         notes.append(f"patterns={len(patterns)}")
+    elif not pc.get("usable"):
+        # Still credit clear rejection / momentum flags from anatomy psychology
+        if decision == "LONG" and psych.get("rejection_down"):
+            raw += 8
+            notes.append("rejection_down")
+        if decision == "SHORT" and psych.get("rejection_up"):
+            raw += 8
+            notes.append("rejection_up")
+        if psych.get("momentum"):
+            raw += 4
+            notes.append("momentum_candle")
 
     return {"raw": _clamp(raw), "notes": notes}
 
@@ -151,17 +182,44 @@ def _score_trend_momentum(report: dict[str, Any], decision: str) -> dict[str, An
         raw -= 15
         notes.append("tech_against_side")
 
+    opp = (cls.get("opportunity") or "").upper()
     if alignment == "aligned_trend":
-        if cls.get("opportunity") == decision or decision == "WAIT":
+        if opp == decision or decision == "WAIT":
             raw += 20
             notes.append("mtf_aligned")
         else:
             raw -= 10
     elif alignment == "partial_align":
-        raw += 10
+        if opp == decision or decision == "WAIT":
+            raw += 12
+            notes.append("mtf_partial")
+        else:
+            raw += 4
     elif alignment == "counter_trend":
-        raw -= 25
-        notes.append("mtf_counter_trend")
+        # Counter-HTF is tradeable at reduced size — don't nuke the whole category
+        if opp == decision:
+            raw -= 8
+            notes.append("mtf_counter_trend_ok")
+        else:
+            raw -= 20
+            notes.append("mtf_counter_trend")
+    elif alignment == "no_setup":
+        # Entry TF may still confirm even when classifier says wait
+        readings = mtf.get("readings") or mtf.get("stack") or []
+        entry = None
+        for row in readings if isinstance(readings, list) else []:
+            if str(row.get("timeframe") or "").lower() in {"15m", "15"}:
+                entry = row
+                break
+        ev = str((entry or {}).get("structure_event") or "").upper()
+        if decision == "LONG" and ("BOS_UP" in ev.replace(" ", "_") or "CHOCH_UP" in ev.replace(" ", "_")):
+            raw += 8
+            notes.append("entry_tf_bos_long")
+        elif decision == "SHORT" and (
+            "BOS_DOWN" in ev.replace(" ", "_") or "CHOCH_DOWN" in ev.replace(" ", "_")
+        ):
+            raw += 8
+            notes.append("entry_tf_bos_short")
 
     return {"raw": _clamp(raw), "notes": notes, "alignment": alignment}
 
@@ -181,10 +239,18 @@ def _score_liquidity(report: dict[str, Any], decision: str) -> dict[str, Any]:
         notes.append("touch_only_blocked")
 
     sweeps = liq.get("sweeps") or []
-    if decision == "LONG" and any(s.get("side") == "bullish_sweep" for s in sweeps):
+    if decision == "LONG" and any(
+        (s.get("side") or "").startswith("bull") or s.get("side") == "bullish_sweep"
+        for s in sweeps
+        if isinstance(s, dict)
+    ):
         raw += 18
         notes.append("bullish_sweep")
-    if decision == "SHORT" and any(s.get("side") == "bearish_sweep" for s in sweeps):
+    if decision == "SHORT" and any(
+        (s.get("side") or "").startswith("bear") or s.get("side") == "bearish_sweep"
+        for s in sweeps
+        if isinstance(s, dict)
+    ):
         raw += 18
         notes.append("bearish_sweep")
 
@@ -195,8 +261,24 @@ def _score_liquidity(report: dict[str, Any], decision: str) -> dict[str, Any]:
     zone = (liq.get("premium_discount") or sm.get("premium_discount") or {}).get("zone")
     if decision == "LONG" and zone in {"discount", "equilibrium"}:
         raw += 8
+        notes.append(f"zone={zone}")
     if decision == "SHORT" and zone in {"premium", "equilibrium"}:
         raw += 8
+        notes.append(f"zone={zone}")
+
+    # Soft credit when OB/FVG analysis is present (even before sweep confirm)
+    obs = liq.get("order_blocks") or sm.get("order_blocks") or []
+    fvgs = liq.get("fair_value_gaps") or sm.get("fair_value_gaps") or []
+    if obs:
+        raw += min(8.0, 2.0 * len(obs))
+        notes.append(f"order_blocks={len(obs)}")
+    if fvgs:
+        unfilled = [f for f in fvgs if isinstance(f, dict) and f.get("unfilled")]
+        raw += min(6.0, 1.5 * len(fvgs))
+        if unfilled:
+            notes.append(f"fvg_unfilled={len(unfilled)}")
+        else:
+            notes.append(f"fvg={len(fvgs)}")
 
     return {"raw": _clamp(raw), "notes": notes}
 
@@ -228,18 +310,31 @@ def _score_futures_intelligence(report: dict[str, Any], decision: str) -> dict[s
     book = fi.get("order_book") or {}
     funding = fi.get("funding") or {}
     oi = fi.get("oi") or {}
+    ls = fi.get("long_short_ratio") or fi.get("long_short") or {}
+    book_side = (book.get("side") or book.get("imbalance_side") or "").lower()
+    if not book_side:
+        imb = _f(book.get("imbalance"), default=0.0)
+        if imb > 0.05:
+            book_side = "bid_heavy"
+        elif imb < -0.05:
+            book_side = "ask_heavy"
 
     if decision == "LONG":
         if taker.get("aggressor") == "buyers":
             raw += 12
             notes.append("taker_buyers")
-        if cvd.get("bias") == "buy":
+        if cvd.get("bias") in {"buy", "buyers", "bullish"}:
             raw += 10
-        if book.get("side") == "bid_heavy":
+            notes.append("cvd_buy")
+        if book_side == "bid_heavy":
             raw += 8
-        if oi.get("direction") == "increasing":
+            notes.append("book_bid")
+        if oi.get("direction") in {"increasing", "up"}:
             raw += 8
             notes.append("oi_up")
+        if (ls.get("bias") or "").lower() in {"short_heavy", "shorts"}:
+            raw += 4
+            notes.append("ls_contrarian")
         fr = funding.get("last_funding_rate")
         if fr is not None and _f(fr) > 0.0005:
             raw -= 12
@@ -248,13 +343,18 @@ def _score_futures_intelligence(report: dict[str, Any], decision: str) -> dict[s
         if taker.get("aggressor") == "sellers":
             raw += 12
             notes.append("taker_sellers")
-        if cvd.get("bias") == "sell":
+        if cvd.get("bias") in {"sell", "sellers", "bearish"}:
             raw += 10
-        if book.get("side") == "ask_heavy":
+            notes.append("cvd_sell")
+        if book_side == "ask_heavy":
             raw += 8
-        if oi.get("direction") == "increasing":
+            notes.append("book_ask")
+        if oi.get("direction") in {"increasing", "up"}:
             raw += 8
             notes.append("oi_up")
+        if (ls.get("bias") or "").lower() in {"long_heavy", "longs"}:
+            raw += 4
+            notes.append("ls_contrarian")
         fr = funding.get("last_funding_rate")
         if fr is not None and _f(fr) < -0.0005:
             raw -= 12
@@ -368,8 +468,12 @@ def _score_volatility_risk(report: dict[str, Any], decision: str) -> dict[str, A
     elif risk_class == "reduced_size":
         raw += 5
     elif risk_class == "counter_trend_elevated":
-        raw -= 30
+        # Size already cut via risk_size_mult — don't double-nuke the whole score
+        raw -= 12
         notes.append("counter_trend_elevated")
+    elif risk_class in {"none", "", None}:
+        raw -= 5
+        notes.append("risk_class_unset")
 
     if risk.get("allowed") is False:
         raw -= 25
