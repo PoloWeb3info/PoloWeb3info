@@ -64,6 +64,21 @@ class Hub:
     def set_strategy_enabled(self, strategy_id: str, enabled: bool) -> dict[str, Any]:
         return self.core.set_strategy_enabled(strategy_id, enabled)
 
+    def risk_control_center(self) -> dict[str, Any]:
+        return self.core.risk_control_center()
+
+    def update_risk_limits(self, patch: dict[str, Any]) -> dict[str, Any]:
+        return self.core.update_risk_limits(patch)
+
+    def set_bot_trading(self, enabled: bool) -> dict[str, Any]:
+        return self.core.set_bot_trading(enabled)
+
+    def set_emergency_pause(self, paused: bool) -> dict[str, Any]:
+        return self.core.set_emergency_pause(paused)
+
+    def set_emergency_stop(self, active: bool) -> dict[str, Any]:
+        return self.core.set_emergency_stop(active)
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

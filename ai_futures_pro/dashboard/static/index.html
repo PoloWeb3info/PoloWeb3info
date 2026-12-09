@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=11" />
+  <link rel="stylesheet" href="/static/app.css?v=12" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 7 — Control · Analysis · Live · Strategies</p>
+    <p class="eyebrow">Phase 7 — Control · Analysis · Live · Strategies · Risk</p>
     <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · full bot control center</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -22,7 +22,7 @@
       <div>
         <p class="eyebrow">Phase 7 — Complete Admin Dashboard</p>
         <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">Control Center · Analysis decisions never hidden · paper</p>
+        <p class="sub">Control · Analysis · Live · Strategies · Risk · paper</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -100,6 +100,82 @@
         <tbody></tbody>
       </table>
       <p id="smDisclaimer" class="aa-disclaimer muted"></p>
+    </section>
+
+    <section class="risk-control" id="riskControl" aria-label="Risk Control Center">
+      <div class="rc-head">
+        <div>
+          <p class="eyebrow">Step 7.5 — Risk Control Center</p>
+          <h2>Risk Limits</h2>
+          <p id="rcMeta" class="muted">Admin-tunable gates · paper pretrade enforced</p>
+        </div>
+        <div class="rc-summary">
+          <div><span>New entries</span><strong id="rcEntries">—</strong></div>
+          <div><span>Day trades</span><strong id="rcDayTrades">—</strong></div>
+          <div><span>Consec. losses</span><strong id="rcConsec">—</strong></div>
+        </div>
+      </div>
+      <table class="rc-table" id="rcTable">
+        <thead>
+          <tr>
+            <th>Control</th>
+            <th>Value</th>
+            <th>Unit</th>
+            <th>Edit</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div class="rc-save-row">
+        <button id="rcSaveLimits" type="button">Save risk limits</button>
+        <p id="rcSaveMsg" class="muted"></p>
+      </div>
+
+      <div class="ecc" id="emergencyControl" aria-label="Emergency Control Center">
+        <div class="ecc-head">
+          <div>
+            <p class="eyebrow">Emergency Control Center</p>
+            <h3>Bot Trading · Pause · Protection</h3>
+            <p id="eccNote" class="muted">Emergency Pause blocks new entry only — protective orders stay</p>
+          </div>
+        </div>
+        <div class="ecc-grid">
+          <div class="ecc-cell">
+            <span>Bot Trading</span>
+            <strong id="eccBot">—</strong>
+            <div class="ecc-actions">
+              <button type="button" id="eccBotOn">Enabled</button>
+              <button type="button" id="eccBotOff" class="danger">Disabled</button>
+            </div>
+          </div>
+          <div class="ecc-cell">
+            <span>New Order Placement</span>
+            <strong id="eccOrders">—</strong>
+            <div class="ecc-actions">
+              <button type="button" id="eccPause">Emergency Pause</button>
+              <button type="button" id="eccResume" class="off">Resume entries</button>
+            </div>
+          </div>
+          <div class="ecc-cell">
+            <span>Existing Position Protection</span>
+            <strong id="eccProtect">Always Protected</strong>
+            <p class="muted ecc-hint">Pause never cancels protective orders</p>
+          </div>
+          <div class="ecc-cell">
+            <span>Emergency Close</span>
+            <strong id="eccClose">Admin Controlled</strong>
+            <p class="muted ecc-hint">Use Live Trading Close · admin only</p>
+          </div>
+          <div class="ecc-cell ecc-stop">
+            <span>Emergency Stop</span>
+            <strong id="eccStop">—</strong>
+            <div class="ecc-actions">
+              <button type="button" id="eccStopOn" class="danger">Activate stop</button>
+              <button type="button" id="eccStopOff" class="off">Clear stop</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="kpi-row" aria-label="Architecture KPIs">
@@ -267,6 +343,6 @@
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=28"></script>
 </body>
 </html>

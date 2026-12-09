@@ -22,6 +22,7 @@ from ai_futures_pro.execution.multi_tp import MultiTPEngine
 from ai_futures_pro.execution.position_recovery import PositionRecovery
 from ai_futures_pro.execution.safety import TradeExecutionSafety, SAFETY_CHECKS
 from ai_futures_pro.execution.stop_loss import StopLossManager
+from ai_futures_pro.risk.control_center import RiskControlCenter
 from ai_futures_pro.strategy.registry import StrategyManager
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
@@ -40,7 +41,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.7.3"
+    VERSION = "0.7.4"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -114,6 +115,32 @@ class CoreOrchestrator:
             pass
         self.recovery = PositionRecovery(block_new_trades_until_ready=True)
         self.strategies = StrategyManager(data_dir=settings.data_dir)
+        self.risk_controls = RiskControlCenter(
+            data_dir=settings.data_dir,
+            defaults={
+                "risk_per_trade_pct": settings.risk_per_trade_pct,
+                "max_daily_loss_pct": settings.max_daily_loss_pct,
+                "position_leverage": settings.position_leverage,
+            },
+        )
+        # Align RiskEngine with persisted admin limits
+        self.risk.risk_per_trade_pct = float(
+            self.risk_controls.limits.get(
+                "maximum_risk_per_trade_pct", settings.risk_per_trade_pct
+            )
+        )
+        self.risk.max_risk_per_trade_pct = self.risk.risk_per_trade_pct
+        self.risk.max_daily_loss_pct = float(
+            self.risk_controls.limits.get(
+                "maximum_daily_loss_pct", settings.max_daily_loss_pct
+            )
+        )
+        self.risk.leverage = float(
+            self.risk_controls.limits.get(
+                "maximum_leverage", settings.position_leverage
+            )
+        )
+        self.broker.leverage = self.risk.leverage
         self.audit = AuditEngine(self.store)
         self.last_recovery: dict[str, Any] | None = None
 
@@ -174,6 +201,7 @@ class CoreOrchestrator:
             "AI Analysis Page 7.2": "ai_analysis_page_v1",
             "Live Trading Page 7.3": "live_trading_page_v1",
             "Strategy Management 7.4": self.strategies.name,
+            "Risk Control Center 7.5": self.risk_controls.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -713,6 +741,57 @@ class CoreOrchestrator:
             "strategies": self.strategy_management(),
         }
 
+    def risk_control_center(self) -> dict[str, Any]:
+        """Step 7.5 — Risk + Emergency Control Center snapshot."""
+        return self.risk_controls.snapshot()
+
+    def update_risk_limits(self, patch: dict[str, Any]) -> dict[str, Any]:
+        result = self.risk_controls.update_limits(patch)
+        if result.get("ok"):
+            lim = result.get("limits") or {}
+            if "maximum_risk_per_trade_pct" in lim:
+                self.risk.risk_per_trade_pct = float(lim["maximum_risk_per_trade_pct"])
+                self.risk.max_risk_per_trade_pct = self.risk.risk_per_trade_pct
+            if "maximum_daily_loss_pct" in lim:
+                self.risk.max_daily_loss_pct = float(lim["maximum_daily_loss_pct"])
+            if "maximum_leverage" in lim:
+                self.risk.leverage = float(lim["maximum_leverage"])
+                self.broker.leverage = self.risk.leverage
+            self.audit.log_action("risk_limits_update", result.get("changed") or {})
+            self.bus.publish("risk_limits_update", result.get("changed") or {})
+        return {**result, "step": "7.5", "risk_control_center": self.risk_control_center()}
+
+    def set_bot_trading(self, enabled: bool) -> dict[str, Any]:
+        result = self.risk_controls.set_bot_trading(enabled)
+        self.audit.log_action("bot_trading_toggle", {"enabled": enabled})
+        return {
+            "ok": True,
+            "step": "7.5",
+            "protective_orders_cancelled": False,
+            **result,
+            "risk_control_center": self.risk_control_center(),
+        }
+
+    def set_emergency_pause(self, paused: bool) -> dict[str, Any]:
+        result = self.risk_controls.set_emergency_pause(paused)
+        self.audit.log_action(
+            "emergency_pause",
+            {
+                "paused": paused,
+                "protective_orders_cancelled": False,
+            },
+        )
+        self.bus.publish("emergency_pause", {"paused": paused})
+        return {**result, "step": "7.5", "risk_control_center": self.risk_control_center()}
+
+    def set_emergency_stop(self, active: bool) -> dict[str, Any]:
+        result = self.risk_controls.set_emergency_stop(active)
+        self.audit.log_action(
+            "emergency_stop",
+            {"active": active, "protective_orders_cancelled": False},
+        )
+        return {**result, "step": "7.5", "risk_control_center": self.risk_control_center()}
+
     def manual_close_position(self, position_id: str) -> dict[str, Any]:
         """Close entire paper position at mark — never invent fills."""
         if not self.settings.paper_mode:
@@ -761,6 +840,7 @@ class CoreOrchestrator:
                     "closed",
                     pos_row,
                 )
+                self.risk_controls.record_trade_result(win=pnl >= 0)
                 self.audit.log_action(
                     "manual_close",
                     {**applied, "mark": mark, "fills_invented": False},
@@ -775,6 +855,8 @@ class CoreOrchestrator:
             "step": "7.3",
             "action": "manual_close",
             "live_trading": self.live_trading_page(),
+            "emergency_close": "admin_controlled",
+            "protective_orders_cancelled": False,
         }
 
     def partial_close_position(
@@ -984,6 +1066,7 @@ class CoreOrchestrator:
         analysis_page = self.ai_analysis_page()
         live_trading = self.live_trading_page()
         strategy_mgmt = self.strategy_management()
+        risk_cc = self.risk_control_center()
         with self._lock:
             return {
                 "ok": True,
@@ -1000,8 +1083,8 @@ class CoreOrchestrator:
                 "trading_enabled": self.settings.trading_enabled,
                 "live_armed": self.settings.live_armed,
                 "capital": self.broker.capital,
-                "risk_per_trade_pct": self.settings.risk_per_trade_pct,
-                "position_leverage": self.settings.position_leverage,
+                "risk_per_trade_pct": self.risk.risk_per_trade_pct,
+                "position_leverage": self.risk.leverage,
                 "position_sizing": self.risk.risk_schedule(),
                 "watchlist": list(self.watchlist),
                 "trade_candidates": list(self.trade_candidates),
@@ -1017,6 +1100,7 @@ class CoreOrchestrator:
                 "ai_analysis": analysis_page,
                 "live_trading": live_trading,
                 "strategy_management": strategy_mgmt,
+                "risk_control_center": risk_cc,
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1042,6 +1126,27 @@ class CoreOrchestrator:
                     "error": "new_trades_blocked_during_recovery",
                     "step": "6.6",
                     "trade_gate": gate,
+                    "assumed_success": False,
+                }
+            # Step 7.5 — Risk / Emergency Control Center gate (pause ≠ cancel protective)
+            rcc_gate = self.risk_controls.pretrade_gate(
+                open_positions=len(self.broker.open_positions_dicts()),
+                used_margin=max(
+                    0.0,
+                    float(self.broker.capital) - float(self.broker.available_margin()),
+                ),
+                capital=float(self.broker.capital),
+                leverage=float(self.broker.leverage),
+                equity=float(self.broker.capital),
+                start_equity=float(self.risk.start_equity),
+            )
+            if not rcc_gate.get("ok"):
+                return {
+                    "ok": False,
+                    "error": "risk_control_center_blocked",
+                    "step": "7.5",
+                    "risk_gate": rcc_gate,
+                    "protective_orders_cancelled": False,
                     "assumed_success": False,
                 }
             if not self.detail or not self.detail.get("plan"):

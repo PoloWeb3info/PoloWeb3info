@@ -771,6 +771,136 @@ async function smToggle(id, enabled) {
   await refresh();
 }
 
+const RC_FIELD_MAP = {
+  maximum_risk_per_trade: "maximum_risk_per_trade_pct",
+  maximum_daily_loss: "maximum_daily_loss_pct",
+  maximum_open_positions: "maximum_open_positions",
+  maximum_concurrent_exposure: "maximum_concurrent_exposure_pct",
+  maximum_leverage: "maximum_leverage",
+  maximum_spread: "maximum_spread_bps",
+  maximum_slippage: "maximum_slippage_bps",
+  maximum_consecutive_losses: "maximum_consecutive_losses",
+  daily_trading_limit: "daily_trading_limit",
+  emergency_stop: "emergency_stop",
+};
+
+async function rcSaveLimits() {
+  const inputs = document.querySelectorAll("#rcTable input[data-rc-key]");
+  const patch = {};
+  inputs.forEach((inp) => {
+    const key = inp.getAttribute("data-rc-key");
+    if (!key) return;
+    if (inp.type === "checkbox") {
+      patch[key] = !!inp.checked;
+    } else if (inp.value !== "") {
+      const n = Number(inp.value);
+      if (Number.isFinite(n)) patch[key] = n;
+    }
+  });
+  const r = await api("/api/risk-controls/limits", {
+    method: "POST",
+    body: JSON.stringify(patch),
+  });
+  if ($("rcSaveMsg")) {
+    $("rcSaveMsg").textContent = r.ok
+      ? `Saved ${Object.keys(r.changed || {}).length} limit(s)`
+      : r.error || "save failed";
+  }
+  if (!r.ok) alert(r.error || "save failed");
+  await refresh();
+}
+
+async function rcBotTrading(enabled) {
+  const r = await api("/api/risk-controls/bot-trading", {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  });
+  if (!r.ok) alert(r.error || "bot trading toggle failed");
+  await refresh();
+}
+
+async function rcEmergencyPause(paused) {
+  const r = await api("/api/risk-controls/emergency-pause", {
+    method: "POST",
+    body: JSON.stringify({ paused }),
+  });
+  if (!r.ok) alert(r.error || "pause failed");
+  else if (r.protective_orders_cancelled) {
+    alert("Unexpected: protective orders flagged cancelled");
+  }
+  await refresh();
+}
+
+async function rcEmergencyStop(active) {
+  const r = await api("/api/risk-controls/emergency-stop", {
+    method: "POST",
+    body: JSON.stringify({ active }),
+  });
+  if (!r.ok) alert(r.error || "emergency stop failed");
+  await refresh();
+}
+
+function renderRiskControl(state) {
+  const page = state.risk_control_center || {};
+  const lim = page.limits || {};
+  const table = page.limits_table || [];
+  const runtime = page.runtime || {};
+  const entries = runtime.new_entries || {};
+  const ecc = page.emergency_control_center || {};
+
+  if ($("rcEntries")) {
+    $("rcEntries").textContent = entries.allowed === false ? "Blocked" : "Allowed";
+    $("rcEntries").className = entries.allowed === false ? "status-off" : "status-on";
+  }
+  if ($("rcDayTrades")) {
+    $("rcDayTrades").textContent = `${runtime.daily_trades ?? 0} / ${lim.daily_trading_limit ?? "—"}`;
+  }
+  if ($("rcConsec")) {
+    $("rcConsec").textContent = `${runtime.consecutive_losses ?? 0} / ${lim.maximum_consecutive_losses ?? "—"}`;
+  }
+  if ($("rcMeta")) {
+    $("rcMeta").textContent = page.note
+      || "Admin-tunable gates · Emergency Pause blocks new entries only";
+  }
+
+  const tbody = $("rcTable") && $("rcTable").querySelector("tbody");
+  if (tbody) {
+    tbody.innerHTML = table
+      .map((row) => {
+        const apiKey = RC_FIELD_MAP[row.key] || row.key;
+        const isBool = row.key === "emergency_stop";
+        const val = lim[apiKey] != null ? lim[apiKey] : row.value;
+        const input = isBool
+          ? `<input type="checkbox" data-rc-key="${apiKey}" ${val ? "checked" : ""} />`
+          : `<input type="number" step="any" data-rc-key="${apiKey}" value="${val ?? ""}" />`;
+        return `<tr>
+          <td><b>${row.label || row.key}</b></td>
+          <td>${val ?? "—"}</td>
+          <td>${row.unit || ""}</td>
+          <td>${input}</td>
+        </tr>`;
+      })
+      .join("") || `<tr><td colspan="4">No risk controls</td></tr>`;
+  }
+
+  if ($("eccBot")) $("eccBot").textContent = ecc.bot_trading_label || ecc.bot_trading || "—";
+  if ($("eccOrders")) {
+    $("eccOrders").textContent = ecc.new_order_placement_label
+      || (ecc.emergency_pause ? "Paused" : "Active (Can Pause)");
+  }
+  if ($("eccProtect")) $("eccProtect").textContent = ecc.existing_position_protection || "Always Protected";
+  if ($("eccClose")) $("eccClose").textContent = ecc.emergency_close || "Admin Controlled";
+  if ($("eccStop")) {
+    const stopOn = !!(lim.emergency_stop);
+    $("eccStop").textContent = stopOn ? "ACTIVE" : "Off";
+    $("eccStop").className = stopOn ? "status-off" : "status-on";
+  }
+  if ($("eccNote")) {
+    $("eccNote").textContent = ecc.note
+      || "Emergency Pause নতুন Entry বন্ধ করবে; বিদ্যমান Position-এর Protective Orders অকারণে বাতিল করবে না";
+  }
+}
+
 function renderStrategyManagement(state) {
   const page = state.strategy_management || {};
   const rows = page.strategies || [];
@@ -1132,11 +1262,12 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 7} · step 7.4 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 7} · step 7.5 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderControlCenter(state);
   renderLiveTrading(state);
   renderStrategyManagement(state);
+  renderRiskControl(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);
@@ -1172,6 +1303,22 @@ $("paperBtn").onclick = async () => {
   alert(r.ok ? `Paper opened ${r.position.id}` : r.error || "failed");
   await refresh();
 };
+
+if ($("rcSaveLimits")) {
+  $("rcSaveLimits").onclick = async () => {
+    try {
+      await rcSaveLimits();
+    } catch (e) {
+      alert(String(e.message || e));
+    }
+  };
+}
+if ($("eccBotOn")) $("eccBotOn").onclick = () => rcBotTrading(true).catch((e) => alert(String(e.message || e)));
+if ($("eccBotOff")) $("eccBotOff").onclick = () => rcBotTrading(false).catch((e) => alert(String(e.message || e)));
+if ($("eccPause")) $("eccPause").onclick = () => rcEmergencyPause(true).catch((e) => alert(String(e.message || e)));
+if ($("eccResume")) $("eccResume").onclick = () => rcEmergencyPause(false).catch((e) => alert(String(e.message || e)));
+if ($("eccStopOn")) $("eccStopOn").onclick = () => rcEmergencyStop(true).catch((e) => alert(String(e.message || e)));
+if ($("eccStopOff")) $("eccStopOff").onclick = () => rcEmergencyStop(false).catch((e) => alert(String(e.message || e)));
 
 if (token) {
   api("/api/state")

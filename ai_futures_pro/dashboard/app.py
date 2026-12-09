@@ -65,6 +65,25 @@ class StrategyToggleBody(BaseModel):
     enabled: bool
 
 
+class RiskLimitsBody(BaseModel):
+    maximum_risk_per_trade_pct: float | None = None
+    maximum_daily_loss_pct: float | None = None
+    maximum_open_positions: int | None = None
+    maximum_concurrent_exposure_pct: float | None = None
+    maximum_leverage: float | None = None
+    maximum_spread_bps: float | None = None
+    maximum_slippage_bps: float | None = None
+    maximum_consecutive_losses: int | None = None
+    daily_trading_limit: int | None = None
+    emergency_stop: bool | None = None
+
+
+class BoolFlagBody(BaseModel):
+    enabled: bool | None = None
+    paused: bool | None = None
+    active: bool | None = None
+
+
 def _token(authorization: str | None, x_token: str | None) -> str | None:
     if x_token:
         return x_token
@@ -106,7 +125,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase7_admin_control_center",
-        "step": "7.4",
+        "step": "7.5",
         "steps": [
             "3.1",
             "3.2",
@@ -134,6 +153,7 @@ def health() -> dict:
             "7.2",
             "7.3",
             "7.4",
+            "7.5",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -247,6 +267,64 @@ def strategies_toggle(
     return hub.set_strategy_enabled(body.strategy_id, body.enabled)
 
 
+@app.get("/api/risk-controls")
+def risk_controls(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 7.5 — Risk Control Center + Emergency Control Center."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.risk_control_center())
+
+
+@app.post("/api/risk-controls/limits")
+def risk_controls_limits(
+    body: RiskLimitsBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    return hub.update_risk_limits(patch)
+
+
+@app.post("/api/risk-controls/bot-trading")
+def risk_controls_bot_trading(
+    body: BoolFlagBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    if body.enabled is None:
+        raise HTTPException(status_code=400, detail="enabled_required")
+    return hub.set_bot_trading(body.enabled)
+
+
+@app.post("/api/risk-controls/emergency-pause")
+def risk_controls_emergency_pause(
+    body: BoolFlagBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    """Pause/resume new entries only — never cancels protective orders."""
+    _require(authorization, x_session_token)
+    if body.paused is None:
+        raise HTTPException(status_code=400, detail="paused_required")
+    return hub.set_emergency_pause(body.paused)
+
+
+@app.post("/api/risk-controls/emergency-stop")
+def risk_controls_emergency_stop(
+    body: BoolFlagBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    if body.active is None:
+        raise HTTPException(status_code=400, detail="active_required")
+    return hub.set_emergency_stop(body.active)
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),
@@ -258,7 +336,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 7,
         "version": st.get("version"),
-        "step": "7.4",
+        "step": "7.5",
         "steps": [
             "3.1",
             "3.2",
@@ -286,6 +364,7 @@ def architecture(
             "7.2",
             "7.3",
             "7.4",
+            "7.5",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -492,6 +571,37 @@ def architecture(
             "backtest_per_strategy": True,
             "profitability_promised": False,
             "rule": "disabled_strategies_do_not_authorize_new_trades",
+        },
+        "risk_control_center": {
+            "step": "7.5",
+            "engine": "risk_control_center_v1",
+            "endpoint": "/api/risk-controls",
+            "actions": [
+                "POST /api/risk-controls/limits",
+                "POST /api/risk-controls/bot-trading",
+                "POST /api/risk-controls/emergency-pause",
+                "POST /api/risk-controls/emergency-stop",
+            ],
+            "fields": [
+                "maximum_risk_per_trade",
+                "maximum_daily_loss",
+                "maximum_open_positions",
+                "maximum_concurrent_exposure",
+                "maximum_leverage",
+                "maximum_spread",
+                "maximum_slippage",
+                "maximum_consecutive_losses",
+                "daily_trading_limit",
+                "emergency_stop",
+            ],
+            "emergency_control_center": {
+                "bot_trading": "Enabled / Disabled",
+                "new_order_placement": "Can Pause",
+                "existing_position_protection": "Always Protected",
+                "emergency_close": "Admin Controlled",
+            },
+            "snapshot": st.get("risk_control_center"),
+            "rule": "emergency_pause_never_cancels_protective_orders",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
