@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=25" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=37" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -36,6 +36,7 @@
       </div>
       <div class="top-right">
         <button id="btn-tab-trade" type="button" class="ghost active-tab">Trade</button>
+        <button id="btn-tab-opens" type="button" class="ghost">Open Trade <b id="top-n-opens">0</b></button>
         <button id="btn-tab-settings" type="button" class="ghost">API / Settings</button>
         <button id="logout" type="button" class="ghost">Logout</button>
       </div>
@@ -68,11 +69,11 @@
         </div>
         <div class="ctrl">
           <label>SL%</label>
-          <input id="sl-pct" type="number" min="0.1" step="0.1" value="0.8" />
+          <input id="sl-pct" type="number" min="0.1" step="0.1" value="0.7" />
         </div>
         <div class="ctrl">
           <label>TP%</label>
-          <input id="tp-pct" type="number" min="0.1" step="0.1" value="1.5" title="Fixed take-profit % (also flips on opposite signal)" />
+          <input id="tp-pct" type="number" min="0.1" step="0.1" value="1.4" title="Fixed take-profit % (also flips on opposite signal)" />
         </div>
         <div class="ctrl">
           <label>Trigger</label>
@@ -100,7 +101,7 @@
           <button id="btn-apply" type="button">Apply</button>
         </div>
         <input id="symbol" type="hidden" value="BTCUSDT" />
-        <input id="interval" type="hidden" value="1h" />
+        <input id="interval" type="hidden" value="15m" />
       </section>
       <div id="size-hint" class="size-hint muted">Size = margin × leverage (exchange min may raise it)</div>
 
@@ -109,13 +110,15 @@
           <div class="panel-head chart-head">
             <h2 id="chart-title">Chart · BTCUSDT</h2>
             <div id="chart-legend" class="chart-legend" title="Analysis colours">
-              <span class="leg"><i class="sw reg"></i>1h Reg</span>
-              <span class="leg"><i class="sw reg30"></i>4h Reg</span>
-              <span class="leg"><i class="sw stoch-k"></i>Stoch %K</span>
-              <span class="leg"><i class="sw stoch-d"></i>%D</span>
-              <span class="leg"><i class="sw sl"></i>SL</span>
-              <span class="leg"><i class="sw tp"></i>TP 1.5%</span>
+              <span class="leg"><i class="sw reg"></i>HH/LL</span>
+              <span class="leg"><i class="sw reg30"></i>15m</span>
+              <span class="leg"><i class="sw stoch-k"></i>30m</span>
+              <span class="leg"><i class="sw zone"></i>Human zone</span>
+              <span class="leg"><i class="sw ext"></i>Ext cap</span>
+              <span class="leg"><i class="sw guard"></i>Guard</span>
               <span class="leg"><i class="sw entry"></i>Entry</span>
+              <span class="leg"><i class="sw sl"></i>SL</span>
+              <span class="leg"><i class="sw tp"></i>TP</span>
             </div>
             <span class="muted" id="chart-meta">live</span>
           </div>
@@ -129,19 +132,101 @@
               <span class="muted" id="tv-legend">—</span>
             </div>
           </div>
-          <div id="tv-chart" class="tv-chart"></div>
+          <div id="position-hud" class="position-hud" hidden>
+            <div class="hud-main">
+              <span id="hud-side" class="hud-pill">—</span>
+              <span id="hud-status" class="hud-status">OPEN</span>
+              <span id="hud-pnl" class="hud-pnl">PnL —</span>
+              <span id="hud-r" class="hud-meta">R —</span>
+            </div>
+            <div class="hud-levels">
+              <span id="hud-entry">Entry —</span>
+              <span id="hud-sl">SL —</span>
+              <span id="hud-tp">TP —</span>
+              <span id="hud-mark">Mark —</span>
+            </div>
+          </div>
+          <div class="tv-chart-wrap">
+            <div id="chart-analysis" class="chart-analysis" hidden>
+              <div class="ca-title">Analysis</div>
+              <div class="ca-row" id="ca-trend">Trend —</div>
+              <div class="ca-row" id="ca-status">Status —</div>
+              <div class="ca-row" id="ca-place">Place —</div>
+            </div>
+            <div id="tv-chart" class="tv-chart"></div>
+          </div>
+          <div id="session-stats" class="session-stats">
+            <span class="stat"><b id="stat-open">0</b> open</span>
+            <span class="stat"><b id="stat-upnl">$0</b> uPnL</span>
+            <span class="stat"><b id="stat-avg-win">—</b> avg win</span>
+            <span class="stat"><b id="stat-avg-loss">—</b> avg loss</span>
+            <span class="stat"><b id="stat-wr">—</b> win%</span>
+            <span class="stat muted" id="stat-closed">0 closed</span>
+          </div>
           <div id="chart-why" class="why-banner muted">Waiting for live analysis…</div>
+
+          <div class="trade-history">
+            <div class="panel-head subhead">
+              <h3>Signal · live trade history</h3>
+              <span class="muted">open book + TP/SL closes</span>
+            </div>
+            <div class="history-tabs" role="tablist" aria-label="Trade history">
+              <button type="button" class="ghost history-tab active-tab" data-hist="live" id="hist-tab-live">Open Trade <b id="hist-n-live">0</b></button>
+              <button type="button" class="ghost history-tab" data-hist="tp" id="hist-tab-tp">TP hit <b id="hist-n-tp">0</b></button>
+              <button type="button" class="ghost history-tab" data-hist="sl" id="hist-tab-sl">SL hit <b id="hist-n-sl">0</b></button>
+              <button type="button" class="ghost history-tab" data-hist="all" id="hist-tab-all">All trade <b id="hist-n-all">0</b></button>
+            </div>
+            <div class="history-table-wrap">
+              <table class="history-table" id="trade-history-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Symbol</th>
+                    <th>Side</th>
+                    <th>Signal</th>
+                    <th>Entry</th>
+                    <th>SL</th>
+                    <th>TP</th>
+                    <th>Exit</th>
+                    <th>Status</th>
+                    <th>PnL</th>
+                  </tr>
+                </thead>
+                <tbody id="trade-history-body">
+                  <tr><td colspan="10" class="muted">No trades yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <section class="panel signal-board">
-          <div class="panel-head"><h2>Signal board</h2><span class="muted">1h arm (Up/Down break or same-bar Base BO/BD) → 30m Stoch → cool-down</span></div>
-          <div id="pair-strip" class="status-strip pair-strip">Pairs…</div>
-          <div id="bot-status" class="status-strip">Checking…</div>
+          <div class="panel-head"><h2>Signal board</h2><span class="muted">VBR HH/LL · vol≥1.5× · 1m candle signal → place that minute only (60s) · SL 0.7% / TP 1.2%</span></div>
           <div class="panel-head subhead">
-            <h3>Signal gate meter</h3>
-            <span class="muted">incl. Momentum Cool-Down (Option A: stretch / RSI / volume)</span>
+            <h3>Signal steps</h3>
+            <span class="muted">Open = positions · Live/Break/Watch = pipeline · Miss/Fail only if no open</span>
           </div>
           <div id="gate-meter" class="gate-meter"><div class="muted">Waiting for watchlist analysis…</div></div>
+          <div class="pair-section">
+            <div class="pair-toolbar">
+              <div class="pair-toolbar-title">
+                <h3>Pairs</h3>
+                <span class="muted" id="pair-count">0</span>
+              </div>
+              <label class="pair-search-wrap" for="pair-search">
+                <span class="pair-search-ico" aria-hidden="true">⌕</span>
+                <input
+                  id="pair-search"
+                  type="search"
+                  placeholder="Search pair (BTC, ETH…)"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+            </div>
+            <div id="pair-strip" class="pair-grid">Pairs…</div>
+          </div>
+          <div id="bot-status" class="status-strip">Checking…</div>
           <div id="analysis" class="list"></div>
           <div id="why" class="list"></div>
           <div class="panel-head subhead"><h3>Recent signals</h3></div>
@@ -149,25 +234,35 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2>Open trades</h2><span class="muted">entry · SL 0.8% · TP 1.5% · flip on reverse</span></div>
-          <div id="opens" class="list"></div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><h2>Live tracking</h2><span class="muted">exchange positions</span></div>
-          <div id="ex-pos" class="list"></div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><h2>Open orders / algo</h2><span class="muted">live SL/TP tracking</span></div>
-          <div id="orders" class="list"></div>
-        </section>
-
-        <section class="panel">
           <div class="panel-head"><h2>Activity / closed</h2><span class="muted">bot events</span></div>
           <div id="activity" class="list"></div>
         </section>
       </main>
+    </section>
+
+    <section id="opens-view" hidden>
+      <div class="opens-page">
+        <section class="panel opens-hero">
+          <div class="panel-head">
+            <h2>Open Trade</h2>
+            <span class="muted">All pairs · live book + exchange · SL/TP algos</span>
+          </div>
+          <div class="opens-summary" id="opens-summary">
+            <span class="stat"><b id="opens-n">0</b> open</span>
+            <span class="stat"><b id="opens-upnl">—</b> uPnL</span>
+            <span class="stat muted" id="opens-hint">No open positions</span>
+          </div>
+          <div id="opens" class="list opens-all"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Exchange positions</h2><span class="muted">Binance book</span></div>
+          <div id="ex-pos" class="list"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Open orders / algo</h2><span class="muted">SL / TP triggers</span></div>
+          <div id="orders" class="list"></div>
+        </section>
+      </div>
     </section>
 
     <section id="settings-view" hidden>
@@ -213,6 +308,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=70"></script>
+  <script src="/static/dashboard.js?v=138"></script>
 </body>
 </html>

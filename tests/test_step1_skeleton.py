@@ -40,12 +40,20 @@ def test_defaults_are_futures_paper_cross_size_score() -> None:
     assert s.margin_type == "CROSSED"
     assert s.allow_long is True
     assert s.allow_short is True
-    assert s.margin_per_trade_usdt == 3.0
-    assert s.default_leverage == 10
+    assert s.margin_per_trade_usdt == 6.0
+    assert s.default_leverage == 5
     assert s.max_leverage == 10
     assert s.notional_usdt() == 30.0
     assert s.min_signal_score >= 80.0
-    assert s.universe_size == 100
+    assert s.universe_size == 200
+    assert s.signal_strategy == "vbr"
+    assert s.vbr_structure_timeframe == "1h"
+    assert s.vbr_confirm_timeframe == "1h"
+    assert s.vbr_require_htf is False
+    assert s.vbr_require_choch is False
+    assert s.max_simultaneous_positions == 3
+    assert s.stop_loss_pct == 0.7
+    assert s.take_profit_pct == 1.2
     assert s.futures_live_enabled is False
     assert s.live_armed() is False
     assert s.block_spot_orders is True
@@ -77,12 +85,12 @@ def test_leverage_hard_cap_10(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.max_leverage == 10
 
 
-def test_sizing_three_by_ten() -> None:
+def test_sizing_six_by_five() -> None:
     s = load_settings()
     plan = plan_position_size(s, min_notional=5.0)
     assert plan.ok is True
-    assert plan.margin_usdt == 3.0
-    assert plan.leverage == 10
+    assert plan.margin_usdt == 6.0
+    assert plan.leverage == 5
     assert plan.notional_usdt == 30.0
     assert plan.margin_type == "CROSSED"
     assert plan.reason == "ok"

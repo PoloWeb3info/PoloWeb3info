@@ -1,9 +1,8 @@
-"""Durable signal place ledger — hard one-place per 4h ``signal_id`` by default.
+"""Durable signal place ledger — one signal_id → one trade forever.
 
-After a successful place, that ``signal_id`` stays consumed until a **new**
-4h arm id appears. Soft 10m re-entry is off when ``HARD_ONE_PLACE_PER_SIGNAL=1``
-(default). Legacy soft window remains available only if that flag is explicitly
-disabled (then ``SIGNAL_REPLACE_COOLDOWN_SEC`` applies).
+Place ids are per **1m confirm** (``SIDE:vbr_break:<break>:1m:<confirm>``).
+A new 1m candle on the same 1h break gets a new id and may place again.
+Legacy soft 10-minute re-place window is removed.
 """
 
 from __future__ import annotations
@@ -18,30 +17,15 @@ from typing import Any
 _MAX_IDS_PER_SYMBOL = 64
 _lock = threading.Lock()
 
-# Legacy soft window (only when HARD_ONE_PLACE_PER_SIGNAL=0)
-DEFAULT_REPLACE_COOLDOWN_SEC = 600
-
 
 def hard_one_place_per_signal() -> bool:
-    """True (default): consumed signal_ids never soft-reopen."""
-    raw = os.getenv("HARD_ONE_PLACE_PER_SIGNAL")
-    if raw is None or not str(raw).strip():
-        return True
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    """Always True — soft 10m re-place is permanently off."""
+    return True
 
 
 def replace_cooldown_sec() -> float:
-    """Post-place hard window when soft re-entry mode is enabled.
-
-    In hard one-place mode this value is unused for blocking (ledger = forever).
-    """
-    raw = os.getenv("SIGNAL_REPLACE_COOLDOWN_SEC")
-    if raw is None or not str(raw).strip():
-        return float(DEFAULT_REPLACE_COOLDOWN_SEC)
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        return float(DEFAULT_REPLACE_COOLDOWN_SEC)
+    """Unused (kept for API/compat). Soft cooldown no longer re-opens places."""
+    return 0.0
 
 
 def data_dir() -> Path:
@@ -99,7 +83,6 @@ def _normalize_records(raw: Any, *, fallback_placed_at: float = 0.0) -> Consumed
                 if s:
                     bucket[s] = placed
         if bucket:
-            # Keep newest by placed_at
             ordered = sorted(bucket.items(), key=lambda kv: kv[1])[-_MAX_IDS_PER_SYMBOL:]
             out[key] = dict(ordered)
     return out
@@ -130,8 +113,8 @@ def save_consumed_map(by_symbol: ConsumedMap, *, path: Path | None = None) -> Pa
     payload = {
         "version": 2,
         "updated_at": time.time(),
-        "hard_one_place": hard_one_place_per_signal(),
-        "cooldown_sec": replace_cooldown_sec(),
+        "hard_one_place": True,
+        "cooldown_sec": 0.0,
         "by_symbol": cleaned,
     }
     with _lock:
@@ -194,24 +177,11 @@ def hard_blocked_ids(
     cooldown_sec: float | None = None,
     hard_one_place: bool | None = None,
 ) -> set[str]:
-    """Ids that must not re-arm / re-place.
-
-    Hard one-place mode: every ledger id for the symbol.
-    Soft mode: ids still inside the post-place cooldown window.
-    """
-    hard = hard_one_place_per_signal() if hard_one_place is None else bool(hard_one_place)
+    """Every ledger id for the symbol is permanently blocked (one signal → one trade)."""
+    del now, cooldown_sec, hard_one_place  # forever block — args kept for call-site compat
     sym = str(symbol or "").upper()
     bucket = (by_symbol or {}).get(sym) or {}
-    if hard:
-        return set(bucket.keys())
-    cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
-    out: set[str] = set()
-    for sid, ts in bucket.items():
-        if cool <= 0:
-            continue
-        if float(now) - float(ts) < cool:
-            out.add(sid)
-    return out
+    return set(bucket.keys())
 
 
 def soft_consumed_ids(
@@ -222,22 +192,9 @@ def soft_consumed_ids(
     cooldown_sec: float | None = None,
     hard_one_place: bool | None = None,
 ) -> set[str]:
-    """Ids past the hard window but still on the ledger (soft recheck).
-
-    Empty when hard one-place mode is on.
-    """
-    hard = hard_one_place_per_signal() if hard_one_place is None else bool(hard_one_place)
-    if hard:
-        return set()
-    cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
-    sym = str(symbol or "").upper()
-    bucket = (by_symbol or {}).get(sym) or {}
-    out: set[str] = set()
-    for sid, ts in bucket.items():
-        age = float(now) - float(ts)
-        if cool <= 0 or age >= cool:
-            out.add(sid)
-    return out
+    """Soft 10m recheck removed — always empty."""
+    del by_symbol, symbol, now, cooldown_sec, hard_one_place
+    return set()
 
 
 def block_remaining_sec(
@@ -247,11 +204,9 @@ def block_remaining_sec(
     cooldown_sec: float | None = None,
     hard_one_place: bool | None = None,
 ) -> float:
-    hard = hard_one_place_per_signal() if hard_one_place is None else bool(hard_one_place)
-    if hard:
-        return 0.0  # permanent until new signal_id — no timed remaining
-    cool = float(replace_cooldown_sec() if cooldown_sec is None else cooldown_sec)
-    return max(0.0, cool - (float(now) - float(placed_at)))
+    """No timed window — block is permanent until a new signal_id."""
+    del placed_at, now, cooldown_sec, hard_one_place
+    return 0.0
 
 
 # --- backward-compatible helpers used by older tests ---

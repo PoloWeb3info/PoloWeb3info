@@ -16,6 +16,16 @@
   let stochKSeries = null;
   let stochDSeries = null;
   let priceLines = [];
+  let hudEntryLine = null;
+  let hudSlLine = null;
+  let hudTpLine = null;
+  let analysisExtLine = null;
+  let analysisGuard15Line = null;
+  let analysisGuard30Line = null;
+  let analysisZoneHiLine = null;
+  let analysisZoneLoLine = null;
+  let lastHudSig = "";
+  let lastChartAnalysisSig = "";
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
   let chartBootstrapped = false;
@@ -30,6 +40,12 @@
   let lastMarkerSig = "";
   let lastRegSig = "";
   let lastStochSig = "";
+  let historyTab = "live"; // live | tp | sl | all
+  let gateTab = "live"; // open | live | vbr | vol | miss | fail | rate
+  let appTab = "trade"; // trade | opens | settings
+  let pairSearch = "";
+  let pairIconCache = new Map(); // SYMBOL -> { src } | { letter, base }
+  let lastPairStripSig = "";
   let markPriceLine = null;
   // TradingView Stoch defaults — signal + overlay use settings TF (default 30m)
   const STOCH_K_LEN = 10;
@@ -139,9 +155,10 @@
   function reasonMeta(code) {
     const map = {
       structure_score_ok: { icon: "✓", cls: "ok", text: "Structure + score OK — trade allowed" },
-      regression_signal_ok: { icon: "R", cls: "ok", text: "1h Regression signal — trade allowed" },
-      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch agree — trade allowed" },
-      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch agree — place" },
+      vbr_retest_hold: { icon: "VB", cls: "ok", text: "Breakout retest hold — trade allowed" },
+      regression_signal_ok: { icon: "R", cls: "ok", text: "Legacy Reg (disabled)" },
+      reg_stoch_confirmed: { icon: "RS", cls: "ok", text: "Legacy Reg+Stoch (disabled)" },
+      reg_mtf_stoch_confirmed: { icon: "RS", cls: "ok", text: "Legacy path (disabled)" },
       reg_arm_confirmed: {
         icon: "RS",
         cls: "ok",
@@ -230,14 +247,450 @@
       regression_stoch: { icon: "RS", cls: "ok", text: "1h Reg + 30m Stoch path" },
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
-      regression_arm_stoch: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch → cool-down" },
-      stoch_not_ready: { icon: "S", cls: "wait", text: "30m Stochastic not ready — wait" },
-      stoch_not_confirming: { icon: "S", cls: "wait", text: "1h armed — waiting 30m Stoch same side" },
+      regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
+      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h HH/LL+vol → 1m confirm → place" },
+      vbr_strong_break_1m: {
+        icon: "1m",
+        cls: "ok",
+        text: "Strong break + 1m confirm at VBR level — place",
+      },
+      vbr_strong_break_5m: {
+        icon: "1m",
+        cls: "ok",
+        text: "Legacy 5m break (use 1m)",
+      },
+      vbr_retest_hold_1m: {
+        icon: "1m",
+        cls: "ok",
+        text: "Retest hold + 1m confirm at VBR level — place",
+      },
+      vbr_retest_hold_5m: {
+        icon: "1m",
+        cls: "ok",
+        text: "Legacy 5m retest (use 1m)",
+      },
+      vbr_1m_retouch: {
+        icon: "1m",
+        cls: "ok",
+        text: "Level retouch + 1m confirm at VBR ±0.05% — place",
+      },
+      vbr_5m_retouch: {
+        icon: "1m",
+        cls: "ok",
+        text: "Legacy 5m retouch (use 1m)",
+      },
+      waiting_1m_strong: {
+        icon: "1m",
+        cls: "wait",
+        text: "Waiting strong 1m candle at VBR level",
+      },
+      waiting_1m_strong_candle: {
+        icon: "1m",
+        cls: "wait",
+        text: "Need strong 1m bull/bear at VBR ±0.05%",
+      },
+      waiting_5m_confirm: {
+        icon: "1m",
+        cls: "wait",
+        text: "Setup ok — waiting 1m confirm",
+      },
+      waiting_5m_confirm_candle: {
+        icon: "1m",
+        cls: "wait",
+        text: "Need strong 1m confirm at level",
+      },
+      need_1m_or_retouch: {
+        icon: "1m",
+        cls: "wait",
+        text: "Waiting 1m break or retouch at level",
+      },
+      need_5m_retouch: {
+        icon: "1m",
+        cls: "wait",
+        text: "Waiting 1m retouch at VBR level",
+      },
+      need_1m_retouch: {
+        icon: "1m",
+        cls: "wait",
+        text: "Waiting 1m retouch at VBR level",
+      },
+      need_vbr_level_price: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Waiting mark inside VBR ±0.05% to place",
+      },
+      vbr_level_price_miss: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Signal ok — place when price returns to VBR ±0.05%",
+      },
+      wait_place_in_band: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Waiting place zone VBR ±0.05%",
+      },
+      waiting_place_zone: {
+        icon: "EZ",
+        cls: "wait",
+        text: "1m signal ok — waiting mark in VBR ±0.05% to place",
+      },
+      mtf_trend_aligned: {
+        icon: "T",
+        cls: "ok",
+        text: "15m ∧ 30m sticky HH/HL trend aligned — place with trend",
+      },
+      mtf_trend_against: {
+        icon: "T",
+        cls: "wait",
+        text: "Counter-trend — no place (15m/30m structure against)",
+      },
+      mtf_trend_unclear: {
+        icon: "T",
+        cls: "wait",
+        text: "15m/30m structure unclear — wait (no place)",
+      },
+      mtf_trend_block: {
+        icon: "T",
+        cls: "wait",
+        text: "Trend gate blocked place",
+      },
+      chase_past_hh: {
+        icon: "H",
+        cls: "wait",
+        text: "Too far above HH — wait pullback (no tip chase)",
+      },
+      chase_past_ll: {
+        icon: "H",
+        cls: "wait",
+        text: "Too far below LL — wait bounce (no tip chase)",
+      },
+      buy_at_range_high: {
+        icon: "H",
+        cls: "wait",
+        text: "Buy at 5m range high — wait pullback",
+      },
+      sell_at_range_low: {
+        icon: "H",
+        cls: "wait",
+        text: "Sell at 5m range low — wait bounce",
+      },
+      rsi_hot_at_high: {
+        icon: "H",
+        cls: "wait",
+        text: "RSI hot at highs — exhaustion, wait cool",
+      },
+      rsi_cold_at_low: {
+        icon: "H",
+        cls: "wait",
+        text: "RSI cold at lows — exhaustion, wait cool",
+      },
+      waiting_cool_down: {
+        icon: "H",
+        cls: "wait",
+        text: "Extended chase — wait pullback cool-down",
+      },
+      high_reversal_block: {
+        icon: "H",
+        cls: "wait",
+        text: "High-reversal filter blocked tip entry",
+      },
+      waiting_pullback_to_level: {
+        icon: "P",
+        cls: "wait",
+        text: "Wait pullback to HH/LL zone (human entry)",
+      },
+      vbr_1m_human_zone: {
+        icon: "P",
+        cls: "ok",
+        text: "1m confirm in human zone — place",
+      },
+      need_human_zone: {
+        icon: "P",
+        cls: "wait",
+        text: "Price still away from HH/LL zone",
+      },
+      need_1m_in_zone: {
+        icon: "1m",
+        cls: "wait",
+        text: "In zone — waiting strong 1m candle",
+      },
+      smart_pullback_1m: {
+        icon: "S",
+        cls: "ok",
+        text: "Smart pullback + 1m — place",
+      },
+      smart_waiting_trend: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — waiting 15m HH/HL trend",
+      },
+      smart_waiting_pullback: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — wait pullback to EMA/swing",
+      },
+      smart_waiting_dip: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — need deeper dip from tip",
+      },
+      smart_waiting_1m_strong: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — in zone, wait strong 1m",
+      },
+      smart_1m_expired: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — 1m confirm expired",
+      },
+      smart_rsi_hot: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — RSI hot, no tip buy",
+      },
+      smart_rsi_cold: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — RSI cold, no tip sell",
+      },
+      smart_warming: {
+        icon: "S",
+        cls: "wait",
+        text: "Smart — warming candles",
+      },
+      waiting_pullback_from_high: {
+        icon: "P",
+        cls: "wait",
+        text: "Wait dip from swing high — no tip buy",
+      },
+      waiting_pullback_from_low: {
+        icon: "P",
+        cls: "wait",
+        text: "Wait bounce from swing low — no tip sell",
+      },
+      human_pullback_ok: {
+        icon: "P",
+        cls: "ok",
+        text: "Human pullback OK — near level",
+      },
+      human_pullback_wait: {
+        icon: "P",
+        cls: "wait",
+        text: "Human entry waiting pullback",
+      },
+      signal_side_inverted: {
+        icon: "↕",
+        cls: "ok",
+        text: "Signal inverted — BUY↔SELL (SL%/TP% same)",
+      },
+      signal_inverted_from_BUY: {
+        icon: "↕",
+        cls: "ok",
+        text: "Raw BUY → place SELL",
+      },
+      signal_inverted_from_SELL: {
+        icon: "↕",
+        cls: "ok",
+        text: "Raw SELL → place BUY",
+      },
+      wait_pullback_to_level: {
+        icon: "H",
+        cls: "wait",
+        text: "Wait pullback toward HH/LL",
+      },
+      no_counter_trend_place: {
+        icon: "T",
+        cls: "wait",
+        text: "No counter-trend place",
+      },
+      need_15m_30m_trend: {
+        icon: "T",
+        cls: "wait",
+        text: "Need clear 15m ∧ 30m trend",
+      },
+      with_trend: { icon: "T", cls: "ok", text: "With-trend place path" },
+      counter_trend_block: {
+        icon: "T",
+        cls: "wait",
+        text: "Blocked — against 15m/30m trend",
+      },
+      "wait_place_zone_0.05pct": {
+        icon: "EZ",
+        cls: "wait",
+        text: "Break armed — place only inside ±0.05%",
+      },
+      signal_1m_ok: {
+        icon: "1m",
+        cls: "ok",
+        text: "1m strong confirm — signal ready",
+      },
+      "place_when_in_0.05pct_band": {
+        icon: "EZ",
+        cls: "wait",
+        text: "Place only when mark is in VBR ±0.05%",
+      },
+      vbr_choch_and: { icon: "VC", cls: "wait", text: "CHoCH removed — unused" },
+      vbr_choch_confirmed: { icon: "VC", cls: "wait", text: "CHoCH removed — unused" },
+      missing_choch_confirm: { icon: "C", cls: "wait", text: "CHoCH removed — unused" },
+      choch_against_side: { icon: "C", cls: "wait", text: "CHoCH removed — unused" },
+      choch_confirm_stale: { icon: "C", cls: "wait", text: "CHoCH removed — unused" },
+      choch_chart_only: { icon: "C", cls: "wait", text: "CHoCH removed — unused" },
+      choch_level_confirmed: { icon: "C", cls: "wait", text: "CHoCH removed — unused" },
+      choch_level_not_hh: {
+        icon: "HH",
+        cls: "wait",
+        text: "CHoCH removed — unused",
+      },
+      choch_level_not_ll: {
+        icon: "LL",
+        cls: "wait",
+        text: "CHoCH removed — unused",
+      },
+      vbr_ok_waiting_choch: { icon: "C", cls: "wait", text: "CHoCH removed — unused" },
+      vbr_waiting_break: { icon: "VB", cls: "wait", text: "Waiting volume breakout" },
+      vbr_waiting_retest: { icon: "VB", cls: "wait", text: "Break ok — waiting retest" },
+      vbr_retest_disabled: {
+        icon: "VB",
+        cls: "skip",
+        text: "Retouch/retest place OFF — strong-break only",
+      },
+      retest_disabled: { icon: "VB", cls: "skip", text: "Retest entry disabled" },
+      retest_entry_off: { icon: "VB", cls: "skip", text: "No retouch trades" },
+      strong_break_only: { icon: "VB", cls: "ok", text: "Place path: strong-break only" },
+      vbr_strong_break: {
+        icon: "VB",
+        cls: "ok",
+        text: "Strong volume break — entry (no retest)",
+      },
+      vbr_strong_break_choch: {
+        icon: "VC",
+        cls: "wait",
+        text: "CHoCH removed — unused",
+      },
+      vbr_level_not_hh: {
+        icon: "HH",
+        cls: "bad",
+        text: "Break was not prior HH — no BUY place",
+      },
+      vbr_level_not_ll: {
+        icon: "LL",
+        cls: "bad",
+        text: "Break was not prior LL — no SELL place",
+      },
+      level_not_hh: { icon: "HH", cls: "bad", text: "Need HH resistance break for BUY" },
+      level_not_ll: { icon: "LL", cls: "bad", text: "Need LL support break for SELL" },
+      vbr_waiting_hh_ll: {
+        icon: "HH",
+        cls: "wait",
+        text: "Waiting HH (buy) or LL (sell) structure level",
+      },
+      no_hh_resistance: { icon: "HH", cls: "wait", text: "No prior HH in lookback" },
+      no_ll_support: { icon: "LL", cls: "wait", text: "No prior LL in lookback" },
+      hh_ll_gate: { icon: "HH", cls: "ok", text: "HH/LL structure gate on" },
+      hh_ll_ok: { icon: "HH", cls: "ok", text: "Broke prior HH/LL — place path ok" },
+      no_hh_wait_extreme_chart_only: {
+        icon: "HH",
+        cls: "wait",
+        text: "No HH — wait (LH/extreme not a BUY place)",
+      },
+      no_ll_wait_extreme_chart_only: {
+        icon: "LL",
+        cls: "wait",
+        text: "No LL — wait (HL/extreme not a SELL place)",
+      },
+      hh_fallback_extreme: {
+        icon: "HH",
+        cls: "wait",
+        text: "Legacy LH fallback removed — need real HH",
+      },
+      ll_fallback_extreme: {
+        icon: "LL",
+        cls: "wait",
+        text: "Legacy HL fallback removed — need real LL",
+      },
+      strong_break_entry: { icon: "VB", cls: "ok", text: "Break entry path (tight SL)" },
+      same_candle_only: {
+        icon: "VB",
+        cls: "ok",
+        text: "Signal only on breakout candle (not next bar)",
+      },
+      one_signal_one_trade: {
+        icon: "1",
+        cls: "ok",
+        text: "One signal → one trade (no re-place)",
+      },
+      entry_zone_ok: {
+        icon: "EZ",
+        cls: "ok",
+        text: "Price still inside small breakout entry zone",
+      },
+      entry_zone_miss: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Outside place band — waiting return to ±0.05%",
+      },
+      vbr_entry_zone_missed: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Outside ±0.05% — wait place zone (not a hard miss)",
+      },
+      left_entry_zone: {
+        icon: "EZ",
+        cls: "wait",
+        text: "Price left place band — waiting re-entry",
+      },
+      trade_missed: { icon: "MS", cls: "bad", text: "Trade missed for this signal" },
+      no_retest: { icon: "VB", cls: "ok", text: "Placed without retest (strong break)" },
+      tight_sl: { icon: "SL", cls: "ok", text: "Tight SL at level + ATR risk cap" },
+      vbr_waiting_hold: { icon: "VB", cls: "wait", text: "Retest touch — waiting hold" },
+      vbr_late_pump: { icon: "VB", cls: "wait", text: "Late pump — no chase" },
+      vbr_htf_against: { icon: "VB", cls: "wait", text: "1h trend against break" },
+      vbr_retest_failed: { icon: "VB", cls: "wait", text: "Retest failed — cancelled" },
+      vbr_setup_invalidated: {
+        icon: "VB",
+        cls: "wait",
+        text: "Price reclaimed zone — old signal cancelled (need new retest)",
+      },
+      vbr_retest_timeout: { icon: "VB", cls: "wait", text: "Retest timeout" },
+      zone_reclaimed_after_signal: {
+        icon: "VB",
+        cls: "wait",
+        text: "Breakout ran through zone — no place without new retest",
+      },
+      no_new_retest: { icon: "VB", cls: "wait", text: "No retouch yet — wait" },
+      stoch_not_ready: { icon: "S", cls: "wait", text: "Legacy Stoch (disabled)" },
+      stoch_not_confirming: { icon: "S", cls: "wait", text: "Legacy Stoch (disabled)" },
       htf_conflict: { icon: "TF", cls: "wait", text: "Higher TF conflict — wait" },
       htf_unclear: { icon: "TF", cls: "wait", text: "Higher TF unclear — wait" },
       htf_against_entry: { icon: "TF", cls: "wait", text: "Higher TF against entry — wait" },
       score_below_floor: { icon: "↓", cls: "skip", text: "Score under 80 — skip" },
-      signal_stale: { icon: "⏱", cls: "skip", text: "Signal too old — skip" },
+      signal_stale: { icon: "⏱", cls: "skip", text: "1m signal expired (>60s) — skip" },
+      signal_1m_expired: {
+        icon: "⏱",
+        cls: "skip",
+        text: "1m candle window over — signal dead",
+      },
+      signal_1m_only: {
+        icon: "1m",
+        cls: "ok",
+        text: "Place only inside that same 1m candle",
+      },
+      place_same_1m_candle: {
+        icon: "1m",
+        cls: "ok",
+        text: "1m confirm → place this minute only",
+      },
+      need_1m_confirm_time: {
+        icon: "1m",
+        cls: "wait",
+        text: "Need 1m confirm timestamp",
+      },
+      signal_1m_live: {
+        icon: "1m",
+        cls: "ok",
+        text: "1m signal live — place now",
+      },
       side_disabled: { icon: "⊘", cls: "skip", text: "This side is disabled" },
       volume_ratio_below: { icon: "░", cls: "skip", text: "Volume too weak — skip" },
       live_not_armed: { icon: "🔒", cls: "skip", text: "Live / Public Lead lock still ON" },
@@ -334,12 +787,12 @@
       },
       waiting_recheck: {
         label: "waiting_recheck",
-        mean: "Legacy soft recheck (HARD_ONE_PLACE_PER_SIGNAL=1 এ বন্ধ)",
-        cls: "wait",
+        mean: "Removed — one signal one trade (no 10m soft recheck)",
+        cls: "skip",
       },
       one_place_per_signal: {
         label: "one_place_per_signal",
-        mean: "Hard one-place per signal_id — soft 10m re-entry off",
+        mean: "One signal → one trade only (no timed re-place)",
         cls: "skip",
       },
       structure_sl_too_wide: {
@@ -421,172 +874,597 @@
     return r || "unknown";
   }
 
+  function classifyPipelineStep(a) {
+    const d = a?.decision || {};
+    const v = a?.vbr || {};
+    const reason = normalizeGateReason(d.reason || v.reason);
+    const vReason = String(v.reason || "");
+    const state = String(v.state || "");
+    const side = d.side || v.side || "";
+    const vol =
+      v.break_volume_ratio != null && Number.isFinite(Number(v.break_volume_ratio))
+        ? Number(v.break_volume_ratio)
+        : null;
+    const volTxt = vol != null ? `vol×${vol.toFixed(2)}` : "";
+    const note = (...parts) => parts.filter(Boolean).join(" · ");
+
+    if (a?.status === "error") {
+      const why = String(a.why || "error");
+      if (/http_418|binance_ip_ban|-1003|too many requests/i.test(why)) {
+        return { step: "rate", side: "", note: why.slice(0, 80) };
+      }
+      return { step: "fail", side: "", note: why };
+    }
+    if (!a || !Object.keys(a).length || a.status === "warming") {
+      return { step: "vol", side: "", note: "warming" };
+    }
+    if (d.ok || a?.place_ready) {
+      return { step: "live", side, note: note(side, reason || "place ready") };
+    }
+
+    // 1m signal ready (Signal feed) — Live until mark re-enters ±0.05% to place
+    const signalArmedReasons = new Set([
+      "waiting_place_zone",
+      "wait_place_in_band",
+      "vbr_level_price_miss",
+      "need_vbr_level_price",
+    ]);
+    if (
+      a?.signal_ready ||
+      signalArmedReasons.has(reason) ||
+      signalArmedReasons.has(vReason)
+    ) {
+      return {
+        step: "live",
+        side,
+        note: note(side, volTxt, "1m signal · place now"),
+      };
+    }
+
+    // Trend place-gate wait is NOT a hard miss
+    const placeWaitReasons = new Set([
+      "vbr_entry_zone_missed",
+      "left_entry_zone",
+      "wait_retouch_at_level",
+      "mtf_trend_against",
+      "mtf_trend_unclear",
+      "smart_waiting_pullback",
+      "smart_waiting_dip",
+      "smart_waiting_1m_strong",
+      "smart_waiting_1m",
+      "smart_rsi_hot",
+      "smart_rsi_cold",
+      "smart_1m_expired",
+    ]);
+    if (placeWaitReasons.has(reason) || placeWaitReasons.has(vReason)) {
+      const trendWait =
+        reason === "mtf_trend_against" || reason === "mtf_trend_unclear"
+          ? "wait 15m/30m trend"
+          : reason.startsWith("smart_")
+            ? humanReason(reason)
+            : "wait next gate";
+      return { step: "vbr", side, note: note(side, volTxt, trendWait) };
+    }
+    if (
+      reason === "smart_waiting_trend" ||
+      reason === "smart_warming" ||
+      reason === "smart_need_level"
+    ) {
+      return { step: "vol", side, note: note(side, humanReason(reason)) };
+    }
+
+    const missReasons = new Set([
+      "no_chase_past_hh_ll",
+      "trade_missed",
+      "signal_already_placed",
+      "signal_discarded",
+      "waiting_recheck",
+      "one_place_per_signal",
+      "signal_1m_expired",
+      "signal_stale",
+      "vbr_level_not_hh",
+      "vbr_level_not_ll",
+      "level_not_hh",
+      "level_not_ll",
+    ]);
+    if (missReasons.has(reason) || missReasons.has(vReason)) {
+      return { step: "miss", side, note: note(side, volTxt, reason || vReason) };
+    }
+
+    const failReasons = new Set([
+      "vbr_retest_failed",
+      "vbr_setup_invalidated",
+      "vbr_retest_timeout",
+      "vbr_htf_against",
+      "vbr_sl_invalid",
+      "vbr_late_pump",
+    ]);
+    // HH/LL miss uses INVALID state but must stay on Miss (not Fail)
+    if (
+      (failReasons.has(reason) || failReasons.has(vReason) || state === "INVALID") &&
+      !missReasons.has(reason) &&
+      !missReasons.has(vReason)
+    ) {
+      return { step: "fail", side, note: note(side, volTxt, reason || vReason || state) };
+    }
+
+    const breakActive = new Set([
+      "vbr_waiting_retest",
+      "vbr_retest_disabled",
+      "vbr_waiting_hold",
+      "vbr_strong_break",
+      "vbr_retest_hold",
+      "vbr_strong_break_1m",
+      "vbr_retest_hold_1m",
+      "waiting_1m_strong",
+      "waiting_1m_strong_candle",
+      "waiting_5m_confirm",
+      "waiting_5m_confirm_candle",
+      "need_1m_or_retouch",
+      "need_5m_retouch",
+      "need_1m_retouch",
+      "vbr_5m_retouch",
+      "vbr_1m_retouch",
+      "missing_choch_confirm",
+      "choch_against_side",
+      "choch_confirm_stale",
+      "vbr_ok_waiting_choch",
+      "choch_level_not_hh",
+      "choch_level_not_ll",
+    ]);
+    const breakStates = new Set(["BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"]);
+    if (
+      breakActive.has(reason) ||
+      breakActive.has(vReason) ||
+      breakStates.has(state) ||
+      (v.break_time != null && reason !== "vbr_waiting_break" && vReason !== "vbr_waiting_break")
+    ) {
+      return { step: "vbr", side, note: note(side, volTxt, reason || vReason || state) };
+    }
+
+    return {
+      step: "vol",
+      side,
+      note: note(side, reason || vReason || "need vol≥1.5× break"),
+    };
+  }
+
   function renderGateMeter() {
     const el = $("gate-meter");
     if (!el) return;
     const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
     const analyses = state?.analyses || {};
-    const buckets = new Map();
+    let opens = realPositions(state?.open_trades || []);
+    if (!opens.length) opens = realPositions(state?.exchange_positions || []);
+    const openBySym = new Map();
+    opens.forEach((t) => {
+      const sym = String(t.symbol || "").toUpperCase();
+      if (sym && !openBySym.has(sym)) openBySym.set(sym, t);
+    });
+    const openSyms = new Set(openBySym.keys());
 
-    const push = (code, sym, extra) => {
-      if (!buckets.has(code)) buckets.set(code, []);
-      buckets.get(code).push({ sym, extra: extra || "" });
+    const tabs = {
+      open: {
+        id: "open",
+        ico: "◆",
+        label: "Open",
+        mean: "Live positions only — not listed in Miss/Fail/pipeline tabs",
+        rows: [],
+        group: "book",
+      },
+      live: {
+        id: "live",
+        ico: "●",
+        label: "Live",
+        mean: "1m candle live (≤60s) → place now · sticky 15m∧30m HH/HL",
+        rows: [],
+        group: "action",
+      },
+      vbr: {
+        id: "vbr",
+        ico: "▲",
+        label: "Break",
+        mean: "Volume break seen — next gate still pending",
+        rows: [],
+        group: "action",
+      },
+      vol: {
+        id: "vol",
+        ico: "▣",
+        label: "Watch",
+        mean: "Waiting HH (buy) / LL (sell) break with volume ≥1.5×",
+        rows: [],
+        group: "action",
+      },
+      miss: {
+        id: "miss",
+        ico: "∅",
+        label: "Miss",
+        mean: "Missed (HL/LH break, zone left, or consumed) — no place",
+        rows: [],
+        group: "status",
+      },
+      fail: {
+        id: "fail",
+        ico: "✕",
+        label: "Fail",
+        mean: "Setup dead this cycle (invalid / retest fail / timeout)",
+        rows: [],
+        group: "status",
+      },
+      rate: {
+        id: "rate",
+        ico: "⏳",
+        label: "Rate",
+        mean: "Binance REST cool-down — auto resumes",
+        rows: [],
+        group: "status",
+      },
     };
 
+    // 1) Open book — exclusive (never also Miss / Fail / Live…)
+    openBySym.forEach((t, sym) => {
+      const side = String(t.side || "").toUpperCase();
+      const pnl = tradePnlUsdt(t);
+      tabs.open.rows.push({
+        sym,
+        side,
+        pnl,
+        status: t.trail_status || "OPEN",
+        extra: [
+          side,
+          t.trail_status || "OPEN",
+          pnl != null ? `uPnL $${fmtNum(pnl, 2)}` : "",
+          t.sl != null ? `SL ${fmtNum(t.sl, 6)}` : "",
+          t.tp != null ? `TP ${fmtNum(t.tp, 6)}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+    });
+    tabs.open.rows.sort((a, b) => (Number(b.pnl) || 0) - (Number(a.pnl) || 0));
+
+    // 2) Pipeline for pairs WITHOUT an open position
     pairs.forEach((sym) => {
-      const a = analyses[sym];
-      if (!a || !Object.keys(a).length) {
-        push("warming", sym, "");
-        return;
-      }
-      if (a.status === "error") {
-        push("error", sym, a.why || "");
-        return;
-      }
-      if (a.status === "warming") {
-        push("warming", sym, a.why || "");
-        return;
-      }
-      const d = a.decision || {};
-      const coolBits = coolDownSummary(a);
-      const consume = a.consume || {};
-      const rem =
-        consume.block_remaining_sec != null && Number(consume.block_remaining_sec) > 0
-          ? `${Math.ceil(Number(consume.block_remaining_sec) / 60)}m left`
-          : "";
-      if (d.ok) {
-        const side = d.side || "";
-        const extra = [side, coolBits || "cool_down_ok"].filter(Boolean).join(" · ");
-        push("place_ready", sym, extra);
-        return;
-      }
-      const reason = normalizeGateReason(d.reason);
-      const armed = a.armed || {};
-      const base = [
-        armed.side ? `arm ${armed.side}` : "",
-        d.side && !armed.side ? d.side : "",
-        d.score != null && reason === "score_below_floor" ? `score ${fmtNum(d.score, 0)}` : "",
-      ];
-      if (reason === "waiting_cool_down") {
-        push(reason, sym, [d.side || armed.side || "", coolBits].filter(Boolean).join(" · "));
-        return;
-      }
-      if (reason === "signal_already_placed" || reason === "signal_discarded") {
-        push(
-          "signal_already_placed",
-          sym,
-          [d.side || "", rem || "in 10m window", coolBits].filter(Boolean).join(" · ")
-        );
-        return;
-      }
-      if (reason === "waiting_recheck") {
-        push(
-          reason,
-          sym,
-          [d.side || armed.side || "", "soft recheck", coolBits || d.reason].filter(Boolean).join(" · ")
-        );
-        return;
-      }
-      const extra = [...base, reason === "waiting_reg_confirm" ? "" : coolBits]
-        .filter(Boolean)
-        .join(" · ");
-      push(reason, sym, extra);
+      const key = String(sym || "").toUpperCase();
+      if (openSyms.has(key)) return;
+      const hit = classifyPipelineStep(analyses[sym] || analyses[key]);
+      const bucket = tabs[hit.step] || tabs.vol;
+      // signal_already_placed without open book → Miss is fine (consumed / flattened)
+      bucket.rows.push({
+        sym: key,
+        side: hit.side || "",
+        extra: hit.note || "",
+      });
     });
 
-    const order = [
-      "place_ready",
-      "waiting_cool_down",
-      "cool_down_ok",
-      "anti_chase",
-      "waiting_reg_confirm",
-      "waiting_30m_confirm",
-      "stoch_not_confirming",
-      "stoch_not_ready",
-      "score_below_floor",
-      "waiting_recheck",
-      "signal_already_placed",
-      "signal_discarded",
-      "one_place_per_signal",
-      "regression_no_channel_hit",
-      "warming",
-      "error",
-    ];
-    const codes = [
-      ...order.filter((c) => buckets.has(c)),
-      ...[...buckets.keys()].filter((c) => !order.includes(c)).sort(),
-    ];
+    // Hide empty status tabs unless selected; always show action + open
+    const primary = ["open", "live", "vbr", "vol"];
+    const secondary = ["miss", "fail", "rate"].filter(
+      (id) => tabs[id].rows.length > 0 || gateTab === id
+    );
+    const order = [...primary, ...secondary];
+    if (!order.includes(gateTab)) gateTab = tabs.live.rows.length ? "live" : "open";
+    const active = tabs[gateTab] || tabs.live;
 
-    if (!codes.length) {
-      el.innerHTML = `<div class="muted">No watchlist analysis yet</div>`;
-      return;
-    }
+    const tabBtn = (id) => {
+      const t = tabs[id];
+      const on = id === gateTab ? " active-tab" : "";
+      const empty = t.rows.length === 0 ? " gate-tab-empty" : "";
+      const hot = id === "live" && t.rows.length ? " gate-tab-hot" : "";
+      const book = id === "open" && t.rows.length ? " gate-tab-book" : "";
+      return `<button type="button" class="ghost history-tab gate-tab${on}${empty}${hot}${book}" data-gate="${id}">
+        <span class="gate-ico" aria-hidden="true">${t.ico}</span> ${t.label}
+        <b>${t.rows.length}</b>
+      </button>`;
+    };
 
-    const coolPending = buckets.get("waiting_cool_down") || [];
-    const coolHead =
-      coolPending.length > 0
-        ? `<div class="cool-gate-banner wait">Momentum Cool-Down Gate (Option A) — <b>${coolPending.length}</b> pair(s) waiting: stretch / RSI / volume flags on chips</div>`
-        : `<div class="cool-gate-banner ok">Momentum Cool-Down Gate (Option A) — no pairs blocked on cool-down right now</div>`;
-
-    el.innerHTML = `${coolHead}<table class="gate-table">
-      <thead><tr><th>অবস্থা</th><th>কয়টা</th><th>মানে + pending pairs (+ cool flags)</th></tr></thead>
-      <tbody>
-        ${codes
-          .map((code) => {
-            const meta = gateBucketMeta(code);
-            const rows = buckets.get(code) || [];
-            const chips = rows
-              .map((r) => {
-                const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
-                return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${
-                  r.extra ? `<span class="gate-extra">${r.extra}</span>` : ""
-                }</button>`;
-              })
-              .join("");
-            return `<tr class="gate-row ${meta.cls}${code === "waiting_cool_down" ? " cool-row" : ""}">
-              <td><code>${meta.label}</code></td>
-              <td class="gate-count">${rows.length}</td>
-              <td><div class="gate-mean">${meta.mean}</div><div class="gate-pairs">${chips || "—"}</div></td>
-            </tr>`;
-          })
-          .join("")}
-      </tbody>
-    </table>`;
-
-    el.querySelectorAll("button[data-pair]").forEach((btn) => {
-      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
-    });
-  }
-
-  function renderPairStrip() {
-    const el = $("pair-strip");
-    if (!el) return;
-    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
-    const analyses = state?.analyses || {};
-    const focus = state?.controls?.symbol || $("symbol")?.value || "BTCUSDT";
-    el.innerHTML = pairs
-      .map((sym) => {
-        const a = analyses[sym] || {};
-        const d = a.decision || {};
-        const ok = !!d.ok;
-        const side = d.side || "";
-        const reason = normalizeGateReason(d.reason);
-        const coolWait = !ok && reason === "waiting_cool_down";
-        const coolBits = coolDownSummary(a);
-        const cls = ok ? "on" : a.status === "error" ? "off" : coolWait ? "cool" : "warn";
-        const label = ok
-          ? side
-          : coolWait
-            ? `❄${side || ""}`
-            : a.bias || "…";
-        const tip = coolBits ? ` title="${String(coolBits).replace(/"/g, "&quot;")}"` : "";
-        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}"${tip}>
-          <span class="dot"></span>${sym.replace("USDT", "")} ${label}
+    const chips = active.rows
+      .map((r) => {
+        const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
+        const sideCls =
+          r.side === "BUY" ? " buy" : r.side === "SELL" ? " sell" : "";
+        const side = r.side ? `<span class="gate-extra${sideCls}">${r.side}</span>` : "";
+        const pnl =
+          r.pnl != null
+            ? `<span class="gate-pnl ${r.pnl >= 0 ? "pos" : "neg"}">${r.pnl >= 0 ? "+" : ""}${fmtNum(r.pnl, 2)}</span>`
+            : "";
+        return `<button type="button" class="gate-pair${sideCls}" data-pair="${r.sym}"${tip}>
+          <span class="gate-sym">${shortPair(r.sym)}</span>${side}${pnl}
         </button>`;
       })
       .join("");
-    el.querySelectorAll("button[data-pair]").forEach((btn) => {
-      btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+
+    const emptyHint =
+      active.id === "open"
+        ? "No open trades — Live tab shows place-ready signals"
+        : `No pairs in ${active.label}`;
+
+    el.innerHTML = `
+      <div class="gate-pipe-head">
+        <div class="history-tabs gate-tabs gate-tabs-primary" role="tablist" aria-label="Action steps">
+          ${primary.map(tabBtn).join("")}
+        </div>
+        ${
+          secondary.length
+            ? `<div class="history-tabs gate-tabs gate-tabs-status" role="tablist" aria-label="Status">${secondary
+                .map(tabBtn)
+                .join("")}</div>`
+            : ""
+        }
+        <div class="gate-mean"><b>${active.label}</b> · ${active.mean}</div>
+      </div>
+      <div class="gate-pairs gate-pairs-panel">${chips || `<span class="muted">${emptyHint}</span>`}</div>`;
+
+    el.querySelectorAll("button.gate-tab[data-gate]").forEach((btn) => {
+      btn.onclick = () => {
+        gateTab = btn.getAttribute("data-gate") || "live";
+        renderGateMeter();
+      };
     });
+    el.querySelectorAll("button[data-pair]").forEach((btn) => {
+      btn.onclick = () => {
+        const sym = btn.getAttribute("data-pair");
+        if (gateTab === "open") {
+          // Jump to chart for that open position
+          showTab("trade");
+        }
+        switchChartPair(sym);
+      };
+    });
+  }
+
+  function baseAssetFromSym(sym) {
+    let s = String(sym || "")
+      .toUpperCase()
+      .replace(/[:/]/g, "")
+      .replace(/(USDT|BUSD|USDC|FDUSD|USD)$/i, "");
+    if (s.startsWith("1000000")) s = s.slice(7);
+    else if (s.startsWith("1000")) s = s.slice(4);
+    return s || "BTC";
+  }
+
+  function iconBaseCandidates(sym) {
+    const raw = String(sym || "")
+      .toUpperCase()
+      .replace(/[:/]/g, "")
+      .replace(/(USDT|BUSD|USDC|FDUSD|USD)$/i, "");
+    const base = baseAssetFromSym(sym);
+    const out = [];
+    const push = (x) => {
+      const v = String(x || "").toUpperCase();
+      if (v && !out.includes(v)) out.push(v);
+    };
+    push(base);
+    push(raw);
+    if (raw.startsWith("1000")) push(raw.slice(4));
+    if (raw.startsWith("1000000")) push(raw.slice(7));
+    // e.g. BEAMX → BEAM
+    if (/X$/.test(base) && base.length > 3) push(base.slice(0, -1));
+    return out;
+  }
+
+  function binanceIconChain(sym) {
+    const bases = iconBaseCandidates(sym);
+    const chain = [];
+    const add = (u) => {
+      if (u && !chain.includes(u)) chain.push(u);
+    };
+    bases.forEach((b) => {
+      // Browser often can load official Binance logos even when server GETs 403
+      add(`https://bin.bnbstatic.com/static/assets/logos/${b}.png`);
+      add(`https://cdn.jsdelivr.net/gh/lindomar-oliveira/binance-data-plus/assets/img/${b}.png`);
+      add(`https://cdn.jsdelivr.net/gh/prasangapokharel/crypto-icons@v1.0.0/binance/${b}.png`);
+      add(`https://assets.coincap.io/assets/icons/${b.toLowerCase()}@2x.png`);
+      add(`https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/${b.toLowerCase()}.svg`);
+      add(
+        `https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/32/color/${b.toLowerCase()}.png`
+      );
+    });
+    return { chain, letter: (bases[0] || "?").slice(0, 1), base: bases[0] || "TOKEN" };
+  }
+
+  function makePairLetterAvatar(letter, base) {
+    const el = document.createElement("span");
+    el.className = "pair-ico-letter";
+    el.textContent = letter || "?";
+    // stable soft hue from symbol
+    let h = 0;
+    const s = String(base || letter || "X");
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+    el.style.background = `linear-gradient(145deg, hsl(${h} 42% 28%), hsl(${(h + 40) % 360} 38% 18%))`;
+    el.title = `${base} (no logo)`;
+    return el;
+  }
+
+  function bindPairIcon(img, sym) {
+    if (!img) return;
+    const key = String(sym || img.closest("[data-pair]")?.getAttribute("data-pair") || "").toUpperCase();
+    const cached = key ? pairIconCache.get(key) : null;
+    if (cached?.src) {
+      img.onload = null;
+      img.onerror = null;
+      if (img.src !== cached.src) img.src = cached.src;
+      return;
+    }
+    if (cached?.letter) {
+      img.replaceWith(makePairLetterAvatar(cached.letter, cached.base || cached.letter));
+      return;
+    }
+    let chain = [];
+    try {
+      chain = JSON.parse(img.getAttribute("data-chain") || "[]");
+    } catch (_) {
+      chain = [];
+    }
+    let i = 0;
+    const letter = img.getAttribute("data-letter") || "?";
+    const base = img.getAttribute("data-base") || letter;
+    img.onload = () => {
+      if (key) pairIconCache.set(key, { src: img.currentSrc || img.src });
+    };
+    img.onerror = () => {
+      i += 1;
+      if (i < chain.length) {
+        img.src = chain[i];
+        return;
+      }
+      img.onerror = null;
+      img.onload = null;
+      if (key) pairIconCache.set(key, { letter, base });
+      img.replaceWith(makePairLetterAvatar(letter, base));
+    };
+  }
+
+  function stepBadge(step) {
+    const map = {
+      live: { t: "Live", cls: "live" },
+      vbr: { t: "Break", cls: "break" },
+      vol: { t: "Vol", cls: "vol" },
+      miss: { t: "Miss", cls: "miss" },
+      fail: { t: "Fail", cls: "fail" },
+      rate: { t: "Rate", cls: "rate" },
+    };
+    return map[step] || map.vol;
+  }
+
+  function pairCardModel(sym, analyses, focus) {
+    const a = analyses[sym] || {};
+    const d = a.decision || {};
+    const hit = classifyPipelineStep(a);
+    const badge = stepBadge(hit.step);
+    const ok = !!d.ok;
+    const side = hit.side || d.side || "";
+    const coolWait = !ok && normalizeGateReason(d.reason) === "waiting_cool_down";
+    const cls = [
+      "pair-card",
+      ok ? "on" : a.status === "error" || hit.step === "fail" ? "off" : coolWait ? "cool" : "warn",
+      sym === focus ? "active" : "",
+      hit.step === "miss" ? "missed" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const tip = String(hit.note || coolDownSummary(a) || "");
+    return { sym, a, hit, badge, side, cls, tip };
+  }
+
+  function ensurePairIcon(wrap, sym) {
+    if (!wrap) return;
+    const cached = pairIconCache.get(String(sym).toUpperCase());
+    if (wrap.querySelector("img.pair-ico, .pair-ico-letter")) {
+      // keep existing icon node — no blink
+      return;
+    }
+    if (cached?.letter) {
+      wrap.appendChild(makePairLetterAvatar(cached.letter, cached.base || cached.letter));
+      return;
+    }
+    const ico = binanceIconChain(sym);
+    const img = document.createElement("img");
+    img.className = "pair-ico";
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.setAttribute("data-letter", ico.letter);
+    img.setAttribute("data-base", ico.base);
+    img.setAttribute("data-chain", JSON.stringify(ico.chain));
+    img.src = cached?.src || ico.chain[0] || "";
+    wrap.appendChild(img);
+    bindPairIcon(img, sym);
+  }
+
+  function renderPairStrip(opts = {}) {
+    const el = $("pair-strip");
+    if (!el) return;
+    const force = !!opts.force;
+    const pairs = state?.controls?.watchlist || PAIR_OPTIONS;
+    const analyses = state?.analyses || {};
+    const focus = String(
+      lockedPair || state?.controls?.symbol || $("symbol")?.value || "BTCUSDT"
+    ).toUpperCase();
+    const q = String(pairSearch || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "");
+    const filtered = pairs.filter((sym) => {
+      if (!q) return true;
+      const s = String(sym || "").toUpperCase();
+      const base = baseAssetFromSym(s);
+      return s.includes(q) || base.includes(q) || s.replace("USDT", "").includes(q);
+    });
+    const countEl = $("pair-count");
+    if (countEl) countEl.textContent = `${filtered.length}/${pairs.length}`;
+
+    // Skip no-op rebuilds (price ticks used to redraw icons every second)
+    const sig = filtered
+      .map((sym) => {
+        const m = pairCardModel(sym, analyses, focus);
+        return `${sym}|${m.cls}|${m.side}|${m.badge.t}|${m.hit.step}`;
+      })
+      .join(";");
+    const listSig = `${q}|${focus}|${filtered.length}|${sig}`;
+    if (!force && listSig === lastPairStripSig && el.querySelector(".pair-card")) {
+      renderGateMeter();
+      return;
+    }
+    lastPairStripSig = listSig;
+
+    if (!filtered.length) {
+      el.innerHTML = `<div class="muted pair-empty">No pair match “${pairSearch}”</div>`;
+      renderPairTabs(focus);
+      renderGateMeter();
+      return;
+    }
+
+    const want = new Set(filtered.map((s) => String(s).toUpperCase()));
+    // Remove cards no longer visible
+    [...el.querySelectorAll("button.pair-card[data-pair]")].forEach((btn) => {
+      const sym = String(btn.getAttribute("data-pair") || "").toUpperCase();
+      if (!want.has(sym)) btn.remove();
+    });
+    el.querySelectorAll(".pair-empty").forEach((n) => n.remove());
+
+    const existing = new Map(
+      [...el.querySelectorAll("button.pair-card[data-pair]")].map((btn) => [
+        String(btn.getAttribute("data-pair") || "").toUpperCase(),
+        btn,
+      ])
+    );
+
+    filtered.forEach((sym) => {
+      const key = String(sym).toUpperCase();
+      const m = pairCardModel(sym, analyses, focus);
+      const sideCls = m.side === "BUY" ? "buy" : m.side === "SELL" ? "sell" : "";
+      let btn = existing.get(key);
+      if (!btn) {
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute("data-pair", sym);
+        btn.innerHTML = `<span class="pair-ico-wrap"></span>
+          <span class="pair-meta">
+            <span class="pair-sym">${shortPair(sym)}</span>
+            <span class="pair-sub"><span class="pair-side"></span><span class="pair-step"></span></span>
+          </span>`;
+        btn.onclick = () => switchChartPair(btn.getAttribute("data-pair"));
+        el.appendChild(btn);
+        ensurePairIcon(btn.querySelector(".pair-ico-wrap"), sym);
+      }
+      btn.className = m.cls;
+      btn.title = m.tip;
+      const sideEl = btn.querySelector(".pair-side");
+      const stepEl = btn.querySelector(".pair-step");
+      if (sideEl) {
+        sideEl.className = `pair-side ${sideCls}${m.side ? "" : " muted"}`.trim();
+        sideEl.textContent = m.side || "—";
+      }
+      if (stepEl) {
+        stepEl.className = `pair-step ${m.badge.cls}`;
+        stepEl.textContent = m.badge.t;
+      }
+      // Keep DOM order aligned with filtered list
+      el.appendChild(btn);
+    });
+
     renderPairTabs(focus);
     renderGateMeter();
   }
@@ -687,13 +1565,18 @@
     // Optimistic focus — reject WS ticks for the prior pair while /api/controls is in flight
     if (!state) state = {};
     state.controls = { ...(state.controls || {}), symbol: sym };
-    if (state.chart && String(state.chart.symbol || "").toUpperCase() !== sym) {
-      state.chart = { symbol: sym, interval: state.controls.interval || "1h", candles: [], markers: [] };
-    }
+    state.chart = {
+      symbol: sym,
+      interval: state.controls.interval || $("interval")?.value || "1h",
+      source: "live",
+      candles: [],
+      markers: [],
+    };
     userPinnedView = false;
     chartBootstrapped = false;
     // Force next drawChart to treat this as a new context (same 4h times ≠ same pair)
     lastChartSymbol = null;
+    lastChartInterval = null;
     lastCandleSig = "";
     lastMarkerSig = "";
     lastRegSig = "";
@@ -704,36 +1587,59 @@
     const title = $("chart-title");
     if (title) title.textContent = `Chart · ${sym}`;
     renderPairTabs(sym);
+    const body = {
+      symbol: sym,
+      interval: $("interval").value || "1h",
+      chart_source: $("chart-source").value || "live",
+    };
     try {
-      const st = await api("/api/controls", {
-        method: "POST",
-        body: JSON.stringify({
-          symbol: sym,
-          interval: $("interval").value || "1h",
-          chart_source: $("chart-source").value || "live",
-        }),
-      });
+      let st = await api("/api/controls", { method: "POST", body: JSON.stringify(body) });
       // Rapid clicks: a slower prior POST must not re-lock / redraw the old pair
       if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      let chartSym = String(st?.chart?.symbol || st?.controls?.symbol || "").toUpperCase();
+      let candles = st?.chart?.candles;
+      // Server race / empty buffer — one hard retry for THIS pair only
+      if (chartSym !== sym || !Array.isArray(candles) || !candles.length) {
+        st = await api("/api/controls", { method: "POST", body: JSON.stringify(body) });
+        if (gen !== pairSwitchGen || lockedPair !== sym) return;
+        chartSym = String(st?.chart?.symbol || st?.controls?.symbol || "").toUpperCase();
+        candles = st?.chart?.candles;
+      }
+      if (chartSym && chartSym !== sym) {
+        console.warn("switchChartPair: server returned", chartSym, "wanted", sym);
+        return;
+      }
       applyControls(st.controls, { allowSymbol: true });
       if (st.analyses) state.analyses = st.analyses;
-      // Prefer chart from controls response (fresh klines); fall back to full state
-      if (st.chart && Array.isArray(st.chart.candles) && st.chart.candles.length) {
-        const chartSym = String(st.chart.symbol || "").toUpperCase();
-        if (chartSym && chartSym !== sym) return;
-        if (!state) state = {};
-        state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
+      state.controls = { ...(st.controls || state.controls || {}), symbol: sym };
+      if (Array.isArray(candles) && candles.length) {
         state.chart = { ...st.chart, symbol: sym };
         drawChart(state.chart);
       }
       if (gen !== pairSwitchGen || lockedPair !== sym) return;
       const snap = await api("/api/state");
       if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      // Apply state lists, but never let a drifted focus chart overwrite this pair
+      const keepChart = state.chart;
       ingest(snap);
-      // Re-render lists scoped to this pair only
-      renderOpens(realPositions(forChartSymbol(snap.open_trades)));
-      renderExPos(realPositions(forChartSymbol(snap.exchange_positions)));
-      renderOrders(forChartSymbol(snap.open_orders));
+      if (gen !== pairSwitchGen || lockedPair !== sym) return;
+      state.controls = { ...(state.controls || {}), symbol: sym };
+      $("symbol").value = sym;
+      const snapChartSym = String(snap?.chart?.symbol || "").toUpperCase();
+      if (
+        snapChartSym === sym &&
+        Array.isArray(snap?.chart?.candles) &&
+        snap.chart.candles.length
+      ) {
+        state.chart = { ...snap.chart, symbol: sym };
+        drawChart(state.chart);
+      } else if (keepChart && Array.isArray(keepChart.candles) && keepChart.candles.length) {
+        state.chart = { ...keepChart, symbol: sym };
+        drawChart(state.chart);
+      }
+      renderOpens(realPositions(forChartSymbol(state.open_trades || snap.open_trades)));
+      renderExPos(realPositions(forChartSymbol(state.exchange_positions || snap.exchange_positions)));
+      renderOrders(forChartSymbol(state.open_orders || snap.open_orders));
     } catch (err) {
       if (gen === pairSwitchGen) console.warn("switchChartPair", err);
     }
@@ -762,7 +1668,7 @@
       <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
       <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
       <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
-      <span class="status-chip on"><span class="dot"></span>Fixed 0.8% SL / 1.5% TP · flip on reverse</span>
+      <span class="status-chip on"><span class="dot"></span>VBR + VIP HUD · BE@1R · ATR trail · max 3</span>
       <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
     `;
     renderPairStrip();
@@ -773,6 +1679,12 @@
     const whyEl = $("why");
     const banner = $("chart-why");
     renderBotStatus();
+    // Keep chart on structure TF so Level/BREAK/RETEST align with candles
+    const hint = a && a.chart_hint_interval;
+    if (hint && $("interval") && $("interval").value !== hint) {
+      $("interval").value = hint;
+      if (state && state.controls) state.controls.interval = hint;
+    }
     if (!a || !Object.keys(a).length) {
       el.innerHTML = `<div class="muted">Waiting for live analysis…</div>`;
       whyEl.innerHTML = `<div class="muted">—</div>`;
@@ -786,63 +1698,71 @@
     }
     const d = a.decision || {};
     const place = !!d.ok;
-    const tri = a.triple || d.triple || {};
-    const reg = a.regression || {};
-    const st = a.stochastic || d.stochastic || {};
-    const ch = a.reg_channel || {};
-    const counts = ch.counts || reg.signal_counts || {};
-    const hit = ch.hit || reg.channel_hit;
-    const chSig = ch.signal || reg.channel_signal;
-    const hitLabel = hit
-      ? `${String(hit).replace(/reg_/g, "").replace(/_/g, " ")} → ${chSig || "—"}`
-      : "no hit";
-    const confirmTf = a.regression_confirm_tf || ch.confirm_tf || "4h";
-    const confirmZone = ch.confirm_zone || ch.confirm_hit || "";
-    const confirmMode = ch.confirm_mode || "display_only";
-    const confirmHit =
-      confirmMode === "display_only"
-        ? `chart only${confirmZone ? ` · ${String(confirmZone).replace(/_/g, " ")}` : ""}`
-        : confirmZone
-          ? String(confirmZone).replace(/_/g, " ")
-          : "—";
-    const stochMove = st.move || "—";
-    const stochK = st.k != null ? fmtNum(st.k, 1) : "—";
-    const armed = a.armed || {};
-    const armPill = armed.side
-      ? `Armed ${armed.side} ${Math.max(0, Math.floor(armed.age_sec || 0))}s (wait Stoch)`
-      : "No 1h arm";
+    const vbr = a.vbr || {};
+    const level = vbr.level || {};
+    const state = vbr.state || "IDLE";
+    const vbrLevels = a.vbr_levels || {};
+    const hhLvl = vbrLevels.hh || vbr.resistance_level || {};
+    const llLvl = vbrLevels.ll || vbr.support_level || {};
+    const levelTxt = (() => {
+      const bits = [];
+      if (hhLvl.price != null) bits.push(`HH↑ ${fmtNum(hhLvl.price, 6)}`);
+      if (llLvl.price != null) bits.push(`LL↓ ${fmtNum(llLvl.price, 6)}`);
+      if (bits.length) return bits.join(" · ");
+      if (level.price != null)
+        return `${level.structure_label || level.kind || "level"} @ ${fmtNum(level.price, 6)}`;
+      return "no HH/LL yet";
+    })();
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
           <span class="badge badge-score">Score ${fmtNum(d.score, 0)}</span>
           <span class="badge badge-ok">${a.symbol || ""}</span>
+          <span class="badge badge-ok">VBR</span>
         </div>
         <span class="muted">${fmtTime(a.ts)}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">⏱</span>${armPill}</span>
-        <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
-        <span class="meta-pill"><span class="reason-ico">1h</span>${a.regression_tf || "1h"}</span>
-        <span class="meta-pill"><span class="reason-ico">${confirmTf}</span>${confirmTf} ${confirmHit}</span>
-        <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
-        <span class="meta-pill"><span class="reason-ico">S</span>${a.stochastic_tf || st.timeframe || "30m"} K ${stochK}</span>
+        <span class="meta-pill"><span class="reason-ico">◎</span>State ${state}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>${levelTxt}${level.mode ? ` · ${level.mode}` : ""}</span>
+        <span class="meta-pill"><span class="reason-ico">↕</span>Side ${vbr.side || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${vbr.break_volume_ratio ?? a.volume_ratio ?? "—"}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">↕</span>Break ${hitLabel}</span>
-        <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${counts.buy ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${counts.sell ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">↑</span>Up ${counts.reg_up ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">═</span>Touch→next off</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>Struct ${a.structure_tf || "1h"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>Confirm ${a.confirm_tf || "1h"}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>HTF ${a.htf_tf || "1h"} ${vbr.htf_ok == null ? "" : (vbr.htf_ok ? "ok" : "against")}</span>
+        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
+        <span class="meta-pill"><span class="reason-ico">T</span>15m ${(a.trend_bias_15m || (a.mtf_trend && a.mtf_trend.bias_a) || "—")}</span>
+        <span class="meta-pill"><span class="reason-ico">T</span>30m ${(a.trend_bias_30m || (a.mtf_trend && a.mtf_trend.bias_b) || "—")}</span>
+        <span class="meta-pill"><span class="reason-ico">P</span>Human ${
+          a.chart_analysis && a.chart_analysis.human_ok === true
+            ? "OK"
+            : a.chart_analysis && a.chart_analysis.human_ok === false
+              ? humanReason(a.chart_analysis.human_reason || "wait")
+              : a.human_entry && a.human_entry.ok === false
+                ? humanReason(a.human_entry.reason || "wait")
+                : "—"
+        }</span>
+        <span class="meta-pill"><span class="reason-ico">H</span>High-rev ${
+          a.chart_analysis && a.chart_analysis.high_reversal_ok === true
+            ? "OK"
+            : a.chart_analysis && a.chart_analysis.high_reversal_ok === false
+              ? humanReason(a.chart_analysis.high_reversal_reason || "wait")
+              : "—"
+        }</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>RSI ${
+          a.chart_analysis && a.chart_analysis.rsi != null
+            ? fmtNum(a.chart_analysis.rsi, 1)
+            : "—"
+        }</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["1h", "30m"]).join(" + ")}</span>
-        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
-        <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
+        <span class="meta-pill"><span class="reason-ico">🛡</span>SL ${vbr.sl != null ? fmtNum(vbr.sl, 6) : "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">◎</span>TP ${vbr.tp != null ? fmtNum(vbr.tp, 6) : "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>${vbr.r_multiple != null ? fmtNum(vbr.r_multiple, 2) + "R" : "—"}</span>
       </div>
-      <div class="reason-line">${reasonChip(a.mtf_reason || "regression_arm_stoch")} ${place ? reasonChip(d.reason || "reg_arm_confirmed") : ""}</div>
+      <div class="reason-line">${reasonChip(a.mtf_reason || "vbr_breakout_retest")} ${reasonChip(d.reason || state)}</div>
     </div>`;
     const whyTitle = place ? "Why place trade" : "Why no trade";
     const whyText = humanReason(d.reason);
@@ -872,6 +1792,7 @@
     </div>`;
     banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
     banner.className = "why-banner " + (place ? "ok" : "no");
+    renderChartAnalysis(a);
   }
 
   function renderSignals(rows) {
@@ -891,25 +1812,59 @@
   }
 
   function renderOpens(rows) {
-    const scoped = realPositions(forChartSymbol(rows));
-    $("opens").innerHTML =
-      scoped
-        .map((t) => {
-          const bumped = !!t.size_bumped;
-          const reqN = t.requested_notional_usdt;
-          const actN = t.notional_usdt;
-          const reqM = t.requested_margin_usdt;
-          return `<div class="signal-card place">
+    const el = $("opens");
+    if (!el) return;
+    // Open Trade tab shows EVERY pair (not only the chart focus)
+    let live = realPositions(rows);
+    if (!live.length && (state?.exchange_positions || []).length) {
+      live = realPositions(state.exchange_positions || []).map((p) => ({
+        symbol: p.symbol,
+        side: p.side,
+        entry_price: p.entry_price,
+        quantity: p.size ?? p.quantity,
+        mark_price: p.mark_price,
+        unrealized_pnl: p.unrealized_pnl,
+        opened_at: null,
+        reason: "exchange",
+        trail_status: "OPEN",
+        mode: "live",
+        leverage: p.leverage,
+        margin_type: p.margin_type,
+        notional_usdt: p.notional_usdt,
+      }));
+    }
+    const focus = chartSymbol();
+    let upnlSum = 0;
+    let upnlN = 0;
+    const cards = live
+      .slice()
+      .sort((a, b) => Number(b.opened_at || 0) - Number(a.opened_at || 0))
+      .map((t) => {
+        const bumped = !!t.size_bumped;
+        const reqN = t.requested_notional_usdt;
+        const actN = t.notional_usdt;
+        const reqM = t.requested_margin_usdt;
+        const sym = String(t.symbol || "").toUpperCase();
+        const pnl = tradePnlUsdt(t);
+        if (pnl != null) {
+          upnlSum += pnl;
+          upnlN += 1;
+        }
+        const onFocus = sym === focus ? " focus-pair" : "";
+        return `<div class="signal-card place open-trade-card${onFocus}" data-pair="${sym}">
         <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
-          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
+          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · <b>${sym}</b></span>
+          ${pnl != null ? `<span class="meta-pill ${pnl >= 0 ? "pnl-up" : "pnl-down"}">uPnL $${fmtNum(pnl, 2)}</span>` : ""}
+        </div></div>
         <div class="levels">
-          <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
-          <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
+          <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 6)}</span>
+          <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 6)}</span>
           <span class="lvl tp">${
             t.tp != null
               ? `◎ TP ${fmtNum(t.tp, 6)}${t.r_multiple != null ? ` · ${fmtNum(t.r_multiple, 2)}R` : ""}`
-              : "⇄ Hold until flip"
+              : "⇄ Hold / trail"
           }</span>
+          <span class="meta-pill">${t.trail_status || "OPEN"}${t.trail_strong ? " · STRONG" : ""}</span>
         </div>
         <div class="size-line">
           <span class="meta-pill">Qty ${fmtNum(t.quantity, 6)}</span>
@@ -918,10 +1873,29 @@
           ${bumped ? `<span class="meta-pill bump">Set $${fmtNum(reqM, 2)} → min size raised from $${fmtNum(reqN, 2)}</span>` : ""}
         </div>
         <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${t.why}</span>` : ""}</div>
-        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score}</div>
+        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score ?? "—"} · tap card → chart</div>
       </div>`;
-        })
-        .join("") || `<div class="muted">No open trades on ${chartSymbol()}</div>`;
+      });
+    el.innerHTML = cards.join("") || `<div class="muted">No open trades</div>`;
+    el.querySelectorAll(".open-trade-card[data-pair]").forEach((card) => {
+      card.onclick = () => {
+        const sym = card.getAttribute("data-pair");
+        showTab("trade");
+        switchChartPair(sym);
+      };
+    });
+    const nEl = $("opens-n");
+    const uEl = $("opens-upnl");
+    const hEl = $("opens-hint");
+    const topN = $("top-n-opens");
+    if (nEl) nEl.textContent = String(live.length);
+    if (topN) topN.textContent = String(live.length);
+    if (uEl) uEl.textContent = upnlN ? `$${fmtNum(upnlSum, 2)}` : "—";
+    if (hEl) {
+      hEl.textContent = live.length
+        ? `${live.map((t) => String(t.symbol || "").replace("USDT", "")).join(" · ")}`
+        : "No open positions";
+    }
   }
 
   function updateSizeHint() {
@@ -957,36 +1931,48 @@
   }
 
   function renderExPos(rows) {
-    const scoped = realPositions(forChartSymbol(rows));
-    $("ex-pos").innerHTML =
-      scoped
+    const el = $("ex-pos");
+    if (!el) return;
+    const all = realPositions(rows);
+    el.innerHTML =
+      all
         .map(
-          (t) => `<div class="signal-card place">
-        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div></div>
-        <div>Size ${fmtNum(t.size, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
+          (t) => `<div class="signal-card place open-trade-card" data-pair="${String(t.symbol || "").toUpperCase()}">
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted"><b>${t.symbol}</b></span></div></div>
+        <div>Size ${fmtNum(t.size ?? t.quantity, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
         <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${t.leverage || ""}x</div>
       </div>`
         )
-        .join("") || `<div class="muted">No live exchange position on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No live exchange positions</div>`;
+    el.querySelectorAll(".open-trade-card[data-pair]").forEach((card) => {
+      card.onclick = () => {
+        showTab("trade");
+        switchChartPair(card.getAttribute("data-pair"));
+      };
+    });
   }
 
   function renderOrders(rows) {
-    const scoped = forChartSymbol(rows).filter((o) => o && (o.price != null || o.orig_qty != null || o.type));
-    $("orders").innerHTML =
+    const el = $("orders");
+    if (!el) return;
+    const scoped = (rows || []).filter((o) => o && (o.price != null || o.orig_qty != null || o.type || o.triggerPrice));
+    el.innerHTML =
       scoped
         .map((o) => {
-          const typ = String(o.type || "").toUpperCase();
+          const typ = String(o.type || o.orderType || "").toUpperCase();
           const isSl = typ.includes("STOP");
           const isTp = typ.includes("TAKE_PROFIT") || typ.includes("PROFIT");
-          const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || "ORDER";
+          const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || o.orderType || "ORDER";
           const cls = isSl ? "sl" : isTp ? "tp" : "ok";
+          const px = o.price ?? o.triggerPrice ?? o.trigger_price ?? "—";
+          const qty = o.orig_qty ?? o.quantity ?? "—";
           return `<div class="signal-card">
         <div class="top"><div class="badge-row">${sideBadge(o.side)} <span class="badge badge-${cls === "ok" ? "ok" : cls === "sl" ? "short" : "long"}">${label}</span>
-          <span class="muted">${o.kind || ""} ${o.symbol || ""}</span></div></div>
-        <div class="muted">Trigger ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
+          <span class="muted">${o.kind || o.algoType || ""} <b>${o.symbol || ""}</b></span></div></div>
+        <div class="muted">Trigger ${px} · Qty ${qty} · ${o.status || o.algoStatus || ""}</div>
       </div>`;
         })
-        .join("") || `<div class="muted">No open SL/TP on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No open SL/TP algos</div>`;
   }
 
   function renderActivity(acts, closed) {
@@ -1015,6 +2001,125 @@
         .slice(0, 40)
         .map((i) => i.html)
         .join("") || `<div class="muted">No activity</div>`;
+    renderTradeHistory();
+  }
+
+  function exitBucket(reason) {
+    const r = String(reason || "").toLowerCase();
+    if (!r) return "other";
+    if (r === "tp" || r.includes("take_profit") || r.includes("tp_hit") || r.startsWith("tp")) return "tp";
+    if (r === "sl" || r.includes("stop") || r.includes("sl_hit") || r.startsWith("sl")) return "sl";
+    return "other";
+  }
+
+  function tradePnlUsdt(t) {
+    const entry = Number(t.entry_price || 0);
+    const qty = Number(t.quantity || t.size || 0);
+    const side = String(t.side || "").toUpperCase();
+    const exitPx = Number(t.exit_price || 0);
+    const mark = Number(t.mark_price || 0);
+    const px = exitPx > 0 ? exitPx : mark;
+    if (!(entry > 0 && qty > 0 && px > 0)) {
+      if (t.unrealized_pnl != null) return Number(t.unrealized_pnl);
+      return null;
+    }
+    return side === "BUY" ? (px - entry) * qty : (entry - px) * qty;
+  }
+
+  function historySignalLabel(t) {
+    return (
+      t.reason ||
+      t.why ||
+      t.structure_type ||
+      t.exit_mode ||
+      t.trail_status ||
+      "—"
+    );
+  }
+
+  function renderTradeHistory() {
+    const body = $("trade-history-body");
+    if (!body) return;
+    const opens = realPositions(state?.open_trades || state?.exchange_positions || []);
+    // Prefer hub open_trades; fall back to exchange rows shaped as opens
+    let live = realPositions(state?.open_trades || []);
+    if (!live.length && (state?.exchange_positions || []).length) {
+      live = (state.exchange_positions || []).map((p) => ({
+        symbol: p.symbol,
+        side: p.side,
+        entry_price: p.entry_price,
+        quantity: p.size,
+        mark_price: p.mark_price,
+        unrealized_pnl: p.unrealized_pnl,
+        opened_at: null,
+        reason: "exchange",
+        trail_status: "OPEN",
+        mode: "live",
+      }));
+    }
+    const closed = [...(state?.closed_trades || [])];
+    const tpHits = closed.filter((t) => exitBucket(t.exit_reason) === "tp");
+    const slHits = closed.filter((t) => exitBucket(t.exit_reason) === "sl");
+    const allRows = [
+      ...live.map((t) => ({ ...t, _hist: "live" })),
+      ...closed.map((t) => ({ ...t, _hist: exitBucket(t.exit_reason) })),
+    ];
+
+    const setN = (id, n) => {
+      const el = $(id);
+      if (el) el.textContent = String(n);
+    };
+    setN("hist-n-live", live.length);
+    setN("hist-n-tp", tpHits.length);
+    setN("hist-n-sl", slHits.length);
+    setN("hist-n-all", allRows.length);
+
+    document.querySelectorAll(".history-tab").forEach((btn) => {
+      btn.classList.toggle("active-tab", btn.getAttribute("data-hist") === historyTab);
+    });
+
+    let rows = [];
+    if (historyTab === "live") rows = live.map((t) => ({ ...t, _hist: "live" }));
+    else if (historyTab === "tp") rows = tpHits.map((t) => ({ ...t, _hist: "tp" }));
+    else if (historyTab === "sl") rows = slHits.map((t) => ({ ...t, _hist: "sl" }));
+    else rows = allRows;
+
+    rows = rows
+      .slice()
+      .sort(
+        (a, b) =>
+          Number(b.closed_at || b.opened_at || 0) - Number(a.closed_at || a.opened_at || 0)
+      );
+
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="10" class="muted">No trades in this tab</td></tr>`;
+      return;
+    }
+
+    body.innerHTML = rows
+      .map((t) => {
+        const isLive = t._hist === "live" || (!t.exit_reason && !t.closed_at);
+        const status = isLive
+          ? t.trail_status || "OPEN"
+          : String(t.exit_reason || t._hist || "closed").toUpperCase();
+        const pnl = tradePnlUsdt(t);
+        const pnlCls = pnl == null ? "" : pnl >= 0 ? "pnl-pos" : "pnl-neg";
+        const pnlTxt = pnl == null ? "—" : `${pnl >= 0 ? "+" : ""}${fmtNum(pnl, 4)}`;
+        const when = isLive ? t.opened_at || t.when : t.closed_at || t.opened_at;
+        return `<tr>
+          <td>${fmtTime(when)}</td>
+          <td>${t.symbol || "—"}</td>
+          <td>${sideBadge(t.side)}</td>
+          <td class="sig" title="${historySignalLabel(t)}">${historySignalLabel(t)}</td>
+          <td>${fmtNum(t.entry_price, 6)}</td>
+          <td>${t.sl != null ? fmtNum(t.sl, 6) : "—"}</td>
+          <td>${t.tp != null ? fmtNum(t.tp, 6) : "—"}</td>
+          <td>${isLive ? "—" : fmtNum(t.exit_price, 6)}</td>
+          <td>${status}</td>
+          <td class="${pnlCls}">${pnlTxt}</td>
+        </tr>`;
+      })
+      .join("");
   }
 
   function applyControls(c, opts = {}) {
@@ -1041,9 +2146,9 @@
     }
     $("interval").value = c.interval || "1h";
     $("chart-source").value = c.chart_source || "live";
-    $("sl-pct").value = c.stop_loss_pct ?? 0.8;
+    $("sl-pct").value = c.stop_loss_pct ?? 0.7;
     if ($("tp-pct")) {
-      $("tp-pct").value = c.take_profit_pct ?? 1.5;
+      $("tp-pct").value = c.take_profit_pct ?? 1.2;
     }
     $("trigger-type").value = c.trigger_type || "MARK_PRICE";
     $("trade-mode").value =
@@ -1171,6 +2276,9 @@
       wickUpColor: "#3ecf8e",
       wickDownColor: "#f07178",
       priceFormat: PRICE_6DP,
+      // MARK price line owns the live tag — hide series last-value to avoid a double tag
+      lastValueVisible: false,
+      priceLineVisible: false,
     });
     regBaseSeries = tvChart.addLineSeries({
       color: "#e6c07b",
@@ -1178,7 +2286,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg base",
+      title: "Level",
       ...REG_OVERLAY,
     });
     regUpSeries = tvChart.addLineSeries({
@@ -1188,7 +2296,7 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg up",
+      title: "HH ↑",
       ...REG_OVERLAY,
     });
     regDownSeries = tvChart.addLineSeries({
@@ -1198,27 +2306,26 @@
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "1h Reg down",
+      title: "LL ↓",
       ...REG_OVERLAY,
     });
-    // HTF Reg channel (default 4h display-only; thinner / cooler colors)
+    // 15m / 30m EMA overlay (bias = sticky structure, not EMA flip)
     reg30BaseSeries = tvChart.addLineSeries({
       color: "#61afef",
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg base",
+      title: "15m EMA",
       ...REG_OVERLAY,
     });
     reg30UpSeries = tvChart.addLineSeries({
       color: "#56b6c2",
-      lineWidth: 1,
-      lineStyle: LightweightCharts.LineStyle.Dotted,
+      lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: false,
-      title: "4h Reg up",
+      title: "30m EMA",
       ...REG_OVERLAY,
     });
     reg30DownSeries = tvChart.addLineSeries({
@@ -1226,11 +2333,14 @@
       lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Dotted,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: false,
       crosshairMarkerVisible: false,
-      title: "4h Reg down",
+      title: "",
       ...REG_OVERLAY,
     });
+    try {
+      reg30DownSeries.setData([]);
+    } catch (_) {}
     // Stoch overlay inside same chart (left 0–100 scale) — display only
     const stochScaleOpts = {
       priceScaleId: "left",
@@ -1350,11 +2460,31 @@
       if (snapped == null) return;
       m.set(snapped, { time: snapped, value: Number(p.value) });
     });
-    return [...m.values()].sort((a, b) => a.time - b.time);
+    let out = [...m.values()].sort((a, b) => a.time - b.time);
+    // Horizontal HH/LL: if snap dropped points, stretch value across visible candles
+    if (out.length < 2 && rows.length && candleTimes.length >= 2) {
+      const val = Number(rows[rows.length - 1].value);
+      if (Number.isFinite(val)) {
+        out = [
+          { time: candleTimes[0], value: val },
+          { time: candleTimes[candleTimes.length - 1], value: val },
+        ];
+      }
+    }
+    return out;
   }
 
   function updateStochSeries(ohlcData, sig) {
     if (!stochKSeries || !stochDSeries) return;
+    // VBR path: hide Stoch overlay (clean chart)
+    if ((state?.analysis?.strategy || "vbr") === "vbr") {
+      stochKSeries.setData([]);
+      stochDSeries.setData([]);
+      stochKSeries.applyOptions({ title: "" });
+      stochDSeries.applyOptions({ title: "" });
+      lastStochSig = "vbr-off";
+      return;
+    }
     // Prefer server signal-TF Stoch series (default 30m); fallback = chart TF compute
     const lines = state?.analysis?.stochastic_lines || {};
     const kLine = Array.isArray(lines.k) ? lines.k : [];
@@ -1436,6 +2566,284 @@
     }
   }
 
+  function renderSessionStats(st) {
+    const s = st || state?.session_stats || {};
+    const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+    set("stat-open", String(s.open_count ?? 0));
+    set("stat-upnl", s.open_upnl_usdt != null ? `$${fmtNum(s.open_upnl_usdt, 2)}` : "$0");
+    set("stat-avg-win", s.avg_win_usdt != null ? `$${fmtNum(s.avg_win_usdt, 2)}` : "—");
+    set("stat-avg-loss", s.avg_loss_usdt != null ? `$${fmtNum(s.avg_loss_usdt, 2)}` : "—");
+    set("stat-wr", s.win_rate_pct != null ? `${fmtNum(s.win_rate_pct, 0)}%` : "—");
+    set("stat-closed", `${s.closed_count ?? 0} closed`);
+  }
+
+  function clearHudLines() {
+    if (!candleSeries) return;
+    [hudEntryLine, hudSlLine, hudTpLine].forEach((line) => {
+      if (!line) return;
+      try { candleSeries.removePriceLine(line); } catch (_) {}
+    });
+    hudEntryLine = hudSlLine = hudTpLine = null;
+    lastHudSig = "";
+  }
+
+  function clearAnalysisLines() {
+    if (!candleSeries) {
+      analysisExtLine = analysisGuard15Line = analysisGuard30Line = null;
+      analysisZoneHiLine = analysisZoneLoLine = null;
+      lastChartAnalysisSig = "";
+      return;
+    }
+    [
+      analysisExtLine,
+      analysisGuard15Line,
+      analysisGuard30Line,
+      analysisZoneHiLine,
+      analysisZoneLoLine,
+    ].forEach((line) => {
+      if (!line) return;
+      try { candleSeries.removePriceLine(line); } catch (_) {}
+    });
+    analysisExtLine = analysisGuard15Line = analysisGuard30Line = null;
+    analysisZoneHiLine = analysisZoneLoLine = null;
+    lastChartAnalysisSig = "";
+  }
+
+  function upsertAnalysisLine(existing, price, color, title) {
+    if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) {
+      if (existing && candleSeries) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+      return null;
+    }
+    const px = Number(price);
+    if (existing) {
+      try {
+        existing.applyOptions({ price: px, color, title });
+        return existing;
+      } catch (_) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+    }
+    return candleSeries.createPriceLine({
+      price: px,
+      color,
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title,
+    });
+  }
+
+  function biasClass(b) {
+    if (b === "bullish") return "bull";
+    if (b === "bearish") return "bear";
+    return "flat";
+  }
+
+  function biasArrow(b) {
+    if (b === "bullish") return "↑";
+    if (b === "bearish") return "↓";
+    return "·";
+  }
+
+  function renderChartAnalysis(a) {
+    const box = $("chart-analysis");
+    if (!box) return;
+    const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    const aSym = String((a && a.symbol) || "").toUpperCase();
+    if (!a || (aSym && focus && aSym !== focus)) {
+      box.hidden = true;
+      clearAnalysisLines();
+      return;
+    }
+    box.hidden = false;
+    const ca = a.chart_analysis || {};
+    const mt = a.mtf_trend || {};
+    const hr = a.high_reversal || {};
+    const d = a.decision || {};
+    const vbr = a.vbr || {};
+    const b15 = ca.bias_15m || a.trend_bias_15m || mt.bias_a || "—";
+    const b30 = ca.bias_30m || a.trend_bias_30m || mt.bias_b || "—";
+    const hrOk = ca.high_reversal_ok != null ? ca.high_reversal_ok : hr.ok;
+    const place = !!d.ok;
+    const hum = a.human_entry || {};
+    const humOk = ca.human_ok != null ? ca.human_ok : hum.ok;
+    const humReason = ca.human_reason || hum.reason || "—";
+    const humMetrics = hum.metrics || {};
+    const reason = d.reason || vbr.reason || a.status || "—";
+    const armed =
+      place ||
+      !!vbr.break_time ||
+      ["BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"].includes(String(vbr.state || "")) ||
+      String(reason).includes("waiting") ||
+      String(reason).includes("pullback") ||
+      String(reason).includes("retest");
+
+    const trendEl = $("ca-trend");
+    if (trendEl) {
+      const s15 = ca.structure_15m || (mt.tf_a_detail && mt.tf_a_detail.structure) || "";
+      const s30 = ca.structure_30m || (mt.tf_b_detail && mt.tf_b_detail.structure) || "";
+      trendEl.innerHTML =
+        `<b class="${biasClass(b15)}">15m ${biasArrow(b15)}</b>` +
+        ` <b class="${biasClass(b30)}">30m ${biasArrow(b30)}</b>` +
+        (s15 || s30 ? ` <span class="flat">${s15 || "—"}/${s30 || "—"}</span>` : "");
+    }
+    const stEl = $("ca-status");
+    if (stEl) {
+      const dist =
+        humMetrics.dist_pct != null ? humMetrics.dist_pct : ca.extension_pct;
+      const hcls = humOk === true ? "ok" : humOk === false ? "wait" : "flat";
+      const bits = [
+        humOk === true
+          ? `<b class="ok">PB✓</b>`
+          : humOk === false
+            ? `<b class="wait">PB…</b>`
+            : null,
+        hrOk === false ? `<b class="wait">EXT</b>` : null,
+        dist != null ? `dist ${fmtNum(dist, 2)}%` : null,
+        `±${ca.human_zone_pct != null ? fmtNum(ca.human_zone_pct, 1) : "0.8"}%`,
+      ].filter(Boolean);
+      stEl.innerHTML = bits.join(" · ") || `<span class="${hcls}">${humanReason(humReason)}</span>`;
+    }
+    const plEl = $("ca-place");
+    if (plEl) {
+      plEl.innerHTML = place
+        ? `<b class="ok">PLACE ${d.side || ""}</b> · ${humanReason(reason)}`
+        : `<b class="wait">WAIT</b> · ${humanReason(reason)}`;
+    }
+
+    const lines = ca.lines || {};
+    const side = String(
+      hum.side || hr.side || vbr.side || d.side || ""
+    ).toUpperCase();
+    const extPct =
+      ca.extension_pct != null
+        ? ca.extension_pct
+        : ((hr.metrics || {}).extension || {}).extension_pct;
+    const showExt = hrOk === false || (extPct != null && Math.abs(Number(extPct)) >= 0.15);
+    let extPx = null;
+    if (showExt) {
+      if (side === "BUY") extPx = lines.ext_cap_buy;
+      else if (side === "SELL") extPx = lines.ext_cap_sell;
+      else extPx = lines.ext_cap_buy || lines.ext_cap_sell;
+    }
+    // Zone only when armed; guards only when structure bias is active
+    const zoneHi = armed ? lines.zone_hi : null;
+    const zoneLo = armed ? lines.zone_lo : null;
+    const g15 = armed && b15 !== "—" ? lines.guard_15m : null;
+    const g30 = armed && b30 !== "—" ? lines.guard_30m : null;
+    const sig = `${extPx}:${g15}:${g30}:${zoneHi}:${zoneLo}:${side}:${armed}`;
+    if (candleSeries && sig !== lastChartAnalysisSig) {
+      analysisZoneHiLine = upsertAnalysisLine(analysisZoneHiLine, zoneHi, "#7dd3c0", "Z↑");
+      analysisZoneLoLine = upsertAnalysisLine(analysisZoneLoLine, zoneLo, "#7dd3c0", "Z↓");
+      analysisExtLine = upsertAnalysisLine(
+        analysisExtLine,
+        extPx,
+        "#e5a84b",
+        side === "SELL" ? "EXT↓" : "EXT↑"
+      );
+      analysisGuard15Line = upsertAnalysisLine(analysisGuard15Line, g15, "#c678dd", "G15");
+      analysisGuard30Line = upsertAnalysisLine(analysisGuard30Line, g30, "#a78bfa", "G30");
+      lastChartAnalysisSig = sig;
+    }
+  }
+
+  function upsertHudLine(existing, price, color, title) {
+    if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) {
+      if (existing) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+      return null;
+    }
+    const px = Number(price);
+    if (existing) {
+      try {
+        existing.applyOptions({ price: px, title });
+        return existing;
+      } catch (_) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+    }
+    return candleSeries.createPriceLine({
+      price: px,
+      color,
+      lineWidth: title === "ENTRY" ? 2 : 1,
+      lineStyle:
+        title === "ENTRY"
+          ? LightweightCharts.LineStyle.Solid
+          : LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title,
+    });
+  }
+
+  function renderPositionHud(ov) {
+    const box = $("position-hud");
+    if (!box) return;
+    const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    if (!ov || String(ov.symbol || "").toUpperCase() !== focus) {
+      box.hidden = true;
+      clearHudLines();
+      return;
+    }
+    box.hidden = false;
+    const side = String(ov.side || "").toUpperCase();
+    const sideEl = $("hud-side");
+    if (sideEl) {
+      sideEl.textContent = side || "—";
+      sideEl.className = "hud-pill " + (side === "BUY" ? "buy" : side === "SELL" ? "sell" : "");
+    }
+    const st = String(ov.status || "OPEN").toUpperCase();
+    const stEl = $("hud-status");
+    if (stEl) {
+      stEl.textContent = st;
+      stEl.className =
+        "hud-status" + (st.includes("TRAIL") ? " trail" : st.includes("BE") ? " be" : "");
+    }
+    const pnl = Number(ov.upnl_usdt);
+    const pct = ov.pnl_pct;
+    const pnlEl = $("hud-pnl");
+    if (pnlEl) {
+      const sign = pnl >= 0 ? "+" : "";
+      pnlEl.textContent =
+        `PnL ${sign}$${fmtNum(pnl, 2)}` +
+        (pct != null ? ` (${sign}${fmtNum(pct, 2)}%)` : "");
+      pnlEl.className = "hud-pnl " + (pnl >= 0 ? "pos" : "neg");
+    }
+    const rEl = $("hud-r");
+    if (rEl) {
+      rEl.textContent =
+        ov.r_multiple != null
+          ? `R ${fmtNum(ov.r_multiple, 2)}${ov.strong ? " · STRONG" : ""}`
+          : "R —";
+    }
+    const setLvl = (id, label, v) => {
+      const el = $(id);
+      if (!el) return;
+      el.innerHTML = `${label} <b>${v != null ? fmtNum(v, 6) : "—"}</b>`;
+    };
+    setLvl("hud-entry", "Entry", ov.entry);
+    setLvl("hud-sl", "SL", ov.sl);
+    setLvl("hud-tp", "TP", ov.tp);
+    setLvl("hud-mark", "Mark", ov.mark);
+
+    // Live price lines (VIP) — update every tick, independent of marker rebuild
+    if (candleSeries) {
+      const sig = `${ov.entry}:${ov.sl}:${ov.tp}:${st}`;
+      if (sig !== lastHudSig || !hudEntryLine) {
+        hudEntryLine = upsertHudLine(hudEntryLine, ov.entry, "#3d9cfd", "ENTRY");
+        hudSlLine = upsertHudLine(hudSlLine, ov.sl, "#f07178", "SL");
+        hudTpLine = upsertHudLine(hudTpLine, ov.tp, "#3ecf8e", "TP");
+        lastHudSig = sig;
+      } else {
+        hudEntryLine = upsertHudLine(hudEntryLine, ov.entry, "#3d9cfd", "ENTRY");
+        hudSlLine = upsertHudLine(hudSlLine, ov.sl, "#f07178", "SL");
+        hudTpLine = upsertHudLine(hudTpLine, ov.tp, "#3ecf8e", "TP");
+      }
+    }
+  }
+
   function clearPriceLines() {
     if (!candleSeries) return;
     priceLines.forEach((line) => {
@@ -1443,8 +2851,16 @@
         candleSeries.removePriceLine(line);
       } catch (_) {}
     });
+    // Always drop mark line explicitly (may not yet be in priceLines)
+    if (markPriceLine) {
+      try {
+        candleSeries.removePriceLine(markPriceLine);
+      } catch (_) {}
+    }
     priceLines = [];
     markPriceLine = null;
+    clearHudLines();
+    clearAnalysisLines();
   }
 
   function toTvTime(t) {
@@ -1461,9 +2877,13 @@
         markPriceLine.applyOptions({ price: px });
         return;
       } catch (_) {
+        try {
+          candleSeries.removePriceLine(markPriceLine);
+        } catch (_) {}
         markPriceLine = null;
       }
     }
+    // One MARK only — Binance mark price (PnL / SL-TP trigger ref), not VBR LVL
     markPriceLine = candleSeries.createPriceLine({
       price: px,
       color: "#e6c07b",
@@ -1472,6 +2892,7 @@
       axisLabelVisible: true,
       title: "MARK",
     });
+    if (!priceLines.includes(markPriceLine)) priceLines.push(markPriceLine);
   }
 
   function structureStyle(m, sell) {
@@ -1532,6 +2953,13 @@
       chartBootstrapped = false;
       updateFollowBtn();
       clearPriceLines();
+      // Reset price scale so BTC ~47k zone does not stick on a $0.01 pair
+      try {
+        candleSeries.priceScale().applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.05, bottom: 0.3 },
+        });
+      } catch (_) {}
     }
 
     if (!candles.length) return;
@@ -1647,7 +3075,8 @@
     if (!light || contextChanged || markerSig !== lastMarkerSig) {
       const tvMarkers = [];
       markers.forEach((m) => {
-        const time = toTvTime(m.time) || (last && last.time);
+        // Never fall back to the latest candle — that paints a false "late signal"
+        const time = toTvTime(m.time);
         if (time == null || !m.price) return;
         const sell = String(m.side || "").toUpperCase() === "SELL" || m.kind === "reject";
         let shape = "circle";
@@ -1668,6 +3097,20 @@
           text = "";
         } else if (m.kind === "signal") {
           shape = sell ? "arrowDown" : "arrowUp";
+        } else if (m.kind === "hh_ll") {
+          // Same HH/HL/LH/LL labels as the place gate
+          shape = m.shape || "circle";
+          color = m.color || color;
+          position = m.position || position;
+          text = m.text || m.structure_label || m.label || "";
+        } else if (m.kind === "vbr") {
+          shape = m.shape || "circle";
+          color = m.color || color;
+          position = m.position || position;
+          text = m.text || m.label || "";
+        } else if (m.kind === "choch") {
+          // CHoCH removed — skip markers
+          return;
         } else if (m.kind === "reject") {
           // skip reject text noise on chart
           return;
@@ -1684,54 +3127,34 @@
         .sort((a, b) => a.time - b.time);
       candleSeries.setMarkers(clamped);
 
-      // Rebuild trade lines only when markers change (not every tick)
+      // Rebuild structure lines only — ENTRY/SL/TP axis labels come solely from
+      // position HUD (renderPositionHud). Drawing them again here doubled every tag.
       priceLines.forEach((line) => {
         if (line === markPriceLine) return;
+        if (line === hudEntryLine || line === hudSlLine || line === hudTpLine) return;
+        if (
+          line === analysisExtLine ||
+          line === analysisGuard15Line ||
+          line === analysisGuard30Line ||
+          line === analysisZoneHiLine ||
+          line === analysisZoneLoLine
+        )
+          return;
         try {
           candleSeries.removePriceLine(line);
         } catch (_) {}
       });
-      priceLines = markPriceLine ? [markPriceLine] : [];
-      markers
-        .filter((m) => m.kind === "entry")
-        .forEach((m) => {
-          if (m.sl) {
-            priceLines.push(
-              candleSeries.createPriceLine({
-                price: Number(m.sl),
-                color: "#f07178",
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.Dashed,
-                axisLabelVisible: true,
-                title: "SL",
-              })
-            );
-          }
-          if (m.tp) {
-            priceLines.push(
-              candleSeries.createPriceLine({
-                price: Number(m.tp),
-                color: "#3ecf8e",
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.Dashed,
-                axisLabelVisible: true,
-                title: "TP",
-              })
-            );
-          }
-          if (m.price) {
-            priceLines.push(
-              candleSeries.createPriceLine({
-                price: Number(m.price),
-                color: "#3d9cfd",
-                lineWidth: 1,
-                lineStyle: LightweightCharts.LineStyle.SparseDotted,
-                axisLabelVisible: true,
-                title: "ENTRY",
-              })
-            );
-          }
-        });
+      priceLines = [
+        markPriceLine,
+        hudEntryLine,
+        hudSlLine,
+        hudTpLine,
+        analysisExtLine,
+        analysisGuard15Line,
+        analysisGuard30Line,
+        analysisZoneHiLine,
+        analysisZoneLoLine,
+      ].filter(Boolean);
       lastMarkerSig = markerSig;
     }
 
@@ -1742,38 +3165,95 @@
         : state?.analyses?.[focus]?.mark || state?.mark_price;
     syncMarkLine(markPx);
 
-    // Regression: 1h place + HTF display channels — redraw when either changes
-    const regLines = state?.analysis?.regression_lines || {};
-    const regLinesConfirm =
-      state?.analysis?.regression_lines_confirm || state?.analysis?.regression_lines_30m || {};
-    const reg = state?.analysis?.regression;
-    const regConfirm = state?.analysis?.regression_confirm || state?.analysis?.regression_30m;
-    const confirmTfLabel = state?.analysis?.regression_confirm_tf || "4h";
-    const regSig = `${reg?.pearson_r}:${reg?.last_base}:${(regLines.base || []).length}|${regConfirm?.pearson_r}:${regConfirm?.last_base}:${(regLinesConfirm.base || []).length}:${confirmTfLabel}`;
+    // Prefer focused-pair analysis (state.analysis can lag behind chart symbol)
+    const focusAnalysis =
+      (state?.analyses && focus && state.analyses[focus]) || state?.analysis || {};
+    // VBR HH/LL + sticky 15m/30m structure trend (EMA line = overlay only)
+    const regLines = focusAnalysis.regression_lines || {};
+    const trendLines = focusAnalysis.trend_lines || {};
+    const mt = focusAnalysis.mtf_trend || {};
+    const bias15 = focusAnalysis.trend_bias_15m || mt.bias_a || "—";
+    const bias30 = focusAnalysis.trend_bias_30m || mt.bias_b || "—";
+    const regSig = `${(regLines.base || []).length}:${(regLines.up || []).length}:${(regLines.down || []).length}|${(trendLines.ema_a || []).length}:${(trendLines.ema_b || []).length}:${bias15}:${bias30}`;
     if (!light || contextChanged || regSig !== lastRegSig) {
       const candleTimes = data.map((c) => c.time);
-      const setRegNamed = (series, pts, label) => {
+      // Open-trade HUD already owns ENTRY/SL/TP axis tags — hide VBR Level
+      // last-value labels so they don't stack on the same price (e.g. SL == Level).
+      const hudOpen =
+        state?.position_overlay &&
+        String(state.position_overlay.symbol || "").toUpperCase() === focus &&
+        (state.position_overlay.entry != null || state.position_overlay.sl != null);
+      const setRegNamed = (series, pts, label, { axisTag = true } = {}) => {
         if (!series) return;
-        // Snap Reg times onto the chart candle grid (4h overlay times on a 1h/2h/1d
-        // chart otherwise insert one extra logical slot → ratio-2 gap).
+        // Snap overlay times onto the chart candle grid (overlay TF ≠ candle TF
+        // otherwise inserts an extra logical slot → ratio-2 gap).
         const line = snapOverlayPointsToCandles(pts || [], candleTimes);
         series.setData(line);
         const lastPt = line.length ? line[line.length - 1].value : null;
         const px = lastPt != null ? fmtNum(lastPt, 6) : "—";
         series.applyOptions({
-          title: `${label} ${px}`,
-          lastValueVisible: lastPt != null,
+          title: axisTag && lastPt != null ? `${label} ${px}` : label,
+          lastValueVisible: !!(axisTag && lastPt != null),
           priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
           autoscaleInfoProvider: () => null,
         });
       };
-      setRegNamed(regBaseSeries, regLines.base, "1h Reg base");
-      setRegNamed(regUpSeries, regLines.up, "1h Reg up");
-      setRegNamed(regDownSeries, regLines.down, "1h Reg down");
-      setRegNamed(reg30BaseSeries, regLinesConfirm.base, `${confirmTfLabel} Reg base`);
-      setRegNamed(reg30UpSeries, regLinesConfirm.up, `${confirmTfLabel} Reg up`);
-      setRegNamed(reg30DownSeries, regLinesConfirm.down, `${confirmTfLabel} Reg down`);
+      // Both-side VBR: HH (up break) + LL (down break); optional active Level
+      let upPts = regLines.up || [];
+      let dnPts = regLines.down || [];
+      const vl = focusAnalysis.vbr_levels || {};
+      const t0 = candleTimes[0];
+      const t1 = candleTimes[candleTimes.length - 1];
+      if ((!upPts || upPts.length < 2) && vl.hh && vl.hh.price != null && t0 != null && t1 != null) {
+        upPts = [
+          { time: t0, value: Number(vl.hh.price) },
+          { time: t1, value: Number(vl.hh.price) },
+        ];
+      }
+      if ((!dnPts || dnPts.length < 2) && vl.ll && vl.ll.price != null && t0 != null && t1 != null) {
+        dnPts = [
+          { time: t0, value: Number(vl.ll.price) },
+          { time: t1, value: Number(vl.ll.price) },
+        ];
+      }
+      const hasDual = upPts.length || dnPts.length;
+      setRegNamed(
+        regBaseSeries,
+        regLines.base,
+        hasDual ? "Break lvl" : "Level",
+        { axisTag: !hudOpen && (regLines.base || []).length > 0 }
+      );
+      const hhLab = String((vl.hh && vl.hh.structure_label) || "HH").toUpperCase();
+      const llLab = String((vl.ll && vl.ll.structure_label) || "LL").toUpperCase();
+      const upTitle =
+        hhLab === "HH" ? "HH ↑" : hhLab === "LH" ? "LH ↑" : `${hhLab || "LVL"} ↑`;
+      const dnTitle =
+        llLab === "LL" ? "LL ↓" : llLab === "HL" ? "HL ↓" : `${llLab || "LVL"} ↓`;
+      setRegNamed(regUpSeries, upPts, upTitle, { axisTag: !hudOpen });
+      setRegNamed(regDownSeries, dnPts, dnTitle, { axisTag: !hudOpen });
+      const arrow = (b) => (b === "bullish" ? "↑" : b === "bearish" ? "↓" : "·");
+      setRegNamed(
+        reg30BaseSeries,
+        trendLines.ema_a || [],
+        `15m ${arrow(bias15)}`,
+        { axisTag: true }
+      );
+      setRegNamed(
+        reg30UpSeries,
+        trendLines.ema_b || [],
+        `30m ${arrow(bias30)}`,
+        { axisTag: true }
+      );
+      try {
+        reg30DownSeries.setData([]);
+        reg30DownSeries.applyOptions({ title: "", lastValueVisible: false });
+      } catch (_) {}
       lastRegSig = regSig;
+    }
+
+    // Keep on-chart analysis overlay in sync with focused pair
+    if (focusAnalysis && Object.keys(focusAnalysis).length) {
+      renderChartAnalysis(focusAnalysis);
     }
 
     // Auto-fit only on first paint / TF-symbol change — never while user has panned
@@ -1862,10 +3342,13 @@
       renderExPos(msg.exchange_positions);
       renderOrders(msg.open_orders);
       renderActivity(msg.activities, msg.closed_trades);
+      renderTradeHistory();
       const chartSym = String(msg.chart?.symbol || "").toUpperCase();
       if (!keepPair || !chartSym || chartSym === keepPair) {
         drawChart(msg.chart);
       }
+      renderPositionHud(msg.position_overlay);
+      renderSessionStats(msg.session_stats);
       return;
     }
     if (msg.type === "analysis") {
@@ -1901,13 +3384,21 @@
       }
       state.exchange_positions = msg.exchange_positions || state.exchange_positions;
       state.open_orders = msg.open_orders || state.open_orders;
+      if (msg.open_trades) state.open_trades = msg.open_trades;
+      if (msg.position_overlay !== undefined) state.position_overlay = msg.position_overlay;
+      if (msg.session_stats) state.session_stats = msg.session_stats;
       if (!priceSym || !focus || priceSym === focus) {
         renderTicker(msg.market, state.account);
       }
       if (state.analysis) renderAnalysis(state.analysis);
+      // Avoid rebuilding pair icons on every price tick (blinks). Analysis WS updates strip.
       if (msg.analyses) renderPairStrip();
       if (msg.exchange_positions) renderExPos(msg.exchange_positions);
       if (msg.open_orders) renderOrders(msg.open_orders);
+      if (msg.open_trades) renderOpens(msg.open_trades);
+      if (msg.open_trades || msg.exchange_positions) renderTradeHistory();
+      renderPositionHud(state.position_overlay);
+      renderSessionStats(state.session_stats);
       if (msg.chart) {
         const focus = focusPairOrLocked();
         const incoming = String(msg.chart.symbol || msg.symbol || "").toUpperCase();
@@ -1976,6 +3467,7 @@
       renderExPos(state.exchange_positions);
       renderOrders(state.open_orders);
       renderActivity(state.activities, state.closed_trades);
+      renderTradeHistory();
       return;
     }
     if (msg.type === "trade") {
@@ -1984,18 +3476,30 @@
         state.open_trades = [...(state.open_trades || []), msg.trade];
       } else if (msg.event === "closed") {
         state.open_trades = (state.open_trades || []).filter((t) => t.position_id !== msg.trade.position_id);
-        state.closed_trades = [...(state.closed_trades || []), msg.trade].slice(-30);
+        state.closed_trades = [...(state.closed_trades || []), msg.trade].slice(-100);
       }
       renderOpens(state.open_trades);
       renderExPos(state.exchange_positions);
       renderActivity(state.activities, state.closed_trades);
+      renderTradeHistory();
       if (state.chart) {
         // Rebuild markers client-side for active pair after open/close
         const focus = chartSymbol();
         const marks = [];
         realPositions(forChartSymbol(state.open_trades)).forEach((t) => {
+          const a = state?.analyses?.[focus] || state?.analysis || {};
+          const v = a.vbr || {};
+          let sidT = null;
+          const sid = String(t.signal_id || "");
+          if (sid.includes(":vbr_break:")) {
+            const n = Number(sid.split(":").pop());
+            if (Number.isFinite(n) && n > 0) sidT = n;
+          }
+          const entryT =
+            Number(t.signal_time || t.break_time || sidT || v.confirm_time || v.break_time || t.opened_at) ||
+            null;
           marks.push({
-            time: t.opened_at,
+            time: entryT,
             price: t.entry_price,
             side: t.side,
             kind: "entry",
@@ -2106,11 +3610,22 @@
   }
 
   function showTab(which) {
-    const trade = which === "trade";
-    $("trade-view").hidden = !trade;
-    $("settings-view").hidden = trade;
-    $("btn-tab-trade").classList.toggle("active-tab", trade);
-    $("btn-tab-settings").classList.toggle("active-tab", !trade);
+    appTab = which === "opens" || which === "settings" || which === "trade" ? which : "trade";
+    const trade = appTab === "trade";
+    const opens = appTab === "opens";
+    const settings = appTab === "settings";
+    if ($("trade-view")) $("trade-view").hidden = !trade;
+    if ($("opens-view")) $("opens-view").hidden = !opens;
+    if ($("settings-view")) $("settings-view").hidden = !settings;
+    if ($("btn-tab-trade")) $("btn-tab-trade").classList.toggle("active-tab", trade);
+    if ($("btn-tab-opens")) $("btn-tab-opens").classList.toggle("active-tab", opens);
+    if ($("btn-tab-settings")) $("btn-tab-settings").classList.toggle("active-tab", settings);
+    if (opens) {
+      renderOpens(state?.open_trades || []);
+      renderExPos(state?.exchange_positions || []);
+      renderOrders(state?.open_orders || []);
+      renderGateMeter();
+    }
   }
 
   $("login-form").addEventListener("submit", async (e) => {
@@ -2144,8 +3659,30 @@
   });
 
   $("btn-tab-trade").addEventListener("click", () => showTab("trade"));
+  if ($("btn-tab-opens")) {
+    $("btn-tab-opens").addEventListener("click", () => {
+      historyTab = "live";
+      showTab("opens");
+      renderTradeHistory();
+    });
+  }
   $("btn-tab-settings").addEventListener("click", () => showTab("settings"));
   $("btn-follow-live").addEventListener("click", () => unlockFollowLive());
+  document.querySelectorAll(".history-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      historyTab = btn.getAttribute("data-hist") || "live";
+      renderTradeHistory();
+    });
+  });
+
+  const pairSearchEl = $("pair-search");
+  if (pairSearchEl) {
+    pairSearchEl.value = pairSearch;
+    pairSearchEl.addEventListener("input", () => {
+      pairSearch = String(pairSearchEl.value || "");
+      renderPairStrip();
+    });
+  }
 
   $("btn-start").addEventListener("click", async () => {
     const enabled = $("btn-start").textContent === "Start";
@@ -2191,7 +3728,7 @@
         interval: $("interval").value,
         chart_source: $("chart-source").value,
         stop_loss_pct: Number($("sl-pct").value),
-        take_profit_pct: Number($("tp-pct")?.value) || 1.5,
+        take_profit_pct: Number($("tp-pct")?.value) || 1.2,
         trigger_type: $("trigger-type").value,
         mode,
       }),

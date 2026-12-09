@@ -17,6 +17,49 @@ from futures_ai_bot.market_data.binance_futures_public import (
 )
 
 
+def _vbr_max_risk_pct(settings: Any, controls: DashboardControls | None = None) -> float | None:
+    """$ risk cap → % of entry: e.g. $0.55 / ($6×5) ≈ 1.83%."""
+    max_usd = float(getattr(settings, "vbr_max_risk_usdt", 0.55) or 0)
+    if max_usd <= 0:
+        return None
+    margin = float(
+        (controls.margin_per_trade_usdt if controls else None)
+        or getattr(settings, "margin_per_trade_usdt", 6.0)
+        or 6.0
+    )
+    lev = float(
+        (controls.leverage if controls else None) or getattr(settings, "default_leverage", 5) or 5
+    )
+    notional = max(1e-9, margin * lev)
+    return max_usd / notional
+
+
+def _clamp_sl_tp_to_usdt_risk(
+    *,
+    side: str,
+    entry: float,
+    sl: float,
+    tp: float,
+    qty: float,
+    max_risk_usdt: float,
+    rr_tp: float,
+) -> tuple[float, float, float]:
+    """Pull SL/TP so qty×|entry−sl| ≤ max_risk_usdt. Returns sl, tp, risk_usd."""
+    if entry <= 0 or qty <= 0 or max_risk_usdt <= 0:
+        return sl, tp, abs(entry - sl) * qty if entry and qty else 0.0
+    risk_usd = abs(entry - sl) * qty
+    if risk_usd <= max_risk_usdt + 1e-9:
+        return sl, tp, risk_usd
+    max_px = max_risk_usdt / qty
+    if str(side).upper() == "BUY":
+        sl = entry - max_px
+        tp = entry + float(rr_tp) * max_px
+    else:
+        sl = entry + max_px
+        tp = entry - float(rr_tp) * max_px
+    return sl, tp, max_risk_usdt
+
+
 # Fallback if Binance top-N fetch fails (seed majors only)
 DEFAULT_WATCHLIST = (
     "BTCUSDT",
@@ -42,8 +85,8 @@ class DashboardControls:
     watchlist: list[str] = field(default_factory=lambda: list(DEFAULT_WATCHLIST))
     mode: str = "public_lead"  # paper | live | public_lead (arming still required)
     interval: str = "1h"
-    stop_loss_pct: float = 0.8
-    take_profit_pct: float = 1.5
+    stop_loss_pct: float = 0.7
+    take_profit_pct: float = 1.2
     chart_source: str = "live"  # live public fapi | demo
     kill_switch: bool = False
     trigger_type: str = "MARK_PRICE"  # MARK_PRICE | LAST_PRICE
@@ -71,19 +114,85 @@ class BotHub:
     mark_price: float = 50_000.0
     subscribers: set[Any] = field(default_factory=set)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Serialize chart focus (symbol/interval) + kline commit so rapid pair clicks
+    # cannot stamp another pair's OHLC under the selected symbol.
+    _chart_focus_lock: asyncio.Lock | None = None
     _tick_task: asyncio.Task | None = None
     _public: BinanceFuturesPublicClient = field(default_factory=BinanceFuturesPublicClient)
     _last_kline_fetch: float = 0.0
+    _chart_candles_symbol: str = ""
+    _chart_candles_interval: str = ""
     _last_account_fetch: float = 0.0
     _last_analysis_fetch: float = 0.0
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
-    # 1h Reg arm per symbol (wait for 30m Stoch + anti-chase; no time limit)
+    _place_band_miss_log_ts: dict[str, float] = field(default_factory=dict)
+    # One Signal-feed push per VBR signal_id (1m confirm)
+    _pushed_signal_ids: set[str] = field(default_factory=set)
+    # Serialize instant place from concurrent watchlist scan
+    _instant_place_lock: asyncio.Lock | None = None
+    # Legacy Reg arm slot (unused on VBR path; cleared in analyze_symbol)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
     _consumed_signals: dict[str, dict[str, float]] = field(default_factory=dict)
     _consumed_loaded: bool = False
     _last_watchlist_refresh: float = 0.0
+    _last_trail_manage: float = 0.0
+    _trail_last_amend: dict[str, float] = field(default_factory=dict)
+    # Binance public REST pacing (top-100 scan must not 418 the droplet IP)
+    _binance_ban_until: float = 0.0
+    _public_call_lock: asyncio.Lock | None = None
+    _last_public_call_ts: float = 0.0
+    _kline_cache: dict[str, tuple[float, list[Any]]] = field(default_factory=dict)
+    _kline_cache_ttl_sec: float = 8.0  # fallback; prefer _kline_ttl_for(interval)
+    _watchlist_scan_offset: int = 0
+    _watchlist_scan_busy: bool = False
+    _last_scan_ms: float = 0.0
+    _last_scan_pairs: int = 0
+
+    def _get_public_lock(self) -> asyncio.Lock:
+        if self._public_call_lock is None:
+            self._public_call_lock = asyncio.Lock()
+        return self._public_call_lock
+
+    @staticmethod
+    def _kline_ttl_for(interval: str) -> float:
+        """Longer TTL on slow TFs — top-100 scan must not refetch 1h every batch."""
+        iv = str(interval or "").strip().lower()
+        if iv in {"1m", "3m"}:
+            return 2.5
+        if iv in {"5m"}:
+            return 8.0
+        if iv in {"15m"}:
+            return 20.0
+        if iv in {"30m"}:
+            return 35.0
+        if iv in {"1h", "2h", "4h"}:
+            return 45.0
+        return 8.0
+
+    def _get_chart_focus_lock(self) -> asyncio.Lock:
+        if self._chart_focus_lock is None:
+            self._chart_focus_lock = asyncio.Lock()
+        return self._chart_focus_lock
+
+    def chart_snapshot(self, symbol: str | None = None) -> dict[str, Any]:
+        """Chart payload only when candle buffer matches the requested focus pair."""
+        sym = str(symbol or self.controls.symbol or "").upper()
+        interval = str(self.controls.interval or "1h")
+        candles = list(self.candles[-180:])
+        if (
+            str(self._chart_candles_symbol or "").upper() != sym
+            or str(self._chart_candles_interval or "") != interval
+        ):
+            candles = []
+        return {
+            "symbol": sym,
+            "interval": interval,
+            "source": self.controls.chart_source,
+            "candles": candles,
+            "markers": self._markers(sym),
+        }
 
     def ensure_consumed_loaded(self) -> None:
         """Load durable consumed ledger once (merge with any in-memory)."""
@@ -112,22 +221,22 @@ class BotHub:
             "mark_price": self.mark_price,
             "market": dict(self.market),
             "account": dict(self.account_summary),
-            "analysis": dict(self.analysis),
-            "analyses": dict(self.analyses),
+            "analysis": self.slim_analysis_payload(self.analysis, full=True),
+            "analyses": self.analyses_for_clients(),
             "analysis_history": list(self.analysis_history)[-20:],
             "api_keys": api_key_status().as_dict(),
             "signals": list(self.signals)[-30:],
             "activities": list(self.activities)[-50:],
             "open_trades": list(self.open_trades),
-            "closed_trades": list(self.closed_trades)[-30:],
+            "closed_trades": list(self.closed_trades)[-100:],
             "open_orders": list(self.open_orders)[-50:],
             "exchange_positions": list(self.exchange_positions),
-            "chart": {
-                "symbol": self.controls.symbol,
-                "interval": self.controls.interval,
-                "source": self.controls.chart_source,
-                "candles": self.candles[-180:],
-                "markers": self._markers(),
+            "chart": self.chart_snapshot(self.controls.symbol),
+            "position_overlay": self.position_overlay(self.controls.symbol),
+            "session_stats": self.session_trade_stats(),
+            "scan": {
+                "ms": round(float(self._last_scan_ms or 0), 0),
+                "pairs": int(self._last_scan_pairs or 0),
             },
             "safety": {
                 "kill_switch": self.controls.kill_switch,
@@ -137,6 +246,62 @@ class BotHub:
                 "honesty": "No profitability promise. Auto signal-only on watchlist.",
             },
         }
+
+    @staticmethod
+    def _break_time_from_signal_id(signal_id: Any) -> float | None:
+        """Parse ``BUY:vbr_break:<break>`` or ``…:vbr_break:<break>:1m:<confirm>``."""
+        sid = str(signal_id or "").strip()
+        if ":vbr_break:" not in sid:
+            return None
+        try:
+            # SIDE:vbr_break:BREAK[:1m:CONFIRM]
+            parts = sid.split(":")
+            idx = parts.index("vbr_break")
+            return float(parts[idx + 1])
+        except (ValueError, IndexError):
+            return None
+
+    def _entry_marker_time(self, trade: dict[str, Any], analysis: dict[str, Any]) -> float | None:
+        """Pin ENTRY arrow to the break candle — never a late restart/sync clock."""
+        for key in ("signal_time", "break_time", "confirm_time"):
+            raw = trade.get(key)
+            if raw is not None:
+                try:
+                    t = float(raw)
+                    if t > 0:
+                        return t
+                except (TypeError, ValueError):
+                    pass
+        sid = trade.get("signal_id") or (trade.get("consume") or {}).get("signal_id")
+        parsed = self._break_time_from_signal_id(sid)
+        if parsed:
+            return parsed
+        vbr = (analysis or {}).get("vbr") or {}
+        for key in ("confirm_time", "break_time"):
+            raw = vbr.get(key)
+            if raw is not None:
+                try:
+                    t = float(raw)
+                    if t > 0:
+                        return t
+                except (TypeError, ValueError):
+                    pass
+        # Consumed ledger: newest sid for this symbol
+        self.ensure_consumed_loaded()
+        sym = str(trade.get("symbol") or "").upper()
+        bucket = (self._consumed_signals or {}).get(sym) or {}
+        if bucket:
+            best_sid, best_ts = max(bucket.items(), key=lambda kv: float(kv[1] or 0))
+            parsed = self._break_time_from_signal_id(best_sid)
+            if parsed:
+                return parsed
+            if best_ts and float(best_ts) > 0:
+                return float(best_ts)
+        try:
+            opened = float(trade.get("opened_at") or 0)
+        except (TypeError, ValueError):
+            opened = 0.0
+        return opened if opened > 0 else None
 
     def _markers(self, symbol: str | None = None) -> list[dict[str, Any]]:
         """Chart markers for one pair only (avoids other-pair prices blanking the chart)."""
@@ -156,7 +321,7 @@ class BotHub:
                 continue
             marks.append(
                 {
-                    "time": t.get("opened_at"),
+                    "time": self._entry_marker_time(t, analysis),
                     "price": t.get("entry_price"),
                     "side": t.get("side"),
                     "kind": "entry",
@@ -190,26 +355,320 @@ class BotHub:
                     "label": f"EXIT {t.get('exit_reason') or 'closed'} · {t.get('side') or ''}",
                 }
             )
-        # BOS/CHoCH markers removed — Regression-only signal path
-        if analysis.get("decision"):
-            d = analysis["decision"]
+        # VBR markers only (CHoCH removed)
+        for vm in list(analysis.get("chart_markers") or []):
+            kind = str(vm.get("kind") or "vbr")
+            if kind == "choch":
+                continue
+            side = (
+                vm.get("side")
+                or (analysis.get("vbr") or {}).get("side")
+                or "BUY"
+            )
+            price = (
+                vm.get("price")
+                or vm.get("level")
+                or analysis.get("mark")
+                or analysis.get("last")
+                or self.last_price
+            )
             marks.append(
                 {
-                    "time": analysis.get("ts") or time.time(),
-                    "price": analysis.get("mark") or analysis.get("last") or self.last_price,
-                    "side": d.get("side") or "BUY",
-                    "kind": "signal" if d.get("ok") else "reject",
+                    "time": vm.get("time"),
+                    "price": price,
+                    "side": side,
+                    "kind": kind,
                     "symbol": sym,
-                    "reason": d.get("reason"),
-                    "score": d.get("score"),
-                    "label": (
-                        f"SIGNAL {d.get('side')} score={d.get('score')} · {d.get('reason')}"
-                        if d.get("ok")
-                        else f"NO TRADE · {d.get('reason')}"
-                    ),
+                    "label": vm.get("text") or "VBR",
+                    "shape": vm.get("shape"),
+                    "color": vm.get("color"),
+                    "position": vm.get("position"),
+                    "text": vm.get("text") or "",
+                    "structure_label": vm.get("structure_label"),
                 }
             )
+        if analysis.get("decision"):
+            d = analysis["decision"]
+            # Do not paint a fresh SIGNAL arrow on the latest candle — that looks like
+            # a new entry without retest. Pin to VBR ENTRY/retest time, or skip if ENTRY exists.
+            has_entry_marker = any(
+                str(vm.get("text") or "").upper() == "ENTRY"
+                for vm in list(analysis.get("chart_markers") or [])
+            )
+            if d.get("ok") and has_entry_marker:
+                pass  # ENTRY marker already shows the place candle
+            else:
+                vbr = analysis.get("vbr") or {}
+                sig_t = (
+                    vbr.get("confirm_time")
+                    or vbr.get("retest_time")
+                    or vbr.get("break_time")
+                    or analysis.get("ts")
+                )
+                marks.append(
+                    {
+                        "time": sig_t,
+                        "price": analysis.get("mark") or analysis.get("last") or self.last_price,
+                        "side": d.get("side") or "BUY",
+                        "kind": "signal" if d.get("ok") else "reject",
+                        "symbol": sym,
+                        "reason": d.get("reason"),
+                        "score": d.get("score"),
+                        "label": (
+                            f"SIGNAL {d.get('side')} score={d.get('score')} · {d.get('reason')}"
+                            if d.get("ok")
+                            else f"NO TRADE · {d.get('reason')}"
+                        ),
+                    }
+                )
         return marks
+
+    def session_trade_stats(self) -> dict[str, Any]:
+        """VIP session averages from closed book + open unrealized."""
+        closed = list(self.closed_trades)[-100:]
+        wins: list[float] = []
+        losses: list[float] = []
+        for t in closed:
+            entry = float(t.get("entry_price") or 0)
+            exit_px = float(t.get("exit_price") or 0)
+            qty = float(t.get("quantity") or 0)
+            side = str(t.get("side") or "").upper()
+            if entry <= 0 or exit_px <= 0 or qty <= 0:
+                continue
+            # Drop phantom book rows (e.g. focus-pair mark used as alt exit)
+            ratio = exit_px / entry
+            if ratio > 2.0 or ratio < 0.5:
+                continue
+            if side == "BUY":
+                pnl = (exit_px - entry) * qty
+            else:
+                pnl = (entry - exit_px) * qty
+            if pnl >= 0:
+                wins.append(pnl)
+            else:
+                losses.append(pnl)
+        open_upnl = 0.0
+        for p in self.exchange_positions:
+            open_upnl += float(p.get("unrealized_pnl") or 0)
+        for t in self.open_trades:
+            if any(
+                str(p.get("symbol") or "").upper() == str(t.get("symbol") or "").upper()
+                for p in self.exchange_positions
+            ):
+                continue
+            entry = float(t.get("entry_price") or 0)
+            qty = float(t.get("quantity") or 0)
+            side = str(t.get("side") or "").upper()
+            mark = float(
+                (self.analyses.get(str(t.get("symbol") or "").upper()) or {}).get("mark")
+                or self.mark_price
+                or 0
+            )
+            if entry > 0 and qty > 0 and mark > 0:
+                open_upnl += (mark - entry) * qty if side == "BUY" else (entry - mark) * qty
+        n = len(wins) + len(losses)
+        return {
+            "closed_count": n,
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate_pct": round(100.0 * len(wins) / n, 1) if n else None,
+            "avg_win_usdt": round(sum(wins) / len(wins), 4) if wins else None,
+            "avg_loss_usdt": round(sum(losses) / len(losses), 4) if losses else None,
+            "realized_sum_usdt": round(sum(wins) + sum(losses), 4),
+            "open_count": len(self.exchange_positions) or len(self.open_trades),
+            "open_upnl_usdt": round(open_upnl, 4),
+            "honesty": "Fee-net exchange income may differ slightly from this book estimate.",
+        }
+
+    def position_overlay(self, symbol: str | None = None) -> dict[str, Any] | None:
+        """VIP chart HUD payload for the focus pair (entry/SL/TP/PnL/status)."""
+        sym = str(symbol or self.controls.symbol or "").upper()
+        trade = next(
+            (t for t in self.open_trades if str(t.get("symbol") or "").upper() == sym),
+            None,
+        )
+        ex = next(
+            (p for p in self.exchange_positions if str(p.get("symbol") or "").upper() == sym),
+            None,
+        )
+        if not trade and not ex:
+            return None
+        side = str((trade or {}).get("side") or (ex or {}).get("side") or "").upper()
+        entry = float((trade or {}).get("entry_price") or (ex or {}).get("entry_price") or 0)
+        qty = float((trade or {}).get("quantity") or (ex or {}).get("size") or 0)
+        mark = float(
+            (ex or {}).get("mark_price")
+            or (self.analyses.get(sym) or {}).get("mark")
+            or self.mark_price
+            or 0
+        )
+        sl = float((trade or {}).get("sl") or 0) or None
+        tp = (trade or {}).get("tp")
+        tp_f = float(tp) if tp not in (None, "", 0, 0.0) else None
+        # Prefer live algo triggers when present
+        for o in self.open_orders:
+            if str(o.get("symbol") or "").upper() != sym:
+                continue
+            ot = str(o.get("orderType") or o.get("type") or "").upper()
+            trig = float(o.get("triggerPrice") or o.get("stopPrice") or 0)
+            if trig <= 0:
+                continue
+            if ot in {"STOP_MARKET", "STOP"}:
+                sl = trig
+            if ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
+                tp_f = trig
+        upnl = float((ex or {}).get("unrealized_pnl") or 0)
+        if ex is None and entry > 0 and qty > 0 and mark > 0:
+            upnl = (mark - entry) * qty if side == "BUY" else (entry - mark) * qty
+        pnl_pct = None
+        if entry > 0 and mark > 0:
+            pnl_pct = ((mark - entry) / entry * 100.0) if side == "BUY" else ((entry - mark) / entry * 100.0)
+        init_sl = float((trade or {}).get("initial_sl") or sl or 0) or None
+        risk = None
+        r_now = None
+        if init_sl and entry > 0:
+            risk = (entry - init_sl) if side == "BUY" else (init_sl - entry)
+            if risk and risk > 0 and mark > 0:
+                r_now = ((mark - entry) / risk) if side == "BUY" else ((entry - mark) / risk)
+        status = str((trade or {}).get("trail_status") or "OPEN")
+        return {
+            "symbol": sym,
+            "side": side,
+            "entry": entry,
+            "mark": mark,
+            "quantity": qty,
+            "sl": sl,
+            "tp": tp_f,
+            "upnl_usdt": round(upnl, 4),
+            "pnl_pct": round(pnl_pct, 3) if pnl_pct is not None else None,
+            "r_multiple": round(r_now, 3) if r_now is not None else None,
+            "status": status,
+            "exit_mode": (trade or {}).get("exit_mode") or "vbr_structure_exits",
+            "opened_at": (trade or {}).get("opened_at"),
+            "initial_sl": init_sl,
+            "strong": bool((trade or {}).get("trail_strong")),
+        }
+
+    @staticmethod
+    def _slim_vbr(vbr: dict[str, Any] | None) -> dict[str, Any]:
+        """Keep pipeline/chart essentials; drop bulky candle-derived arrays."""
+        src = dict(vbr or {})
+        keep = {
+            "ok",
+            "state",
+            "side",
+            "reason",
+            "rejects",
+            "notes",
+            "score",
+            "level",
+            "zone_low",
+            "zone_high",
+            "break_time",
+            "break_volume_ratio",
+            "confirm_time",
+            "confirm_tf",
+            "signal_id",
+            "sl",
+            "tp",
+            "r_multiple",
+            "atr",
+            "htf_ok",
+            "structure_tf",
+            "resistance_level",
+            "support_level",
+            "chart_lines",
+            "markers",
+        }
+        out = {k: src[k] for k in keep if k in src}
+        # Cap markers (pair strip / miss tabs don't need dozens of history marks)
+        marks = list(out.get("markers") or [])
+        if len(marks) > 12:
+            out["markers"] = marks[-12:]
+        return out
+
+    def slim_analysis_payload(
+        self, payload: dict[str, Any] | None, *, full: bool = False
+    ) -> dict[str, Any]:
+        """WS/API strip view — whitelist fields so top-100 stays under ~100KB."""
+        src = dict(payload or {})
+        keys = (
+            "ts",
+            "symbol",
+            "status",
+            "why",
+            "strategy",
+            "bias",
+            "mark",
+            "last",
+            "decision",
+            "vbr",
+            "mtf_trend",
+            "high_reversal",
+            "human_entry",
+            "signal_invert",
+            "chart_analysis",
+            "trend_bias_15m",
+            "trend_bias_30m",
+            "signal_ready",
+            "place_ready",
+            "why_place",
+            "why_reject",
+            "confirmation_character",
+            "direction_character",
+            "consume",
+            "structure_tf",
+            "confirm_tf",
+            "entry_confirm_tf",
+            "htf_tf",
+            "smart_exits",
+        )
+        out = {k: src[k] for k in keys if k in src}
+        if isinstance(out.get("vbr"), dict):
+            out["vbr"] = self._slim_vbr(out["vbr"])
+        # Strip nested bulk from gates
+        for gate_key in ("high_reversal", "human_entry", "mtf_trend"):
+            g = out.get(gate_key)
+            if not isinstance(g, dict):
+                continue
+            g = dict(g)
+            met = dict(g.get("metrics") or {})
+            slim_met: dict[str, Any] = {}
+            for mk in ("dist_pct", "pull_atr", "extension_pct", "range_pos_pct", "rsi"):
+                if mk in met:
+                    slim_met[mk] = met[mk]
+            if isinstance(met.get("rsi"), dict) and "rsi" in met["rsi"]:
+                slim_met["rsi"] = met["rsi"]["rsi"]
+            if isinstance(met.get("range"), dict) and "range_pos_pct" in met["range"]:
+                slim_met["range_pos_pct"] = met["range"]["range_pos_pct"]
+            if isinstance(met.get("extension"), dict) and "extension_pct" in met["extension"]:
+                slim_met["extension_pct"] = met["extension"]["extension_pct"]
+            if "metrics" in g:
+                g["metrics"] = slim_met
+            # Drop bulky detail blobs on strip view
+            g.pop("tf_a_detail", None)
+            g.pop("tf_b_detail", None)
+            out[gate_key] = g
+        if full:
+            tl = dict(src.get("trend_lines") or {})
+            out["trend_lines"] = {
+                "ema_a": (tl.get("ema_a") or [])[-3:],
+                "ema_b": (tl.get("ema_b") or [])[-3:],
+            }
+        else:
+            out["trend_lines"] = {"ema_a": [], "ema_b": []}
+        return out
+
+    def analyses_for_clients(self) -> dict[str, dict[str, Any]]:
+        focus = str(self.controls.symbol or "").upper()
+        out: dict[str, dict[str, Any]] = {}
+        for sym, payload in (self.analyses or {}).items():
+            if not isinstance(payload, dict):
+                continue
+            out[sym] = self.slim_analysis_payload(
+                payload, full=(str(sym).upper() == focus)
+            )
+        return out
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         dead: list[Any] = []
@@ -268,6 +727,8 @@ class BotHub:
                     # old OHLC under the new symbol (same 4h timestamps).
                     c.symbol = new_sym
                     self.candles = []
+                    self._chart_candles_symbol = ""
+                    self._chart_candles_interval = ""
                     self._last_kline_fetch = 0.0
                 else:
                     c.symbol = new_sym
@@ -294,6 +755,9 @@ class BotHub:
                 "1d",
             }:
                 c.interval = str(patch["interval"])
+                self.candles = []
+                self._chart_candles_symbol = ""
+                self._chart_candles_interval = ""
                 self._last_kline_fetch = 0.0
             if "stop_loss_pct" in patch:
                 c.stop_loss_pct = max(0.1, min(20.0, float(patch["stop_loss_pct"])))
@@ -340,11 +804,14 @@ class BotHub:
             self.seed_candles()
         self._tick_task = asyncio.create_task(self._loop())
 
-    async def refresh_market(self) -> None:
-        sym = self.controls.symbol
+    async def refresh_market(self, symbol: str | None = None) -> None:
+        sym = str(symbol or self.controls.symbol or "").upper()
         try:
             ticker = await asyncio.to_thread(self._public.ticker_24hr, sym)
             prem = await asyncio.to_thread(self._public.premium_index, sym)
+            # Focus may have moved while REST was in flight — do not overwrite
+            if str(self.controls.symbol or "").upper() != sym:
+                return
             if isinstance(ticker, dict):
                 last = float(ticker.get("lastPrice") or self.last_price)
                 self.last_price = last
@@ -365,16 +832,16 @@ class BotHub:
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"market_refresh_error: {exc}", level="warn")
 
-    async def refresh_klines(self) -> None:
+    async def refresh_klines(
+        self, symbol: str | None = None, interval: str | None = None
+    ) -> bool:
+        """Fetch klines for focus pair. Returns False if superseded or failed."""
         if self.controls.chart_source != "live":
-            return
+            return False
+        sym = str(symbol or self.controls.symbol or "").upper()
+        iv = str(interval or self.controls.interval or "1h")
         try:
-            rows = await asyncio.to_thread(
-                self._public.klines,
-                self.controls.symbol,
-                self.controls.interval,
-                limit=120,
-            )
+            rows = await self._paced_public_klines(sym, iv, limit=99)
             parsed = parse_kline_rows(rows)
             candles = [
                 {
@@ -387,106 +854,47 @@ class BotHub:
                 }
                 for c in parsed
             ]
+            # Another pair click may have won while we waited on Binance
+            if str(self.controls.symbol or "").upper() != sym:
+                return False
+            if str(self.controls.interval or "") != iv:
+                return False
             if candles:
                 self.candles = candles
+                self._chart_candles_symbol = sym
+                self._chart_candles_interval = iv
                 self.last_price = float(candles[-1]["close"])
                 self._last_kline_fetch = time.time()
+                return True
+            return False
         except Exception as exc:  # noqa: BLE001
             await self.log_activity(f"kline_refresh_error: {exc}", level="warn")
+            return False
 
-    async def analyze_symbol(self, sym: str) -> dict[str, Any]:
-        """1h Reg arm + 30m Stoch (+ cool-down). 4h Reg is chart display-only."""
-        from futures_ai_bot.analysis.decision import decide_trade
-        from futures_ai_bot.analysis.regression import compute_regression_trend
-        from futures_ai_bot.analysis.scoring import SoftContext
-        from futures_ai_bot.analysis.signal_arm import sync_armed_signal
-        from futures_ai_bot.analysis.stochastic import (
-            compute_stochastic_series,
-            summarize_stochastic,
-        )
-        from futures_ai_bot.config import load_settings
+    async def apply_chart_focus(self, patch: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        """Atomically set chart focus and return matching live candles for that pair."""
+        async with self._get_chart_focus_lock():
+            ctrl = await self.update_controls(patch)
+            want_sym = str(ctrl.symbol or "").upper()
+            want_iv = str(ctrl.interval or "1h")
+            ok = await self.refresh_klines(want_sym, want_iv)
+            if str(self.controls.symbol or "").upper() == want_sym:
+                await self.refresh_market(want_sym)
+                try:
+                    await self.refresh_analysis(want_sym)
+                except Exception as exc:  # noqa: BLE001
+                    await self.log_activity(f"chart_focus_analysis_error: {exc}", level="warn")
+            snap = self.chart_snapshot(want_sym)
+            if not ok and not snap.get("candles"):
+                # One retry if focus still ours (transient empty / race)
+                if str(self.controls.symbol or "").upper() == want_sym:
+                    await self.refresh_klines(want_sym, want_iv)
+                    snap = self.chart_snapshot(want_sym)
+            await self.broadcast({"type": "chart", "chart": snap, "symbol": want_sym})
+            return ctrl, snap
 
-        settings = load_settings()
-        tf_reg = settings.regression_timeframe or settings.htf_1h_timeframe or "1h"
-        tf_reg_confirm = settings.regression_confirm_timeframe or "4h"
-        tf_stoch = settings.stochastic_timeframe or "30m"
-        confirm_window = float(settings.regression_confirm_window_sec)
-        tf_step = {
-            "1m": 60,
-            "5m": 300,
-            "15m": 900,
-            "30m": 1_800,
-            "1h": 3_600,
-            "2h": 7_200,
-            "4h": 14_400,
-        }
-        confirm_step = tf_step.get(tf_reg_confirm, 14_400)
-        place_step = tf_step.get(tf_reg, 3_600)
-        rows_place, rows_confirm, rows_stoch = await asyncio.gather(
-            asyncio.to_thread(self._public.klines, sym, tf_reg, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_reg_confirm, limit=120),
-            asyncio.to_thread(self._public.klines, sym, tf_stoch, limit=120),
-        )
-        candles_place = parse_kline_rows(rows_place)
-        candles_confirm = parse_kline_rows(rows_confirm)
-        candles_stoch = parse_kline_rows(rows_stoch)
-        if len(candles_place) < 20 or len(candles_confirm) < 20:
-            return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
-
-        reg_kwargs = dict(
-            lookback=int(settings.regression_lookback),
-            upper_deviation=float(settings.regression_upper_deviation),
-            lower_deviation=float(settings.regression_lower_deviation),
-            min_pearson_abs=float(settings.regression_min_pearson_abs),
-            extend_lines=True,
-        )
-        regression = compute_regression_trend(candles_place, **reg_kwargs)
-        regression_confirm = compute_regression_trend(candles_confirm, **reg_kwargs)
-        stoch = summarize_stochastic(
-            candles_stoch,
-            timeframe=tf_stoch,
-            k_length=int(settings.stoch_k_length),
-            k_smooth=int(settings.stoch_k_smooth),
-            d_smooth=int(settings.stoch_d_smooth),
-            wait_for_close=True,
-        )
-        # Chart overlay series = same closed-bar 30m Stoch as the signal path
-        stoch_closed = candles_stoch[:-1] if len(candles_stoch) > 1 else list(candles_stoch)
-        k_series, d_series = compute_stochastic_series(
-            stoch_closed,
-            k_length=int(settings.stoch_k_length),
-            k_smooth=int(settings.stoch_k_smooth),
-            d_smooth=int(settings.stoch_d_smooth),
-        )
-        stoch_lines: dict[str, list[dict[str, float | int]]] = {"k": [], "d": []}
-        for i, c in enumerate(stoch_closed):
-            t = int(c.get("open_time") or 0)
-            if t > 10_000_000_000:
-                t = t // 1000
-            if t <= 0:
-                continue
-            if k_series[i] is not None:
-                stoch_lines["k"].append({"time": t, "value": float(k_series[i])})  # type: ignore[arg-type]
-            if d_series[i] is not None:
-                stoch_lines["d"].append({"time": t, "value": float(d_series[i])})  # type: ignore[arg-type]
-
-        vols = [c["volume"] for c in candles_place[-21:-1] if c.get("volume")]
-        avg = sum(vols) / len(vols) if vols else 0.0
-        last_vol = float(candles_place[-1].get("volume") or 0.0)
-        ratio = (last_vol / avg) if avg > 0 else 0.0
-        # RSI soft context + cool-down use place-TF closes (1h)
-        from futures_ai_bot.analysis.cool_down import compute_rsi
-
-        closes_place = [
-            float(c.get("close") or 0.0)
-            for c in candles_place[:-1]
-            if float(c.get("close") or 0.0) > 0
-        ]
-        rsi_val = compute_rsi(closes_place, int(settings.anti_chase_rsi_length))
-        soft = SoftContext(volume_ratio=ratio, rsi=rsi_val)
-
-        now_ts = time.time()
-        self.ensure_consumed_loaded()
+    async def _analyze_smart_symbol(self, sym: str) -> dict[str, Any]:
+        """Lean smart pullback: 15m structure → EMA/swing zone → 1m = place."""
         from futures_ai_bot.analysis.consumed_signals import (
             block_remaining_sec,
             hard_blocked_ids,
@@ -495,8 +903,876 @@ class BotHub:
             replace_cooldown_sec,
             soft_consumed_ids,
         )
-        from futures_ai_bot.analysis.signal_arm import regression_signal_id
+        from futures_ai_bot.analysis.decision import TradeDecision
+        from futures_ai_bot.analysis.smart_pullback import evaluate_smart_pullback
+        from futures_ai_bot.config import load_settings
 
+        settings = load_settings()
+        sym_u = str(sym or "").upper()
+        trend_tf = str(getattr(settings, "smart_trend_tf", "15m") or "15m")
+        rows_tr, rows_1m = await asyncio.gather(
+            self._paced_public_klines(sym_u, trend_tf, limit=99),
+            self._paced_public_klines(sym_u, "1m", limit=99),
+        )
+        candles_tr = parse_kline_rows(rows_tr)
+        candles_1m = parse_kline_rows(rows_1m)
+        setup = evaluate_smart_pullback(
+            candles_trend=candles_tr,
+            candles_1m=candles_1m,
+            trend_tf=trend_tf,
+            ema_len=int(getattr(settings, "smart_ema_len", 21) or 21),
+            zone_pct=float(getattr(settings, "smart_zone_pct", 0.55) or 0.55),
+            min_pull_atr=float(getattr(settings, "smart_min_pull_atr", 0.30) or 0.30),
+            signal_max_age_sec=float(
+                getattr(settings, "smart_signal_max_age_sec", 90) or 90
+            ),
+            rsi_hot=float(getattr(settings, "smart_rsi_hot", 72) or 72),
+            rsi_cold=float(getattr(settings, "smart_rsi_cold", 28) or 28),
+        )
+        mark = float(setup.mark or 0) or (
+            float((candles_1m[-1] or {}).get("close") or 0) if candles_1m else 0.0
+        )
+        sl = tp = None
+        if setup.ok and setup.side in {"BUY", "SELL"} and mark > 0:
+            sl_pct = max(0.1, float(self.controls.stop_loss_pct)) / 100.0
+            tp_pct = max(0.1, float(self.controls.take_profit_pct)) / 100.0
+            if setup.side == "BUY":
+                sl = round(mark * (1.0 - sl_pct), 8)
+                tp = round(mark * (1.0 + tp_pct), 8)
+            else:
+                sl = round(mark * (1.0 + sl_pct), 8)
+                tp = round(mark * (1.0 - tp_pct), 8)
+
+        decision = TradeDecision(
+            ok=bool(setup.ok),
+            side=setup.side if setup.side in {"BUY", "SELL"} else None,
+            score=float(setup.score or 0),
+            tier="take" if setup.ok else "watch",
+            reason=str(setup.reason),
+            rejects=tuple(setup.rejects),
+            soft_notes=tuple(setup.notes),
+            mtf_reason="smart_pullback",
+            breakdown={
+                "smart": float(setup.score or 0),
+                "dist_pct": setup.dist_pct,
+                "pull_atr": setup.pull_atr,
+                "rsi": setup.rsi,
+            },
+        )
+
+        now_ts = time.time()
+        self.ensure_consumed_loaded()
+        hard_mode = bool(
+            getattr(settings, "hard_one_place_per_signal", True) and hard_one_place_per_signal()
+        )
+        live_sid = setup.signal_id
+        hard_ids = hard_blocked_ids(
+            self._consumed_signals, symbol=sym_u, now=now_ts, hard_one_place=hard_mode
+        )
+        soft_ids = soft_consumed_ids(
+            self._consumed_signals, symbol=sym_u, now=now_ts, hard_one_place=hard_mode
+        )
+        consume_meta: dict[str, Any] = {
+            "cooldown_sec": replace_cooldown_sec(),
+            "hard_one_place": hard_mode,
+            "signal_id": live_sid,
+            "hard_blocked": bool(live_sid and live_sid in hard_ids),
+            "soft_recheck": bool(live_sid and live_sid in soft_ids),
+        }
+        placed_at = placed_at_for(self._consumed_signals, sym_u, live_sid)
+        if placed_at is not None:
+            consume_meta["placed_at"] = placed_at
+            consume_meta["block_remaining_sec"] = round(
+                block_remaining_sec(
+                    placed_at=placed_at, now=now_ts, hard_one_place=hard_mode
+                ),
+                1,
+            )
+        if decision.ok and live_sid and live_sid in hard_ids:
+            from dataclasses import replace as dc_replace
+
+            decision = dc_replace(
+                decision,
+                ok=False,
+                reason="signal_already_placed",
+                tier="reject",
+                rejects=tuple(
+                    dict.fromkeys(
+                        ["signal_already_placed", "one_place_per_signal", *list(decision.rejects)]
+                    )
+                ),
+            )
+            consume_meta["gate"] = "signal_already_placed"
+
+        level = {
+            "price": setup.level_px,
+            "kind": setup.level_kind or "level",
+            "time": int(setup.confirm_time or now_ts),
+            "structure_label": (setup.level_kind or "LVL").upper(),
+        }
+        vbr_compat = {
+            "ok": decision.ok,
+            "state": "ENTRY_SIGNAL" if decision.ok else "WATCH",
+            "side": decision.side,
+            "reason": decision.reason,
+            "rejects": list(decision.rejects),
+            "notes": list(decision.soft_notes),
+            "score": decision.score,
+            "level": level if setup.level_px else None,
+            "confirm_time": setup.confirm_time,
+            "confirm_tf": "1m",
+            "signal_id": live_sid,
+            "sl": sl,
+            "tp": tp,
+            "markers": list(setup.markers),
+            "chart_lines": {
+                "level": (
+                    [{"time": int(now_ts) - 3600, "value": setup.level_px}, {"time": int(now_ts), "value": setup.level_px}]
+                    if setup.level_px
+                    else []
+                )
+            },
+        }
+        chart_analysis = {
+            "mode": "smart_pullback",
+            "scan": "deep",
+            "entry_style": "smart_pullback",
+            "bias_15m": setup.bias,
+            "bias_30m": "—",
+            "structure_15m": setup.structure,
+            "structure_30m": "—",
+            "human_ok": True if decision.ok else (False if setup.side else None),
+            "human_reason": decision.reason,
+            "human_zone_pct": float(getattr(settings, "smart_zone_pct", 0.55) or 0.55),
+            "rsi": setup.rsi,
+            "lines": {
+                "zone_hi": round(float(setup.level_px) * 1.0055, 10) if setup.level_px else None,
+                "zone_lo": round(float(setup.level_px) * 0.9945, 10) if setup.level_px else None,
+                "level": setup.level_px,
+                "guard_15m": setup.ema,
+            },
+        }
+        why_place = None
+        why_reject = None
+        if decision.ok:
+            why_place = (
+                f"{decision.side} SMART {setup.structure or setup.bias} — "
+                f"{(setup.level_kind or 'lvl').upper()}@{setup.level_px}; "
+                f"1m@{setup.confirm_time}; SL={sl}; TP={tp}; score {decision.score:.1f}"
+            )
+        else:
+            why_reject = (
+                f"No trade: {decision.reason}; bias={setup.bias}; "
+                f"dist={setup.dist_pct}; pull={setup.pull_atr}; "
+                f"rejects={list(decision.rejects)}"
+            )
+
+        payload: dict[str, Any] = {
+            "ts": now_ts,
+            "symbol": sym_u,
+            "status": "ok",
+            "strategy": "smart",
+            "bias": setup.bias or "neutral",
+            "mtf_agreed": decision.ok,
+            "mtf_reason": "smart_pullback",
+            "decision": decision.as_dict(),
+            "vbr": vbr_compat,
+            "smart": setup.as_dict(),
+            "mtf_trend": {
+                "enabled": True,
+                "active": True,
+                "mode": "structure",
+                "tf_a": trend_tf,
+                "bias_a": setup.bias,
+                "reason": "smart_single_tf_trend",
+                "scan": "deep",
+            },
+            "human_entry": {
+                "enabled": True,
+                "ok": setup.ok or None,
+                "reason": setup.reason,
+                "metrics": {
+                    "dist_pct": setup.dist_pct,
+                    "pull_atr": setup.pull_atr,
+                },
+            },
+            "high_reversal": {
+                "enabled": True,
+                "ok": None if setup.rsi is None else (setup.reason not in {"smart_rsi_hot", "smart_rsi_cold"}),
+                "reason": "smart_rsi_inline",
+                "metrics": {"rsi": setup.rsi},
+            },
+            "signal_invert": {"enabled": False, "inverted": False},
+            "chart_analysis": chart_analysis,
+            "trend_bias_15m": setup.bias,
+            "trend_bias_30m": "—",
+            "trend_lines": {"ema_a": [], "ema_b": []},
+            "consume": consume_meta,
+            "signal_ready": bool(decision.ok),
+            "place_ready": bool(decision.ok),
+            "why_place": why_place,
+            "why_reject": why_reject,
+            "mark": mark,
+            "last": mark,
+            "smart_exits": (
+                {
+                    "ok": True,
+                    "sl": sl,
+                    "tp": tp,
+                    "reason": "fixed_pct_exits",
+                    "tp_source": "fixed_pct",
+                }
+                if sl is not None and tp is not None
+                else None
+            ),
+            "chart_markers": list(setup.markers),
+            "chart_hint_interval": trend_tf,
+        }
+        # Signal feed only when truly place-ready (no pre-gate fake signals)
+        if decision.ok and decision.side in {"BUY", "SELL"} and live_sid:
+            sid_key = f"{sym_u}:{live_sid}"
+            if sid_key not in self._pushed_signal_ids:
+                self._pushed_signal_ids.add(sid_key)
+                await self.push_signal(
+                    {
+                        "symbol": sym_u,
+                        "side": decision.side,
+                        "score": decision.score,
+                        "reason": decision.reason,
+                        "why": why_place,
+                        "structure": setup.structure or setup.bias,
+                        "tf": f"{trend_tf}+1m",
+                        "breakdown": decision.breakdown,
+                        "signal_id": live_sid,
+                        "signal_ready": True,
+                        "place_ready": True,
+                        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                )
+        return payload
+
+    async def analyze_symbol(self, sym: str) -> dict[str, Any]:
+        """Route: smart pullback (default) or legacy VBR stack."""
+        from futures_ai_bot.config import load_settings
+
+        settings = load_settings()
+        if str(getattr(settings, "signal_strategy", "smart") or "smart").lower() == "smart":
+            return await self._analyze_smart_symbol(sym)
+
+        from futures_ai_bot.analysis.breakout_retest import compute_breakout_retest
+        from futures_ai_bot.analysis.consumed_signals import (
+            block_remaining_sec,
+            hard_blocked_ids,
+            hard_one_place_per_signal,
+            placed_at_for,
+            replace_cooldown_sec,
+            soft_consumed_ids,
+        )
+        from futures_ai_bot.analysis.decision import decide_from_vbr
+
+        tf_struct = settings.vbr_structure_timeframe or "1h"
+        tf_confirm = settings.vbr_confirm_timeframe or "1h"
+        tf_htf = settings.vbr_htf_timeframe or "1h"
+        sym_u = str(sym or "").upper()
+        is_focus = sym_u == str(self.controls.symbol or "").upper()
+        prev_analysis = dict(self.analyses.get(sym_u) or {})
+
+        # Same TF (all 1h) → one REST call, reuse candles (avoids 3× rate burn).
+        # Distinct TFs fetch in parallel.
+        uniq_tfs = list(dict.fromkeys([tf_struct, tf_confirm, tf_htf]))
+        tf_rows = await asyncio.gather(
+            *[self._paced_public_klines(sym_u, tf, limit=99) for tf in uniq_tfs]
+        )
+        rows_by_tf = {tf: rows for tf, rows in zip(uniq_tfs, tf_rows)}
+        candles_s = parse_kline_rows(rows_by_tf[tf_struct])
+        candles_c = parse_kline_rows(rows_by_tf[tf_confirm])
+        candles_h = parse_kline_rows(rows_by_tf[tf_htf])
+        if len(candles_s) < 30:
+            return {"ts": time.time(), "symbol": sym_u, "status": "warming", "why": "need_more_candles"}
+
+        # CHoCH totally removed — place is VBR HH/LL + vol only
+        require_hh_ll = bool(getattr(settings, "vbr_require_hh_ll", True))
+        choch_overlay: dict[str, Any] = {
+            "chart_only": True,
+            "place_path": False,
+            "disabled": True,
+            "markers": [],
+            "levels": [],
+            "events": [],
+            "active": None,
+        }
+
+        human_on = bool(getattr(settings, "vbr_human_entry", True))
+        human_zone_pct = float(getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8)
+        vbr = compute_breakout_retest(
+            candles_s,
+            candles_c,
+            candles_h,
+            structure_tf=tf_struct,
+            confirm_tf=tf_confirm,
+            htf_tf=tf_htf,
+            pivot_n=int(settings.vbr_pivot_n),
+            level_lookback=int(settings.vbr_level_lookback),
+            vol_mult=float(settings.vbr_volume_mult),
+            zone_atr_k=float(settings.vbr_zone_atr_k),
+            max_wait_bars=int(settings.vbr_max_wait_bars),
+            late_pump_atr=float(settings.vbr_late_pump_atr),
+            min_break_atr=float(settings.vbr_min_break_atr),
+            min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
+            level_mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
+            allow_break_entry=(
+                False
+                if human_on
+                else bool(getattr(settings, "vbr_allow_break_entry", True))
+            ),
+            allow_retest_entry=bool(getattr(settings, "vbr_allow_retest_entry", True)),
+            break_entry_max_age_bars=int(getattr(settings, "vbr_break_entry_max_age_bars", 2)),
+            break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
+            entry_zone_atr=float(getattr(settings, "vbr_entry_zone_atr", 0.45)),
+            max_chase_pct=max(
+                0.0005,
+                float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0,
+            ),
+            max_risk_atr=float(getattr(settings, "vbr_max_risk_atr", 0.75)),
+            max_risk_pct=_vbr_max_risk_pct(settings, self.controls),
+            rr_tp=float(settings.rr_tp),
+            atr_length=int(settings.smart_sl_atr_length),
+            require_htf=bool(settings.vbr_require_htf),
+            require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
+            # Soft fail so pullback into HH/LL zone doesn't kill the setup
+            fail_through_pct=human_zone_pct if human_on else 0.0,
+        )
+        # Break + retouch both confirm on 1m strong candle → place instantly
+        require_1m = bool(getattr(settings, "vbr_require_1m_entry", True))
+        entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "1m") or "1m")
+        retouch_tf = str(getattr(settings, "vbr_retouch_confirm_tf", "1m") or "1m")
+        require_place_band = bool(getattr(settings, "vbr_require_place_band", False))
+        place_pct = (
+            max(0.0005, float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+            if require_place_band
+            else 0.0
+        )
+        # Human pullback needs a wider place window than one 60s candle
+        sig_age = float(getattr(settings, "signal_max_age_sec", 60) or 60)
+        if human_on:
+            sig_age = max(sig_age, 120.0)
+            if int(getattr(settings, "signal_max_age_sec", 60) or 60) < 120:
+                from dataclasses import replace as _dc_age
+
+                settings = _dc_age(settings, signal_max_age_sec=120)
+        armed_entry = bool(
+            require_1m
+            and vbr.side in {"BUY", "SELL"}
+            and (
+                vbr.ok
+                or vbr.break_time is not None
+                or vbr.state in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"}
+                or str(vbr.reason or "")
+                in {"signal_1m_expired", "waiting_1m_strong", "waiting_pullback_to_level"}
+            )
+        )
+        candles_1m: list[Any] = []
+        if armed_entry:
+            if retouch_tf != entry_tf:
+                rows_1m, rows_rt = await asyncio.gather(
+                    self._paced_public_klines(sym_u, entry_tf, limit=99),
+                    self._paced_public_klines(sym_u, retouch_tf, limit=99),
+                )
+                candles_1m = parse_kline_rows(rows_1m)
+                candles_retouch = parse_kline_rows(rows_rt)
+            else:
+                rows_1m = await self._paced_public_klines(sym_u, entry_tf, limit=99)
+                candles_1m = parse_kline_rows(rows_1m)
+                candles_retouch = candles_1m
+            from futures_ai_bot.analysis.vbr_1m_entry import apply_1m_entry_gate
+
+            mark_1m = float((candles_1m[-1] or {}).get("close") or 0) if candles_1m else 0.0
+            vbr = apply_1m_entry_gate(
+                vbr,
+                candles_1m,
+                candles_retouch=candles_retouch,
+                enabled=True,
+                min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
+                retouch_body_frac=float(getattr(settings, "vbr_retouch_body_frac", 0.45)),
+                lookback_retouch=6 if human_on else 3,
+                break_tf=entry_tf,
+                retouch_tf=retouch_tf,
+                retouch_touch_pct=max(
+                    0.0015,
+                    float(getattr(settings, "vbr_retouch_touch_pct", 0.4) or 0.4) / 100.0,
+                ),
+                max_place_pct=place_pct,
+                signal_max_age_sec=sig_age,
+                human_mode=human_on,
+                human_zone_pct=human_zone_pct,
+                mark=mark_1m or None,
+            )
+        # Idle watchlist pairs: 1h VBR only (skip 15m/30m/5m). Focus + armed stay deep.
+        # Rotate ~20% idle through deep each ~45s so 15m/30m bias stays warm.
+        idle_reasons = {
+            "vbr_waiting_break",
+            "vbr_waiting_hh_ll",
+            "vbr_retest_failed",
+            "vbr_setup_invalidated",
+            "vbr_retest_timeout",
+        }
+        has_trend_cache = bool(
+            prev_analysis.get("mtf_trend") or prev_analysis.get("trend_bias_15m")
+        )
+        rotate_deep = (abs(hash(sym_u)) + int(time.time() // 45)) % 5 == 0
+        need_deep = bool(
+            is_focus
+            or armed_entry
+            or vbr.ok
+            or str(vbr.reason or "") not in idle_reasons
+            or not has_trend_cache
+            or rotate_deep
+        )
+        # Fixed % exits (user: SL 0.7% / TP 1.2%) as soon as 1m signal is ok
+        mark_px_pre = float((candles_s[-1] or {}).get("close") or 0)
+        level_px_pre = float((vbr.level or {}).get("price") or 0)
+        in_place_pre = True
+        if require_place_band and level_px_pre > 0 and mark_px_pre > 0 and place_pct > 0:
+            in_place_pre = (
+                level_px_pre * (1.0 - place_pct)
+                <= mark_px_pre
+                <= level_px_pre * (1.0 + place_pct)
+            )
+        if (
+            not bool(getattr(settings, "vbr_structure_exits", False))
+            and vbr.ok
+            and vbr.side in {"BUY", "SELL"}
+            and in_place_pre
+        ):
+            from dataclasses import replace as dc_replace
+
+            sl_pct = max(0.1, float(self.controls.stop_loss_pct)) / 100.0
+            tp_pct = max(0.1, float(self.controls.take_profit_pct)) / 100.0
+            if mark_px_pre > 0:
+                if vbr.side == "BUY":
+                    sl_px = mark_px_pre * (1.0 - sl_pct)
+                    tp_px = mark_px_pre * (1.0 + tp_pct)
+                else:
+                    sl_px = mark_px_pre * (1.0 + sl_pct)
+                    tp_px = mark_px_pre * (1.0 - tp_pct)
+                vbr = dc_replace(
+                    vbr,
+                    sl=round(sl_px, 8),
+                    tp=round(tp_px, 8),
+                    r_multiple=round(tp_pct / sl_pct, 3),
+                    risk_pct=round(sl_pct * 100.0, 3),
+                    notes=tuple(vbr.notes)
+                    + (f"fixed_sl={sl_pct * 100:.2f}%", f"fixed_tp={tp_pct * 100:.2f}%"),
+                )
+        # Force CHoCH off even if env still set
+        if bool(getattr(settings, "vbr_require_choch", False)):
+            from dataclasses import replace as _dc_rep
+
+            settings = _dc_rep(settings, vbr_require_choch=False)
+        decision = decide_from_vbr(
+            vbr, settings=settings, choch_overlay=None, now_ts=time.time()
+        )
+
+        now_ts = time.time()
+        mark = float(candles_s[-1].get("close") or 0)
+        level_px_gate = float((vbr.level or {}).get("price") or 0)
+
+        # Chart + place: 15m ∧ 30m sticky structure trend (EMA overlay only)
+        require_mtf_trend = bool(getattr(settings, "vbr_require_mtf_trend", True))
+        trend_tf_a = str(getattr(settings, "vbr_trend_tf_a", "15m") or "15m")
+        trend_tf_b = str(getattr(settings, "vbr_trend_tf_b", "30m") or "30m")
+        trend_mode = str(getattr(settings, "vbr_trend_mode", "structure") or "structure")
+        trend_ema_len = int(getattr(settings, "vbr_trend_ema_len", 50))
+        trend_slope_bars = int(getattr(settings, "vbr_trend_slope_bars", 5))
+        trend_pivot_n = int(getattr(settings, "vbr_trend_pivot_n", 3))
+        trend_min_break_pct = float(getattr(settings, "vbr_trend_min_break_pct", 0.15))
+        from futures_ai_bot.analysis.mtf_trend import (
+            ema_series_points,
+            mtf_trend_allows,
+            tf_trend,
+        )
+
+        candles_trend_a: list[Any] = []
+        candles_trend_b: list[Any] = []
+        trend_lines: dict[str, Any] = {"ema_a": [], "ema_b": []}
+        if need_deep:
+            rows_trend_a, rows_trend_b = await asyncio.gather(
+                self._paced_public_klines(sym_u, trend_tf_a, limit=99),
+                self._paced_public_klines(sym_u, trend_tf_b, limit=99),
+            )
+            candles_trend_a = parse_kline_rows(rows_trend_a)
+            candles_trend_b = parse_kline_rows(rows_trend_b)
+            tf_trend_a = tf_trend(
+                candles_trend_a,
+                timeframe=trend_tf_a,
+                mode=trend_mode,
+                ema_len=trend_ema_len,
+                slope_bars=trend_slope_bars,
+                pivot_n=trend_pivot_n,
+                min_break_pct=trend_min_break_pct,
+            )
+            tf_trend_b = tf_trend(
+                candles_trend_b,
+                timeframe=trend_tf_b,
+                mode=trend_mode,
+                ema_len=trend_ema_len,
+                slope_bars=trend_slope_bars,
+                pivot_n=trend_pivot_n,
+                min_break_pct=trend_min_break_pct,
+            )
+            trend_lines = {
+                "ema_a": ema_series_points(candles_trend_a, ema_len=trend_ema_len),
+                "ema_b": ema_series_points(candles_trend_b, ema_len=trend_ema_len),
+            }
+            mtf_trend_meta = {
+                "enabled": require_mtf_trend,
+                "active": True,
+                "mode": trend_mode,
+                "tf_a": trend_tf_a,
+                "tf_b": trend_tf_b,
+                "ema_len": trend_ema_len,
+                "pivot_n": trend_pivot_n,
+                "min_break_pct": trend_min_break_pct,
+                "bias_a": tf_trend_a.bias,
+                "bias_b": tf_trend_b.bias,
+                "tf_a_detail": tf_trend_a.as_dict(),
+                "tf_b_detail": tf_trend_b.as_dict(),
+                "reason": "sticky_structure_trend",
+            }
+        else:
+            # Reuse last deep trend so pair strip stays populated without 2× REST
+            prev_mtf = dict(prev_analysis.get("mtf_trend") or {})
+            prev_ca = dict(prev_analysis.get("chart_analysis") or {})
+
+            class _TrendStub:
+                __slots__ = ("bias", "structure", "guard")
+
+                def __init__(self, bias: str, structure: str, guard: Any) -> None:
+                    self.bias = bias
+                    self.structure = structure
+                    self.guard = guard
+
+                def as_dict(self) -> dict[str, Any]:
+                    return {
+                        "bias": self.bias,
+                        "structure": self.structure,
+                        "guard": self.guard,
+                    }
+
+            bias_a = (
+                prev_ca.get("bias_15m")
+                or prev_analysis.get("trend_bias_15m")
+                or prev_mtf.get("bias_a")
+                or "—"
+            )
+            bias_b = (
+                prev_ca.get("bias_30m")
+                or prev_analysis.get("trend_bias_30m")
+                or prev_mtf.get("bias_b")
+                or "—"
+            )
+            tf_trend_a = _TrendStub(
+                str(bias_a),
+                str(prev_ca.get("structure_15m") or "—"),
+                prev_ca.get("guard_15m"),
+            )
+            tf_trend_b = _TrendStub(
+                str(bias_b),
+                str(prev_ca.get("structure_30m") or "—"),
+                prev_ca.get("guard_30m"),
+            )
+            mtf_trend_meta = {
+                "enabled": require_mtf_trend,
+                "active": False,
+                "mode": trend_mode,
+                "tf_a": trend_tf_a,
+                "tf_b": trend_tf_b,
+                "ema_len": trend_ema_len,
+                "pivot_n": trend_pivot_n,
+                "min_break_pct": trend_min_break_pct,
+                "bias_a": tf_trend_a.bias,
+                "bias_b": tf_trend_b.bias,
+                "tf_a_detail": tf_trend_a.as_dict(),
+                "tf_b_detail": tf_trend_b.as_dict(),
+                "reason": "idle_cached_trend",
+                "scan": "light",
+            }
+        # 1m VBR confirm = Signal + place (MTF still a place gate when enabled).
+        signal_ready = bool(decision.ok and decision.side in {"BUY", "SELL"})
+        signal_side = decision.side
+        signal_score = float(decision.score or 0.0)
+        signal_reason = str(decision.reason or "")
+        signal_breakdown = dict(decision.breakdown or {})
+
+        if require_mtf_trend and decision.ok and decision.side in {"BUY", "SELL"}:
+            gate = mtf_trend_allows(
+                decision.side,  # type: ignore[arg-type]
+                candles_a=candles_trend_a,
+                candles_b=candles_trend_b,
+                tf_a=trend_tf_a,
+                tf_b=trend_tf_b,
+                ema_len=trend_ema_len,
+                slope_bars=trend_slope_bars,
+                mode=trend_mode,
+                pivot_n=trend_pivot_n,
+                min_break_pct=trend_min_break_pct,
+            )
+            mtf_trend_meta.update(
+                {
+                    "tf_a_name": trend_tf_a,
+                    "tf_b_name": trend_tf_b,
+                    **gate.as_dict(),
+                }
+            )
+            if not gate.ok:
+                from dataclasses import replace as dc_replace
+
+                decision = dc_replace(
+                    decision,
+                    ok=False,
+                    reason=str(gate.reason),
+                    tier="watch",
+                    rejects=tuple(
+                        dict.fromkeys([*list(gate.rejects), *list(decision.rejects)])
+                    ),
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                *list(gate.notes),
+                                "signal_1m_ok",
+                                "mtf_trend_block",
+                            ]
+                        )
+                    ),
+                )
+
+        # Human pullback + high-reversal (shared 5m) — place like a patient trader
+        extension_meta: dict[str, Any] = {"enabled": True, "ok": None, "reason": "idle"}
+        human_meta: dict[str, Any] = {
+            "enabled": bool(getattr(settings, "vbr_human_entry", True)),
+            "ok": None,
+            "reason": "idle",
+        }
+        max_ext_pct = float(getattr(settings, "vbr_max_extension_pct", 0.25) or 0.25)
+        side_hr = (
+            decision.side
+            if decision.side in {"BUY", "SELL"}
+            else (vbr.side if vbr.side in {"BUY", "SELL"} else None)
+        )
+        candles_5m: list[Any] = []
+        if (
+            need_deep
+            and side_hr in {"BUY", "SELL"}
+            and level_px_gate > 0
+            and mark > 0
+        ):
+            rows_5m = await self._paced_public_klines(sym_u, "5m", limit=80)
+            candles_5m = parse_kline_rows(rows_5m)
+
+            if bool(getattr(settings, "vbr_human_entry", True)):
+                from futures_ai_bot.analysis.human_entry import evaluate_human_pullback
+
+                human_gate = evaluate_human_pullback(
+                    side=side_hr,  # type: ignore[arg-type]
+                    mark=mark,
+                    level_px=level_px_gate,
+                    candles=candles_5m,
+                    atr_length=int(settings.anti_chase_atr_length),
+                    lookback=int(getattr(settings, "vbr_human_lookback", 24) or 24),
+                    min_pullback_atr=float(
+                        getattr(settings, "vbr_human_pullback_atr", 0.35) or 0.35
+                    ),
+                    max_level_dist_pct=float(
+                        getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8
+                    ),
+                )
+                human_meta = {"enabled": True, "side": side_hr, **human_gate.as_dict()}
+                if decision.ok and not human_gate.ok:
+                    from dataclasses import replace as dc_replace
+
+                    decision = dc_replace(
+                        decision,
+                        ok=False,
+                        reason=str(human_gate.reason),
+                        tier="watch",
+                        rejects=tuple(
+                            dict.fromkeys(
+                                [*list(human_gate.rejects), *list(decision.rejects)]
+                            )
+                        ),
+                        soft_notes=tuple(
+                            dict.fromkeys(
+                                [
+                                    *list(decision.soft_notes),
+                                    *list(human_gate.notes),
+                                    "signal_1m_ok",
+                                    "human_pullback_wait",
+                                ]
+                            )
+                        ),
+                    )
+
+            from futures_ai_bot.analysis.vbr_extension import vbr_high_reversal_gate
+
+            ext_gate = vbr_high_reversal_gate(
+                side=side_hr,  # type: ignore[arg-type]
+                mark=mark,
+                level_px=level_px_gate,
+                candles_5m=candles_5m,
+                max_extension_pct=max_ext_pct,
+                range_lookback=int(getattr(settings, "vbr_range_lookback", 20) or 20),
+                range_top_pct=float(
+                    getattr(settings, "vbr_range_extreme_pct", 15.0) or 15.0
+                ),
+                rsi_hot=float(getattr(settings, "vbr_rsi_hot", 70.0) or 70.0),
+                rsi_cold=float(getattr(settings, "vbr_rsi_cold", 30.0) or 30.0),
+                require_anti_chase=bool(
+                    getattr(settings, "vbr_require_anti_chase", True)
+                ),
+                anti_chase_kwargs={
+                    "atr_length": int(settings.anti_chase_atr_length),
+                    "atr_stretch": float(settings.anti_chase_atr_stretch),
+                    "adverse_atr_stretch": float(settings.anti_chase_adverse_atr_stretch),
+                    "consecutive_bars": int(settings.anti_chase_consecutive_bars),
+                    "volume_climax_mult": float(settings.anti_chase_volume_climax_mult),
+                    "rsi_length": int(settings.anti_chase_rsi_length),
+                    "rsi_hot": float(getattr(settings, "vbr_rsi_hot", 70.0) or 70.0),
+                    "rsi_cold": float(getattr(settings, "vbr_rsi_cold", 30.0) or 30.0),
+                    "rsi_cool_buy_max": float(settings.anti_chase_rsi_cool_buy_max),
+                    "rsi_cool_sell_min": float(settings.anti_chase_rsi_cool_sell_min),
+                    "pullback_atr": float(settings.anti_chase_pullback_atr),
+                    "near_base_atr": float(settings.anti_chase_near_base_atr),
+                    "near_extreme_atr": float(settings.anti_chase_near_extreme_atr),
+                    "lookback": int(settings.anti_chase_lookback),
+                },
+            )
+            extension_meta = {
+                "enabled": True,
+                "side": side_hr,
+                **ext_gate.as_dict(),
+            }
+            # Only hard-block when a live place decision was otherwise ready
+            if decision.ok and not ext_gate.ok:
+                from dataclasses import replace as dc_replace
+
+                decision = dc_replace(
+                    decision,
+                    ok=False,
+                    reason=str(ext_gate.reason),
+                    tier="watch",
+                    rejects=tuple(
+                        dict.fromkeys(
+                            [*list(ext_gate.rejects), *list(decision.rejects)]
+                        )
+                    ),
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                *list(ext_gate.notes),
+                                "signal_1m_ok",
+                                "high_reversal_block",
+                            ]
+                        )
+                    ),
+                    cool_down=(ext_gate.metrics or {}).get("cool_down") or {},
+                )
+
+        # Chart-facing analysis pack (sticky trend + human pullback + high-reversal)
+        ext_cap_buy = (
+            round(level_px_gate * (1.0 + max_ext_pct / 100.0), 10)
+            if level_px_gate > 0
+            else None
+        )
+        ext_cap_sell = (
+            round(level_px_gate * (1.0 - max_ext_pct / 100.0), 10)
+            if level_px_gate > 0
+            else None
+        )
+        human_zone = float(getattr(settings, "vbr_human_zone_pct", 0.8) or 0.8)
+        chart_analysis: dict[str, Any] = {
+            "mode": trend_mode,
+            "scan": "deep" if need_deep else "light",
+            "entry_style": "human_pullback"
+            if bool(getattr(settings, "vbr_human_entry", True))
+            else "instant_1m",
+            "bias_15m": tf_trend_a.bias,
+            "bias_30m": tf_trend_b.bias,
+            "structure_15m": tf_trend_a.structure,
+            "structure_30m": tf_trend_b.structure,
+            "guard_15m": tf_trend_a.guard,
+            "guard_30m": tf_trend_b.guard,
+            "human_ok": human_meta.get("ok"),
+            "human_reason": human_meta.get("reason"),
+            "high_reversal_ok": extension_meta.get("ok"),
+            "high_reversal_reason": extension_meta.get("reason"),
+            "rsi": ((extension_meta.get("metrics") or {}).get("rsi") or {}).get("rsi"),
+            "range_pos_pct": ((extension_meta.get("metrics") or {}).get("range") or {}).get(
+                "range_pos_pct"
+            ),
+            "extension_pct": ((extension_meta.get("metrics") or {}).get("extension") or {}).get(
+                "extension_pct"
+            ),
+            "max_extension_pct": max_ext_pct,
+            "human_zone_pct": human_zone,
+            "lines": {
+                "ext_cap_buy": ext_cap_buy,
+                "ext_cap_sell": ext_cap_sell,
+                "zone_hi": round(level_px_gate * (1.0 + human_zone / 100.0), 10)
+                if level_px_gate > 0
+                else None,
+                "zone_lo": round(level_px_gate * (1.0 - human_zone / 100.0), 10)
+                if level_px_gate > 0
+                else None,
+                "guard_15m": tf_trend_a.guard,
+                "guard_30m": tf_trend_b.guard,
+                "level": level_px_gate if level_px_gate > 0 else None,
+            },
+        }
+
+        # Optional legacy ±% place band (OFF by default — instant place on 1m)
+        if (
+            require_place_band
+            and place_pct > 0
+            and decision.ok
+            and level_px_gate > 0
+            and mark > 0
+        ):
+            lo_gate = level_px_gate * (1.0 - place_pct)
+            hi_gate = level_px_gate * (1.0 + place_pct)
+            if mark < lo_gate or mark > hi_gate:
+                from dataclasses import replace as dc_replace
+
+                dist_pct = abs(mark - level_px_gate) / level_px_gate * 100.0
+                decision = dc_replace(
+                    decision,
+                    ok=False,
+                    reason="waiting_place_zone",
+                    tier="watch",
+                    rejects=tuple(
+                        dict.fromkeys(
+                            [
+                                "waiting_place_zone",
+                                "need_vbr_level_price",
+                                "place_when_in_0.05pct_band",
+                                *list(decision.rejects),
+                            ]
+                        )
+                    ),
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                "signal_1m_ok",
+                                "waiting_place_zone",
+                                f"place_dist_pct={dist_pct:.3f}",
+                            ]
+                        )
+                    ),
+                )
+
+        self.ensure_consumed_loaded()
         hard_mode = bool(
             getattr(settings, "hard_one_place_per_signal", True) and hard_one_place_per_signal()
         )
@@ -506,34 +1782,10 @@ class BotHub:
         soft_ids = soft_consumed_ids(
             self._consumed_signals, symbol=sym, now=now_ts, hard_one_place=hard_mode
         )
-        live_sid = regression_signal_id(regression)
-        armed, _, arm_event = sync_armed_signal(
-            symbol=sym,
-            regression=regression,
-            now=now_ts,
-            window_sec=confirm_window,
-            current=self._armed_signals.get(sym),
-            discarded_ids=hard_ids,
-        )
-        if armed is None:
-            self._armed_signals.pop(sym, None)
-        else:
-            self._armed_signals[sym] = armed
+        live_sid = vbr.signal_id
+        # Clear legacy Reg arms — VBR does not use them
+        self._armed_signals.pop(sym, None)
 
-        decision = decide_trade(
-            None,
-            settings=settings,
-            soft=soft,
-            signal_age_sec=0.0,
-            regression=regression,
-            regression_confirm=regression_confirm,
-            htf=None,
-            stochastic=stoch,
-            armed_side=armed.side if armed else None,
-            armed_age_sec=armed.age_sec(now_ts) if armed else None,
-            cool_down_candles=candles_place,
-        )
-        # Consume meta: hard one-place blocks forever; soft recheck only if flag off
         consume_meta: dict[str, Any] = {
             "cooldown_sec": replace_cooldown_sec(),
             "hard_one_place": hard_mode,
@@ -550,200 +1802,353 @@ class BotHub:
                 ),
                 1,
             )
-        if (
-            not hard_mode
-            and not decision.ok
-            and live_sid
-            and live_sid in soft_ids
-            and decision.reason
-            not in {"signal_already_placed", "signal_discarded", "regression_no_channel_hit"}
-        ):
-            # Legacy soft mode only: same arm past cooldown — waiting for strong gate
+
+        if decision.ok and live_sid and live_sid in hard_ids:
             from dataclasses import replace as dc_replace
 
             decision = dc_replace(
                 decision,
-                reason="waiting_recheck",
+                ok=False,
+                reason="signal_already_placed",
+                tier="reject",
                 rejects=tuple(
                     dict.fromkeys(
-                        ["waiting_recheck", "soft_consume_recheck", *list(decision.rejects)]
+                        ["signal_already_placed", "one_place_per_signal", *list(decision.rejects)]
                     )
                 ),
             )
-        elif not decision.ok and live_sid and live_sid in hard_ids:
             consume_meta["gate"] = "signal_already_placed"
-        def _reg_line_times(candles: list[dict], reg: Any, *, default_step: int) -> list[int]:
-            times: list[int] = []
-            for c in candles[reg.start_index : reg.end_index + 1]:
-                t = int(c.get("open_time") or 0)
-                # Binance open_time is ms (~1.7e12); chart needs unix seconds
-                if t > 10_000_000_000:
-                    t = t // 1000
-                times.append(t)
-            # At most +1 bar past last candle — long future extensions stretch the
-            # chart time axis (dense left candles, huge gaps / sparse right).
-            if reg.extend_lines and times:
-                step = max(1, times[-1] - times[-2]) if len(times) >= 2 else default_step
-                times = [times[0], times[-1] + step]
-            return times
 
-        reg_times = _reg_line_times(candles_place, regression, default_step=place_step)
-        reg_times_confirm = _reg_line_times(
-            candles_confirm, regression_confirm, default_step=confirm_step
-        )
-        confirm_lines = regression_confirm.chart_lines(times=reg_times_confirm)
-        triple = decision.triple or {}
-        mark = float(candles_place[-1].get("close") or 0)
-        counts = dict(regression.signal_counts or {})
-        from futures_ai_bot.analysis.regression import zone_confirm_label, zone_confirms_side
+        # Invert place/signal side only (analysis gates already ran on raw side).
+        # BUY setup → SELL trade; SELL setup → BUY trade. SL%/TP% unchanged.
+        invert_meta: dict[str, Any] = {
+            "enabled": bool(getattr(settings, "invert_signal_side", True)),
+            "inverted": False,
+        }
+        if bool(getattr(settings, "invert_signal_side", True)) and decision.side in {
+            "BUY",
+            "SELL",
+        }:
+            from dataclasses import replace as dc_replace
 
-        hit = regression.channel_hit
-        ch_sig = regression.channel_signal
-        hit_txt = f"{tf_reg} {hit}→{ch_sig}" if hit and ch_sig else f"{tf_reg} no break"
-        # HTF Reg overlay is display-only (not a place gate) — still expose for chart/meter info
-        zone_side = armed.side if armed is not None else None
-        zone_ok = (
-            zone_confirms_side(regression_confirm, zone_side)  # type: ignore[arg-type]
-            if zone_side in {"BUY", "SELL"}
-            else False
+            from futures_ai_bot.analysis.signal_invert import invert_place_side
+
+            raw_side = decision.side
+            inv = invert_place_side(
+                raw_side=raw_side,
+                mark=mark,
+                stop_loss_pct=float(self.controls.stop_loss_pct),
+                take_profit_pct=float(self.controls.take_profit_pct),
+                signal_id=live_sid,
+            )
+            invert_meta = {**inv, "enabled": True}
+            if inv.get("ok"):
+                decision = dc_replace(
+                    decision,
+                    side=inv["side"],  # type: ignore[arg-type]
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                *list(inv.get("notes") or ()),
+                                "signal_side_inverted",
+                            ]
+                        )
+                    ),
+                )
+                signal_side = inv["side"]
+                # Keep consume on raw live_sid; show place id as flipped
+                consume_meta["raw_side"] = raw_side
+                consume_meta["place_side"] = inv["side"]
+                consume_meta["place_signal_id"] = inv.get("signal_id")
+                if inv.get("sl") is not None and inv.get("tp") is not None:
+                    vbr = dc_replace(
+                        vbr,
+                        side=inv["side"],  # type: ignore[arg-type]
+                        sl=inv["sl"],
+                        tp=inv["tp"],
+                        notes=tuple(vbr.notes)
+                        + tuple(inv.get("notes") or ())
+                        + (
+                            f"fixed_sl={float(self.controls.stop_loss_pct):g}%",
+                            f"fixed_tp={float(self.controls.take_profit_pct):g}%",
+                        ),
+                    )
+
+        if str(decision.reason or "") == "waiting_place_zone":
+            consume_meta["gate"] = "wait_place_in_band"
+            consume_meta["hard_blocked"] = False
+            consume_meta["signal_armed"] = True
+        if signal_ready:
+            consume_meta["signal_ready"] = True
+            consume_meta["place_ready"] = bool(decision.ok)
+        state = vbr.state
+        level = vbr.level or {}
+        struct_lab = str(level.get("structure_label") or "").upper()
+        level_txt = (
+            (
+                f"{struct_lab or level.get('kind', 'level')}"
+                f"@{float(level.get('price') or 0):.6g}"
+            )
+            if level
+            else "no level"
         )
-        zone_name = zone_confirm_label(zone_side) if zone_side else "zone_none"  # type: ignore[arg-type]
-        hit_c_txt = (
-            f"{tf_reg_confirm} display {zone_name} "
-            f"px={regression_confirm.last_price:.6g} "
-            f"base={regression_confirm.last_base:.6g}"
+        vol_txt = (
+            f"vol×{vbr.break_volume_ratio:.2f}"
+            if vbr.break_volume_ratio is not None
+            else "vol—"
         )
-        count_txt = f"Reg Buy {counts.get('buy', 0)}/Sell {counts.get('sell', 0)}"
-        stoch_txt = f"{tf_stoch} Stoch {stoch.move}"
-        if stoch.k is not None:
-            stoch_txt += f" K={stoch.k:.1f}"
-        armed_dict = armed.as_dict(now=now_ts) if armed is not None else None
-        age = int(armed_dict["age_sec"]) if armed_dict else 0
-        arm_txt = (
-            f"armed {armed.side} for {age}s — waiting 30m Stoch + cool-down ({arm_event})"
-            if armed is not None
-            else f"no {tf_reg} arm ({arm_event})"
+        ctf = str(vbr.confirm_tf or "")
+        entry_1m_txt = (
+            f"{ctf}@{int(vbr.confirm_time)}"
+            if vbr.confirm_time and ctf
+            else (
+                f"{entry_tf} wait" if require_1m else "entry-tf off"
+            )
         )
-        cool = decision.cool_down or {}
-        cool_txt = ""
-        if cool:
-            m = cool.get("metrics") or {}
-            bits = [str(cool.get("reason") or "")]
-            if m.get("stretch") is not None:
-                bits.append(f"stretch={m.get('stretch')}")
-            if m.get("rsi") is not None:
-                bits.append(f"rsi={m.get('rsi')}")
-            if m.get("near_extreme_ok") is not None:
-                bits.append(f"near_ext={m.get('near_extreme_ok')}")
-            cool_txt = "cool " + ",".join(bits)
+        inv_note = ""
+        if invert_meta.get("inverted") and invert_meta.get("raw_side"):
+            inv_note = f" inverted←{invert_meta.get('raw_side')}"
+            chart_analysis["inverted"] = True
+            chart_analysis["raw_side"] = invert_meta.get("raw_side")
+            chart_analysis["place_side"] = invert_meta.get("side")
         if decision.ok:
             why_place = (
-                f"{decision.side} — {arm_txt}; {hit_txt} + {stoch_txt}; "
-                f"{cool_txt or 'anti-chase ok'}; score {decision.score:.1f}; "
-                f"r={regression.pearson_r:.2f}; {count_txt}"
+                f"{decision.side}{inv_note} VBR {state} — {level_txt}; break+{vol_txt}; "
+                f"HH/LL; {entry_1m_txt}; SL={vbr.sl}; TP={vbr.tp}; score {decision.score:.1f}"
             )
             why_reject = None
         else:
             why_place = None
             why_reject = (
-                f"No trade: {decision.reason}; rejects={list(decision.rejects)}; "
-                f"{arm_txt}; {hit_txt}; {stoch_txt}; "
-                f"{cool_txt}; {count_txt}; score={decision.score:.1f}"
+                f"No trade: {decision.reason}; state={state}; {level_txt}; "
+                f"{vol_txt}; {entry_1m_txt}; rejects={list(decision.rejects)}; "
+                f"score={decision.score:.1f}"
             )
+
+        # Always rebuild both-side HH↑ / LL↓ chart lines for UI (every VBR state).
+        from futures_ai_bot.analysis.breakout_retest import (
+            _dual_hh_ll_chart_lines,
+            atr_wilder,
+            find_resistance_level,
+            find_support_level,
+        )
+
+        hh_lvl = vbr.resistance_level
+        ll_lvl = vbr.support_level
+        try:
+            atr_ui = atr_wilder(candles_s, int(settings.smart_sl_atr_length))
+            if hh_lvl is None:
+                hh_lvl = find_resistance_level(
+                    candles_s,
+                    pivot_n=int(settings.vbr_pivot_n),
+                    lookback=int(settings.vbr_level_lookback),
+                    atr=atr_ui,
+                    min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
+                    mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
+                    require_hh_ll=require_hh_ll,
+                )
+            if ll_lvl is None:
+                ll_lvl = find_support_level(
+                    candles_s,
+                    pivot_n=int(settings.vbr_pivot_n),
+                    lookback=int(settings.vbr_level_lookback),
+                    atr=atr_ui,
+                    min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
+                    mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
+                    require_hh_ll=require_hh_ll,
+                )
+            dual_lines = _dual_hh_ll_chart_lines(
+                resistance=hh_lvl,
+                support=ll_lvl,
+                candles=candles_s,
+                active=vbr.level if (vbr.break_time is not None) else None,
+                atr=atr_ui,
+                zone_atr_k=float(settings.vbr_zone_atr_k),
+            )
+        except Exception:  # noqa: BLE001
+            dual_lines = dict(vbr.chart_lines or {})
+            hh_lvl = hh_lvl or (vbr.resistance_level if vbr.resistance_level else None)
+            ll_lvl = ll_lvl or (vbr.support_level if vbr.support_level else None)
+
+        # Force HH/LL onto the snapshot so payload/API always expose both sides
+        try:
+            from dataclasses import replace as dc_replace
+
+            vbr = dc_replace(
+                vbr,
+                resistance_level=hh_lvl,
+                support_level=ll_lvl,
+                chart_lines=dual_lines,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+        lines = dual_lines or vbr.chart_lines or {}
+        regression_lines = {
+            "base": lines.get("level") or [],
+            "up": lines.get("hh") or lines.get("zone_high") or [],
+            "down": lines.get("ll") or lines.get("zone_low") or [],
+        }
+        empty_lines = {"base": [], "up": [], "down": []}
+
+        smart_exits = None
+        if vbr.sl is not None and vbr.tp is not None and mark > 0:
+            smart_exits = {
+                "ok": True,
+                "sl": vbr.sl,
+                "tp": vbr.tp,
+                "r_multiple": vbr.r_multiple,
+                "risk_pct": vbr.risk_pct,
+                "reason": (
+                    "fixed_pct_exits"
+                    if not bool(getattr(settings, "vbr_structure_exits", False))
+                    else "vbr_structure_exits"
+                ),
+                "tp_source": (
+                    "fixed_pct"
+                    if not bool(getattr(settings, "vbr_structure_exits", False))
+                    else "vbr_rr"
+                ),
+            }
+
         payload: dict[str, Any] = {
             "ts": time.time(),
             "symbol": sym,
             "status": "ok",
-            "bias": regression.bias,
+            "strategy": "vbr",
+            "bias": (
+                "bullish"
+                if decision.side == "BUY" or (decision.side is None and vbr.side == "BUY")
+                else "bearish"
+                if decision.side == "SELL" or (decision.side is None and vbr.side == "SELL")
+                else "neutral"
+            ),
             "mtf_agreed": decision.ok,
-            "mtf_reason": "regression_arm_stoch",
-            "armed": armed_dict,
-            "arm_event": arm_event,
-            "confirm_window_sec": int(confirm_window),
-            "signal_timeframes": [tf_reg, tf_stoch],
-            "structure_tf": None,
-            "regression_tf": tf_reg,
-            "regression_confirm_tf": tf_reg_confirm,
-            "stochastic_tf": tf_stoch,
-            "direction_tf": tf_reg,
-            "confirmation_tf": tf_stoch,
-            "direction_character": regression.bias,
-            "confirmation_character": stoch.move,
-            "htf": {},
-            "tf_4h_character": regression.bias,
-            "tf_confirm_character": regression_confirm.bias,
-            "last_event": None,
+            "mtf_reason": "vbr_breakout_retest",
+            "armed": None,
+            "arm_event": state.lower(),
+            "confirm_window_sec": 0,
+            "signal_timeframes": [tf_struct, tf_confirm, tf_htf],
+            "structure_tf": tf_struct,
+            "confirm_tf": tf_confirm,
+            "entry_confirm_tf": entry_tf if require_1m else None,
+            "retouch_confirm_tf": retouch_tf if require_1m else None,
+            "vbr_require_1m_entry": require_1m,
+            "htf_tf": tf_htf,
+            "regression_tf": None,
+            "regression_confirm_tf": None,
+            "regression_chart_only": False,
+            "stochastic_tf": None,
+            "direction_tf": tf_struct,
+            "confirmation_tf": tf_confirm,
+            "direction_character": state,
+            "confirmation_character": vbr.reason,
+            "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
+            "mtf_trend": mtf_trend_meta,
+            "high_reversal": extension_meta,
+            "human_entry": human_meta,
+            "signal_invert": invert_meta,
+            "chart_analysis": chart_analysis,
+            "trend_lines": trend_lines,
+            "tf_4h_character": None,
+            "tf_reg_character": None,
+            "tf_confirm_character": None,
+            "trend_bias_15m": tf_trend_a.bias,
+            "trend_bias_30m": tf_trend_b.bias,
+            "last_event": {
+                "event_type": state,
+                "side": vbr.side,
+                "level": level,
+                "break_time": vbr.break_time,
+                "retest_time": vbr.retest_time,
+            },
             "events": [],
-            "regression": regression.as_dict(),
-            "regression_confirm": regression_confirm.as_dict(),
-            # Legacy aliases used by older UI payloads
-            "regression_30m": regression_confirm.as_dict(),
-            "regression_by_tf": {
-                tf_reg: regression.as_dict(),
-                tf_reg_confirm: regression_confirm.as_dict(),
+            "choch_overlay": choch_overlay,
+            "choch_chart_only": True,
+            "choch_disabled": True,
+            "vbr_require_choch": False,
+            "vbr": vbr.as_dict(),
+            "vbr_levels": {
+                "hh": (vbr.resistance_level or {}),
+                "ll": (vbr.support_level or {}),
+                "both_sides": True,
             },
-            "regression_lines": regression.chart_lines(times=reg_times),
-            "regression_lines_confirm": confirm_lines,
-            "regression_lines_30m": confirm_lines,
+            "regression": {},
+            "regression_confirm": {},
+            "regression_30m": {},
+            "regression_by_tf": {},
+            "regression_lines": regression_lines,
+            "regression_lines_confirm": empty_lines,
+            "regression_lines_30m": empty_lines,
             "reg_channel": {
-                "hit": hit,
-                "signal": ch_sig,
-                "counts": counts,
-                "slope_bias": regression.slope_bias,
-                "last_base": regression.last_base,
-                "last_upper": regression.last_upper,
-                "last_lower": regression.last_lower,
-                "timeframe": tf_reg,
-                "confirm_tf": tf_reg_confirm,
-                "confirm_mode": "display_only",
-                "confirm_zone": zone_name,
-                "confirm_zone_ok": zone_ok,
-                "confirm_hit": None,
-                "confirm_signal": None,
-                "confirm_last_base": regression_confirm.last_base,
-                "confirm_last_upper": regression_confirm.last_upper,
-                "confirm_last_lower": regression_confirm.last_lower,
-                "confirm_last_price": regression_confirm.last_price,
+                "hit": "vbr_break" if vbr.break_time else None,
+                "signal": vbr.side,
+                "counts": {},
+                "slope_bias": None,
+                "last_base": level.get("price"),
+                "last_upper": vbr.zone_high,
+                "last_lower": vbr.zone_low,
+                "timeframe": tf_struct,
+                "confirm_tf": tf_confirm,
+                "confirm_mode": "vbr_retest",
+                "confirm_zone": state,
+                "confirm_zone_ok": decision.ok,
             },
-            "stochastic": stoch.as_dict(),
-            "stochastic_lines": stoch_lines,
-            "cool_down": cool,
-            "triple": triple,
+            "stochastic": {},
+            "stochastic_lines": {"k": [], "d": []},
+            "cool_down": (
+                ((extension_meta.get("metrics") or {}) if isinstance(extension_meta, dict) else {}).get(
+                    "cool_down"
+                )
+                or {}
+            ),
+            "triple": decision.triple,
             "decision": decision.as_dict(),
             "consume": consume_meta,
+            "signal_ready": bool(signal_ready),
+            "place_ready": bool(decision.ok),
             "why_place": why_place,
             "why_reject": why_reject,
-            "volume_ratio": round(ratio, 3),
+            "volume_ratio": vbr.break_volume_ratio,
             "mark": mark,
             "last": mark,
-            "smart_exits": None,
+            "smart_exits": smart_exits,
+            "chart_markers": list(vbr.markers or []),
+            "chart_hint_interval": tf_struct,
         }
-        # Preview Smart SL/TP when a side is known (cheap; place-time recomputes)
-        preview_side = None
-        if decision.ok and decision.side in {"BUY", "SELL"}:
-            preview_side = decision.side
-        elif armed is not None and getattr(armed, "side", None) in {"BUY", "SELL"}:
-            preview_side = str(armed.side)
-        if preview_side and mark > 0 and bool(settings.smart_sl_tp):
-            from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
-
-            plan = compute_smart_sl_tp(
-                side=preview_side,  # type: ignore[arg-type]
-                entry=float(mark),
-                margin_usdt=float(self.controls.margin_per_trade_usdt),
-                leverage=float(self.controls.leverage),
-                last_base=float(regression.last_base or 0) or None,
-                last_upper=float(regression.last_upper or 0) or None,
-                last_lower=float(regression.last_lower or 0) or None,
-                candles=candles_confirm,
-                max_sl_usd=float(settings.max_sl_usd),
-                rr_tp=float(settings.rr_tp),
-                atr_length=int(settings.smart_sl_atr_length),
-                atr_buffer=float(settings.smart_sl_atr_buffer),
-                swing_lookback=int(settings.smart_sl_swing_lookback),
-                max_clamp_ratio=float(settings.smart_sl_max_clamp_ratio),
-            )
-            payload["smart_exits"] = plan.as_dict()
+        # Signal feed = 1m confirm (not place-ready). Dedup by signal_id.
+        if signal_ready and signal_side in {"BUY", "SELL"} and live_sid:
+            sid_key = f"{sym}:{live_sid}"
+            if sid_key not in self._pushed_signal_ids:
+                self._pushed_signal_ids.add(sid_key)
+                place_note = (
+                    "place_ready"
+                    if decision.ok
+                    else str(decision.reason or "signal_1m_pending_gates")
+                )
+                await self.push_signal(
+                    {
+                        "symbol": sym,
+                        "side": signal_side,
+                        "score": signal_score,
+                        "reason": signal_reason or decision.reason,
+                        "why": (
+                            why_place
+                            or (
+                                f"{signal_side} VBR 1m signal — {level_txt}; "
+                                f"{vol_txt}; {entry_1m_txt}; {place_note}"
+                            )
+                        ),
+                        "structure": state,
+                        "tf": f"{tf_struct}+{entry_tf if require_1m else tf_confirm}",
+                        "breakdown": signal_breakdown,
+                        "signal_id": live_sid,
+                        "signal_ready": True,
+                        "place_ready": bool(decision.ok),
+                        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                )
         return payload
 
     async def refresh_analysis(self, symbol: str | None = None) -> None:
@@ -770,7 +2175,11 @@ class BotHub:
             )
             self._last_analysis_fetch = time.time()
             await self.broadcast(
-                {"type": "analysis", "analysis": payload, "analyses": dict(self.analyses)}
+                {
+                    "type": "analysis",
+                    "analysis": self.slim_analysis_payload(payload, full=True),
+                    "analyses": self.analyses_for_clients(),
+                }
             )
         except Exception as exc:  # noqa: BLE001
             err = {"ts": time.time(), "symbol": sym, "status": "error", "why": str(exc)[:180]}
@@ -823,43 +2232,189 @@ class BotHub:
             await self.log_activity(f"top_watchlist_refresh_failed: {exc}", level="warn")
             return list(self.controls.watchlist)
 
+    async def _paced_public_klines(self, sym: str, interval: str, *, limit: int = 99) -> list[Any]:
+        """Pace public kline GETs with TF-aware TTL cache; honor IP ban cool-down.
+
+        Slot spacing (~25ms) is reserved under the lock; HTTP runs outside so a
+        concurrent burst can cover top-100 idle (1h-only) in a few seconds.
+        limit default 99 → Binance weight 1 (120 was weight 2).
+        """
+        sym_u = str(sym or "").upper()
+        # Cap limit at 99 for weight-1 GETs unless caller needs more
+        lim = int(limit)
+        if lim > 99:
+            lim = 99
+        key = f"{sym_u}:{interval}:{lim}"
+        now = time.time()
+        cached = self._kline_cache.get(key)
+        ttl = self._kline_ttl_for(interval)
+        if cached and (now - float(cached[0])) < float(ttl):
+            return cached[1]
+        if now < float(self._binance_ban_until or 0):
+            wait = max(0.0, float(self._binance_ban_until) - now)
+            raise RuntimeError(f"binance_ip_ban_wait:{wait:.0f}s")
+        # Reserve a rate-limit slot, then fetch concurrently with other waiters
+        async with self._get_public_lock():
+            now = time.time()
+            gap = now - float(self._last_public_call_ts or 0)
+            min_gap = 0.025
+            if gap < min_gap:
+                await asyncio.sleep(min_gap - gap)
+            self._last_public_call_ts = time.time()
+        try:
+            rows = await asyncio.to_thread(self._public.klines, sym_u, interval, limit=lim)
+            if time.time() >= float(self._binance_ban_until or 0):
+                self._binance_ban_until = 0.0
+            self._kline_cache[key] = (time.time(), rows)
+            # Bound cache size (100 pairs × a few TFs + focus)
+            if len(self._kline_cache) > 500:
+                oldest = sorted(self._kline_cache.items(), key=lambda kv: kv[1][0])[:100]
+                for k, _ in oldest:
+                    self._kline_cache.pop(k, None)
+            return rows
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            if "http_418" in msg or "Way too many requests" in msg or "-1003" in msg:
+                until = self._parse_binance_ban_until(msg)
+                self._binance_ban_until = max(float(self._binance_ban_until or 0), until)
+            raise
+
+    @staticmethod
+    def _parse_binance_ban_until(msg: str) -> float:
+        """Extract ban-until ms from Binance -1003 body; fallback +10m."""
+        import re
+
+        m = re.search(r"banned until\s+(\d+)", msg or "", flags=re.I)
+        if m:
+            try:
+                return max(time.time() + 5.0, float(m.group(1)) / 1000.0)
+            except ValueError:
+                pass
+        return time.time() + 600.0
+
     async def refresh_watchlist_analysis(self) -> None:
-        """Analyze every watchlist pair (parallel, capped concurrency)."""
+        """Analyze full watchlist fast: idle=1h-only, armed/focus=deep TFs."""
+        if self._watchlist_scan_busy:
+            return
+        now = time.time()
+        if now < float(self._binance_ban_until or 0):
+            wait = float(self._binance_ban_until) - now
+            if int(wait) % 30 < 2:
+                await self.log_activity(
+                    f"Binance IP cool-down — skip scan {wait:.0f}s (was rate-limited)",
+                    level="warn",
+                )
+            self._last_analysis_fetch = now
+            return
+
         pairs = list(self.controls.watchlist) or list(DEFAULT_WATCHLIST)
-        sem = asyncio.Semaphore(12)
+        if not pairs:
+            return
+        self._watchlist_scan_busy = True
+        t0 = time.time()
+        try:
+            # Full watchlist each pass (light idle path keeps REST cheap)
+            batch = min(100, len(pairs))
+            off = int(self._watchlist_scan_offset or 0) % len(pairs)
+            chunk = [pairs[(off + i) % len(pairs)] for i in range(batch)]
+            self._watchlist_scan_offset = (off + batch) % len(pairs)
+            focus = str(self.controls.symbol or "").upper()
+            if focus and focus not in chunk:
+                chunk = [focus, *chunk[:-1]] if chunk else [focus]
+            # Re-scan armed BREAK/ENTRY pairs every batch — catch 1m confirm in-window
+            hot: list[str] = []
+            for s, a in (self.analyses or {}).items():
+                if not isinstance(a, dict):
+                    continue
+                st = str((a.get("vbr") or {}).get("state") or "")
+                if st in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"} and s not in chunk:
+                    hot.append(s)
+            if hot:
+                # Keep batch size; prioritize hot at front
+                chunk = [*hot[:20], *[c for c in chunk if c not in hot]][:batch]
 
-        async def _one(sym: str) -> tuple[str, dict[str, Any]]:
-            async with sem:
-                try:
-                    return sym, await self.analyze_symbol(sym)
-                except Exception as exc:  # noqa: BLE001
-                    await self.log_activity(f"analysis_error {sym}: {exc}", level="warn")
-                    return sym, {
-                        "ts": time.time(),
-                        "symbol": sym,
-                        "status": "error",
-                        "why": str(exc)[:180],
-                    }
+            sem = asyncio.Semaphore(10)
 
-        results = await asyncio.gather(*[_one(sym) for sym in pairs])
-        for sym, payload in results:
-            self.analyses[sym] = payload
-        # Drop analyses for symbols no longer on the list
-        keep = set(pairs)
-        for old in list(self.analyses.keys()):
-            if old not in keep:
-                self.analyses.pop(old, None)
-        focus = self.controls.symbol
-        if focus in self.analyses:
-            self.analysis = self.analyses[focus]
-        self._last_analysis_fetch = time.time()
-        await self.broadcast(
-            {
-                "type": "analysis",
-                "analysis": self.analysis,
-                "analyses": dict(self.analyses),
-            }
-        )
+            async def _one(sym: str) -> tuple[str, dict[str, Any]]:
+                async with sem:
+                    if time.time() < float(self._binance_ban_until or 0):
+                        return sym, {
+                            "ts": time.time(),
+                            "symbol": sym,
+                            "status": "error",
+                            "why": "binance_ip_ban_wait",
+                        }
+                    try:
+                        payload = await self.analyze_symbol(sym)
+                        self.analyses[sym] = payload
+                        # Instant place on 1m confirm — don't wait for full batch
+                        if (payload.get("decision") or {}).get("ok") or payload.get(
+                            "place_ready"
+                        ):
+                            await self._place_signal_now(sym, payload)
+                        return sym, payload
+                    except Exception as exc:  # noqa: BLE001
+                        msg = str(exc)[:220]
+                        if "http_418" in msg or "binance_ip_ban_wait" in msg or "-1003" in msg:
+                            until = self._parse_binance_ban_until(msg)
+                            if "banned until" in msg.lower():
+                                self._binance_ban_until = max(
+                                    float(self._binance_ban_until or 0), until
+                                )
+                            elif "binance_ip_ban_wait" not in msg:
+                                self._binance_ban_until = max(
+                                    float(self._binance_ban_until or 0), until
+                                )
+                        return sym, {
+                            "ts": time.time(),
+                            "symbol": sym,
+                            "status": "error",
+                            "why": msg[:180],
+                        }
+
+            results = list(await asyncio.gather(*[_one(sym) for sym in chunk]))
+            live_hits = 0
+            light_n = 0
+            for sym, payload in results:
+                self.analyses[sym] = payload
+                if (payload.get("decision") or {}).get("ok"):
+                    live_hits += 1
+                if (payload.get("mtf_trend") or {}).get("scan") == "light":
+                    light_n += 1
+            keep = set(pairs)
+            for old in list(self.analyses.keys()):
+                if old not in keep:
+                    self.analyses.pop(old, None)
+            if focus and focus in self.analyses:
+                self.analysis = self.analyses[focus]
+            elapsed_ms = (time.time() - t0) * 1000.0
+            self._last_scan_ms = elapsed_ms
+            self._last_scan_pairs = len(chunk)
+            await self.broadcast(
+                {
+                    "type": "analysis",
+                    "analysis": self.slim_analysis_payload(self.analysis, full=True),
+                    "analyses": self.analyses_for_clients(),
+                    "scan": {
+                        "pairs": len(chunk),
+                        "ms": round(elapsed_ms, 0),
+                        "light": light_n,
+                        "deep": max(0, len(chunk) - light_n),
+                    },
+                }
+            )
+            if elapsed_ms > 12000:
+                await self.log_activity(
+                    f"watchlist_scan {len(chunk)} pairs in {elapsed_ms:.0f}ms "
+                    f"(light={light_n} deep={len(chunk) - light_n})",
+                    level="warn",
+                )
+            # Catch any place-ready that missed the in-flight instant path
+            if live_hits:
+                await self.maybe_auto_trade_watchlist()
+        finally:
+            self._watchlist_scan_busy = False
+            self._last_analysis_fetch = time.time()
 
     async def refresh_account_readonly(self) -> None:
         key, secret = load_api_credentials()
@@ -933,6 +2488,68 @@ class BotHub:
                     continue
                 kept.append(t)
             self.open_trades = kept
+            # Rebuild missing hub opens from exchange (survives process restart for trail/HUD)
+            known = {str(t.get("symbol") or "").upper() for t in self.open_trades}
+            algo_by_sym: dict[str, dict[str, float]] = {}
+            for a in algos:
+                s = str(a.get("symbol") or "").upper()
+                if not s:
+                    continue
+                ot = str(a.get("orderType") or "").upper()
+                trig = float(a.get("triggerPrice") or 0)
+                if trig <= 0:
+                    continue
+                bucket = algo_by_sym.setdefault(s, {})
+                if ot in {"STOP_MARKET", "STOP"}:
+                    bucket["sl"] = trig
+                if ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
+                    bucket["tp"] = trig
+            self.ensure_consumed_loaded()
+            for p in open_pos:
+                s = str(p.get("symbol") or "").upper()
+                if not s or s in known:
+                    continue
+                sl = float((algo_by_sym.get(s) or {}).get("sl") or 0) or None
+                tp = float((algo_by_sym.get(s) or {}).get("tp") or 0) or None
+                entry = float(p.get("entry_price") or 0)
+                # Recover break/place time so chart ENTRY isn't pinned to "now"
+                bucket = (self._consumed_signals or {}).get(s) or {}
+                sid = None
+                placed_at = None
+                if bucket:
+                    sid, placed_at = max(bucket.items(), key=lambda kv: float(kv[1] or 0))
+                break_t = self._break_time_from_signal_id(sid)
+                analysis = self.analyses.get(s) or {}
+                vbr = analysis.get("vbr") or {}
+                if break_t is None and vbr.get("break_time") is not None:
+                    try:
+                        break_t = float(vbr.get("break_time"))
+                    except (TypeError, ValueError):
+                        break_t = None
+                opened_at = float(break_t or placed_at or time.time())
+                self.open_trades.append(
+                    {
+                        "position_id": f"sync-{s}-{uuid.uuid4().hex[:6]}",
+                        "symbol": s,
+                        "side": p.get("side"),
+                        "entry_price": entry,
+                        "quantity": float(p.get("size") or 0),
+                        "sl": sl,
+                        "tp": tp,
+                        "initial_sl": sl,
+                        "trail_status": "OPEN",
+                        "trail_strong": False,
+                        "exit_mode": "synced_exchange",
+                        "opened_at": opened_at,
+                        "signal_time": break_t or placed_at,
+                        "break_time": break_t,
+                        "signal_id": sid,
+                        "mode": "public_lead",
+                        "reason": "exchange_sync",
+                        "why": "Synced from exchange after restart",
+                    }
+                )
+                known.add(s)
             self.open_orders = [
                 {
                     "order_id": o.get("orderId"),
@@ -950,7 +2567,9 @@ class BotHub:
                     "symbol": a.get("symbol"),
                     "side": a.get("side"),
                     "type": a.get("orderType") or a.get("type"),
+                    "orderType": a.get("orderType") or a.get("type"),
                     "price": a.get("triggerPrice"),
+                    "triggerPrice": a.get("triggerPrice"),
                     "orig_qty": a.get("quantity"),
                     "status": a.get("algoStatus") or "ALGO",
                     "kind": "algo",
@@ -1076,10 +2695,17 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Top-50 scan @ concurrency 12; 15s interval keeps Binance weight headroom.
-                if self.controls.chart_source == "live" and now - self._last_analysis_fetch > 15:
+                # Top-100 full pass (idle=light 1h; armed/focus=deep); ~1.2s between
+                if (
+                    self.controls.chart_source == "live"
+                    and not self._watchlist_scan_busy
+                    and now - self._last_analysis_fetch > 1.2
+                ):
                     await self.refresh_watchlist_analysis()
                     await self.maybe_auto_trade_watchlist()
+                if now - self._last_trail_manage > 20:
+                    await self.maybe_manage_open_trails()
+                    self._last_trail_manage = now
 
                 await self.broadcast(
                     {
@@ -1088,27 +2714,30 @@ class BotHub:
                         "price": self.last_price,
                         "mark_price": self.mark_price,
                         "market": self.market,
-                        "analysis": self.analysis,
-                        "analyses": self.analyses,
-                        "ts": time.time(),
-                        "chart": {
-                            # symbol required — clients reject / avoid merging stale pair OHLC
-                            "symbol": self.controls.symbol,
-                            "candles": self.candles[-180:],
-                            "markers": self._markers(self.controls.symbol),
-                            "interval": self.controls.interval,
-                            "source": self.controls.chart_source,
+                        "analysis": self.slim_analysis_payload(self.analysis, full=True),
+                        # Do NOT attach full analyses on 1Hz price ticks (~1MB) — kills UI
+                        "scan": {
+                            "ms": round(float(self._last_scan_ms or 0), 0),
+                            "pairs": int(self._last_scan_pairs or 0),
                         },
+                        "ts": time.time(),
+                        "chart": self.chart_snapshot(self.controls.symbol),
+                        "position_overlay": self.position_overlay(self.controls.symbol),
+                        "session_stats": self.session_trade_stats(),
+                        "open_trades": list(self.open_trades),
                         "account": self.account_summary,
                         "exchange_positions": self.exchange_positions,
                         "open_orders": self.open_orders,
                     }
                 )
 
-                # Manage paper open trades: SL always; fixed TP only if armed on the trade
-                ref = self.mark_price if self.controls.trigger_type == "MARK_PRICE" else self.last_price
+                # Paper SL/TP only — live/Lead exits are exchange algos (never use focus mark)
                 still_open: list[dict[str, Any]] = []
                 for t in self.open_trades:
+                    mode = str(t.get("mode") or "").lower()
+                    if mode in {"live", "public_lead"}:
+                        still_open.append(t)
+                        continue
                     side = t.get("side")
                     sl = float(t.get("sl") or 0)
                     # tp=None / 0 / exit_mode=opposite_signal → hold until flip signal
@@ -1116,9 +2745,18 @@ class BotHub:
                     use_tp = bool(t.get("use_fixed_tp")) and raw_tp not in (None, "", 0, 0.0)
                     tp = float(raw_tp or 0) if use_tp else 0.0
                     hit = None
-                    t_ref = float(
-                        (self.analyses.get(str(t.get("symbol") or "")) or {}).get("mark") or ref
-                    )
+                    sym = str(t.get("symbol") or "").upper()
+                    mark_sym = (self.analyses.get(sym) or {}).get("mark")
+                    if mark_sym is None:
+                        for p in self.exchange_positions:
+                            if str(p.get("symbol") or "").upper() == sym:
+                                mark_sym = p.get("mark_price")
+                                break
+                    if mark_sym is None:
+                        # No same-symbol mark yet — skip (do not fall back to chart pair)
+                        still_open.append(t)
+                        continue
+                    t_ref = float(mark_sym)
                     if side == "BUY":
                         if sl and t_ref <= sl:
                             hit = "sl"
@@ -1149,47 +2787,260 @@ class BotHub:
             except Exception as exc:  # noqa: BLE001
                 await self.log_activity(f"loop_error: {exc}", level="error")
 
-    async def maybe_auto_trade_watchlist(self) -> None:
-        """Auto place when 1h Regression signal matches on any watchlist pair."""
-        if not self.controls.trading_enabled or self.controls.kill_switch:
+    async def maybe_manage_open_trails(self) -> None:
+        """VIP dynamic exits: BE@1R then ATR/Chandelier trail when strong (amend algos)."""
+        from futures_ai_bot.analysis.trail_exits import plan_trail_exit
+        from futures_ai_bot.config import load_settings
+
+        settings = load_settings()
+        if not bool(getattr(settings, "trail_exits_enabled", True)):
             return
-        if self.controls.mode not in {"paper", "live", "public_lead"}:
+        if self.controls.kill_switch:
             return
         now = time.time()
-        for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
-            payload = self.analyses.get(sym) or {}
-            d = payload.get("decision") or {}
-            if not d.get("ok"):
+        cool = float(settings.trail_amend_cooldown_sec)
+        for trade in list(self.open_trades):
+            sym = str(trade.get("symbol") or "").upper()
+            side = str(trade.get("side") or "").upper()
+            if side not in {"BUY", "SELL"} or not sym:
                 continue
-            side = str(d.get("side") or "").upper()
-            score = float(d.get("score") or 0)
-            if side not in {"BUY", "SELL"} or score < 80:
+            last_am = float(self._trail_last_amend.get(sym) or 0)
+            if now - last_am < cool:
                 continue
-            last_ts = float(self._last_trade_ts_by_symbol.get(sym) or 0)
-            if now - last_ts < 90:
+            entry = float(trade.get("entry_price") or 0)
+            sl = float(trade.get("sl") or 0)
+            tp_raw = trade.get("tp")
+            tp = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else None
+            init_sl = float(trade.get("initial_sl") or sl or 0)
+            if entry <= 0 or sl <= 0:
                 continue
-            # Same-side already open → skip; opposite → smart close then flip
+            mark = float(
+                (self.analyses.get(sym) or {}).get("mark")
+                or next(
+                    (
+                        float(p.get("mark_price") or 0)
+                        for p in self.exchange_positions
+                        if str(p.get("symbol") or "").upper() == sym
+                    ),
+                    0,
+                )
+                or self.mark_price
+            )
+            if mark <= 0:
+                continue
+            try:
+                rows = await asyncio.to_thread(
+                    self._public.klines, sym, settings.vbr_structure_timeframe or "1h", limit=80
+                )
+                candles = parse_kline_rows(rows)
+            except Exception:
+                candles = None
+            plan = plan_trail_exit(
+                side=side,  # type: ignore[arg-type]
+                entry=entry,
+                mark=mark,
+                sl=sl,
+                tp=tp,
+                initial_sl=init_sl,
+                candles=candles,
+                opened_at=float(trade.get("opened_at") or 0) or None,
+                be_at_r=float(settings.trail_be_at_r),
+                be_buffer_r=float(settings.trail_be_buffer_r),
+                stretch_atr=float(settings.trail_stretch_atr),
+                atr_mult=float(settings.trail_atr_mult),
+                atr_length=int(settings.smart_sl_atr_length),
+                min_sl_move_pct=float(settings.trail_min_sl_move_pct),
+                extend_tp=bool(settings.trail_extend_tp),
+                rr_tp=float(settings.rr_tp),
+            )
+            trade["trail_status"] = plan.status
+            trade["trail_strong"] = plan.strong
+            trade["trail_r"] = plan.r_multiple_now
+            if not plan.amend_sl and not plan.amend_tp:
+                continue
+            if self.controls.mode not in {"live", "public_lead"}:
+                # Paper: just update local lines
+                if plan.amend_sl and plan.new_sl is not None:
+                    trade["sl"] = plan.new_sl
+                if plan.amend_tp and plan.new_tp is not None:
+                    trade["tp"] = plan.new_tp
+                self._trail_last_amend[sym] = now
+                await self.log_activity(
+                    f"TRAIL paper {sym} {plan.status}: SL→{plan.new_sl} TP→{plan.new_tp} ({plan.reason})",
+                    level="trade",
+                    extra=plan.as_dict(),
+                )
+                continue
+            # Live / Lead: cancel+replace algo triggers
+            ok = await self._amend_live_exits(
+                symbol=sym,
+                side=side,
+                new_sl=plan.new_sl if plan.amend_sl else sl,
+                new_tp=plan.new_tp if plan.amend_tp else tp,
+                amend_sl=plan.amend_sl,
+                amend_tp=plan.amend_tp,
+            )
+            if ok:
+                if plan.amend_sl and plan.new_sl is not None:
+                    trade["sl"] = plan.new_sl
+                if plan.amend_tp and plan.new_tp is not None:
+                    trade["tp"] = plan.new_tp
+                trade["exit_mode"] = f"trail:{plan.reason}"
+                self._trail_last_amend[sym] = now
+                await self.log_activity(
+                    f"TRAIL live {sym} {plan.status}: SL→{trade.get('sl')} TP→{trade.get('tp')} "
+                    f"R={plan.r_multiple_now} ({plan.reason})",
+                    level="trade",
+                    extra=plan.as_dict(),
+                )
+
+    async def _amend_live_exits(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        new_sl: float | None,
+        new_tp: float | None,
+        amend_sl: bool,
+        amend_tp: bool,
+    ) -> bool:
+        from futures_ai_bot.market_data.binance_futures_public import BinanceFuturesPublicClient
+        from futures_ai_bot.market_data.binance_futures_signed import BinanceFuturesSignedClient
+        from futures_ai_bot.market_data.filters import round_to_step, symbol_filters
+
+        key, secret = load_api_credentials()
+        if not key or not secret:
+            return False
+        client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
+        sym = symbol.upper()
+        close_side = "SELL" if side.upper() == "BUY" else "BUY"
+        try:
+            info = BinanceFuturesPublicClient().exchange_info()
+            tick = float(symbol_filters(info, sym)["tick_size"])
+        except Exception:
+            tick = 0.0001
+        try:
+            algos = await asyncio.to_thread(client.open_algo_orders, sym)
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"trail list_algo {sym}: {exc}", level="warn")
+            return False
+        cancel_ids: list[Any] = []
+        for a in algos:
+            ot = str(a.get("orderType") or "").upper()
+            aid = a.get("algoId")
+            if aid is None:
+                continue
+            if amend_sl and ot in {"STOP_MARKET", "STOP"}:
+                cancel_ids.append(aid)
+            if amend_tp and ot in {"TAKE_PROFIT_MARKET", "TAKE_PROFIT"}:
+                cancel_ids.append(aid)
+        for aid in cancel_ids:
+            try:
+                await asyncio.to_thread(
+                    lambda aid=aid: client.cancel_algo_order(symbol=sym, algo_id=aid)
+                )
+            except Exception as exc:  # noqa: BLE001
+                await self.log_activity(f"trail cancel {sym} {aid}: {exc}", level="warn")
+                return False
+        try:
+            if amend_sl and new_sl is not None:
+                sl_px = round_to_step(float(new_sl), tick, mode="round")
+                await asyncio.to_thread(
+                    lambda: client.place_algo_conditional(
+                        symbol=sym,
+                        side=close_side,
+                        order_type="STOP_MARKET",
+                        trigger_price=float(sl_px),
+                        quantity=None,
+                        close_position=True,
+                        client_algo_id=f"fab-tr-{uuid.uuid4().hex[:10]}-sl",
+                    )
+                )
+            if amend_tp and new_tp is not None:
+                tp_px = round_to_step(float(new_tp), tick, mode="round")
+                await asyncio.to_thread(
+                    lambda: client.place_algo_conditional(
+                        symbol=sym,
+                        side=close_side,
+                        order_type="TAKE_PROFIT_MARKET",
+                        trigger_price=float(tp_px),
+                        quantity=None,
+                        close_position=True,
+                        client_algo_id=f"fab-tr-{uuid.uuid4().hex[:10]}-tp",
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            await self.log_activity(f"trail place {sym}: {exc}", level="error")
+            return False
+        try:
+            await self.refresh_account_readonly()
+        except Exception:
+            pass
+        return True
+
+    def _get_instant_place_lock(self) -> asyncio.Lock:
+        if self._instant_place_lock is None:
+            self._instant_place_lock = asyncio.Lock()
+        return self._instant_place_lock
+
+    async def _place_signal_now(
+        self,
+        sym: str,
+        payload: dict[str, Any],
+        *,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Place as soon as 1m confirm is place-ready (serialized, low latency)."""
+        if not self.controls.trading_enabled or self.controls.kill_switch:
+            return None
+        if self.controls.mode not in {"paper", "live", "public_lead"}:
+            return None
+        d = payload.get("decision") or {}
+        if not d.get("ok") and not payload.get("place_ready"):
+            return None
+        side = str(d.get("side") or "").upper()
+        score = float(d.get("score") or 0)
+        if side not in {"BUY", "SELL"} or score < 80:
+            return None
+        now = float(now_ts if now_ts is not None else time.time())
+        # Hard: only place inside the same 1m candle window
+        confirm_t = (payload.get("vbr") or {}).get("confirm_time")
+        max_age = 60.0
+        try:
+            from futures_ai_bot.config import load_settings as _ls
+
+            _s = _ls()
+            if str(getattr(_s, "signal_strategy", "") or "").lower() == "smart":
+                max_age = float(getattr(_s, "smart_signal_max_age_sec", 90) or 90)
+            else:
+                max_age = float(getattr(_s, "signal_max_age_sec", 60) or 60)
+        except Exception:
+            max_age = 60.0
+        if confirm_t is None:
+            return None
+        age = now - float(confirm_t)
+        if age > max_age:
+            return None
+        # Success cooldown only (fail clears stamp for immediate retry)
+        last_ok = float(self._last_trade_ts_by_symbol.get(sym) or 0)
+        if last_ok > 0 and (now - last_ok) < 90:
+            return None
+
+        async with self._get_instant_place_lock():
+            now = time.time()
+            last_ok = float(self._last_trade_ts_by_symbol.get(sym) or 0)
+            if last_ok > 0 and (now - last_ok) < 90:
+                return None
             existing = self._open_side_for_symbol(sym)
             if existing == side:
-                continue
+                return None
             structure = (
                 (payload.get("last_event") or {}).get("event_type")
                 or payload.get("bias")
                 or "structure"
             )
             why = payload.get("why_place") or d.get("reason")
-            sig = {
-                "symbol": sym,
-                "side": side,
-                "score": score,
-                "reason": d.get("reason"),
-                "why": why,
-                "structure": structure,
-                "tf": f"{payload.get('direction_tf')}+{payload.get('confirmation_tf')}",
-                "breakdown": d.get("breakdown") or {},
-                "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            await self.push_signal(sig)
+            t0 = time.perf_counter()
             if existing and existing != side:
                 from futures_ai_bot.config import load_settings as _load_settings
 
@@ -1198,12 +3049,13 @@ class BotHub:
                         symbol=sym, reason=f"signal_flip_to_{side}", exit_side=existing
                     )
             placed_ok = False
+            result: dict[str, Any]
             if self.controls.mode in {"live", "public_lead"}:
                 result = await self.place_live_trade(
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "regression_signal_ok"),
+                    reason=str(d.get("reason") or "vbr_1m_instant"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
@@ -1215,67 +3067,66 @@ class BotHub:
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "regression_signal_ok"),
+                    reason=str(d.get("reason") or "vbr_1m_instant"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
                 )
                 placed_ok = bool(isinstance(result, dict) and result.get("ok"))
-            # Only cool down after a successful place — failed lead/key checks must retry.
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if placed_ok:
-                self._last_trade_ts_by_symbol[sym] = now
-                self._last_analysis_trade_ts = now
-                # Hard one-place: consume signal_id until a new 1h arm (no soft re-entry).
-                from futures_ai_bot.analysis.consumed_signals import (
-                    hard_one_place_per_signal,
-                    record_consumed,
-                    replace_cooldown_sec,
-                )
+                self._last_trade_ts_by_symbol[sym] = time.time()
+                self._last_analysis_trade_ts = self._last_trade_ts_by_symbol[sym]
+                from futures_ai_bot.analysis.consumed_signals import record_consumed
 
                 self.ensure_consumed_loaded()
-                armed = self._armed_signals.get(sym)
-                sid = None
-                if armed is not None:
-                    sid = getattr(armed, "signal_id", None)
+                sid = (payload.get("consume") or {}).get("signal_id")
                 if not sid:
-                    sid = (payload.get("armed") or {}).get("signal_id")
-                if not sid:
-                    sid = (payload.get("consume") or {}).get("signal_id")
+                    sid = (payload.get("vbr") or {}).get("signal_id")
                 self._armed_signals.pop(sym, None)
                 self._consumed_signals = record_consumed(
                     self._consumed_signals,
                     symbol=sym,
                     signal_id=str(sid) if sid else None,
-                    placed_at=now,
+                    placed_at=self._last_trade_ts_by_symbol[sym],
                 )
                 self.persist_consumed_signals()
-                hard_mode = hard_one_place_per_signal()
-                if hard_mode:
-                    msg = (
-                        f"signal_consumed {sym} id={sid or '?'} — "
-                        "hard one-place until new 4h signal_id"
-                    )
-                else:
-                    cool_m = int(replace_cooldown_sec() // 60)
-                    msg = (
-                        f"signal_consumed {sym} id={sid or '?'} — "
-                        f"hard-block {cool_m}m then strong recheck"
-                    )
                 await self.log_activity(
-                    msg,
-                    level="info",
+                    f"instant_place {sym} {side} in {elapsed_ms:.0f}ms id={sid or '?'} "
+                    "— 1m confirm → place (no ±0.05% wait)",
+                    level="trade",
                     extra={
                         "symbol": sym,
                         "signal_id": sid,
-                        "event": "signal_consumed",
-                        "placed_at": now,
-                        "hard_one_place": hard_mode,
-                        "cooldown_sec": replace_cooldown_sec(),
+                        "event": "instant_place",
+                        "elapsed_ms": round(elapsed_ms, 1),
+                        "hard_one_place": True,
                     },
                 )
             else:
-                # Brief backoff so we do not hammer Binance on hard rejects.
-                self._last_trade_ts_by_symbol[sym] = now - 60
+                # Clear so next scan can retry immediately
+                self._last_trade_ts_by_symbol.pop(sym, None)
+                await self.log_activity(
+                    f"instant_place_fail {sym} {elapsed_ms:.0f}ms "
+                    f"{(result or {}).get('reason')}",
+                    level="warn",
+                    extra={"symbol": sym, "elapsed_ms": round(elapsed_ms, 1), "result": result},
+                )
+            return result if isinstance(result, dict) else None
+
+    async def maybe_auto_trade_watchlist(self) -> None:
+        """Auto place when 1m VBR confirm is place-ready on any watchlist pair."""
+        if not self.controls.trading_enabled or self.controls.kill_switch:
+            return
+        if self.controls.mode not in {"paper", "live", "public_lead"}:
+            return
+        now = time.time()
+        for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
+            payload = self.analyses.get(sym) or {}
+            d = payload.get("decision") or {}
+            if not d.get("ok") and not payload.get("place_ready"):
+                continue
+            await self._place_signal_now(sym, payload, now_ts=now)
 
     def _open_side_for_symbol(self, symbol: str) -> str | None:
         sym = str(symbol).upper()
@@ -1385,7 +3236,7 @@ class BotHub:
                         "markers": self._markers(self.controls.symbol),
                     },
                     "open_trades": list(self.open_trades),
-                    "closed_trades": list(self.closed_trades)[-30:],
+                    "closed_trades": list(self.closed_trades)[-100:],
                     "exchange_positions": list(self.exchange_positions),
                     "open_orders": list(self.open_orders),
                 }
@@ -1519,6 +3370,48 @@ class BotHub:
         client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
         broker = LiveBroker(settings=settings, client=client, state=state)
         use_mark = float(mark or self.mark_price or self.last_price)
+        # Optional legacy ±% place band (OFF by default)
+        analysis_pre = self.analyses.get(sym) or {}
+        vbr_pre = analysis_pre.get("vbr") or {}
+        level_pre = float((vbr_pre.get("level") or {}).get("price") or 0)
+        require_band = bool(getattr(load_settings(), "vbr_require_place_band", False))
+        chase_pre = (
+            max(0.0005, float(getattr(load_settings(), "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+            if require_band
+            else 0.0
+        )
+        if require_band and chase_pre > 0 and level_pre > 0 and use_mark > 0:
+            lo_pre = level_pre * (1.0 - chase_pre)
+            hi_pre = level_pre * (1.0 + chase_pre)
+            if use_mark < lo_pre or use_mark > hi_pre:
+                dist_pct = abs(use_mark - level_pre) / level_pre * 100.0
+                miss_key = f"place_band_miss:{sym}"
+                if not hasattr(self, "_place_band_miss_log_ts") or self._place_band_miss_log_ts is None:
+                    self._place_band_miss_log_ts = {}
+                last_miss = float(self._place_band_miss_log_ts.get(miss_key) or 0)
+                now_miss = time.time()
+                if now_miss - last_miss >= 300:
+                    self._place_band_miss_log_ts[miss_key] = now_miss
+                    await self.log_activity(
+                        f"{label} wait place zone — mark {use_mark:.6g} vs VBR "
+                        f"{level_pre:.6g} ±{chase_pre * 100:.3f}% (dist {dist_pct:.3f}%)",
+                        level="info",
+                        extra={
+                            "symbol": sym,
+                            "mark": use_mark,
+                            "vbr_level": level_pre,
+                            "place_band_pct": chase_pre * 100.0,
+                            "event": "vbr_level_price_miss",
+                        },
+                    )
+                return {
+                    "ok": False,
+                    "reason": "vbr_level_price_miss",
+                    "rejects": ["need_vbr_level_price", "waiting_place_zone"],
+                    "vbr_level": level_pre,
+                    "mark": use_mark,
+                    "place_band_pct": chase_pre * 100.0,
+                }
         # Round qty to exchange LOT_SIZE / MIN_NOTIONAL
         qty = await asyncio.to_thread(self._rounded_qty, sym, use_mark, settings)
         if qty <= 0:
@@ -1532,17 +3425,56 @@ class BotHub:
         smart_plan = None
         sl_override = None
         tp_override = None
-        if use_smart:
+        analysis = self.analyses.get(sym) or {}
+        vbr = analysis.get("vbr") or {}
+        use_vbr_exits = bool(
+            getattr(load_settings(), "vbr_structure_exits", False)
+            and vbr.get("sl") is not None
+            and vbr.get("tp") is not None
+        )
+        if use_vbr_exits:
+            sl_override = float(vbr["sl"])
+            tp_override = float(vbr["tp"])
+            max_risk_usd = float(getattr(load_settings(), "vbr_max_risk_usdt", 0.55) or 0.55)
+            sl_override, tp_override, risk_usd = _clamp_sl_tp_to_usdt_risk(
+                side=str(side),
+                entry=float(use_mark),
+                sl=sl_override,
+                tp=tp_override,
+                qty=float(qty),
+                max_risk_usdt=max_risk_usd,
+                rr_tp=float(getattr(settings, "rr_tp", 1.5) or 1.5),
+            )
+            smart_plan = type("VbrExit", (), {})()  # lightweight namespace
+            smart_plan.ok = True
+            smart_plan.sl = sl_override
+            smart_plan.tp = tp_override
+            smart_plan.r_multiple = vbr.get("r_multiple")
+            smart_plan.risk_usd = risk_usd
+            smart_plan.reason = "vbr_structure_exits"
+            smart_plan.notes = tuple(vbr.get("notes") or ()) + (f"risk_usd~{risk_usd:.2f}",)
+            smart_plan.as_dict = lambda: {
+                "ok": True,
+                "sl": sl_override,
+                "tp": tp_override,
+                "r_multiple": vbr.get("r_multiple"),
+                "risk_pct": (abs(float(use_mark) - float(sl_override)) / float(use_mark) * 100.0)
+                if use_mark
+                else vbr.get("risk_pct"),
+                "risk_usd": risk_usd,
+                "reason": "vbr_structure_exits",
+            }
+            use_smart = True  # force algo SL/TP prices path
+            use_fixed_tp = False
+        elif use_smart:
             from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
 
-            analysis = self.analyses.get(sym) or {}
             reg = analysis.get("regression") or analysis.get("reg_channel") or {}
-            # Prefer place-TF (1h Reg) candles for ATR/swing Smart SL
             candles_for_sl = None
             try:
                 tf_place = str(
-                    analysis.get("regression_tf")
-                    or getattr(load_settings(), "regression_timeframe", "1h")
+                    analysis.get("structure_tf")
+                    or analysis.get("regression_tf")
                     or "1h"
                 )
                 rows = await asyncio.to_thread(self._public.klines, sym, tf_place, limit=80)
@@ -1590,7 +3522,7 @@ class BotHub:
                 quantity=qty,
                 structure_type=structure,
                 score=score,
-                require_tp=True if use_smart else use_fixed_tp,
+                require_tp=True if (use_smart or use_vbr_exits) else use_fixed_tp,
                 sl_price=sl_override,
                 tp_price=tp_override,
             )
@@ -1604,7 +3536,14 @@ class BotHub:
             return result
 
         qty = float(result.get("quantity") or 0)
-        if use_smart and smart_plan is not None:
+        if use_vbr_exits and smart_plan is not None:
+            # Prefer post-fill triggers from broker (true 1.5R from avg fill)
+            sl = float(result.get("sl_trigger") or smart_plan.sl or 0)
+            tp = float(result.get("tp_trigger") or smart_plan.tp or 0)
+            if result.get("fill_price"):
+                use_mark = float(result["fill_price"])
+            exit_mode = "vbr_structure_exits"
+        elif use_smart and smart_plan is not None:
             sl = float(smart_plan.sl or 0)
             tp = float(smart_plan.tp or 0)
             exit_mode = "smart_sl_tp"
@@ -1640,6 +3579,9 @@ class BotHub:
             "size_bumped": actual_notional > requested_notional * 1.01,
             "sl": sl,
             "tp": tp,
+            "initial_sl": sl,
+            "trail_status": "OPEN",
+            "trail_strong": False,
             "use_fixed_tp": bool(tp is not None) and not use_smart,
             "use_smart_sl_tp": use_smart,
             "exit_mode": exit_mode,
@@ -1658,6 +3600,18 @@ class BotHub:
                 "reconcile": result.get("reconcile"),
             },
         }
+        payload = self.analyses.get(sym) or {}
+        sid = (payload.get("consume") or {}).get("signal_id") or (payload.get("vbr") or {}).get(
+            "signal_id"
+        )
+        break_t = self._break_time_from_signal_id(sid) or (payload.get("vbr") or {}).get(
+            "break_time"
+        )
+        if sid:
+            trade["signal_id"] = sid
+        if break_t:
+            trade["break_time"] = float(break_t)
+            trade["signal_time"] = float(break_t)
         self.open_trades.append(trade)
         await self.broadcast({"type": "trade", "event": "opened", "trade": trade})
         bump_note = (
@@ -1705,13 +3659,68 @@ class BotHub:
         from futures_ai_bot.config import load_settings as _load_settings
 
         settings = _load_settings()
-        use_smart = bool(settings.smart_sl_tp)
-        use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart
+        analysis = self.analyses.get(sym) or {}
+        vbr = analysis.get("vbr") or {}
+        level_px = float((vbr.get("level") or {}).get("price") or 0)
+        require_band = bool(getattr(settings, "vbr_require_place_band", False))
+        chase_pct = (
+            max(0.0005, float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+            if require_band
+            else 0.0
+        )
+        if require_band and chase_pct > 0 and level_px > 0 and px > 0:
+            lo = level_px * (1.0 - chase_pct)
+            hi = level_px * (1.0 + chase_pct)
+            if px < lo or px > hi:
+                dist_pct = abs(px - level_px) / level_px * 100.0
+                await self.log_activity(
+                    f"Paper entry blocked — mark {px:.6g} outside VBR level "
+                    f"{level_px:.6g} ±{chase_pct * 100:.3f}% (dist {dist_pct:.3f}%)",
+                    level="warn",
+                    extra={
+                        "symbol": sym,
+                        "mark": px,
+                        "vbr_level": level_px,
+                        "place_band_pct": chase_pct * 100.0,
+                        "event": "vbr_level_price_miss",
+                    },
+                )
+                return {
+                    "ok": False,
+                    "reason": "vbr_level_price_miss",
+                    "rejects": ["need_vbr_level_price", "no_chase_past_hh_ll"],
+                    "vbr_level": level_px,
+                    "mark": px,
+                    "place_band_pct": chase_pct * 100.0,
+                }
+        use_vbr_exits = bool(
+            settings.vbr_structure_exits and vbr.get("sl") is not None and vbr.get("tp") is not None
+        )
+        use_smart = bool(settings.smart_sl_tp) and not use_vbr_exits
+        use_fixed_tp = bool(settings.use_fixed_take_profit) and not use_smart and not use_vbr_exits
         smart_plan = None
-        if use_smart:
+        if use_vbr_exits:
+            from futures_ai_bot.execution.live import _tp_from_fill_and_sl
+
+            sl = float(vbr["sl"])
+            rr = float(settings.rr_tp or vbr.get("r_multiple") or 1.5)
+            rebuilt = _tp_from_fill_and_sl(side=side, fill=float(px), sl=sl, rr=rr)
+            tp = float(rebuilt if rebuilt is not None else vbr["tp"])
+            exit_mode = "vbr_structure_exits"
+            smart_plan = type("VbrExit", (), {})()
+            smart_plan.r_multiple = rr
+            smart_plan.risk_usd = abs(float(px) - sl) * float(qty) if qty else None
+            smart_plan.as_dict = lambda: {
+                "ok": True,
+                "sl": sl,
+                "tp": tp,
+                "r_multiple": rr,
+                "risk_pct": round(abs(float(px) - sl) / float(px) * 100, 3) if px else None,
+                "reason": "vbr_structure_exits",
+            }
+        elif use_smart:
             from futures_ai_bot.analysis.smart_exits import compute_smart_sl_tp
 
-            analysis = self.analyses.get(sym) or {}
             reg = analysis.get("regression") or analysis.get("reg_channel") or {}
             smart_plan = compute_smart_sl_tp(
                 side=side.upper(),  # type: ignore[arg-type]
@@ -1763,11 +3772,14 @@ class BotHub:
             "notional_usdt": notional,
             "sl": sl,
             "tp": tp,
-            "use_fixed_tp": bool(tp is not None) and not use_smart,
-            "use_smart_sl_tp": use_smart,
+            "initial_sl": sl,
+            "trail_status": "OPEN",
+            "trail_strong": False,
+            "use_fixed_tp": bool(tp is not None) and not use_smart and not use_vbr_exits,
+            "use_smart_sl_tp": bool(use_smart or use_vbr_exits),
             "exit_mode": exit_mode,
             "r_multiple": (smart_plan.r_multiple if smart_plan else None),
-            "risk_usd": (smart_plan.risk_usd if smart_plan else None),
+            "risk_usd": (getattr(smart_plan, "risk_usd", None) if smart_plan else None),
             "smart_exits": (smart_plan.as_dict() if smart_plan else None),
             "score": score,
             "structure_type": structure,
@@ -1777,6 +3789,18 @@ class BotHub:
             "mode": self.controls.mode,
             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
+        payload = self.analyses.get(sym) or {}
+        sid = (payload.get("consume") or {}).get("signal_id") or (payload.get("vbr") or {}).get(
+            "signal_id"
+        )
+        break_t = self._break_time_from_signal_id(sid) or (payload.get("vbr") or {}).get(
+            "break_time"
+        )
+        if sid:
+            trade["signal_id"] = sid
+        if break_t:
+            trade["break_time"] = float(break_t)
+            trade["signal_time"] = float(break_t)
         self.open_trades.append(trade)
         await self.broadcast(
             {"type": "trade", "event": "opened", "trade": trade, "chart_markers": self._markers()}

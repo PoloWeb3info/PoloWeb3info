@@ -21,6 +21,26 @@ from futures_ai_bot.risk import AccountRiskState, evaluate_entry_risk
 from futures_ai_bot.security.arming import assert_orders_allowed
 
 
+def _tp_from_fill_and_sl(
+    *, side: str, fill: float, sl: float, rr: float
+) -> float | None:
+    """TP so that |TP−fill| = rr × |fill−SL|. Returns None if SL geometry invalid."""
+    if fill <= 0 or sl <= 0 or rr <= 0:
+        return None
+    side_u = side.upper()
+    if side_u == "BUY":
+        risk = fill - sl
+        if risk <= 0:
+            return None
+        return fill + rr * risk
+    if side_u == "SELL":
+        risk = sl - fill
+        if risk <= 0:
+            return None
+        return fill - rr * risk
+    return None
+
+
 @dataclass
 class LiveBroker:
     settings: FuturesSettings = field(default_factory=load_settings)
@@ -113,18 +133,42 @@ class LiveBroker:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": "entry_failed", "rejects": [str(exc)[:300]]}
 
-        if sl_price is not None and tp_price is not None:
+        # Prefer actual fill avg for exit geometry (avoids TP<$SL when mark slips)
+        fill_px = mark_price
+        try:
+            avg = float(entry.get("avgPrice") or 0) if isinstance(entry, dict) else 0.0
+            if avg <= 0 and isinstance(entry, dict):
+                avg = float(entry.get("price") or 0)
+            if avg > 0:
+                fill_px = avg
+        except Exception:
+            fill_px = mark_price
+
+        rr = float(getattr(self.settings, "rr_tp", 1.5) or 1.5)
+        if sl_price is not None:
+            # Keep structure SL; rebuild TP from fill so reward = rr × risk
             sl_trigger = float(sl_price)
+            tp_trigger = _tp_from_fill_and_sl(
+                side=side_u, fill=float(fill_px), sl=float(sl_trigger), rr=rr
+            )
+            if tp_trigger is None and tp_price is not None:
+                tp_trigger = float(tp_price)
+        elif tp_price is not None and sl_price is None:
+            sl_pct = float(self.settings.stop_loss_pct)
+            if side_u == "BUY":
+                sl_trigger = fill_px * (1.0 - sl_pct / 100.0)
+            else:
+                sl_trigger = fill_px * (1.0 + sl_pct / 100.0)
             tp_trigger = float(tp_price)
         else:
             sl_pct = float(self.settings.stop_loss_pct)
             tp_pct = float(self.settings.take_profit_pct)
             if side_u == "BUY":
-                sl_trigger = mark_price * (1.0 - sl_pct / 100.0)
-                tp_trigger = mark_price * (1.0 + tp_pct / 100.0)
+                sl_trigger = fill_px * (1.0 - sl_pct / 100.0)
+                tp_trigger = fill_px * (1.0 + tp_pct / 100.0)
             else:
-                sl_trigger = mark_price * (1.0 + sl_pct / 100.0)
-                tp_trigger = mark_price * (1.0 - tp_pct / 100.0)
+                sl_trigger = fill_px * (1.0 + sl_pct / 100.0)
+                tp_trigger = fill_px * (1.0 - tp_pct / 100.0)
 
         # Round triggerPrice to PRICE_FILTER tick (avoids Binance -1111)
         from futures_ai_bot.market_data.filters import round_to_step
@@ -136,7 +180,7 @@ class LiveBroker:
             sl_trigger = float(f"{float(sl_trigger):.2f}")
             tp_trigger = float(f"{float(tp_trigger):.2f}")
 
-        # Guard: rounded SL/TP must stay on the correct side of mark
+        # Guard: rounded SL/TP must stay on the correct side of fill
         def _nudge(px: float, *, above: bool) -> float:
             try:
                 step = float(tick_size) if tick_size else 0.0
@@ -146,15 +190,27 @@ class LiveBroker:
                 pass
             return px * (1.001 if above else 0.999)
 
-        if side_u == "BUY" and sl_trigger >= mark_price:
-            sl_trigger = _nudge(mark_price, above=False)
-        if side_u == "SELL" and sl_trigger <= mark_price:
-            sl_trigger = _nudge(mark_price, above=True)
+        if side_u == "BUY" and sl_trigger >= fill_px:
+            sl_trigger = _nudge(fill_px, above=False)
+        if side_u == "SELL" and sl_trigger <= fill_px:
+            sl_trigger = _nudge(fill_px, above=True)
         if require_tp:
-            if side_u == "BUY" and tp_trigger <= mark_price:
-                tp_trigger = _nudge(mark_price, above=True)
-            if side_u == "SELL" and tp_trigger >= mark_price:
-                tp_trigger = _nudge(mark_price, above=False)
+            if side_u == "BUY" and tp_trigger <= fill_px:
+                tp_trigger = _nudge(fill_px, above=True)
+            if side_u == "SELL" and tp_trigger >= fill_px:
+                tp_trigger = _nudge(fill_px, above=False)
+            # Only rebuild TP from RR when structure/smart SL was supplied.
+            # Fixed TAKE_PROFIT_PCT must NOT be overwritten by RR_TP (VVV bug:
+            # RR_TP=1 collapsed 1.2% TP down to ~1R / ~0.7%).
+            if sl_price is not None:
+                rebuilt = _tp_from_fill_and_sl(
+                    side=side_u, fill=float(fill_px), sl=float(sl_trigger), rr=rr
+                )
+                if rebuilt is not None:
+                    try:
+                        tp_trigger = round_to_step(float(rebuilt), tick_size, mode="round")
+                    except Exception:
+                        tp_trigger = float(rebuilt)
 
         sl_resp: Any = None
         tp_resp: Any = None
@@ -217,6 +273,10 @@ class LiveBroker:
             "structure_type": structure_type,
             "score": score,
             "entry": entry,
+            "fill_price": fill_px,
+            "sl_trigger": sl_trigger,
+            "tp_trigger": tp_trigger,
+            "r_multiple": rr,
             "sl": sl_resp,
             "tp": tp_resp,
             "open_algo_orders": algos,

@@ -56,6 +56,8 @@ class StructureEvent:
     level: float
     break_mode: BreakMode
     note: str = ""
+    # HH/HL/LH/LL of the swing that was broken (place gate uses HH/LL only)
+    structure_label: SwingLabel | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

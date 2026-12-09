@@ -38,11 +38,167 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "1h Reg arms → 30m Stoch confirm → anti-chase cool-down — not a profitability promise."
+        "VBR HH/LL + vol≥1.5× → 1m candle confirm → place that same minute "
+        "(signal expires in 60s) with 15m∧30m sticky HH/HL structure trend. CHoCH unused."
     )
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def decide_from_vbr(
+    vbr: Any,
+    *,
+    settings: FuturesSettings | None = None,
+    choch_overlay: dict[str, Any] | None = None,
+    now_ts: float | None = None,
+) -> TradeDecision:
+    """Map a VbrSnapshot into TradeDecision (primary live path).
+
+    Live place: VBR strong-break ∧ HH/LL ∧ vol≥1.5× → 1m candle confirm →
+    place in that same 1-minute window only (signal_max_age_sec). CHoCH unused.
+    """
+    import time as _time
+
+    settings = settings or load_settings()
+    vbr_dict = vbr.as_dict() if hasattr(vbr, "as_dict") else dict(vbr or {})
+    side = vbr_dict.get("side")
+    reason = str(vbr_dict.get("reason") or "vbr_reject")
+    rejects = list(vbr_dict.get("rejects") or ())
+    notes = list(vbr_dict.get("notes") or ())
+    score = float(vbr_dict.get("score") or 0.0)
+    now = float(now_ts if now_ts is not None else _time.time())
+
+    if side == "BUY" and not settings.allow_long:
+        return _reject(
+            reason="side_disabled",
+            rejects=["side_disabled_long"],
+            side=side,
+            soft_notes=tuple(notes),
+        )
+    if side == "SELL" and not settings.allow_short:
+        return _reject(
+            reason="side_disabled",
+            rejects=["side_disabled_short"],
+            side=side,
+            soft_notes=tuple(notes),
+        )
+
+    if not bool(vbr_dict.get("ok")) or side not in {"BUY", "SELL"}:
+        return _reject(
+            reason=reason,
+            rejects=rejects or [reason],
+            score=score,
+            soft_notes=tuple(notes),
+            side=side if side in {"BUY", "SELL"} else None,
+            mtf_reason="vbr_breakout_retest",
+            breakdown={"vbr": score},
+        )
+
+    if score < float(settings.min_signal_score):
+        return _reject(
+            reason="score_below_floor",
+            rejects=[f"score_below_floor:{settings.min_signal_score}"],
+            score=score,
+            soft_notes=tuple(notes),
+            side=side,
+            mtf_reason="vbr_breakout_retest",
+            breakdown={"vbr": score},
+        )
+
+    # 1m signal lives only for that candle minute (default 60s from confirm open)
+    confirm_t = vbr_dict.get("confirm_time")
+    max_age = max(5, int(getattr(settings, "signal_max_age_sec", 60) or 60))
+    if confirm_t is None:
+        return _reject(
+            reason="need_1m_confirm_time",
+            rejects=["need_1m_confirm_time", "signal_1m_only"],
+            score=score,
+            soft_notes=tuple([*notes, "signal_1m_only"]),
+            side=side,  # type: ignore[arg-type]
+            mtf_reason="vbr_breakout_retest",
+            breakdown={"vbr": score},
+        )
+    age_sec = now - float(confirm_t)
+    if age_sec > float(max_age):
+        return _reject(
+            reason="signal_1m_expired",
+            rejects=["signal_1m_expired", "signal_stale", f"age_sec={int(age_sec)}"],
+            score=score,
+            soft_notes=tuple(
+                [*notes, "signal_1m_only", f"confirm_age_sec={int(age_sec)}", f"max_age_sec={max_age}"]
+            ),
+            side=side,  # type: ignore[arg-type]
+            mtf_reason="vbr_breakout_retest",
+            breakdown={"vbr": score},
+        )
+    notes = [*notes, "signal_1m_live", f"confirm_age_sec={int(max(0, age_sec))}"]
+
+    # Optional rollback path only — default / hub force this off
+    choch_meta: dict[str, Any] = {"required": bool(getattr(settings, "vbr_require_choch", False))}
+    if bool(getattr(settings, "vbr_require_choch", False)):
+        from futures_ai_bot.analysis.choch_chart import choch_confirms_vbr_side
+
+        max_choch_age = int(getattr(settings, "vbr_choch_max_age_sec", 72 * 3600) or 0) or None
+        confirm = choch_confirms_vbr_side(
+            choch_overlay,
+            side=side,  # type: ignore[arg-type]
+            break_time=vbr_dict.get("break_time"),
+            max_age_sec=max_choch_age,
+            now_ts=now,
+            require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
+        )
+        choch_meta.update(confirm)
+        if not confirm.get("ok"):
+            return _reject(
+                reason=str(confirm.get("reason") or "missing_choch_confirm"),
+                rejects=[str(confirm.get("reason") or "missing_choch_confirm"), "vbr_ok_waiting_choch"],
+                score=score,
+                soft_notes=tuple([*notes, "vbr_ok", "need_same_side_choch"]),
+                side=side,  # type: ignore[arg-type]
+                mtf_reason="vbr_choch_and",
+                breakdown={"vbr": score, "choch": 0.0},
+                triple={
+                    "ok": False,
+                    "bias": "bullish" if side == "BUY" else "bearish",
+                    "strategy": "vbr_choch",
+                    "state": vbr_dict.get("state"),
+                    "choch": choch_meta,
+                },
+            )
+        notes = [*notes, "choch_level_confirmed"]
+
+    tier = "strong" if score >= float(settings.preferred_strong_score) else "eligible"
+    return TradeDecision(
+        ok=True,
+        side=side,  # type: ignore[arg-type]
+        score=score,
+        tier=tier,
+        reason=(
+            (
+                "vbr_strong_break_choch"
+                if str(vbr_dict.get("reason") or "") == "vbr_strong_break"
+                else "vbr_choch_confirmed"
+            )
+            if choch_meta.get("required")
+            else str(vbr_dict.get("reason") or "vbr_retest_hold")
+        ),
+        rejects=(),
+        soft_notes=tuple(notes),
+        breakdown={
+            "vbr": score,
+            "vol": float(vbr_dict.get("break_volume_ratio") or 0),
+            "choch": 1.0 if choch_meta.get("required") else 0.0,
+        },
+        mtf_reason="vbr_choch_and" if choch_meta.get("required") else "vbr_breakout_retest",
+        triple={
+            "ok": True,
+            "bias": "bullish" if side == "BUY" else "bearish",
+            "strategy": "vbr_choch" if choch_meta.get("required") else "vbr",
+            "state": vbr_dict.get("state"),
+            "choch": choch_meta,
+        },
+    )
 
 
 def _reject(

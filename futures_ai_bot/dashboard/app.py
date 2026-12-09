@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,8 @@ def create_app() -> FastAPI:
 
         settings = load_settings()
         HUB.controls.trading_enabled = True
+        HUB.controls.stop_loss_pct = float(getattr(settings, "stop_loss_pct", 0.7) or 0.7)
+        HUB.controls.take_profit_pct = float(getattr(settings, "take_profit_pct", 1.2) or 1.2)
         try:
             await HUB.refresh_top_watchlist(force=True)
         except Exception:
@@ -95,8 +98,9 @@ def create_app() -> FastAPI:
             HUB.controls.mode = "public_lead"
             await HUB.log_activity(
                 f"AUTO ON · PUBLIC LEAD — watching Binance {watch_txt}. "
-                "1h Reg arm → 30m Stoch → cool-down → place on Lead; "
-                "fixed 0.8% SL + 1.5% TP · hard one-place/signal · flip on opposite. "
+                f"VBR HH/LL · human pullback→1m · sticky 15m∧30m · no tip-chase · "
+                f"SL {HUB.controls.stop_loss_pct:g}% · "
+                f"TP {HUB.controls.take_profit_pct:g}% · max 3 · hard one-place/signal. "
                 "Use Copy Trading Lead API key (My Lead → API).",
                 level="warn",
             )
@@ -106,10 +110,7 @@ def create_app() -> FastAPI:
                 f"AUTO ON · PAPER — watching Binance {watch_txt} "
                 "(Public Lead / live not armed).",
             )
-        try:
-            await HUB.refresh_watchlist_analysis()
-        except Exception:
-            pass
+        # Top-100 paced scan runs from hub loop (non-blocking startup).
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:
@@ -197,28 +198,23 @@ def create_app() -> FastAPI:
                     ),
                 }
                 await HUB.log_activity(live_block["message"], level="warn")
-        ctrl = await HUB.update_controls(patch)
+        snap_chart = None
+        if "symbol" in patch or "interval" in patch or "chart_source" in patch:
+            # Atomic focus: prevent concurrent pair clicks from mixing OHLC/symbols
+            ctrl, snap_chart = await HUB.apply_chart_focus(patch)
+        else:
+            ctrl = await HUB.update_controls(patch)
         if "trading_enabled" in patch:
             await HUB.log_activity(
                 "Trading STARTED" if ctrl.trading_enabled else "Trading STOPPED",
                 level="trade",
             )
-        if "symbol" in patch or "interval" in patch or "chart_source" in patch:
-            await HUB.refresh_klines()
-            await HUB.refresh_market()
-            await HUB.refresh_analysis(ctrl.symbol)
-            # Push fresh candles immediately so WS clients don't keep the prior pair
-            snap_chart = {
-                "symbol": HUB.controls.symbol,
-                "interval": HUB.controls.interval,
-                "source": HUB.controls.chart_source,
-                "candles": HUB.candles[-180:],
-                "markers": HUB._markers(HUB.controls.symbol),
-            }
-            await HUB.broadcast({"type": "chart", "chart": snap_chart})
-        else:
-            snap_chart = None
-        out = {"ok": True, "controls": ctrl.as_dict(), "analyses": dict(HUB.analyses)}
+        out = {
+            "ok": True,
+            "controls": ctrl.as_dict(),
+            "analysis": HUB.slim_analysis_payload(HUB.analysis, full=True),
+            "analyses": HUB.analyses_for_clients(),
+        }
         if snap_chart is not None:
             out["chart"] = snap_chart
         if live_block:

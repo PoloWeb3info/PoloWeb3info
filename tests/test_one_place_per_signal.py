@@ -172,7 +172,8 @@ def test_hard_one_place_never_rearms_same_signal_id() -> None:
     assert still is None and ev2 == "blocked_discarded"
 
 
-def test_legacy_soft_recheck_when_hard_flag_off() -> None:
+def test_soft_10m_replace_removed_forever_block() -> None:
+    """10m soft re-place is gone — same signal_id stays blocked after place."""
     buy = _channel_buy_reg()
     armed, _, event = sync_armed_signal(
         symbol="ESPUSDT",
@@ -186,37 +187,13 @@ def test_legacy_soft_recheck_when_hard_flag_off() -> None:
     placed = 1_000.0
     ledger = record_consumed({}, symbol="ESPUSDT", signal_id=sid, placed_at=placed)
 
-    hard = hard_blocked_ids(
-        ledger,
-        symbol="ESPUSDT",
-        now=placed + 60,
-        cooldown_sec=600,
-        hard_one_place=False,
-    )
-    soft = soft_consumed_ids(
-        ledger,
-        symbol="ESPUSDT",
-        now=placed + 60,
-        cooldown_sec=600,
-        hard_one_place=False,
-    )
-    assert sid in hard and sid not in soft
+    hard = hard_blocked_ids(ledger, symbol="ESPUSDT", now=placed + 60)
+    soft = soft_consumed_ids(ledger, symbol="ESPUSDT", now=placed + 60)
+    assert sid in hard and soft == set()
 
-    hard2 = hard_blocked_ids(
-        ledger,
-        symbol="ESPUSDT",
-        now=placed + 601,
-        cooldown_sec=600,
-        hard_one_place=False,
-    )
-    soft2 = soft_consumed_ids(
-        ledger,
-        symbol="ESPUSDT",
-        now=placed + 601,
-        cooldown_sec=600,
-        hard_one_place=False,
-    )
-    assert sid not in hard2 and sid in soft2
+    hard2 = hard_blocked_ids(ledger, symbol="ESPUSDT", now=placed + 601)
+    soft2 = soft_consumed_ids(ledger, symbol="ESPUSDT", now=placed + 601)
+    assert sid in hard2 and soft2 == set()
     rearmed, _, ev2 = sync_armed_signal(
         symbol="ESPUSDT",
         regression=buy,
@@ -224,7 +201,7 @@ def test_legacy_soft_recheck_when_hard_flag_off() -> None:
         current=None,
         discarded_ids=hard2,
     )
-    assert rearmed is not None and rearmed.signal_id == sid and ev2 == "armed"
+    assert rearmed is None and ev2 == "blocked_discarded"
 
     ok = decide_trade(
         None,
