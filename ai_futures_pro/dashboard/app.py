@@ -1473,7 +1473,16 @@ def scan_now(
             {"ok": False, "error": f"{type(exc).__name__}: {exc}", "assumed_success": False},
             status_code=200,
         )
-    return {"ok": True, "last_scan": last, "assumed_success": False}
+    # Slim pairs only — avoid full /api/state rebuild on every Scan click
+    board = hub.signal_board()
+    return {
+        "ok": True,
+        "last_scan": last,
+        "watchlist": board.get("watchlist") or [],
+        "trade_candidates": board.get("trade_candidates") or [],
+        "signal_board": board,
+        "assumed_success": False,
+    }
 
 
 @app.post("/api/paper/place")

@@ -18,7 +18,7 @@ class BinancePublicClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.spot_base_url = spot_base_url.rstrip("/")
-        headers = {"User-Agent": "ai-futures-pro/0.8.8"}
+        headers = {"User-Agent": "ai-futures-pro/0.8.9"}
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout, headers=headers)
         self._spot = httpx.Client(base_url=self.spot_base_url, timeout=timeout, headers=headers)
 

@@ -1903,8 +1903,32 @@ if ($("totpDisableBtn")) {
 }
 
 $("scanBtn").onclick = async () => {
-  await api("/api/scan", { method: "POST", body: "{}" });
-  await refresh();
+  const btn = $("scanBtn");
+  const prev = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Scanning…";
+  }
+  if ($("scanMeta")) $("scanMeta").textContent = "Scanning market…";
+  try {
+    const scan = await api("/api/scan", { method: "POST", body: "{}" });
+    if (scan && Array.isArray(scan.watchlist) && scan.watchlist.length) {
+      renderWatch(scan.watchlist, window.__afpSelected || "");
+      renderTradeCandidates(scan.trade_candidates || [], window.__afpSelected || "");
+      if ($("scanMeta")) {
+        const ls = scan.last_scan || {};
+        $("scanMeta").textContent = `5.1 · ${ls.trigger || "manual"} · top ${scan.watchlist.length} · trade ${(scan.trade_candidates || []).length}`;
+      }
+    }
+    await refresh();
+  } catch (e) {
+    if ($("scanMeta")) $("scanMeta").textContent = `Scan failed · ${e.message || e}`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prev || "Scan market";
+    }
+  }
 };
 
 $("paperBtn").onclick = async () => {

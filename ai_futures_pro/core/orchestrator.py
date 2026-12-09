@@ -50,7 +50,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.8.8"
+    VERSION = "0.8.9"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -348,8 +348,87 @@ class CoreOrchestrator:
                 "ws_connected": self.ws_reliability.health().get("connected"),
             },
         )
+        # Seed pair list immediately so Market UI is never blank while first deep scan runs
+        try:
+            self.seed_watchlist_from_ticker(trigger="orchestrator_start")
+        except Exception as exc:  # noqa: BLE001
+            self.audit.log_action("watchlist_seed_error", {"error": str(exc)})
         self._thread = threading.Thread(target=self._loop, name="afp-core", daemon=True)
         self._thread.start()
+
+    @staticmethod
+    def _slim_watch_row(w: dict[str, Any]) -> dict[str, Any]:
+        """UI/state payload only — drop fat analysis blobs that froze the Market page."""
+        return {
+            "symbol": w.get("symbol"),
+            "decision": w.get("decision") or "WAIT",
+            "score": w.get("score") or w.get("setup_score") or 0,
+            "priority": w.get("priority") or 0,
+            "last_close": w.get("last_close"),
+            "quote_volume": w.get("quote_volume"),
+            "change_pct": w.get("change_pct"),
+            "should_trade": bool(w.get("should_trade") or w.get("selected_for_trade")),
+            "selected_for_trade": bool(w.get("selected_for_trade")),
+            "filter_passed": bool(w.get("filter_passed")),
+            "classification": w.get("classification_label") or w.get("classification"),
+            "pass": w.get("pass"),
+            "watchlist_soft_fill": bool(w.get("watchlist_soft_fill")),
+            "reasons": list(w.get("reasons") or [])[:3],
+        }
+
+    def seed_watchlist_from_ticker(self, *, trigger: str = "seed") -> dict[str, Any]:
+        """Fast top-N pair list from 24h ticker only (no per-pair klines)."""
+        try:
+            universe = self.market_data.universe(
+                max(self.settings.watchlist_size, min(50, self.settings.scan_universe_size)),
+                self.settings.min_quote_volume_usdt,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc), "trigger": trigger}
+        rows = []
+        for row in universe[: self.settings.watchlist_size]:
+            qv = float(row.get("quote_volume") or 0)
+            rows.append(
+                {
+                    "symbol": row.get("symbol"),
+                    "decision": "WAIT",
+                    "score": 0.0,
+                    "priority": round(qv / 1e9, 6),
+                    "last_close": float(row.get("last") or 0),
+                    "quote_volume": row.get("quote_volume"),
+                    "change_pct": row.get("change_pct"),
+                    "should_trade": False,
+                    "selected_for_trade": False,
+                    "filter_passed": False,
+                    "pass": "ticker_seed",
+                    "watchlist_soft_fill": True,
+                    "reasons": ["ticker_seed"],
+                }
+            )
+        with self._lock:
+            self.watchlist = rows
+            if not self.selected and rows:
+                self.selected = rows[0]["symbol"]
+            self.last_scan = {
+                "ts": time.time(),
+                "trigger": trigger,
+                "ok": True,
+                "phase": 5,
+                "step": "5.1",
+                "universe_size": len(universe),
+                "eligible_pairs": len(universe),
+                "scanned": 0,
+                "deep_scanned": 0,
+                "watchlist_size": len(rows),
+                "actionable": 0,
+                "trade_candidates": [],
+                "idle": True,
+                "seed_only": True,
+                "rule": "ticker_seed_fast_pair_list",
+            }
+            last = dict(self.last_scan)
+        self.bus.publish("scan_complete", last)
+        return {"ok": True, "watchlist_size": len(rows), "last_scan": last}
 
     def stop(self) -> None:
         self._stop.set()
@@ -502,7 +581,8 @@ class CoreOrchestrator:
             last = dict(self.last_scan)
         self.bus.publish("scan_complete", last)
         self.audit.log_action("scan", last)
-        if selected:
+        # Only deep-refresh detail when we have a real trade candidate (keeps Scan click fast)
+        if selected and result.trade_candidates:
             try:
                 self._refresh_detail(selected, trigger=f"scan:{trigger}")
             except Exception as exc:  # noqa: BLE001
@@ -1143,25 +1223,26 @@ class CoreOrchestrator:
         """Summarize current watchlist / trade-candidate signals (top N)."""
         rows = []
         for w in self.watchlist or []:
+            slim = self._slim_watch_row(w)
             rows.append(
                 {
-                    "symbol": w.get("symbol"),
-                    "decision": w.get("decision"),
-                    "should_trade": bool(w.get("should_trade") or w.get("selected_for_trade")),
-                    "classification": w.get("classification") or w.get("classification_label"),
-                    "setup_score": w.get("setup_score") or w.get("score") or w.get("priority"),
-                    "confirmations_ok": w.get("confirmations_ok"),
-                    "filter_passed": w.get("filter_passed"),
+                    "symbol": slim.get("symbol"),
+                    "decision": slim.get("decision"),
+                    "should_trade": bool(slim.get("should_trade")),
+                    "classification": slim.get("classification"),
+                    "setup_score": slim.get("score") or slim.get("priority"),
+                    "filter_passed": slim.get("filter_passed"),
                 }
             )
         trades = []
         for w in self.trade_candidates or []:
+            slim = self._slim_watch_row(w)
             trades.append(
                 {
-                    "symbol": w.get("symbol"),
-                    "decision": w.get("decision"),
-                    "priority": w.get("priority"),
-                    "classification": w.get("classification") or w.get("classification_label"),
+                    "symbol": slim.get("symbol"),
+                    "decision": slim.get("decision"),
+                    "priority": slim.get("priority"),
+                    "classification": slim.get("classification"),
                 }
             )
         by_decision: dict[str, int] = {}
@@ -1834,8 +1915,10 @@ class CoreOrchestrator:
                 "risk_per_trade_pct": self.risk.risk_per_trade_pct,
                 "position_leverage": self.risk.leverage,
                 "position_sizing": self.risk.risk_schedule(),
-                "watchlist": list(self.watchlist),
-                "trade_candidates": list(self.trade_candidates),
+                "watchlist": [self._slim_watch_row(w) for w in self.watchlist],
+                "trade_candidates": [
+                    self._slim_watch_row(w) for w in self.trade_candidates
+                ],
                 "last_scan": dict(self.last_scan),
                 "selected": self.selected,
                 "detail": self.detail,

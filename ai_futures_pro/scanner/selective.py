@@ -79,6 +79,32 @@ class SelectiveScanner:
         self.max_trade_candidates = max_trade_candidates
         self.filter_cfg = {"min_quote_volume_usdt": min_quote, **(filter_cfg or {})}
 
+    def _ticker_row(self, row: dict[str, Any], *, reason: str, pass_name: str) -> dict[str, Any]:
+        """Lightweight pair row from 24h ticker — no klines / no fat filter blob."""
+        qv = float(row.get("quote_volume") or 0)
+        return {
+            "symbol": row.get("symbol"),
+            "decision": "WAIT",
+            "score": 0.0,
+            "priority": round(qv / 1e9, 6),
+            "last_close": float(row.get("last") or 0),
+            "quote_volume": row.get("quote_volume"),
+            "change_pct": row.get("change_pct"),
+            "reasons": [reason],
+            "confirmations": [],
+            "trade_ready": False,
+            "should_trade": False,
+            "selected_for_trade": False,
+            "pass": pass_name,
+            "filter_passed": False,
+            "watchlist_soft_fill": True,
+            "trade_worthiness": {
+                "should_trade": False,
+                "priority": 0.0,
+                "why_not": [reason],
+            },
+        }
+
     def run(self) -> ScanResult:
         # --- Eligible futures pairs (USDT-M universe) ---
         try:
@@ -106,70 +132,31 @@ class SelectiveScanner:
                 filtered_out=0,
             )
         eligible_pairs = len(universe)
-        # Resource + ban-aware: never light-scan the full 100 with klines.
-        # Rank by quote volume first, then evaluate a bounded shortlist.
-        light_cap = min(
-            len(universe),
-            max(self.watchlist_size * 2, min(40, self.universe_size)),
-        )
+        # Always seed full watchlist from ticker first (1–2 REST calls total).
+        seed = [
+            self._ticker_row(row, reason="ticker_seed", pass_name="ticker_seed")
+            for row in universe[: self.watchlist_size]
+        ]
+        # Hard cap kline light-eval — previous formula scanned 100 and froze UI ~30s+.
+        light_cap = min(len(universe), 12)
         light_universe = universe[:light_cap]
 
-        # --- Pass 1: light scan ---
-        light_rows: list[dict[str, Any]] = []
+        # --- Pass 1: light scan (bounded) ---
+        light_rows: list[dict[str, Any]] = list(seed)
+        by_sym = {r["symbol"]: i for i, r in enumerate(light_rows)}
         empty_klines_streak = 0
         for row in light_universe:
             sym = row["symbol"]
             try:
                 kl = self._klines(sym)
-                if not kl:
+                if not kl or len(kl) < 30:
                     empty_klines_streak += 1
-                    # Soft ticker-only row so top pairs still appear in UI
-                    item = {
-                        "symbol": sym,
-                        "decision": "WAIT",
-                        "score": 0.0,
-                        "priority": float(row.get("quote_volume") or 0) / 1e9,
-                        "last_close": float(row.get("last") or 0),
-                        "quote_volume": row.get("quote_volume"),
-                        "change_pct": row.get("change_pct"),
-                        "reasons": ["klines_unavailable_rate_limited"],
-                        "confirmations": [],
-                        "trade_ready": False,
-                        "should_trade": False,
-                        "pass": "light_ticker_only",
-                        "filter_passed": False,
-                        "trade_worthiness": {
-                            "should_trade": False,
-                            "priority": 0.0,
-                            "why_not": ["klines_unavailable_rate_limited"],
-                        },
-                    }
-                    item = self._attach_filters(item)
-                    light_rows.append(item)
-                    # After several empty kline responses, stop hammering Binance
-                    if empty_klines_streak >= 5:
-                        for rest in light_universe[len(light_rows) :]:
-                            soft = {
-                                "symbol": rest["symbol"],
-                                "decision": "WAIT",
-                                "score": 0.0,
-                                "priority": float(rest.get("quote_volume") or 0) / 1e9,
-                                "last_close": float(rest.get("last") or 0),
-                                "quote_volume": rest.get("quote_volume"),
-                                "change_pct": rest.get("change_pct"),
-                                "reasons": ["scan_aborted_rate_limit"],
-                                "confirmations": [],
-                                "trade_ready": False,
-                                "should_trade": False,
-                                "pass": "light_ticker_only",
-                                "filter_passed": False,
-                                "trade_worthiness": {
-                                    "should_trade": False,
-                                    "priority": 0.0,
-                                    "why_not": ["scan_aborted_rate_limit"],
-                                },
-                            }
-                            light_rows.append(self._attach_filters(soft))
+                    soft = self._ticker_row(
+                        row, reason="klines_unavailable_rate_limited", pass_name="light_ticker_only"
+                    )
+                    if sym in by_sym:
+                        light_rows[by_sym[sym]] = soft
+                    if empty_klines_streak >= 3:
                         break
                     continue
                 empty_klines_streak = 0
@@ -188,28 +175,29 @@ class SelectiveScanner:
                 item["quote_volume"] = row.get("quote_volume")
                 item["change_pct"] = row.get("change_pct")
                 item = self._attach_filters(item)
-                light_rows.append(item)
-            except Exception as exc:  # noqa: BLE001
-                err = {
-                    "symbol": sym,
-                    "decision": "WAIT",
-                    "score": 0.0,
-                    "last_close": float(row.get("last") or 0),
-                    "quote_volume": row.get("quote_volume"),
-                    "reasons": [f"scan_error:{type(exc).__name__}"],
-                    "confirmations": [],
-                    "trade_ready": False,
-                    "should_trade": False,
-                    "pass": "light",
-                    "filter_passed": False,
-                    "trade_worthiness": {
-                        "should_trade": False,
-                        "priority": 0.0,
-                        "why_not": [f"scan_error:{type(exc).__name__}"],
-                    },
+                filters = item.get("market_filters") or {}
+                item["filter_summary"] = {
+                    "passed": bool(item.get("filter_passed")),
+                    "hard_failed": list(filters.get("hard_failed") or [])[:5],
+                    "soft_passed": filters.get("soft_passed"),
                 }
-                err = self._attach_filters(err)
-                light_rows.append(err)
+                # Drop fat nested blobs before watchlist storage
+                item.pop("layers", None)
+                item.pop("market_filters", None)
+                item.pop("ai_models", None)
+                item.pop("model_prediction", None)
+                item.pop("scoring", None)
+                if sym in by_sym:
+                    light_rows[by_sym[sym]] = item
+                else:
+                    by_sym[sym] = len(light_rows)
+                    light_rows.append(item)
+            except Exception as exc:  # noqa: BLE001
+                err = self._ticker_row(
+                    row, reason=f"scan_error:{type(exc).__name__}", pass_name="light_error"
+                )
+                if sym in by_sym:
+                    light_rows[by_sym[sym]] = err
 
         # Prefer filter-passed + actionable for deep shortlist
         light_rows.sort(
@@ -219,21 +207,20 @@ class SelectiveScanner:
                 -float(r.get("priority") or r.get("score") or 0),
             )
         )
-        deep_n = min(
-            len(light_rows),
-            max(self.watchlist_size, min(self.watchlist_size * self.deep_multiplier, 20)),
-        )
-        # Prefer rows that actually have candles for deep pass
-        ranked_for_deep = sorted(
-            light_rows,
+        # Deep only a handful of real light-evaluated rows (never the whole top-50)
+        ranked_for_deep = [
+            r
+            for r in light_rows
+            if r.get("pass") == "light" and r.get("decision") in {"LONG", "SHORT", "WAIT"}
+        ]
+        ranked_for_deep.sort(
             key=lambda r: (
-                0 if r.get("pass") != "light_ticker_only" else 1,
                 0 if r.get("filter_passed") else 1,
                 0 if r.get("decision") in {"LONG", "SHORT"} else 1,
                 -float(r.get("priority") or r.get("score") or 0),
-            ),
+            )
         )
-        deep_syms = {r["symbol"] for r in ranked_for_deep[:deep_n] if r.get("pass") != "light_ticker_only"}
+        deep_syms = {r["symbol"] for r in ranked_for_deep[:8]}
 
         # --- Pass 2: deep futures intel on shortlist ---
         deep_rows: list[dict[str, Any]] = []
@@ -255,6 +242,17 @@ class SelectiveScanner:
                 item["quote_volume"] = row.get("quote_volume")
                 item["change_pct"] = row.get("change_pct")
                 item = self._attach_filters(item)
+                filters = item.get("market_filters") or {}
+                item["filter_summary"] = {
+                    "passed": bool(item.get("filter_passed")),
+                    "hard_failed": list(filters.get("hard_failed") or [])[:5],
+                    "soft_passed": filters.get("soft_passed"),
+                }
+                item.pop("layers", None)
+                item.pop("market_filters", None)
+                item.pop("ai_models", None)
+                item.pop("model_prediction", None)
+                item.pop("scoring", None)
                 deep_rows.append(item)
                 deep_scanned += 1
             except Exception as exc:  # noqa: BLE001
@@ -264,7 +262,6 @@ class SelectiveScanner:
                 ]
                 row["should_trade"] = False
                 row["pass"] = "deep_failed"
-                row = self._attach_filters(row)
                 deep_rows.append(row)
 
         # --- Filter then Top 5–10 ---
