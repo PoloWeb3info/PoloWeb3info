@@ -96,6 +96,8 @@ class FuturesSettings:
     vbr_max_risk_atr: float = 0.75  # ATR clamp (also capped by $ risk below)
     # Target $ stop risk on $6×5x (~$30) book — user wants ~$0.50–$0.60
     vbr_max_risk_usdt: float = 0.55
+    # Place/Live only on break of prior HH (BUY) or prior LL (SELL); chart uses same labels
+    vbr_require_hh_ll: bool = True
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -326,6 +328,7 @@ def load_settings() -> FuturesSettings:
         vbr_break_sl_atr=max(0.05, _env_float("VBR_BREAK_SL_ATR", 0.15)),
         vbr_max_risk_atr=max(0.25, _env_float("VBR_MAX_RISK_ATR", 0.75)),
         vbr_max_risk_usdt=max(0.2, _env_float("VBR_MAX_RISK_USDT", 0.55)),
+        vbr_require_hh_ll=_env_bool("VBR_REQUIRE_HH_LL", True),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),
         trail_be_at_r=max(0.5, _env_float("TRAIL_BE_AT_R", 1.0)),
         trail_be_buffer_r=max(0.0, _env_float("TRAIL_BE_BUFFER_R", 0.05)),

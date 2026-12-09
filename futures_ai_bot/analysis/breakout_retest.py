@@ -109,6 +109,31 @@ def _pivot_prominence(
     return max(0.0, base - px)
 
 
+def _label_highs_lows(
+    candles: list[dict[str, Any]], *, n: int = 3
+) -> tuple[list[tuple[int, float, str | None]], list[tuple[int, float, str | None]]]:
+    """Label swing highs/lows as HH/HL/LH/LL vs prior same-kind swing (chronological)."""
+    highs, lows = _pivot_highs_lows(candles, n=n)
+    events = sorted(
+        [(i, float(p), "high") for i, p in highs] + [(i, float(p), "low") for i, p in lows],
+        key=lambda x: x[0],
+    )
+    last_high: float | None = None
+    last_low: float | None = None
+    out_h: list[tuple[int, float, str | None]] = []
+    out_l: list[tuple[int, float, str | None]] = []
+    for i, price, kind in events:
+        if kind == "high":
+            label: str | None = None if last_high is None else ("HH" if price > last_high else "LH")
+            last_high = price
+            out_h.append((i, price, label))
+        else:
+            label = None if last_low is None else ("HL" if price > last_low else "LL")
+            last_low = price
+            out_l.append((i, price, label))
+    return out_h, out_l
+
+
 def _select_clean_pivot(
     closed: list[dict[str, Any]],
     pivots: list[tuple[int, float]],
@@ -157,6 +182,52 @@ def _select_clean_pivot(
     return i, price
 
 
+def _level_tag(level: dict[str, Any] | None) -> str:
+    lab = str((level or {}).get("structure_label") or "").upper()
+    if lab in {"HH", "HL", "LH", "LL"}:
+        return lab
+    return "LVL"
+
+
+def _hh_ll_structure_markers(
+    candles: list[dict[str, Any]],
+    *,
+    pivot_n: int,
+    lookback: int,
+) -> list[dict[str, Any]]:
+    """Chart markers for the same HH/HL/LH/LL series used by the place gate."""
+    closed = candles[:-1] if len(candles) > 1 else list(candles)
+    if not closed:
+        return []
+    start = max(0, len(closed) - lookback)
+    highs, lows = _label_highs_lows(candles, n=pivot_n)
+    colors = {
+        "HH": "#3ecf8e",
+        "LH": "#94a3b8",
+        "LL": "#f07178",
+        "HL": "#94a3b8",
+    }
+    out: list[dict[str, Any]] = []
+    for i, price, lab in highs + lows:
+        if lab is None or i < start or i >= len(closed):
+            continue
+        hi = lab in {"HH", "LH"}
+        out.append(
+            {
+                "time": _t_sec(closed[i].get("open_time")),
+                "price": float(price),
+                "text": lab,
+                "kind": "hh_ll",
+                "structure_label": lab,
+                "side": "BUY" if hi else "SELL",
+                "position": "aboveBar" if hi else "belowBar",
+                "color": colors.get(lab, "#e6c07b"),
+                "shape": "circle",
+            }
+        )
+    return out
+
+
 def find_resistance_level(
     candles: list[dict[str, Any]],
     *,
@@ -165,13 +236,23 @@ def find_resistance_level(
     atr: float | None = None,
     min_swing_atr: float = 1.0,
     mode: str = "extreme",
+    require_hh_ll: bool = False,
 ) -> dict[str, Any] | None:
-    """Clean swing high in lookback as resistance (extreme + ATR prominence)."""
+    """Clean swing high in lookback as resistance (extreme + ATR prominence).
+
+    When ``require_hh_ll`` is on, only HH-labeled highs qualify for BUY breaks.
+    """
     closed = candles[:-1] if len(candles) > 1 else list(candles)
-    highs, _ = _pivot_highs_lows(candles, n=pivot_n)
+    highs_l, _ = _label_highs_lows(candles, n=pivot_n)
+    label_by_i = {i: lab for i, _p, lab in highs_l}
+    pivots = [
+        (i, p)
+        for i, p, lab in highs_l
+        if (not require_hh_ll) or lab == "HH"
+    ]
     picked = _select_clean_pivot(
         closed,
-        highs,
+        pivots,
         kind="resistance",
         pivot_n=pivot_n,
         lookback=lookback,
@@ -188,6 +269,7 @@ def find_resistance_level(
         "index": int(i),
         "time": _t_sec(closed[i].get("open_time")),
         "mode": str(mode or "extreme"),
+        "structure_label": label_by_i.get(i),
     }
 
 
@@ -199,13 +281,23 @@ def find_support_level(
     atr: float | None = None,
     min_swing_atr: float = 1.0,
     mode: str = "extreme",
+    require_hh_ll: bool = False,
 ) -> dict[str, Any] | None:
-    """Clean swing low in lookback as support (extreme + ATR prominence)."""
+    """Clean swing low in lookback as support (extreme + ATR prominence).
+
+    When ``require_hh_ll`` is on, only LL-labeled lows qualify for SELL breaks.
+    """
     closed = candles[:-1] if len(candles) > 1 else list(candles)
-    _, lows = _pivot_highs_lows(candles, n=pivot_n)
+    _, lows_l = _label_highs_lows(candles, n=pivot_n)
+    label_by_i = {i: lab for i, _p, lab in lows_l}
+    pivots = [
+        (i, p)
+        for i, p, lab in lows_l
+        if (not require_hh_ll) or lab == "LL"
+    ]
     picked = _select_clean_pivot(
         closed,
-        lows,
+        pivots,
         kind="support",
         pivot_n=pivot_n,
         lookback=lookback,
@@ -222,6 +314,7 @@ def find_support_level(
         "index": int(i),
         "time": _t_sec(closed[i].get("open_time")),
         "mode": str(mode or "extreme"),
+        "structure_label": label_by_i.get(i),
     }
 
 
@@ -350,10 +443,16 @@ def compute_breakout_retest(
     rr_tp: float = 1.5,
     atr_length: int = 14,
     require_htf: bool = True,
+    require_hh_ll: bool = True,  # BUY only prior HH; SELL only prior LL
 ) -> VbrSnapshot:
     """Evaluate VBR on structure TF (default 15m) with optional 5m confirm + 1h filter."""
     base_notes: list[str] = []
+    if require_hh_ll:
+        base_notes.append("hh_ll_gate")
     closed = structure_candles[:-1] if len(structure_candles) > 1 else list(structure_candles)
+    struct_marks = _hh_ll_structure_markers(
+        structure_candles, pivot_n=pivot_n, lookback=level_lookback
+    )
     if len(closed) < max(25, pivot_n * 2 + 5):
         return VbrSnapshot(
             ok=False,
@@ -361,9 +460,11 @@ def compute_breakout_retest(
             side=None,
             reason="vbr_warming",
             rejects=("need_more_candles",),
+            notes=tuple(base_notes),
             structure_tf=structure_tf,
             confirm_tf=confirm_tf,
             htf_tf=htf_tf,
+            markers=list(struct_marks),
         )
 
     atr = atr_wilder(structure_candles, atr_length)
@@ -374,11 +475,14 @@ def compute_breakout_retest(
             side=None,
             reason="vbr_atr_not_ready",
             rejects=("atr_not_ready",),
+            notes=tuple(base_notes),
             structure_tf=structure_tf,
             confirm_tf=confirm_tf,
             htf_tf=htf_tf,
+            markers=list(struct_marks),
         )
 
+    # Place levels: HH-only resistance / LL-only support when gate on.
     resistance = find_resistance_level(
         structure_candles,
         pivot_n=pivot_n,
@@ -386,6 +490,7 @@ def compute_breakout_retest(
         atr=atr,
         min_swing_atr=min_swing_atr,
         mode=level_mode,
+        require_hh_ll=require_hh_ll,
     )
     support = find_support_level(
         structure_candles,
@@ -394,6 +499,34 @@ def compute_breakout_retest(
         atr=atr,
         min_swing_atr=min_swing_atr,
         mode=level_mode,
+        require_hh_ll=require_hh_ll,
+    )
+    # Raw (any swing) levels — chart + Miss when HL/LH breaks while HH/LL gate is on.
+    raw_resistance = (
+        find_resistance_level(
+            structure_candles,
+            pivot_n=pivot_n,
+            lookback=level_lookback,
+            atr=atr,
+            min_swing_atr=min_swing_atr,
+            mode=level_mode,
+            require_hh_ll=False,
+        )
+        if require_hh_ll
+        else resistance
+    )
+    raw_support = (
+        find_support_level(
+            structure_candles,
+            pivot_n=pivot_n,
+            lookback=level_lookback,
+            atr=atr,
+            min_swing_atr=min_swing_atr,
+            mode=level_mode,
+            require_hh_ll=False,
+        )
+        if require_hh_ll
+        else support
     )
 
     # Strong-break: only while the *forming* candle is the break candle (same bar).
@@ -423,7 +556,7 @@ def compute_breakout_retest(
             fb = max(forming_hits, key=lambda x: float(x["volume_ratio"]))
             htf_ok_f = _htf_allows(fb["side"], htf_candles) if require_htf else True
             if htf_ok_f:
-                return _strong_break_snapshot(
+                snap = _strong_break_snapshot(
                     fb,
                     structure_candles=structure_candles,
                     atr=atr,
@@ -438,6 +571,66 @@ def compute_breakout_retest(
                     htf_tf=htf_tf,
                     htf_ok=True,
                 )
+                # Merge HH/HL/LH/LL structure markers with break/ENTRY markers
+                snap.markers = list(struct_marks) + list(snap.markers or [])
+                if require_hh_ll:
+                    snap.notes = tuple([*base_notes, *list(snap.notes or ()), "hh_ll_ok"])
+                return snap
+
+        # Volume break of HL/LH (or unlabeled) swing → clear Miss, never Live/ENTRY.
+        if require_hh_ll:
+            raw_buy = _bar_break_at(
+                structure_candles,
+                form_i,
+                side="BUY",
+                level=raw_resistance,
+                atr=atr,
+                vol_mult=vol_mult,
+                min_break_atr=min_break_atr,
+            )
+            raw_sell = _bar_break_at(
+                structure_candles,
+                form_i,
+                side="SELL",
+                level=raw_support,
+                atr=atr,
+                vol_mult=vol_mult,
+                min_break_atr=min_break_atr,
+            )
+            raw_hits = [c for c in (raw_buy, raw_sell) if c is not None]
+            if raw_hits:
+                rb = max(raw_hits, key=lambda x: float(x["volume_ratio"]))
+                lvl = rb.get("level") or {}
+                lab = str(lvl.get("structure_label") or "") or None
+                side_r: Side = rb["side"]  # type: ignore[assignment]
+                if side_r == "BUY" and lab != "HH":
+                    return _non_hh_ll_miss_snapshot(
+                        rb,
+                        structure_candles=structure_candles,
+                        atr=atr,
+                        zone_atr_k=zone_atr_k,
+                        reason="vbr_level_not_hh",
+                        reject="level_not_hh",
+                        structure_tf=structure_tf,
+                        confirm_tf=confirm_tf,
+                        htf_tf=htf_tf,
+                        struct_marks=struct_marks,
+                        extra_notes=tuple(base_notes),
+                    )
+                if side_r == "SELL" and lab != "LL":
+                    return _non_hh_ll_miss_snapshot(
+                        rb,
+                        structure_candles=structure_candles,
+                        atr=atr,
+                        zone_atr_k=zone_atr_k,
+                        reason="vbr_level_not_ll",
+                        reject="level_not_ll",
+                        structure_tf=structure_tf,
+                        confirm_tf=confirm_tf,
+                        htf_tf=htf_tf,
+                        struct_marks=struct_marks,
+                        extra_notes=tuple(base_notes),
+                    )
 
     # Scan newest closed bars for a fresh break within max_wait_bars window end
     buy_break = _scan_break(
@@ -462,11 +655,18 @@ def compute_breakout_retest(
     # Prefer the more recent break
     candidates = [c for c in (buy_break, sell_break) if c is not None]
     if not candidates:
-        # Idle with nearest level drawn for chart visibility
+        # Idle with nearest place-eligible level drawn (HH/LL when gate on)
         level = resistance or support
         lines: dict[str, list[dict[str, float | int]]] = {}
-        markers: list[dict[str, Any]] = []
+        markers: list[dict[str, Any]] = list(struct_marks)
         zone_low = zone_high = None
+        wait_reason = "vbr_waiting_break"
+        wait_rejects: list[str] = ["no_volume_breakout"]
+        if require_hh_ll and level is None:
+            wait_reason = "vbr_waiting_hh_ll"
+            wait_rejects = ["no_hh_resistance", "no_ll_support"]
+            # Still draw raw swing for context (not place-eligible)
+            level = raw_resistance or raw_support
         if level:
             zpad = zone_atr_k * atr
             zone_low = float(level["price"]) - zpad
@@ -478,21 +678,26 @@ def compute_breakout_retest(
                 candles=structure_candles,
                 from_index=int(level["index"]),
             )
+            tag = _level_tag(level)
             markers.append(
                 {
                     "time": int(level["time"]),
+                    "price": float(level["price"]),
                     "position": "aboveBar" if level["kind"] == "resistance" else "belowBar",
                     "color": "#e6c07b",
                     "shape": "circle",
-                    "text": "LVL",
+                    "text": tag,
+                    "kind": "hh_ll" if tag in {"HH", "HL", "LH", "LL"} else "vbr",
+                    "structure_label": level.get("structure_label"),
+                    "side": "BUY" if level["kind"] == "resistance" else "SELL",
                 }
             )
         return VbrSnapshot(
             ok=False,
             state="IDLE",
             side=None,
-            reason="vbr_waiting_break",
-            rejects=("no_volume_breakout",),
+            reason=wait_reason,
+            rejects=tuple(wait_rejects),
             notes=tuple(base_notes),
             level=level,
             zone_low=zone_low,
@@ -523,20 +728,28 @@ def compute_breakout_retest(
         candles=structure_candles,
         from_index=int(level["index"]),
     )
-    markers = [
+    tag = _level_tag(level)
+    markers = list(struct_marks) + [
         {
             "time": int(level["time"]),
+            "price": level_px,
             "position": "aboveBar" if side == "BUY" else "belowBar",
             "color": "#e6c07b",
             "shape": "circle",
-            "text": "LVL",
+            "text": tag,
+            "kind": "hh_ll" if tag in {"HH", "HL", "LH", "LL"} else "vbr",
+            "structure_label": level.get("structure_label"),
+            "side": side,
         },
         {
             "time": break_t,
+            "price": level_px,
             "position": "aboveBar" if side == "BUY" else "belowBar",
             "color": "#3ecf8e" if side == "BUY" else "#f07178",
             "shape": "arrowUp" if side == "BUY" else "arrowDown",
             "text": "BREAK",
+            "kind": "vbr",
+            "side": side,
         },
     ]
 
@@ -1049,6 +1262,95 @@ def _tight_sl_tp(
     return sl, tp, risk
 
 
+def _non_hh_ll_miss_snapshot(
+    br: dict[str, Any],
+    *,
+    structure_candles: list[dict[str, Any]],
+    atr: float,
+    zone_atr_k: float,
+    reason: str,
+    reject: str,
+    structure_tf: str,
+    confirm_tf: str,
+    htf_tf: str,
+    struct_marks: list[dict[str, Any]],
+    extra_notes: tuple[str, ...] = (),
+) -> VbrSnapshot:
+    """Volume break of HL/LH/unlabeled swing — Miss only; no ENTRY/Live."""
+    side: Side = br["side"]  # type: ignore[assignment]
+    level = br["level"] or {}
+    break_i = int(br["index"])
+    break_t = int(br["time"])
+    vol_r = float(br["volume_ratio"])
+    level_px = float(level.get("price") or 0)
+    zpad = zone_atr_k * atr
+    zone_low = level_px - zpad
+    zone_high = level_px + zpad
+    tag = _level_tag(level)  # HL / LH / LVL
+    lines = _chart_level_lines(
+        level=level_px,
+        zone_low=zone_low,
+        zone_high=zone_high,
+        candles=structure_candles,
+        from_index=int(level.get("index") or 0),
+    )
+    markers: list[dict[str, Any]] = list(struct_marks) + [
+        {
+            "time": int(level.get("time") or break_t),
+            "price": level_px,
+            "position": "aboveBar" if side == "BUY" else "belowBar",
+            "color": "#94a3b8",
+            "shape": "circle",
+            "text": tag,
+            "kind": "hh_ll",
+            "structure_label": level.get("structure_label"),
+            "side": side,
+        },
+        {
+            "time": break_t,
+            "price": level_px,
+            "position": "aboveBar" if side == "BUY" else "belowBar",
+            "color": "#94a3b8",
+            "shape": "arrowUp" if side == "BUY" else "arrowDown",
+            "text": "MISS",
+            "kind": "vbr",
+            "side": side,
+        },
+    ]
+    lab = str(level.get("structure_label") or "swing")
+    return VbrSnapshot(
+        ok=False,
+        state="INVALID",
+        side=side,
+        reason=reason,
+        rejects=(reject, f"broke_{lab.lower()}_not_hh_ll"),
+        notes=tuple(
+            [
+                *extra_notes,
+                "break_ok",
+                "hh_ll_gate",
+                reject,
+                f"structure_label={lab}",
+                f"vol={vol_r:.2f}",
+            ]
+        ),
+        score=0.0,
+        signal_id=f"{side}:vbr_break:{break_t}",
+        level=level,
+        zone_low=zone_low,
+        zone_high=zone_high,
+        break_time=break_t,
+        break_index=break_i,
+        break_volume_ratio=round(vol_r, 3),
+        atr=atr,
+        structure_tf=structure_tf,
+        confirm_tf=confirm_tf,
+        htf_tf=htf_tf,
+        chart_lines=lines,
+        markers=markers,
+    )
+
+
 def _strong_break_snapshot(
     br: dict[str, Any],
     *,
@@ -1092,20 +1394,28 @@ def _strong_break_snapshot(
         candles=structure_candles,
         from_index=int(level["index"]),
     )
+    tag = _level_tag(level)
     markers: list[dict[str, Any]] = [
         {
             "time": int(level["time"]),
+            "price": level_px,
             "position": "aboveBar" if side == "BUY" else "belowBar",
             "color": "#e6c07b",
             "shape": "circle",
-            "text": "LVL",
+            "text": tag,
+            "kind": "hh_ll" if tag in {"HH", "HL", "LH", "LL"} else "vbr",
+            "structure_label": level.get("structure_label"),
+            "side": side,
         },
         {
             "time": break_t,
+            "price": level_px,
             "position": "aboveBar" if side == "BUY" else "belowBar",
             "color": "#3ecf8e" if side == "BUY" else "#f07178",
             "shape": "arrowUp" if side == "BUY" else "arrowDown",
             "text": "BREAK",
+            "kind": "vbr",
+            "side": side,
         },
     ]
     sid = f"{side}:vbr_break:{break_t}"
@@ -1197,10 +1507,13 @@ def _strong_break_snapshot(
     markers.append(
         {
             "time": break_t,
+            "price": mark,
             "position": "belowBar" if side == "BUY" else "aboveBar",
             "color": "#3ecf8e" if side == "BUY" else "#f07178",
             "shape": "arrowUp" if side == "BUY" else "arrowDown",
             "text": "ENTRY",
+            "kind": "vbr",
+            "side": side,
         }
     )
     if risk <= 0 or tp is None or mark <= 0:

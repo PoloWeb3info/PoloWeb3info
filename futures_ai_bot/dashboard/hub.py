@@ -805,6 +805,7 @@ class BotHub:
             rr_tp=float(settings.rr_tp),
             atr_length=int(settings.smart_sl_atr_length),
             require_htf=bool(settings.vbr_require_htf),
+            require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
         )
         # Fixed % exits (user: SL 1.5% / TP 1.5% both sides) when structure exits off
         if (
@@ -912,8 +913,12 @@ class BotHub:
         mark = float(candles_s[-1].get("close") or 0)
         state = vbr.state
         level = vbr.level or {}
+        struct_lab = str(level.get("structure_label") or "").upper()
         level_txt = (
-            f"{level.get('kind', 'level')}@{float(level.get('price') or 0):.6g}"
+            (
+                f"{struct_lab or level.get('kind', 'level')}"
+                f"@{float(level.get('price') or 0):.6g}"
+            )
             if level
             else "no level"
         )

@@ -60,6 +60,7 @@ def test_vbr_entry_on_retest_hold() -> None:
         min_swing_atr=0.0,
         level_mode="latest",
         allow_retest_entry=True,
+        require_hh_ll=False,
     )
     assert snap.state in {"ENTRY_SIGNAL", "RETEST_TOUCH", "BREAK_WATCH", "IDLE"}
     # With synthetic path we expect entry or at least break watch
@@ -85,7 +86,8 @@ def test_wick_only_not_breakout() -> None:
     rows.append(_candle(40, 10.2, 12.5, 10.0, 10.3, v=400))
     rows.append(_candle(41, 10.3, 10.4, 10.1, 10.2, v=100))
     snap = compute_breakout_retest(
-        rows, require_htf=False, vol_mult=1.5, pivot_n=3, min_swing_atr=0.0, level_mode="latest"
+        rows, require_htf=False, vol_mult=1.5, pivot_n=3, min_swing_atr=0.0, level_mode="latest",
+        require_hh_ll=False,
     )
     assert snap.ok is False
     assert snap.state in {"IDLE", "BREAK_WATCH", "INVALID"}
@@ -111,6 +113,7 @@ def test_no_chase_without_retest() -> None:
         min_swing_atr=0.0,
         level_mode="latest",
         allow_break_entry=False,
+        require_hh_ll=False,
     )
     assert snap.ok is False
     assert snap.reason in {

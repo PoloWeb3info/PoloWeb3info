@@ -46,6 +46,7 @@ def test_strong_break_on_forming_candle_only() -> None:
         break_sl_atr=0.15,
         entry_zone_atr=0.45,
         max_risk_atr=0.75,
+        require_hh_ll=False,
     )
     assert snap.ok is True
     assert snap.reason == "vbr_strong_break"
@@ -73,6 +74,7 @@ def test_extended_break_still_places_on_forming_candle() -> None:
         vol_mult=1.5,
         allow_break_entry=True,
         entry_zone_atr=0.45,
+        require_hh_ll=False,
     )
     assert snap.ok is True
     assert snap.reason == "vbr_strong_break"
@@ -96,6 +98,7 @@ def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
         max_risk_atr=5.0,  # deliberately loose ATR
         max_risk_pct=0.55 / 30.0,  # ~$0.55 / $30
         rr_tp=1.5,
+        require_hh_ll=False,
     )
     assert snap.ok is True
     assert snap.sl is not None
@@ -116,6 +119,7 @@ def test_next_candle_after_break_has_no_strong_signal() -> None:
         vol_mult=1.5,
         allow_break_entry=True,
         allow_retest_entry=False,
+        require_hh_ll=False,
     )
     assert snap.reason != "vbr_strong_break"
     assert snap.ok is False
@@ -141,6 +145,7 @@ def test_retest_place_disabled_by_default() -> None:
         vol_mult=1.5,
         allow_break_entry=False,
         allow_retest_entry=False,
+        require_hh_ll=False,
     )
     assert snap.ok is False
     assert snap.reason == "vbr_retest_disabled"
@@ -157,6 +162,7 @@ def test_break_entry_disabled_no_forming_entry() -> None:
         level_mode="latest",
         vol_mult=1.5,
         allow_break_entry=False,
+        require_hh_ll=False,
     )
     assert snap.ok is False
     assert snap.reason != "vbr_strong_break"

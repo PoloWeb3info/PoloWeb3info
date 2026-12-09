@@ -271,6 +271,27 @@
         cls: "ok",
         text: "Strong break + same-side CHoCH — place",
       },
+      vbr_level_not_hh: {
+        icon: "HH",
+        cls: "bad",
+        text: "Break was not prior HH — no BUY place",
+      },
+      vbr_level_not_ll: {
+        icon: "LL",
+        cls: "bad",
+        text: "Break was not prior LL — no SELL place",
+      },
+      level_not_hh: { icon: "HH", cls: "bad", text: "Need HH resistance break for BUY" },
+      level_not_ll: { icon: "LL", cls: "bad", text: "Need LL support break for SELL" },
+      vbr_waiting_hh_ll: {
+        icon: "HH",
+        cls: "wait",
+        text: "Waiting HH (buy) or LL (sell) structure level",
+      },
+      no_hh_resistance: { icon: "HH", cls: "wait", text: "No prior HH in lookback" },
+      no_ll_support: { icon: "LL", cls: "wait", text: "No prior LL in lookback" },
+      hh_ll_gate: { icon: "HH", cls: "ok", text: "HH/LL structure gate on" },
+      hh_ll_ok: { icon: "HH", cls: "ok", text: "Broke prior HH/LL — place path ok" },
       strong_break_entry: { icon: "VB", cls: "ok", text: "Break entry path (tight SL)" },
       same_candle_only: {
         icon: "VB",
@@ -543,6 +564,10 @@
       "signal_discarded",
       "waiting_recheck",
       "one_place_per_signal",
+      "vbr_level_not_hh",
+      "vbr_level_not_ll",
+      "level_not_hh",
+      "level_not_ll",
     ]);
     if (missReasons.has(reason) || missReasons.has(vReason)) {
       return { step: "miss", side, note: note(side, volTxt, reason || vReason) };
@@ -556,7 +581,12 @@
       "vbr_sl_invalid",
       "vbr_late_pump",
     ]);
-    if (failReasons.has(reason) || failReasons.has(vReason) || state === "INVALID") {
+    // HH/LL miss uses INVALID state but must stay on Miss (not Fail)
+    if (
+      (failReasons.has(reason) || failReasons.has(vReason) || state === "INVALID") &&
+      !missReasons.has(reason) &&
+      !missReasons.has(vReason)
+    ) {
       return { step: "fail", side, note: note(side, volTxt, reason || vReason || state) };
     }
 
@@ -621,7 +651,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "Ready to place now (VBR + vol 1.5× + same-side CHoCH)",
+        mean: "Ready to place (HH/LL break + vol 1.5× + same-side CHoCH)",
         rows: [],
         group: "action",
       },
@@ -645,7 +675,7 @@
         id: "vol",
         ico: "▣",
         label: "Watch",
-        mean: "Waiting for VBR level break with volume ≥1.5×",
+        mean: "Waiting HH (buy) / LL (sell) break with volume ≥1.5×",
         rows: [],
         group: "action",
       },
@@ -653,7 +683,7 @@
         id: "miss",
         ico: "∅",
         label: "Miss",
-        mean: "Signal window gone (zone left / consumed) — no open position",
+        mean: "Missed (HL/LH break, zone left, or consumed) — no place",
         rows: [],
         group: "status",
       },
@@ -1276,7 +1306,7 @@
     const level = vbr.level || {};
     const state = vbr.state || "IDLE";
     const levelTxt = level.price != null
-      ? `${level.kind || "level"} @ ${fmtNum(level.price, 6)}`
+      ? `${level.structure_label || level.kind || "level"} @ ${fmtNum(level.price, 6)}`
       : "no level yet";
     el.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
       <div class="top">
@@ -2471,6 +2501,12 @@
           text = "";
         } else if (m.kind === "signal") {
           shape = sell ? "arrowDown" : "arrowUp";
+        } else if (m.kind === "hh_ll") {
+          // Same HH/HL/LH/LL labels as the place gate
+          shape = m.shape || "circle";
+          color = m.color || color;
+          position = m.position || position;
+          text = m.text || m.structure_label || m.label || "";
         } else if (m.kind === "vbr") {
           shape = m.shape || "circle";
           color = m.color || color;
