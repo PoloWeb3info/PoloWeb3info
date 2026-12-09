@@ -244,6 +244,7 @@ class AIDecisionEngine:
         taker = fi.get("taker_buy_sell") or {}
         cvd_fi = fi.get("cvd") or {}
         book = fi.get("order_book") or {}
+        special = fi.get("special_signals") or {}
         if decision == "LONG":
             if taker.get("aggressor") == "buyers":
                 boost += 2
@@ -265,6 +266,39 @@ class AIDecisionEngine:
                 "detail": f"collected={len(fi.get('collected') or [])} status={fi.get('status')}",
             }
         )
+        # Step 4.2 special signals — context only; never a place confirmation
+        primary_sig = special.get("primary") or {}
+        crowd = special.get("crowding_risks") or []
+        if primary_sig:
+            confs.append(
+                {
+                    "name": "special_signal_context",
+                    "ok": False,
+                    "detail": f"{primary_sig.get('condition')} → {primary_sig.get('interpretation')} (context_not_entry)",
+                }
+            )
+        else:
+            confs.append(
+                {
+                    "name": "special_signal_context",
+                    "ok": False,
+                    "detail": "no_active_price_oi_or_funding_combo",
+                }
+            )
+        # Crowding soft demote when fighting crowded side
+        if decision == "LONG" and "long_crowding" in crowd:
+            boost -= 4
+            reasons.append("long_crowding_risk_context")
+        if decision == "SHORT" and "short_crowding" in crowd:
+            boost -= 4
+            reasons.append("short_crowding_risk_context")
+        # Supportive context mild boost (still not a place vote)
+        if decision == "LONG" and primary_sig.get("id") == "price_up_oi_up":
+            boost += 2
+            reasons.append("price_oi_trend_support_context")
+        if decision == "SHORT" and primary_sig.get("id") == "price_down_oi_up":
+            boost += 2
+            reasons.append("price_oi_new_shorts_context")
 
         out["confirmations"] = confs
         out["decision"] = decision
@@ -291,6 +325,7 @@ class AIDecisionEngine:
             "multi_timeframe": mtf,
             "futures_intel": fi,
             "futures_data": fi.get("fields") or {},
+            "special_signals": special,
             "candle_closed": closed.closed,
             "htf": {
                 "timeframe": HTF_MAP.get(closed.timeframe, "1h"),
@@ -309,12 +344,13 @@ class AIDecisionEngine:
         out["multi_timeframe"] = mtf
         out["futures_intel"] = fi
         out["futures_data"] = fi.get("fields") or {}
+        out["special_signals"] = special
         out["risk_class"] = mtf_cls.get("risk_class")
         out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
         out["engine"] = "ai_decision_v4_phase4"
         out["phase"] = 4
-        out["step"] = "4.1"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1"]
+        out["step"] = "4.2"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
@@ -324,6 +360,7 @@ class AIDecisionEngine:
             "counter_trend_gets_separate_risk_class",
             "mtf_hierarchy_1d_4h_1h_15m_5m",
             "futures_data_alone_never_places",
+            "special_signals_are_context_not_entry",
             "interval_or_select_never_every_tick",
         ]
         return out

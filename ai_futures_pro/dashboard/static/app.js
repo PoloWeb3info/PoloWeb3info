@@ -261,6 +261,25 @@ function renderDetail(state) {
       ? `Step 4.1 · collected ${n}/9 · ${fi.status || "ok"} · interval/select only`
       : "Step 4.1 Futures Data — OI · Funding · L/S · Taker · CVD · Book · Basis";
   }
+  const sig = r.special_signals || (r.layers || {}).special_signals || fi.special_signals || {};
+  if ($("sigBox")) {
+    const primary = sig.primary || {};
+    const crowd = (sig.crowding_risks || []).join(", ") || "—";
+    $("sigBox").innerHTML = [
+      ["Price", sig.price_dir || "—"],
+      ["OI", sig.oi_dir || "—"],
+      ["Condition", primary.condition || "—"],
+      ["Read", primary.interpretation || "none"],
+      ["Crowding", crowd],
+      ["Places?", sig.places_trade ? "YES" : "NO (context only)"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("sigNote")) {
+    $("sigNote").textContent = sig.note
+      || "Step 4.2 · Price+OI / Funding crowding = context only · never alone LONG/SHORT";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -277,6 +296,7 @@ function renderDetail(state) {
       multi_timeframe: mtf,
       futures_intel: fi,
       futures_data: fd,
+      special_signals: sig,
       risk_class: r.risk_class,
       reasons: r.reasons,
       structure: r.structure,

@@ -63,6 +63,15 @@ class FakeClient:
     def spot_price(self, symbol):
         return {"symbol": symbol, "price": "99.8"}
 
+    def klines(self, symbol, interval="15m", limit=12):
+        rows = []
+        px = 100.0
+        t = 1_700_000_000_000
+        for i in range(limit):
+            c = px + i * 0.4
+            rows.append([t + i * 900_000, str(c), str(c + 0.2), str(c - 0.2), str(c), "10"])
+        return rows
+
 
 def test_field_meanings_cover_step_4_1():
     for k in [
@@ -118,8 +127,10 @@ def test_summarize_helpers():
 def test_futures_intelligence_snapshot_collects_fields():
     eng = FuturesIntelligenceEngine(FakeClient(), MemoryCache(), ttl_sec=1)
     snap = eng.snapshot("BTCUSDT")
-    assert snap["step"] == "4.1"
-    assert snap["engine"] == "futures_data_collection_v1"
+    assert snap["step"] == "4.2"
+    assert "4.1" in snap["steps"] and "4.2" in snap["steps"]
+    assert snap["engine"] == "futures_intelligence_v2"
+    assert snap["special_signals"]["places_trade"] is False
     for k in [
         "open_interest",
         "oi_change",

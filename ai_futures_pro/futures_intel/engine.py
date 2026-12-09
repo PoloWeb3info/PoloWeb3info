@@ -1,8 +1,8 @@
-"""Futures Intelligence — Step 4.1 Futures Data Collection.
+"""Futures Intelligence — Step 4.1 data collection + Step 4.2 special signals.
 
 Collects OI, OI change, funding, L/S ratio, liquidations, taker buy/sell,
-CVD (aggTrades), order book, and basis. Interval / selected-symbol only —
-never every tick. CoinGlass optional enrichment later.
+CVD (aggTrades), order book, and basis; then interprets Price+OI / Funding
+crowding as context-only signals (never place alone). Interval / select only.
 """
 
 from __future__ import annotations
@@ -19,6 +19,11 @@ from ai_futures_pro.futures_intel.collect import (
     summarize_oi,
     summarize_order_book,
     summarize_taker,
+)
+from ai_futures_pro.futures_intel.signals import (
+    detect_special_signals,
+    price_direction_from_closes,
+    price_direction_from_oi_hist,
 )
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.storage.cache import MemoryCache, RedisCache
@@ -43,7 +48,7 @@ class FuturesIntelligenceEngine:
         self.period = period
 
     def snapshot(self, symbol: str) -> dict[str, Any]:
-        key = f"fi:{symbol}:4.1"
+        key = f"fi:{symbol}:4.2"
         hit = self.cache.get(key)
         if hit is not None:
             return hit
@@ -98,6 +103,10 @@ class FuturesIntelligenceEngine:
         trades = _try("agg_trades", lambda: self.client.agg_trades(symbol, 500)) or []
         spot = _try("spot_price", lambda: self.client.spot_price(symbol)) or {}
         spot_px = float(spot.get("price") or 0) if spot else 0.0
+        klines = _try(
+            "klines_price",
+            lambda: self.client.klines(symbol, self.period, 12),
+        ) or []
 
         if self.coinglass_api_key:
             coinglass = {
@@ -161,10 +170,32 @@ class FuturesIntelligenceEngine:
         if basis.get("basis") is not None:
             collected.append("basis")
 
+        closes = []
+        for row in klines:
+            try:
+                closes.append(float(row[4]))
+            except (TypeError, ValueError, IndexError):
+                continue
+        price_dir = price_direction_from_closes(closes)
+        if price_dir == "unknown":
+            price_dir = price_direction_from_oi_hist(oi_hist)
+        oi_dir = oi.get("direction") or "unknown"
+        special = detect_special_signals(
+            price_dir=price_dir,
+            oi_dir=oi_dir,
+            funding_rate=funding.get("last_funding_rate"),
+            context={
+                "oi_change_pct": oi.get("oi_change_pct"),
+                "mark_price": funding.get("mark_price"),
+                "period": self.period,
+            },
+        )
+
         data: dict[str, Any] = {
             "symbol": symbol,
-            "step": "4.1",
-            "engine": "futures_data_collection_v1",
+            "step": "4.2",
+            "steps": ["4.1", "4.2"],
+            "engine": "futures_intelligence_v2",
             "source": "binance_public",
             "period": self.period,
             "meanings": FIELD_MEANINGS,
@@ -179,11 +210,13 @@ class FuturesIntelligenceEngine:
             "cvd": cvd,
             "order_book": order_book,
             "basis": basis,
+            "special_signals": special,
             "coinglass": coinglass,
             "collected": sorted(set(collected)),
             "errors": errors,
             "status": "ok" if not errors else ("partial" if collected else "error"),
             "rule": "interval_or_select_never_every_tick",
+            "signal_rule": "special_signals_are_context_not_entry",
         }
         self.cache.set(key, data, ttl_sec=self.ttl_sec)
         return data
