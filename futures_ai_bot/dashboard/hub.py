@@ -139,7 +139,7 @@ class BotHub:
     _last_watchlist_refresh: float = 0.0
     _last_trail_manage: float = 0.0
     _trail_last_amend: dict[str, float] = field(default_factory=dict)
-    # Binance public REST pacing (top-200 scan must not 418 the droplet IP)
+    # Binance public REST pacing (top-100 scan must not 418 the droplet IP)
     _binance_ban_until: float = 0.0
     _public_call_lock: asyncio.Lock | None = None
     _last_public_call_ts: float = 0.0
@@ -2074,7 +2074,7 @@ class BotHub:
                     await self.refresh_account_readonly()
                 if now - self._last_watchlist_refresh > 6 * 3600:
                     await self.refresh_top_watchlist()
-                # Top-200 fast batches (~50×5 concurrent); ~2s between batches → ~20–30s/full pass
+                # Top-100 fast batches (~50×5 concurrent); ~2s between batches → ~full pass
                 if (
                     self.controls.chart_source == "live"
                     and not self._watchlist_scan_busy

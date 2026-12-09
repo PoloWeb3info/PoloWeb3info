@@ -110,7 +110,7 @@ def create_app() -> FastAPI:
                 f"AUTO ON · PAPER — watching Binance {watch_txt} "
                 "(Public Lead / live not armed).",
             )
-        # Top-200 paced scan runs from hub loop (non-blocking startup).
+        # Top-100 paced scan runs from hub loop (non-blocking startup).
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:
