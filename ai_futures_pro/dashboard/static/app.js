@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 7.3 · Live Trading Page (positions · mark close · modify SL/TP)", 12, 18);
+  ctx.fillText("Step 7.4 · Strategy Management (enable/disable · backtest slots)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -623,6 +623,8 @@ function renderDetail(state) {
       control_center: cc,
       ai_analysis: aa,
       live_trading: state.live_trading,
+      strategy_management: state.strategy_management,
+      strategy_match: d.strategy_match || r.strategy_match,
       layers: d.layers_present,
       anatomy,
       patterns,
@@ -758,6 +760,72 @@ async function ltModify(id) {
   });
   alert(r.ok ? "SL/TP updated" : r.error || "modify failed");
   await refresh();
+}
+
+async function smToggle(id, enabled) {
+  const r = await api("/api/strategies/toggle", {
+    method: "POST",
+    body: JSON.stringify({ strategy_id: id, enabled }),
+  });
+  if (!r.ok) alert(r.error || "toggle failed");
+  await refresh();
+}
+
+function renderStrategyManagement(state) {
+  const page = state.strategy_management || {};
+  const rows = page.strategies || [];
+  if ($("smEnabled")) $("smEnabled").textContent = String(page.enabled_count ?? "—");
+  if ($("smDisabled")) $("smDisabled").textContent = String(page.disabled_count ?? "—");
+  if ($("smMeta")) {
+    $("smMeta").textContent = page.note
+      || "Enable/Disable · separate backtest performance per strategy";
+  }
+  if ($("smDisclaimer")) {
+    $("smDisclaimer").textContent =
+      "Backtest metrics are illustrative seeds pending real OOS validation — not a profitability promise.";
+  }
+  const tbody = $("smTable") && $("smTable").querySelector("tbody");
+  if (tbody) {
+    tbody.innerHTML = rows
+      .map((s) => {
+        const bp = s.backtest_performance || {};
+        const on = !!s.enabled;
+        const status = on ? "Enabled" : "Disabled";
+        const cls = on ? "status-on" : "status-off";
+        return `<tr data-id="${s.id}">
+          <td><b>${s.name || s.id}</b><div class="muted" style="font-size:.72rem">${s.description || ""}</div></td>
+          <td class="${cls}">${status}</td>
+          <td>${bp.trades ?? "—"}</td>
+          <td>${bp.win_rate_pct != null ? bp.win_rate_pct : "—"}</td>
+          <td>${bp.avg_rr != null ? bp.avg_rr : "—"}</td>
+          <td>${bp.max_drawdown_pct != null ? bp.max_drawdown_pct : "—"}</td>
+          <td>${bp.profit_factor != null ? bp.profit_factor : "—"}</td>
+          <td><button class="${on ? "" : "off"}" data-sm-id="${s.id}" data-sm-on="${on ? "0" : "1"}">${on ? "Disable" : "Enable"}</button></td>
+        </tr>`;
+      })
+      .join("") || `<tr><td colspan="8">No strategies</td></tr>`;
+    tbody.querySelectorAll("button[data-sm-id]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await smToggle(btn.getAttribute("data-sm-id"), btn.getAttribute("data-sm-on") === "1");
+        } catch (e) {
+          alert(String(e.message || e));
+        }
+      };
+    });
+  }
+  if ($("smBox")) {
+    $("smBox").innerHTML = _cells([
+      ["Enabled", page.enabled_count],
+      ["Disabled", page.disabled_count],
+      ["Engine", page.engine],
+      ["Profit promised?", page.profitability_promised ? "YES" : "NO"],
+    ]);
+  }
+  if ($("smPanelNote")) {
+    $("smPanelNote").textContent = page.note
+      || "Step 7.4 · Strategy Management · disabled strategies do not authorize new trades";
+  }
 }
 
 function renderLiveTrading(state) {
@@ -1064,10 +1132,11 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 7} · step 7.3 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 7} · step 7.4 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderControlCenter(state);
   renderLiveTrading(state);
+  renderStrategyManagement(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);

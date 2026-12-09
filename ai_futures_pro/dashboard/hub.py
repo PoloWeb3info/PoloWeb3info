@@ -58,6 +58,12 @@ class Hub:
             position_id, stop=stop, take_profits=take_profits
         )
 
+    def strategy_management(self) -> dict[str, Any]:
+        return self.core.strategy_management()
+
+    def set_strategy_enabled(self, strategy_id: str, enabled: bool) -> dict[str, Any]:
+        return self.core.set_strategy_enabled(strategy_id, enabled)
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

@@ -60,6 +60,11 @@ class PositionIdBody(BaseModel):
     position_id: str
 
 
+class StrategyToggleBody(BaseModel):
+    strategy_id: str
+    enabled: bool
+
+
 def _token(authorization: str | None, x_token: str | None) -> str | None:
     if x_token:
         return x_token
@@ -101,7 +106,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase7_admin_control_center",
-        "step": "7.3",
+        "step": "7.4",
         "steps": [
             "3.1",
             "3.2",
@@ -128,6 +133,7 @@ def health() -> dict:
             "7.1",
             "7.2",
             "7.3",
+            "7.4",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -221,6 +227,26 @@ def live_trading_modify_sl_tp(
     )
 
 
+@app.get("/api/strategies")
+def strategies(
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 7.4 — Strategy Management table + backtest slots."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.strategy_management())
+
+
+@app.post("/api/strategies/toggle")
+def strategies_toggle(
+    body: StrategyToggleBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    _require(authorization, x_session_token)
+    return hub.set_strategy_enabled(body.strategy_id, body.enabled)
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),
@@ -232,7 +258,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 7,
         "version": st.get("version"),
-        "step": "7.3",
+        "step": "7.4",
         "steps": [
             "3.1",
             "3.2",
@@ -259,6 +285,7 @@ def architecture(
             "7.1",
             "7.2",
             "7.3",
+            "7.4",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -447,6 +474,24 @@ def architecture(
             "snapshot": st.get("live_trading"),
             "paper_mode": True,
             "rule": "mark_price_closes_only_never_invent_fills",
+        },
+        "strategy_management": {
+            "step": "7.4",
+            "engine": "strategy_management_v1",
+            "endpoint": "/api/strategies",
+            "actions": ["POST /api/strategies/toggle"],
+            "strategies": [
+                "Trend Following",
+                "Liquidity Sweep",
+                "Breakout",
+                "Mean Reversion",
+                "Momentum",
+                "Counter-Trend",
+            ],
+            "snapshot": st.get("strategy_management"),
+            "backtest_per_strategy": True,
+            "profitability_promised": False,
+            "rule": "disabled_strategies_do_not_authorize_new_trades",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

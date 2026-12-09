@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=10" />
+  <link rel="stylesheet" href="/static/app.css?v=11" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 7 — Control Center · Analysis · Live Trading</p>
+    <p class="eyebrow">Phase 7 — Control · Analysis · Live · Strategies</p>
     <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · full bot control center</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -70,6 +70,36 @@
         </div>
       </div>
       <div id="ltList" class="lt-list"></div>
+    </section>
+
+    <section class="strategy-mgmt" id="strategyMgmt" aria-label="Strategy Management">
+      <div class="sm-head">
+        <div>
+          <p class="eyebrow">Step 7.4 — Strategy Management</p>
+          <h2>Strategies</h2>
+          <p id="smMeta" class="muted">Enable/Disable · separate backtest performance per strategy</p>
+        </div>
+        <div class="sm-summary">
+          <div><span>Enabled</span><strong id="smEnabled">—</strong></div>
+          <div><span>Disabled</span><strong id="smDisabled">—</strong></div>
+        </div>
+      </div>
+      <table class="sm-table" id="smTable">
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Status</th>
+            <th>Trades</th>
+            <th>Win %</th>
+            <th>Avg R:R</th>
+            <th>Max DD %</th>
+            <th>PF</th>
+            <th>Toggle</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="smDisclaimer" class="aa-disclaimer muted"></p>
     </section>
 
     <section class="kpi-row" aria-label="Architecture KPIs">
@@ -229,11 +259,14 @@
           <h3>Live Trading Page (Step 7.3)</h3>
           <div id="ltBox" class="anatomy-grid"></div>
           <p id="ltPanelNote" class="muted"></p>
+          <h3>Strategy Management (Step 7.4)</h3>
+          <div id="smBox" class="anatomy-grid"></div>
+          <p id="smPanelNote" class="muted"></p>
         </section>
         <pre id="detail"></pre>
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=27"></script>
 </body>
 </html>

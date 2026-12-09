@@ -22,6 +22,7 @@ from ai_futures_pro.execution.multi_tp import MultiTPEngine
 from ai_futures_pro.execution.position_recovery import PositionRecovery
 from ai_futures_pro.execution.safety import TradeExecutionSafety, SAFETY_CHECKS
 from ai_futures_pro.execution.stop_loss import StopLossManager
+from ai_futures_pro.strategy.registry import StrategyManager
 from ai_futures_pro.futures_intel.engine import FuturesIntelligenceEngine
 from ai_futures_pro.liquidity.engine import LiquidityEngine
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
@@ -39,7 +40,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.7.2"
+    VERSION = "0.7.3"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -112,6 +113,7 @@ class CoreOrchestrator:
         except Exception:  # noqa: BLE001
             pass
         self.recovery = PositionRecovery(block_new_trades_until_ready=True)
+        self.strategies = StrategyManager(data_dir=settings.data_dir)
         self.audit = AuditEngine(self.store)
         self.last_recovery: dict[str, Any] | None = None
 
@@ -171,6 +173,7 @@ class CoreOrchestrator:
             "Admin Control Center 7.1": "admin_control_center_v1",
             "AI Analysis Page 7.2": "ai_analysis_page_v1",
             "Live Trading Page 7.3": "live_trading_page_v1",
+            "Strategy Management 7.4": self.strategies.name,
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -389,6 +392,17 @@ class CoreOrchestrator:
         report["risk_reward"] = trade_decision.get("risk_reward")
         report["invalidation"] = trade_decision.get("invalidation")
         report["should_trade"] = trade_decision.get("should_trade")
+        # Step 7.4 — strategy match / enable gate (admin can disable strategies)
+        strategy_match = self.strategies.match_report(report)
+        report["strategy_match"] = strategy_match
+        report["matched_strategies"] = strategy_match.get("matched")
+        if strategy_match.get("blocked_by_disabled_strategies"):
+            report["should_trade"] = False
+            if isinstance(report.get("trade_decision"), dict):
+                report["trade_decision"] = dict(report["trade_decision"])
+                report["trade_decision"]["should_trade"] = False
+                report["trade_decision"]["strategy_blocked"] = True
+                report["trade_decision"]["strategy_match"] = strategy_match
         detail = {
             "report": report,
             "plan": plan,
@@ -407,6 +421,7 @@ class CoreOrchestrator:
                 "rule": "preflight_all_checks_then_await_exchange_confirmation",
             },
             "trade_decision": trade_decision.get("output") or trade_decision,
+            "strategy_match": strategy_match,
             "engine": report.get("engine"),
             "trigger": trigger,
             "legacy": False,
@@ -676,6 +691,27 @@ class CoreOrchestrator:
             mark_fn=self.market_data.mark_price,
             paper_mode=paper,
         )
+
+    def strategy_management(self) -> dict[str, Any]:
+        """Step 7.4 — Strategy enable/disable + per-strategy backtest slots."""
+        return self.strategies.snapshot()
+
+    def set_strategy_enabled(self, strategy_id: str, enabled: bool) -> dict[str, Any]:
+        result = self.strategies.set_enabled(strategy_id, enabled)
+        if result.get("ok"):
+            self.audit.log_action(
+                "strategy_toggle",
+                {"id": strategy_id, "enabled": enabled},
+            )
+            self.bus.publish(
+                "strategy_toggle",
+                {"id": strategy_id, "enabled": enabled},
+            )
+        return {
+            **result,
+            "step": "7.4",
+            "strategies": self.strategy_management(),
+        }
 
     def manual_close_position(self, position_id: str) -> dict[str, Any]:
         """Close entire paper position at mark — never invent fills."""
@@ -947,6 +983,7 @@ class CoreOrchestrator:
         cc = self.control_center()
         analysis_page = self.ai_analysis_page()
         live_trading = self.live_trading_page()
+        strategy_mgmt = self.strategy_management()
         with self._lock:
             return {
                 "ok": True,
@@ -979,6 +1016,7 @@ class CoreOrchestrator:
                 "control_center": cc,
                 "ai_analysis": analysis_page,
                 "live_trading": live_trading,
+                "strategy_management": strategy_mgmt,
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),
@@ -1015,6 +1053,15 @@ class CoreOrchestrator:
                 return {"ok": False, "error": "wait_only"}
             if rep.get("signal_cancelled"):
                 return {"ok": False, "error": "signal_cancelled_data_quality"}
+            smatch = rep.get("strategy_match") or self.strategies.match_report(rep)
+            if smatch.get("blocked_by_disabled_strategies"):
+                return {
+                    "ok": False,
+                    "error": "strategy_disabled",
+                    "step": "7.4",
+                    "strategy_match": smatch,
+                    "assumed_success": False,
+                }
             from ai_futures_pro.scanner.rank import score_trade_worthiness
 
             worth = score_trade_worthiness(rep)
