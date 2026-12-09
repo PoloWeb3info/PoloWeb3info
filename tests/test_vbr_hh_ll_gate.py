@@ -119,10 +119,10 @@ def test_lh_break_misses_when_higher_hh_exists() -> None:
     assert any(m.get("kind") == "hh_ll" for m in snap.markers)
 
 
-def test_extreme_unlabeled_places_when_no_hh() -> None:
-    """JUP-style: no HH label in lookback — extreme swing + vol≥1.5× places (no MISS)."""
+def test_no_hh_does_not_place_on_lh_or_extreme() -> None:
+    """No HH → wait (no BUY place on LH/extreme). Also no false MISS."""
     rows = _flat(55, base=95.0)
-    _carve_high(rows, 30, 100.0)  # only swing high → unlabeled (not HH)
+    _carve_high(rows, 30, 100.0)  # only swing high → unlabeled / not HH
     rows.append(_c(55, 99.5, 100.8, 99.2, 100.04, v=400))
     snap = compute_breakout_retest(
         rows,
@@ -136,12 +136,18 @@ def test_extreme_unlabeled_places_when_no_hh() -> None:
         min_break_atr=0.0,
         require_hh_ll=True,
     )
-    assert snap.ok is True, (snap.reason, snap.rejects, snap.notes)
-    assert snap.reason == "vbr_strong_break"
-    assert snap.side == "BUY"
+    assert snap.ok is False, (snap.reason, snap.rejects, snap.notes)
+    assert snap.reason != "vbr_strong_break"
     assert "MISS" not in [m.get("text") for m in snap.markers]
-    assert any(m.get("text") == "ENTRY" for m in snap.markers)
-    assert "hh_fallback_extreme" in snap.notes
+    assert not any(m.get("text") == "ENTRY" for m in snap.markers)
+    assert "hh_fallback_extreme" not in snap.notes
+    assert "no_hh_wait_extreme_chart_only" in snap.notes or snap.reason in {
+        "vbr_waiting_break",
+        "vbr_waiting_hh_ll",
+        "vbr_waiting_retest",
+        "vbr_retest_disabled",
+        "vbr_late_pump",
+    }
 
 
 def test_ll_strong_break_sell() -> None:

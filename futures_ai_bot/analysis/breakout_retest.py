@@ -596,16 +596,15 @@ def compute_breakout_retest(
         if require_hh_ll
         else support
     )
-    # Prefer HH/LL for place; if none in lookback, use extreme swing (no false MISS like JUP LH).
+    # Place ONLY real HH (BUY) / LL (SELL). Never promote LH/HL extremes into place
+    # (VVV bug: LH break → BUY). No HH/LL → wait (not place, not false MISS).
     place_resistance = resistance
     place_support = support
     if require_hh_ll:
         if place_resistance is None and raw_resistance is not None:
-            place_resistance = raw_resistance
-            base_notes.append("hh_fallback_extreme")
+            base_notes.append("no_hh_wait_extreme_chart_only")
         if place_support is None and raw_support is not None:
-            place_support = raw_support
-            base_notes.append("ll_fallback_extreme")
+            base_notes.append("no_ll_wait_extreme_chart_only")
 
     # Strong-break: only while the *forming* candle is the break candle (same bar).
     # Next candle after close → no ENTRY from this path.

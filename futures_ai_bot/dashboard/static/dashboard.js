@@ -438,6 +438,26 @@
       no_ll_support: { icon: "LL", cls: "wait", text: "No prior LL in lookback" },
       hh_ll_gate: { icon: "HH", cls: "ok", text: "HH/LL structure gate on" },
       hh_ll_ok: { icon: "HH", cls: "ok", text: "Broke prior HH/LL — place path ok" },
+      no_hh_wait_extreme_chart_only: {
+        icon: "HH",
+        cls: "wait",
+        text: "No HH — wait (LH/extreme not a BUY place)",
+      },
+      no_ll_wait_extreme_chart_only: {
+        icon: "LL",
+        cls: "wait",
+        text: "No LL — wait (HL/extreme not a SELL place)",
+      },
+      hh_fallback_extreme: {
+        icon: "HH",
+        cls: "wait",
+        text: "Legacy LH fallback removed — need real HH",
+      },
+      ll_fallback_extreme: {
+        icon: "LL",
+        cls: "wait",
+        text: "Legacy HL fallback removed — need real LL",
+      },
       strong_break_entry: { icon: "VB", cls: "ok", text: "Break entry path (tight SL)" },
       same_candle_only: {
         icon: "VB",
