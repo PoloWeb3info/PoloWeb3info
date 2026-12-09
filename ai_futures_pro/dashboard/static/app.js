@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 5.3 · Trade Decision (Strong / Qualified / Watch / No Trade)", 12, 18);
+  ctx.fillText("Step 5.4 · AI Models (Rule · ML · Ensemble · Calibrated P ≠ score)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -104,7 +104,15 @@ function renderDetail(state) {
   const should = r.should_trade ? "SHOULD TRADE" : "watch/idle";
   const aiTot = r.setup_score ?? r.ai_score?.total ?? r.scoring?.total ?? r.score;
   const cls = r.classification_label || r.classification || "—";
-  $("decision").textContent = `${r.decision} · ${cls} · AI ${Number(aiTot || 0).toFixed(1)} · ${r.timeframe} · step ${r.step || "5.3"} · ${should}`;
+  const rawP = r.raw_probability ?? r.model_prediction?.raw_probability;
+  const calP = r.calibrated_probability ?? r.model_prediction?.calibrated_probability;
+  const pBit =
+    calP != null
+      ? `calP ${(Number(calP) * 100).toFixed(0)}%`
+      : rawP != null
+        ? `rawP ${(Number(rawP) * 100).toFixed(0)}% (uncal)`
+        : "P—";
+  $("decision").textContent = `${r.decision} · ${cls} · AI ${Number(aiTot || 0).toFixed(1)} · ${pBit} · ${r.timeframe} · step ${r.step || "5.4"} · ${should}`;
   $("confirms").innerHTML = (r.confirmations || [])
     .map((c) => `<span class="${c.ok ? "ok" : ""}">${c.name}${c.ok ? " ✓" : ""}</span>`)
     .join("");
@@ -410,6 +418,33 @@ function renderDetail(state) {
     $("tdNote").textContent = td.note
       || "Step 5.3 · Initial thresholds pending backtest before live · output schema example shape";
   }
+  const models = r.ai_models || {};
+  const primary = r.model_prediction || models.primary || {};
+  const mRule = (models.models || {}).rule_based || {};
+  const mMl = (models.models || {}).machine_learning || {};
+  const mEns = (models.models || {}).ensemble || {};
+  if ($("modelBox")) {
+    const calTxt =
+      primary.calibrated_probability != null
+        ? `${(Number(primary.calibrated_probability) * 100).toFixed(1)}%`
+        : "unavailable (need history)";
+    $("modelBox").innerHTML = [
+      ["Rule raw P", mRule.raw_probability != null ? `${(Number(mRule.raw_probability) * 100).toFixed(1)}%` : "—"],
+      ["ML raw P", mMl.raw_probability != null ? `${(Number(mMl.raw_probability) * 100).toFixed(1)}%` : "—"],
+      ["Ensemble raw P", mEns.raw_probability != null ? `${(Number(mEns.raw_probability) * 100).toFixed(1)}%` : "—"],
+      ["Calibrated P", calTxt],
+      ["Calibrated?", primary.calibrated ? "YES" : "NO"],
+      ["Win P = score?", "NO"],
+      ["Ens decision", mEns.decision || primary.decision || "—"],
+      ["ML trained?", mMl.trained ? "YES" : "engineering weights"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("modelNote")) {
+    $("modelNote").textContent = models.note
+      || "Step 5.4 · Rule + ML + Ensemble · calibrated P = historical bucket hit-rate · score ≠ win probability";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -432,6 +467,13 @@ function renderDetail(state) {
       ai_score: ai,
       trade_decision: tdOut,
       classification: r.classification,
+      ai_models: {
+        primary,
+        rule: mRule,
+        ml: mMl,
+        ensemble: mEns,
+        calibration: models.calibration,
+      },
       confirm_score: r.confirm_score,
       signal_cancelled: r.signal_cancelled,
       risk_class: r.risk_class,
@@ -492,7 +534,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 5} · step 5.3 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 5} · step 5.4 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);

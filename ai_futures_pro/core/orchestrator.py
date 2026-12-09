@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.5.3"
+    VERSION = "0.5.4"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -61,6 +61,9 @@ class CoreOrchestrator:
             coinglass_api_key=settings.coinglass_api_key,
             ttl_sec=float(settings.futures_intel_interval_sec),
         )
+        from ai_futures_pro.models.engine import AIModelEngine
+
+        self.ai_models = AIModelEngine(data_dir=settings.data_dir)
         self.decision = AIDecisionEngine(
             min_confirmations=settings.min_confirmations,
             candle=self.candles,
@@ -68,6 +71,7 @@ class CoreOrchestrator:
             price_action=self.price_action,
             liquidity=self.liquidity,
             order_flow=self.order_flow,
+            ai_models=self.ai_models,
         )
         self.risk = RiskEngine(
             capital=settings.initial_capital_usdt,
@@ -122,6 +126,11 @@ class CoreOrchestrator:
             "Market-Wide Scanner 5.1": "ai_market_wide_scanner_v1",
             "AI Scoring 5.2": "ai_scoring_model_v1",
             "Trade Decision 5.3": "ai_trade_decision_v1",
+            "AI Model 5.4": "ai_model_stack_v1",
+            "Rule-based Engine": "rule_based_engine_v1",
+            "ML Setup Classifier": "ml_setup_classifier_v1",
+            "Ensemble Engine": "ensemble_engine_v1",
+            "Probability Calibration": "calibration_store_v1",
             "Coin Scanner": "ai_market_wide_scanner_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,

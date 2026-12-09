@@ -74,7 +74,7 @@ def test_decision_exposes_heatmap_layer():
     series = CandleEngine().parse("BTCUSDT", "15m", rows)
     rep = AIDecisionEngine(min_confirmations=3).evaluate(series)
     assert "4.3" in rep["steps"]
-    assert rep["step"] in {"4.3", "4.4", "5", "5.1", "5.2", "5.3"}
+    assert rep["step"] in {"4.3", "4.4", "5", "5.1", "5.2", "5.3", "5.4"}
     heat = rep["liquidation_heatmap"]
     assert heat["places_trade"] is False
     assert heat["data_quality"]["is_real_exchange_liq_book"] is False

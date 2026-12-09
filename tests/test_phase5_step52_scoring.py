@@ -103,7 +103,7 @@ def test_decision_engine_attaches_ai_score():
         px = c
     series = CandleEngine().parse("SOLUSDT", "15m", rows)
     rep = AIDecisionEngine(min_confirmations=3).evaluate(series)
-    assert rep["step"] in {"5.2", "5.3"}
+    assert rep["step"] in {"5.2", "5.3", "5.4"}
     assert "ai_score" in rep
     assert rep["ai_score"]["engine"] == "ai_scoring_model_v1"
     assert rep["score"] == rep["ai_score"]["total"]

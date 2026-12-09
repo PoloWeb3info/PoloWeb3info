@@ -60,6 +60,7 @@ class AIDecisionEngine:
         price_action: PriceActionEngine | None = None,
         liquidity: LiquidityEngine | None = None,
         order_flow: OrderFlowEngine | None = None,
+        ai_models: Any | None = None,
     ):
         self.min_confirmations = min_confirmations
         self.candle = candle or CandleEngine()
@@ -67,6 +68,7 @@ class AIDecisionEngine:
         self.price_action = price_action or PriceActionEngine()
         self.liquidity = liquidity or LiquidityEngine()
         self.order_flow = order_flow or OrderFlowEngine()
+        self.ai_models = ai_models
 
     def evaluate(
         self,
@@ -505,9 +507,27 @@ class AIDecisionEngine:
                 worth["why_not"] = why_not
         out["trade_worthiness"] = worth
         out["should_trade"] = worth.get("should_trade")
+
+        # Step 5.4 — Rule / ML / Ensemble + calibrated probability
+        if self.ai_models is not None:
+            model_out = self.ai_models.predict(out)
+        else:
+            from ai_futures_pro.models.engine import AIModelEngine
+
+            model_out = AIModelEngine().predict(out)
+        out["ai_models"] = model_out
+        out["model_prediction"] = model_out.get("primary")
+        out["raw_probability"] = (model_out.get("primary") or {}).get("raw_probability")
+        out["calibrated_probability"] = (model_out.get("primary") or {}).get(
+            "calibrated_probability"
+        )
+        out["probability_calibrated"] = bool(
+            (model_out.get("primary") or {}).get("calibrated")
+        )
+
         out["engine"] = "ai_decision_v5_phase5"
         out["phase"] = 5
-        out["step"] = "5.3"
+        out["step"] = "5.4"
         out["steps"] = [
             "3.1",
             "3.2",
@@ -522,6 +542,7 @@ class AIDecisionEngine:
             "5.1",
             "5.2",
             "5.3",
+            "5.4",
         ]
         out["rules"] = [
             "pattern_alone_never_places",
@@ -540,5 +561,7 @@ class AIDecisionEngine:
             "interval_or_select_never_every_tick",
             "engineering_weights_pending_oos_training",
             "classification_thresholds_pending_backtest",
+            "score_is_not_win_probability",
+            "calibrated_probability_requires_historical_outcomes",
         ]
         return out

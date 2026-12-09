@@ -85,7 +85,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase5_ai_scanner_decision",
-        "step": "5.3",
+        "step": "5.4",
         "steps": [
             "3.1",
             "3.2",
@@ -100,6 +100,7 @@ def health() -> dict:
             "5.1",
             "5.2",
             "5.3",
+            "5.4",
         ],
         "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
@@ -140,7 +141,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 5,
         "version": st.get("version"),
-        "step": "5.3",
+        "step": "5.4",
         "steps": [
             "3.1",
             "3.2",
@@ -155,6 +156,7 @@ def architecture(
             "5.1",
             "5.2",
             "5.3",
+            "5.4",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -193,6 +195,13 @@ def architecture(
             },
             "threshold_type": "initial_pending_backtest",
             "rule": "classification_thresholds_pending_backtest",
+        },
+        "ai_models": {
+            "engine": "ai_model_stack_v1",
+            "types": ["rule_based", "machine_learning", "ensemble"],
+            "rule": "score_is_not_win_probability",
+            "calibration": "historical_bucket_hit_rate",
+            "note": "Calibrated P requires historical outcomes — raw model P ≠ win probability",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

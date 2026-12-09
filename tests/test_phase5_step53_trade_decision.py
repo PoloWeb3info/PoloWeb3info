@@ -106,7 +106,7 @@ def test_decision_engine_exposes_trade_decision():
         px = c
     series = CandleEngine().parse("BTCUSDT", "15m", rows)
     rep = AIDecisionEngine(min_confirmations=3).evaluate(series)
-    assert rep["step"] == "5.3"
+    assert rep["step"] in {"5.3", "5.4"}
     assert "trade_decision" in rep
     assert "classification" in rep
     out = rep["trade_decision"]["output"]
