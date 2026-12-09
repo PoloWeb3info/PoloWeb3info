@@ -108,11 +108,17 @@ def _build_findings(report: dict[str, Any]) -> list[str]:
     ms = report.get("market_structure") or report.get("structure") or {}
     event = str(ms.get("event") or ms.get("last_event") or "").upper()
     flags = ms.get("flags") or {}
-    if event == "BOS" or flags.get("bos") or flags.get("BOS"):
+    if "BOS" in event or flags.get("bos") or flags.get("BOS"):
         bias = _bias_label(ms.get("bias"))
-        add(f"{bias} BOS detected" if bias not in {"Unknown", "Range"} else "BOS detected")
-    if event == "CHOCH" or flags.get("choch") or flags.get("CHoCH"):
-        add("CHoCH detected")
+        pretty = (ms.get("event") or "BOS").replace("_", " ")
+        add(
+            f"{bias} {pretty} detected"
+            if bias not in {"Unknown", "Range"}
+            else f"{pretty} detected"
+        )
+    if "CHOCH" in event or flags.get("choch") or flags.get("CHoCH"):
+        pretty = (ms.get("event") or "CHoCH").replace("_", " ")
+        add(f"{pretty} detected")
 
     liq = report.get("liquidity") or {}
     sc = liq.get("structure_confirmation") or {}
@@ -235,45 +241,109 @@ def _candle_inspector(
     }
 
 
+def _bos_choch_display(ms: dict[str, Any], mtf: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Human label for BOS/CHoCH — events are BOS_up/BOS_down/CHoCH_* not bare 'BOS'."""
+    flags = ms.get("flags") or {}
+    raw = ms.get("event") or ms.get("last_event") or ms.get("structure_event")
+    source = "primary"
+    if not raw:
+        # Prefer HTF→LTF readings that already computed structure_event
+        for reading in (mtf or {}).get("readings") or []:
+            if not isinstance(reading, dict):
+                continue
+            cand = reading.get("structure_event") or reading.get("event")
+            if cand:
+                raw = cand
+                source = f"mtf:{reading.get('timeframe') or reading.get('tf') or '?'}"
+                break
+    if not raw and flags.get("choch"):
+        raw = "CHoCH"
+        source = "flags"
+    elif not raw and flags.get("bos"):
+        raw = "BOS"
+        source = "flags"
+    if not raw:
+        for lab in reversed(list(ms.get("labels") or [])[-8:]):
+            s = str(lab).upper()
+            if "CHOCH" in s or "BOS" in s:
+                raw = str(lab)
+                source = "labels"
+                break
+
+    label = None
+    kind = None
+    direction = None
+    if raw:
+        token = str(raw).strip()
+        label = token.replace("_", " ")
+        up = token.upper()
+        if "CHOCH" in up:
+            kind = "CHoCH"
+        elif "BOS" in up:
+            kind = "BOS"
+        if up.endswith("_UP") or up.endswith(" UP") or up.endswith("UP"):
+            direction = "up"
+        elif up.endswith("_DOWN") or up.endswith(" DOWN") or up.endswith("DOWN"):
+            direction = "down"
+
+    return {
+        "event": raw,
+        "label": label,
+        "kind": kind,
+        "direction": direction,
+        "bias": ms.get("bias"),
+        "flags": flags,
+        "source": source if raw else None,
+        "continuation": ms.get("continuation"),
+        "reversal": ms.get("reversal"),
+        "range": ms.get("range") or ms.get("in_range"),
+    }
+
+
 def _market_structure_viewer(report: dict[str, Any]) -> dict[str, Any]:
     ms = report.get("market_structure") or report.get("structure") or {}
-    liq = report.get("liquidity") or {}
-    sm = report.get("smart_money") or {}
+    # Detail payload sometimes nests PA structure under layers
+    if not ms.get("event") and not ms.get("flags"):
+        layers = report.get("layers") or {}
+        pa = layers.get("price_action") or {}
+        ms = pa.get("market_structure") or pa.get("structure") or ms
+    liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
+    sm = report.get("smart_money") or (report.get("layers") or {}).get("smart_money") or {}
+    mtf = report.get("multi_timeframe") or (report.get("layers") or {}).get("multi_timeframe") or {}
+    levels = ms.get("levels") or {}
     pivots = ms.get("pivots") or ms.get("swings") or []
-    swing_high = None
-    swing_low = None
+    swing_high = levels.get("last_hh") or levels.get("last_lh")
+    swing_low = levels.get("last_ll") or levels.get("last_hl")
     for p in pivots[-12:]:
         if not isinstance(p, dict):
             continue
         kind = str(p.get("kind") or "").upper()
         if kind in {"HH", "LH", "SWING_HIGH"} or "high" in kind.lower():
-            swing_high = p.get("price")
+            swing_high = p.get("price") if p.get("price") is not None else swing_high
         if kind in {"HL", "LL", "SWING_LOW"} or "low" in kind.lower():
-            swing_low = p.get("price")
+            swing_low = p.get("price") if p.get("price") is not None else swing_low
 
+    bos = _bos_choch_display(ms if isinstance(ms, dict) else {}, mtf if isinstance(mtf, dict) else {})
     return {
-        "bos_choch": {
-            "event": ms.get("event") or ms.get("last_event"),
-            "bias": ms.get("bias"),
-            "flags": ms.get("flags") or {},
-            "continuation": ms.get("continuation"),
-            "reversal": ms.get("reversal"),
-            "range": ms.get("range") or ms.get("in_range"),
-        },
+        "bos_choch": bos,
         "swing_high_low": {
-            "swing_high": swing_high or (liq.get("buy_side_liquidity") or {}).get("price"),
-            "swing_low": swing_low or (liq.get("sell_side_liquidity") or {}).get("price"),
+            "swing_high": swing_high
+            or (liq.get("buy_side_liquidity") or {}).get("price")
+            or (liq.get("buy_side_liquidity") or {}).get("level"),
+            "swing_low": swing_low
+            or (liq.get("sell_side_liquidity") or {}).get("price")
+            or (liq.get("sell_side_liquidity") or {}).get("level"),
             "pivots_tail": pivots[-8:] if isinstance(pivots, list) else [],
         },
-        "order_blocks": (sm.get("order_blocks") or liq.get("order_blocks") or [])[-4:],
-        "fvg": (sm.get("fair_value_gaps") or liq.get("fair_value_gaps") or [])[-4:],
+        "order_blocks": (sm.get("order_blocks") or liq.get("order_blocks") or [])[-6:],
+        "fvg": (sm.get("fair_value_gaps") or liq.get("fair_value_gaps") or [])[-6:],
         "liquidity_levels": {
             "buy_side": sm.get("buy_side_liquidity") or liq.get("buy_side_liquidity"),
             "sell_side": sm.get("sell_side_liquidity") or liq.get("sell_side_liquidity"),
             "supply_zone": sm.get("supply_zone") or liq.get("supply_zone"),
             "demand_zone": sm.get("demand_zone") or liq.get("demand_zone"),
             "premium_discount": sm.get("premium_discount") or liq.get("premium_discount"),
-            "sweeps": liq.get("sweeps") or [],
+            "sweeps": liq.get("sweeps") or sm.get("sweeps") or [],
         },
     }
 

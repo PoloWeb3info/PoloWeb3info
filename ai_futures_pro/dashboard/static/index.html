@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=17" />
+  <link rel="stylesheet" href="/static/app.css?v=18" />
 </head>
 <body>
   <div id="login" class="panel login">
@@ -148,38 +148,48 @@
           </div>
           <p id="aaDisclaimer" class="aa-disclaimer muted"></p>
 
-          <div class="aa-columns">
-            <div>
-              <h3>Multi-Timeframe</h3>
-              <table class="aa-table" id="aaMtf">
-                <thead><tr><th>Timeframe</th><th>Direction</th></tr></thead>
-                <tbody></tbody>
-              </table>
-            </div>
-            <div>
-              <h3>Analysis Findings</h3>
-              <ul class="aa-findings" id="aaFindings"></ul>
+          <div class="aa-section">
+            <div class="aa-columns">
+              <div>
+                <h3>Multi-Timeframe</h3>
+                <table class="aa-table" id="aaMtf">
+                  <thead><tr><th>Timeframe</th><th>Direction</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div>
+                <h3>Analysis Findings</h3>
+                <ul class="aa-findings" id="aaFindings"></ul>
+              </div>
             </div>
           </div>
 
-          <h3>Candle Inspector</h3>
-          <div id="aaCandle" class="anatomy-grid"></div>
+          <div class="aa-section">
+            <h3>Candle Inspector</h3>
+            <div id="aaCandle" class="anatomy-grid"></div>
+          </div>
 
-          <h3>Market Structure Viewer</h3>
-          <div id="aaStructure" class="anatomy-grid"></div>
-          <div id="aaStructureLists" class="aa-lists"></div>
+          <div class="aa-section">
+            <h3>Market Structure Viewer</h3>
+            <div id="aaStructure" class="anatomy-grid"></div>
+            <div id="aaStructureLists" class="aa-lists"></div>
+          </div>
 
-          <h3>Futures Intelligence</h3>
-          <div id="aaFutures" class="anatomy-grid"></div>
+          <div class="aa-section">
+            <h3>Futures Intelligence</h3>
+            <div id="aaFutures" class="anatomy-grid"></div>
+          </div>
 
-          <h3>AI Explanation</h3>
-          <div id="aaExplain" class="aa-explain"></div>
+          <div class="aa-section">
+            <h3>AI Explanation</h3>
+            <div id="aaExplain" class="aa-explain"></div>
+          </div>
         </section>
-<section class="anatomy-panel" aria-label="Candle anatomy">
+<section class="anatomy-panel aa-deep" aria-label="Candle anatomy">
           <h3>Candle Anatomy (Step 3.1)</h3>
           <div id="anatomyBox" class="anatomy-grid"></div>
           <h3>Patterns</h3>
-          <div id="patternBox"></div>
+          <div id="patternBox" class="aa-pattern-row"></div>
           <p id="patternNote" class="muted"></p>
           <h3>Market Structure (Step 3.2)</h3>
           <div id="structureBox" class="anatomy-grid"></div>
@@ -210,7 +220,7 @@
           <p id="scoreNote" class="muted"></p>
           <h3>Trade Decision (Step 5.3)</h3>
           <div id="tdBox" class="anatomy-grid"></div>
-          <pre id="tdOutput" class="muted" style="white-space:pre-wrap;font-size:0.8rem"></pre>
+          <pre id="tdOutput" class="muted aa-pre"></pre>
           <p id="tdNote" class="muted"></p>
           <h3>AI Models (Step 5.4)</h3>
           <div id="modelBox" class="anatomy-grid"></div>
@@ -636,6 +646,6 @@
   </div>
 </div>
   <script src="https://s3.tradingview.com/tv.js"></script>
-  <script src="/static/app.js?v=40"></script>
+  <script src="/static/app.js?v=41"></script>
 </body>
 </html>

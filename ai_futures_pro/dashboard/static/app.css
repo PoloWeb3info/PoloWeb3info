@@ -179,17 +179,101 @@
   content: "– ";
   color: var(--accent);
 }
+.aa-section {
+  margin: 0 0 .85rem;
+  padding: .85rem .9rem .95rem;
+  border: 1px solid var(--line);
+  background:
+    linear-gradient(180deg, color-mix(in oklab, var(--surface) 70%, transparent), transparent 42%),
+    var(--bg1);
+}
+.aa-section > h3 {
+  margin: 0 0 .55rem;
+  font-family: var(--display);
+  font-size: .95rem;
+}
 .aa-lists {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: .45rem;
-  margin-bottom: .75rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .65rem;
+  margin: .15rem 0 0;
   font-size: .78rem;
   color: var(--muted);
+  overflow: hidden;
 }
-.aa-lists div {
+.aa-struct-col {
   border: 1px solid var(--line);
-  padding: .4rem .5rem;
+  background: var(--surface);
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.aa-struct-col-head {
+  padding: .45rem .55rem;
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--bg1) 65%, var(--surface));
+}
+.aa-struct-list {
+  list-style: none;
+  margin: 0;
+  padding: .35rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  max-height: 11.5rem;
+  overflow: auto;
+}
+.aa-struct-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: .4rem .5rem;
+  align-items: start;
+  padding: .4rem .45rem;
+  border: 1px solid color-mix(in oklab, var(--line) 80%, transparent);
+  background: var(--bg1);
+  min-width: 0;
+}
+.aa-struct-item.muted {
+  display: block;
+  color: var(--muted);
+  font-size: .78rem;
+}
+.aa-side {
+  display: inline-block;
+  padding: .12rem .4rem;
+  font-size: .65rem;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.aa-side.bull, .aa-struct-item.bull .aa-side {
+  color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
+  background: color-mix(in oklab, #d8f0e4 70%, transparent);
+}
+.aa-side.bear, .aa-struct-item.bear .aa-side {
+  color: var(--bad);
+  border-color: color-mix(in oklab, var(--bad) 40%, var(--line));
+  background: color-mix(in oklab, #f8d9d6 70%, transparent);
+}
+.aa-struct-meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--ink);
+  font-size: .78rem;
+  line-height: 1.35;
+}
+@media (max-width: 900px) {
+  .aa-lists { grid-template-columns: 1fr; }
 }
 .aa-explain {
   display: grid;
@@ -757,13 +841,17 @@
 }
 .anatomy-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   gap: .45rem;
   margin-bottom: .85rem;
 }
-.anatomy-grid div {
+.anatomy-grid div,
+.anatomy-grid .aa-metric {
   border: 1px solid var(--line);
-  padding: .4rem .5rem;
+  padding: .45rem .5rem;
+  background: var(--bg1);
+  min-width: 0;
+  overflow: hidden;
 }
 .anatomy-grid span {
   display: block;
@@ -771,9 +859,41 @@
   font-size: .68rem;
   text-transform: uppercase;
   letter-spacing: .06em;
+  margin-bottom: .2rem;
 }
 .anatomy-grid strong {
-  font-size: .9rem;
+  display: block;
+  font-size: .88rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+.anatomy-grid strong.bull { color: var(--accent); }
+.anatomy-grid strong.bear { color: var(--bad); }
+.anatomy-grid strong.LONG { color: var(--accent); }
+.anatomy-grid strong.SHORT { color: var(--bad); }
+.anatomy-grid strong.WAIT { color: var(--warn); }
+.aa-pattern-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-bottom: .35rem;
+}
+.aa-pre {
+  white-space: pre-wrap;
+  font-size: .8rem;
+  max-height: 12rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  padding: .55rem .65rem;
+  background: var(--surface);
+}
+.aa-deep h3 {
+  margin-top: 1rem;
+}
+.aa-deep h3:first-child {
+  margin-top: 0;
 }
 .arch-map {
   margin: 1rem 1.5rem 0;

@@ -210,20 +210,18 @@ function renderDetail(state) {
   const patterns = r.patterns || [];
   const pc = r.pattern_context || {};
   if ($("anatomyBox")) {
-    $("anatomyBox").innerHTML = [
-      ["Open", anatomy.open],
-      ["High", anatomy.high],
-      ["Low", anatomy.low],
-      ["Close", anatomy.close],
-      ["Body", anatomy.body],
-      ["Upper Wick", anatomy.upper_wick],
-      ["Lower Wick", anatomy.lower_wick],
-      ["Range", anatomy.range],
-      ["Volume", anatomy.volume],
-      ["Side", anatomy.side],
-    ]
-      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
-      .join("");
+    $("anatomyBox").innerHTML = _cells([
+      ["Open", fmtPx(anatomy.open)],
+      ["High", fmtPx(anatomy.high)],
+      ["Low", fmtPx(anatomy.low)],
+      ["Close", fmtPx(anatomy.close)],
+      ["Body", fmtPx(anatomy.body, 8)],
+      ["Upper Wick", fmtPx(anatomy.upper_wick, 8)],
+      ["Lower Wick", fmtPx(anatomy.lower_wick, 8)],
+      ["Range", fmtPx(anatomy.range, 8)],
+      ["Volume", fmtVol(anatomy.volume)],
+      ["Side", anatomy.side || "—", sideClass(anatomy.side)],
+    ]);
   }
   if ($("patternBox")) {
     $("patternBox").innerHTML = patterns.length
@@ -244,20 +242,22 @@ function renderDetail(state) {
   const levels = ms.levels || {};
   const flags = ms.flags || {};
   if ($("structureBox")) {
-    $("structureBox").innerHTML = [
-      ["Bias", ms.bias],
-      ["Regime", ms.regime],
-      ["Event", ms.event || "—"],
-      ["Trend", ms.trend_state],
-      ["HH", levels.last_hh],
-      ["HL", levels.last_hl],
-      ["LH", levels.last_lh],
-      ["LL", levels.last_ll],
-      ["ATR", ms.atr != null ? Number(ms.atr).toFixed(6) : "—"],
-      ["Labels", (ms.labels || []).slice(-6).join(" ")],
-    ]
-      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
-      .join("");
+    const ev =
+      ms.event ||
+      (flags.choch ? "CHoCH" : flags.bos ? "BOS" : null) ||
+      "—";
+    $("structureBox").innerHTML = _cells([
+      ["Bias", ms.bias || "—", sideClass(ms.bias)],
+      ["Regime", ms.regime || "—"],
+      ["Event", String(ev).replace(/_/g, " "), sideClass(String(ev))],
+      ["Trend", ms.trend_state || "—"],
+      ["HH", fmtPx(levels.last_hh)],
+      ["HL", fmtPx(levels.last_hl)],
+      ["LH", fmtPx(levels.last_lh)],
+      ["LL", fmtPx(levels.last_ll)],
+      ["ATR", fmtPx(ms.atr, 8)],
+      ["Labels", (ms.labels || []).slice(-6).join(" ") || "—"],
+    ]);
   }
   if ($("structureNote")) {
     const bits = [];
@@ -784,15 +784,82 @@ function setCcMoney(id, v) {
   el.className = pnlClass(v);
 }
 
+function fmtPx(v, maxDigits = 6) {
+  if (v == null || v === "") return "—";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  const abs = Math.abs(n);
+  if (abs === 0) return "0";
+  let d = 4;
+  if (abs >= 1000) d = 2;
+  else if (abs >= 1) d = 4;
+  else if (abs >= 0.01) d = 5;
+  else d = Math.min(Math.max(maxDigits, 6), 8);
+  return n.toFixed(d);
+}
+
+function fmtVol(v) {
+  if (v == null || v === "") return "—";
+  const n = Number(v);
+  if (Number.isNaN(n)) return String(v);
+  if (Math.abs(n) >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (Math.abs(n) >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function sideClass(side) {
+  const s = String(side || "").toLowerCase();
+  if (s.includes("bull") || s === "long" || s === "up") return "bull";
+  if (s.includes("bear") || s === "short" || s === "down") return "bear";
+  return "neutral";
+}
+
 function _cells(rows) {
   return rows
-    .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+    .map(([k, v, cls]) => {
+      const val = v == null || v === "" ? "—" : v;
+      const c = cls ? ` class="${cls}"` : "";
+      return `<div class="aa-metric"><span>${k}</span><strong${c}>${val}</strong></div>`;
+    })
     .join("");
 }
 
 function _listBlock(title, items) {
   const lis = (items || []).map((x) => `<li>${x}</li>`).join("") || "<li>—</li>";
   return `<article><h4>${title}</h4><ul>${lis}</ul></article>`;
+}
+
+function _structureItemCard(kind, item) {
+  if (!item || typeof item !== "object") {
+    return `<li class="aa-struct-item muted">${item ?? "—"}</li>`;
+  }
+  const side = item.side || item.bias || item.direction || "—";
+  const sc = sideClass(side);
+  const top = item.top ?? item.high ?? item.price;
+  const bottom = item.bottom ?? item.low;
+  const mid = item.mid;
+  const idx = item.index != null ? `#${item.index}` : "";
+  const fill =
+    item.unfilled === true ? "unfilled" : item.unfilled === false ? "filled" : "";
+  const bits = [];
+  if (top != null && bottom != null) bits.push(`${fmtPx(bottom)} → ${fmtPx(top)}`);
+  else if (top != null) bits.push(fmtPx(top));
+  if (mid != null) bits.push(`mid ${fmtPx(mid)}`);
+  if (item.kind) bits.push(item.kind);
+  if (fill) bits.push(fill);
+  if (idx) bits.push(idx);
+  return `<li class="aa-struct-item ${sc}">
+    <span class="aa-side ${sc}">${side}</span>
+    <span class="aa-struct-meta">${bits.join(" · ") || "—"}</span>
+  </li>`;
+}
+
+function _renderStructureColumn(title, rowsHtml, emptyText) {
+  return `<div class="aa-struct-col">
+    <div class="aa-struct-col-head">${title}</div>
+    <ul class="aa-struct-list">${rowsHtml || `<li class="aa-struct-item muted">${emptyText || "None"}</li>`}</ul>
+  </div>`;
 }
 
 async function ltClose(id) {
@@ -1526,15 +1593,15 @@ function renderAiAnalysis(state) {
   const rej = ci.rejection_strength || {};
   if ($("aaCandle")) {
     $("aaCandle").innerHTML = _cells([
-      ["Open", ohlcv.open],
-      ["High", ohlcv.high],
-      ["Low", ohlcv.low],
-      ["Close", ohlcv.close],
-      ["Volume", ohlcv.volume],
-      ["Body %", bw.body_pct != null ? `${bw.body_pct}%` : "—"],
-      ["Upper wick %", bw.upper_wick_pct != null ? `${bw.upper_wick_pct}%` : "—"],
-      ["Lower wick %", bw.lower_wick_pct != null ? `${bw.lower_wick_pct}%` : "—"],
-      ["Rel volume", vc.rel_volume],
+      ["Open", fmtPx(ohlcv.open)],
+      ["High", fmtPx(ohlcv.high)],
+      ["Low", fmtPx(ohlcv.low)],
+      ["Close", fmtPx(ohlcv.close)],
+      ["Volume", fmtVol(ohlcv.volume)],
+      ["Body %", bw.body_pct != null ? `${Number(bw.body_pct).toFixed(1)}%` : "—"],
+      ["Upper wick %", bw.upper_wick_pct != null ? `${Number(bw.upper_wick_pct).toFixed(1)}%` : "—"],
+      ["Lower wick %", bw.lower_wick_pct != null ? `${Number(bw.lower_wick_pct).toFixed(1)}%` : "—"],
+      ["Rel volume", vc.rel_volume != null ? `${Number(vc.rel_volume).toFixed(2)}x` : "—"],
       ["Patterns", (ci.pattern_detection || []).join(", ") || "—"],
       ["Formation", ci.candle_formation_time || "—"],
       ["Rejection", rej.type === "none" ? "none" : `${rej.type} · ${rej.strength_pct ?? "—"}%`],
@@ -1545,25 +1612,71 @@ function renderAiAnalysis(state) {
   const bos = msv.bos_choch || {};
   const swings = msv.swing_high_low || {};
   const liq = msv.liquidity_levels || {};
+  const bosLabel =
+    bos.label ||
+    (bos.event ? String(bos.event).replace(/_/g, " ") : null) ||
+    (bos.kind ? bos.kind : null) ||
+    "—";
+  const bosCls =
+    /choch/i.test(String(bosLabel)) || /bos/i.test(String(bosLabel))
+      ? sideClass(bos.direction || bos.bias)
+      : "";
   if ($("aaStructure")) {
     $("aaStructure").innerHTML = _cells([
-      ["BOS/CHoCH", bos.event || "—"],
-      ["Bias", bos.bias || "—"],
-      ["Swing high", swings.swing_high],
-      ["Swing low", swings.swing_low],
+      ["BOS/CHoCH", bosLabel, bosCls],
+      ["Bias", bos.bias || "—", sideClass(bos.bias)],
+      ["Swing high", fmtPx(swings.swing_high)],
+      ["Swing low", fmtPx(swings.swing_low)],
       ["Order blocks", (msv.order_blocks || []).length],
       ["FVG", (msv.fvg || []).length],
-      ["BSL", (liq.buy_side && (liq.buy_side.price || liq.buy_side.level)) || "—"],
-      ["SSL", (liq.sell_side && (liq.sell_side.price || liq.sell_side.level)) || "—"],
+      [
+        "BSL",
+        fmtPx((liq.buy_side && (liq.buy_side.price || liq.buy_side.level)) || null),
+      ],
+      [
+        "SSL",
+        fmtPx((liq.sell_side && (liq.sell_side.price || liq.sell_side.level)) || null),
+      ],
     ]);
   }
   if ($("aaStructureLists")) {
-    const ob = (msv.order_blocks || []).slice(0, 3).map((x) => JSON.stringify(x));
-    const fvg = (msv.fvg || []).slice(0, 3).map((x) => JSON.stringify(x));
-    $("aaStructureLists").innerHTML = `
-      <div><b>Order Blocks</b><br/>${ob.join("<br/>") || "—"}</div>
-      <div><b>FVG</b><br/>${fvg.join("<br/>") || "—"}</div>
-      <div><b>Sweeps</b><br/>${((liq.sweeps || []).length) || 0} events</div>`;
+    const obHtml = (msv.order_blocks || [])
+      .slice(-4)
+      .reverse()
+      .map((x) => _structureItemCard("ob", x))
+      .join("");
+    const fvgHtml = (msv.fvg || [])
+      .slice(-4)
+      .reverse()
+      .map((x) => _structureItemCard("fvg", x))
+      .join("");
+    const sweeps = liq.sweeps || [];
+    const sweepHtml = sweeps.length
+      ? sweeps
+          .slice(-4)
+          .reverse()
+          .map((s) => {
+            if (typeof s === "string") {
+              return `<li class="aa-struct-item"><span class="aa-struct-meta">${s}</span></li>`;
+            }
+            const side = s.side || s.kind || "sweep";
+            const px = s.price ?? s.level ?? s.swept_level;
+            return `<li class="aa-struct-item ${sideClass(side)}">
+              <span class="aa-side ${sideClass(side)}">${side}</span>
+              <span class="aa-struct-meta">${fmtPx(px)}${s.confirmed ? " · confirmed" : ""}</span>
+            </li>`;
+          })
+          .join("")
+      : "";
+    $("aaStructureLists").innerHTML = [
+      _renderStructureColumn("Order Blocks", obHtml, "No order blocks"),
+      _renderStructureColumn("FVG", fvgHtml, "No fair value gaps"),
+      _renderStructureColumn(
+        "Sweeps",
+        sweepHtml,
+        sweeps.length ? `${sweeps.length} events` : "0 events"
+      ),
+    ].join("");
   }
 
   const fi = page.futures_intelligence || {};
