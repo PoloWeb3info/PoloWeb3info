@@ -16,7 +16,11 @@ MAX_TRADE_CANDIDATES = 3  # $300 paper capital — few concurrent ideas
 def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
     """Score one evaluated symbol for whether it should be traded."""
     decision = report.get("decision") or "WAIT"
-    score = float(report.get("score") or 0)
+    ai = report.get("ai_score") or report.get("scoring") or {}
+    if isinstance(ai, dict) and ai.get("total") is not None:
+        score = float(ai.get("total") or 0)
+    else:
+        score = float(report.get("score") or 0)
     cancelled = bool(report.get("signal_cancelled") or (report.get("data_quality") or {}).get("cancel_signal"))
     risk_class = report.get("risk_class") or "none"
     mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
@@ -96,6 +100,7 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
         "priority": round(priority, 3),
         "decision": decision,
         "score": score,
+        "ai_score_total": score if isinstance(ai, dict) and ai.get("total") is not None else None,
         "risk_class": risk_class,
         "alignment": alignment,
         "gates": gates,
@@ -121,6 +126,7 @@ def select_trade_candidates(
             "symbol": row.get("symbol"),
             "decision": row.get("decision"),
             "score": row.get("score"),
+            "ai_score": row.get("ai_score") or row.get("scoring"),
             "priority": tw.get("priority"),
             "should_trade": tw.get("should_trade"),
             "risk_class": tw.get("risk_class") or row.get("risk_class"),
@@ -138,7 +144,7 @@ def select_trade_candidates(
     candidates.sort(key=lambda x: float(x.get("priority") or 0), reverse=True)
     selected = candidates[: max(0, max_candidates)]
     return {
-        "step": "5",
+        "step": "5.2",
         "engine": "ai_scanner_decision_v1",
         "trade_candidates": selected,
         "rejected_count": len(rejected),
@@ -146,5 +152,6 @@ def select_trade_candidates(
         "max_candidates": max_candidates,
         "idle": len(selected) == 0,
         "rule": "scan_ne_take_trades_idle_days_valid",
+        "scoring": "ai_scoring_model_v1_engineering_weights",
         "note": "এখানে Bot সিদ্ধান্ত নেয় কোন Coin-এ Trade করা উচিত — quiet day-এ খালি তালিকা বৈধ",
     }

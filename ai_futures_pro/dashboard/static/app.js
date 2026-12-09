@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 5.1 · Market-Wide Scanner (10 filters → Top 5–10)", 12, 18);
+  ctx.fillText("Step 5.2 · AI Scoring (engineering weights · not P&L proven)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -102,7 +102,8 @@ function renderDetail(state) {
   }
   const r = d.report;
   const should = r.should_trade ? "SHOULD TRADE" : "watch/idle";
-  $("decision").textContent = `${r.decision} · score ${r.score} · ${r.timeframe} · step ${r.step || "5"} · ${should}`;
+  const aiTot = r.ai_score?.total ?? r.scoring?.total ?? r.score;
+  $("decision").textContent = `${r.decision} · AI ${Number(aiTot || 0).toFixed(1)} · ${r.timeframe} · step ${r.step || "5.2"} · ${should}`;
   $("confirms").innerHTML = (r.confirmations || [])
     .map((c) => `<span class="${c.ok ? "ok" : ""}">${c.name}${c.ok ? " ✓" : ""}</span>`)
     .join("");
@@ -354,6 +355,29 @@ function renderDetail(state) {
     $("dqNote").textContent = dq.note
       || "Step 4.4 · Missing critical futures data → cancel signal · never invent fills";
   }
+  const ai = r.ai_score || r.scoring || {};
+  const cats = ai.categories || {};
+  if ($("scoreBox")) {
+    const rows = [
+      ["AI Total", ai.total != null ? Number(ai.total).toFixed(1) : "—"],
+      ["Confirm score", r.confirm_score != null ? Number(r.confirm_score).toFixed(1) : "—"],
+      ["Weight type", ai.weight_type || "engineering_initial"],
+      ["P&L proven?", ai.not_profitability_proven === false ? "YES" : "NO"],
+    ];
+    Object.values(cats).forEach((c) => {
+      rows.push([
+        `${c.label || "?"} (${c.weight})`,
+        c.raw != null ? `${Number(c.raw).toFixed(0)} → ${Number(c.contribution).toFixed(1)}` : "—",
+      ]);
+    });
+    $("scoreBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("scoreNote")) {
+    $("scoreNote").textContent = ai.note
+      || "Step 5.2 · Engineering weights (not profitability-proven) · trainable via OOS later";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -373,6 +397,8 @@ function renderDetail(state) {
       special_signals: sig,
       liquidation_heatmap: heat,
       data_quality: dq,
+      ai_score: ai,
+      confirm_score: r.confirm_score,
       signal_cancelled: r.signal_cancelled,
       risk_class: r.risk_class,
       reasons: r.reasons,
@@ -432,7 +458,7 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 5} · step 5.1 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
+      : `Phase ${state.phase || 5} · step 5.2 · ${state.architecture} · ${state.detail?.engine || "ai_decision_v5_phase5"} · cache ${(state.storage || {}).cache?.backend} · db ${(state.storage || {}).db?.backend}`;
   }
   renderArch(state);
   renderTradeCandidates(tc, state.selected);

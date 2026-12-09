@@ -66,7 +66,7 @@ def test_select_trade_candidates_idle_and_cap():
         },
     ]
     sel = select_trade_candidates(rows, max_candidates=MAX_TRADE_CANDIDATES)
-    assert sel["step"] == "5"
+    assert sel["step"] in {"5", "5.2"}
     assert sel["idle"] is False
     assert sel["candidate_count"] == 1
     assert sel["trade_candidates"][0]["symbol"] == "AAAUSDT"
@@ -90,7 +90,8 @@ def test_decision_exposes_should_trade():
     series = CandleEngine().parse("SOLUSDT", "15m", rows)
     rep = AIDecisionEngine(min_confirmations=3).evaluate(series)
     assert rep["phase"] == 5
-    assert rep["step"] == "5"
+    assert rep["step"] in {"5", "5.2"}
+    assert "ai_score" in rep
     assert "should_trade" in rep
     assert "trade_worthiness" in rep
     assert "scan_ne_take_trades_idle_days_valid" in rep["rules"]

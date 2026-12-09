@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.5.1"
+    VERSION = "0.5.2"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -120,6 +120,7 @@ class CoreOrchestrator:
             "AI Decision Engine": self.decision.name,
             "AI Scanner 5": "ai_market_wide_scanner_v1",
             "Market-Wide Scanner 5.1": "ai_market_wide_scanner_v1",
+            "AI Scoring 5.2": "ai_scoring_model_v1",
             "Coin Scanner": "ai_market_wide_scanner_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,

@@ -214,11 +214,13 @@ class SelectiveScanner:
         selection = {
             **selection,
             "step": "5.1",
+            "scoring_step": "5.2",
             "filters": FILTER_NAMES,
             "filter_board": board,
             "eligible_pairs": eligible_pairs,
             "filtered_out": len(failed),
             "rule": "market_wide_ten_filters_then_top_5_10",
+            "scoring": "ai_scoring_model_v1_engineering_weights",
         }
 
         return ScanResult(
@@ -339,8 +341,11 @@ class SelectiveScanner:
             "pattern_context": r.get("pattern_context")
             or (layers.get("candle_behavior") or {}).get("pattern_context"),
             "psychology": r.get("psychology"),
+            "ai_score": r.get("ai_score") or r.get("scoring"),
+            "scoring": r.get("scoring") or r.get("ai_score"),
+            "confirm_score": r.get("confirm_score"),
             "layers": layers,
-            "step": "5.1",
+            "step": "5.2",
             "pass": pass_name,
             "phase": 5,
         }

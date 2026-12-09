@@ -436,13 +436,29 @@ class AIDecisionEngine:
         out["data_quality"] = dq
         out["risk_class"] = mtf_cls.get("risk_class")
         out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
+
+        # Confirm-derived score kept for audit; Step 5.2 AI model becomes primary score
+        confirm_score = min(99.0, float(score) + boost)
+        out["confirm_score"] = confirm_score
+        out["decision"] = decision
+        out["signal_cancelled"] = signal_cancelled
+
+        from ai_futures_pro.decision.scoring import compute_ai_score
+
+        ai_score = compute_ai_score(out, decision=decision)
+        out["ai_score"] = ai_score
+        out["scoring"] = ai_score
+        out["score"] = float(ai_score["total"])
+
         # Phase 5 — attach trade-worthiness for scanner selection
         from ai_futures_pro.scanner.rank import score_trade_worthiness
 
         worth = score_trade_worthiness(
             {
                 "decision": decision,
-                "score": min(99.0, float(score) + boost),
+                "score": out["score"],
+                "confirm_score": confirm_score,
+                "ai_score": ai_score,
                 "signal_cancelled": signal_cancelled,
                 "risk_class": mtf_cls.get("risk_class"),
                 "multi_timeframe": mtf,
@@ -456,8 +472,21 @@ class AIDecisionEngine:
         out["should_trade"] = worth.get("should_trade")
         out["engine"] = "ai_decision_v5_phase5"
         out["phase"] = 5
-        out["step"] = "5"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3", "4.4", "5"]
+        out["step"] = "5.2"
+        out["steps"] = [
+            "3.1",
+            "3.2",
+            "3.3",
+            "3.4",
+            "3.5",
+            "4.1",
+            "4.2",
+            "4.3",
+            "4.4",
+            "5",
+            "5.1",
+            "5.2",
+        ]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
@@ -473,5 +502,6 @@ class AIDecisionEngine:
             "no_estimate_fill_for_missing_futures_data",
             "scan_ne_take_trades_idle_days_valid",
             "interval_or_select_never_every_tick",
+            "engineering_weights_pending_oos_training",
         ]
         return out
