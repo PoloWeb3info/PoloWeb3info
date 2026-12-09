@@ -1024,21 +1024,25 @@ class BotHub:
                     ),
                 )
 
-        # Anti tip-chase: HH overrun + 5m range/RSI/cool-down (buy-high lose pattern)
-        extension_meta: dict[str, Any] = {"enabled": True}
-        if decision.ok and decision.side in {"BUY", "SELL"} and level_px_gate > 0 and mark > 0:
+        # High-reversal analysis for chart + place (always compute when side+level)
+        extension_meta: dict[str, Any] = {"enabled": True, "ok": None, "reason": "idle"}
+        max_ext_pct = float(getattr(settings, "vbr_max_extension_pct", 0.25) or 0.25)
+        side_hr = (
+            decision.side
+            if decision.side in {"BUY", "SELL"}
+            else (vbr.side if vbr.side in {"BUY", "SELL"} else None)
+        )
+        if side_hr in {"BUY", "SELL"} and level_px_gate > 0 and mark > 0:
             from futures_ai_bot.analysis.vbr_extension import vbr_high_reversal_gate
 
             rows_5m = await self._paced_public_klines(sym, "5m", limit=80)
             candles_5m = parse_kline_rows(rows_5m)
             ext_gate = vbr_high_reversal_gate(
-                side=decision.side,  # type: ignore[arg-type]
+                side=side_hr,  # type: ignore[arg-type]
                 mark=mark,
                 level_px=level_px_gate,
                 candles_5m=candles_5m,
-                max_extension_pct=float(
-                    getattr(settings, "vbr_max_extension_pct", 0.25) or 0.25
-                ),
+                max_extension_pct=max_ext_pct,
                 range_lookback=int(getattr(settings, "vbr_range_lookback", 20) or 20),
                 range_top_pct=float(
                     getattr(settings, "vbr_range_extreme_pct", 15.0) or 15.0
@@ -1067,9 +1071,11 @@ class BotHub:
             )
             extension_meta = {
                 "enabled": True,
+                "side": side_hr,
                 **ext_gate.as_dict(),
             }
-            if not ext_gate.ok:
+            # Only hard-block when a live place decision was otherwise ready
+            if decision.ok and not ext_gate.ok:
                 from dataclasses import replace as dc_replace
 
                 decision = dc_replace(
@@ -1094,6 +1100,44 @@ class BotHub:
                     ),
                     cool_down=(ext_gate.metrics or {}).get("cool_down") or {},
                 )
+
+        # Chart-facing analysis pack (sticky trend + high-reversal + guide lines)
+        ext_cap_buy = (
+            round(level_px_gate * (1.0 + max_ext_pct / 100.0), 10)
+            if level_px_gate > 0
+            else None
+        )
+        ext_cap_sell = (
+            round(level_px_gate * (1.0 - max_ext_pct / 100.0), 10)
+            if level_px_gate > 0
+            else None
+        )
+        chart_analysis: dict[str, Any] = {
+            "mode": trend_mode,
+            "bias_15m": tf_trend_a.bias,
+            "bias_30m": tf_trend_b.bias,
+            "structure_15m": tf_trend_a.structure,
+            "structure_30m": tf_trend_b.structure,
+            "guard_15m": tf_trend_a.guard,
+            "guard_30m": tf_trend_b.guard,
+            "high_reversal_ok": extension_meta.get("ok"),
+            "high_reversal_reason": extension_meta.get("reason"),
+            "rsi": ((extension_meta.get("metrics") or {}).get("rsi") or {}).get("rsi"),
+            "range_pos_pct": ((extension_meta.get("metrics") or {}).get("range") or {}).get(
+                "range_pos_pct"
+            ),
+            "extension_pct": ((extension_meta.get("metrics") or {}).get("extension") or {}).get(
+                "extension_pct"
+            ),
+            "max_extension_pct": max_ext_pct,
+            "lines": {
+                "ext_cap_buy": ext_cap_buy,
+                "ext_cap_sell": ext_cap_sell,
+                "guard_15m": tf_trend_a.guard,
+                "guard_30m": tf_trend_b.guard,
+                "level": level_px_gate if level_px_gate > 0 else None,
+            },
+        }
 
         # Optional legacy ±% place band (OFF by default — instant place on 1m)
         if (
@@ -1349,6 +1393,7 @@ class BotHub:
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
             "mtf_trend": mtf_trend_meta,
             "high_reversal": extension_meta,
+            "chart_analysis": chart_analysis,
             "trend_lines": trend_lines,
             "tf_4h_character": None,
             "tf_reg_character": None,

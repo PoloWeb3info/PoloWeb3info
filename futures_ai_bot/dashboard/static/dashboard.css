@@ -421,6 +421,48 @@ button.pair-chip:hover { border-color: var(--accent); }
 .chart-legend .sw.sl { background: #f07178; height: 3px; width: 12px; }
 .chart-legend .sw.tp { background: #3ecf8e; height: 3px; width: 12px; }
 .chart-legend .sw.entry { background: #3d9cfd; height: 3px; width: 12px; border-style: dotted; }
+.chart-legend .sw.ext { background: #e5a84b; height: 3px; width: 12px; border-style: dashed; }
+.chart-legend .sw.guard { background: #c678dd; height: 3px; width: 12px; border-style: dashed; }
+.tv-chart-wrap {
+  position: relative;
+}
+.chart-analysis {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 5;
+  min-width: 190px;
+  max-width: min(280px, 55%);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(94, 129, 172, 0.45);
+  background: rgba(12, 17, 23, 0.88);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: #c8d0da;
+}
+.chart-analysis .ca-title {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8b9bb0;
+  margin-bottom: 6px;
+}
+.chart-analysis .ca-row {
+  margin: 3px 0;
+  font-variant-numeric: tabular-nums;
+}
+.chart-analysis .ca-row b { color: #e8eef6; font-weight: 650; }
+.chart-analysis .ok { color: #3ecf8e; }
+.chart-analysis .wait { color: #e5a84b; }
+.chart-analysis .bad { color: #f07178; }
+.chart-analysis .bull { color: #3ecf8e; }
+.chart-analysis .bear { color: #f07178; }
+.chart-analysis .flat { color: #94a3b8; }
 
 .chart-switch { display: grid; gap: 8px; margin-bottom: 8px; }
 .pair-tabs {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Futures AI Dashboard</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=34" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=35" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -111,8 +111,10 @@
             <h2 id="chart-title">Chart · BTCUSDT</h2>
             <div id="chart-legend" class="chart-legend" title="Analysis colours">
               <span class="leg"><i class="sw reg"></i>HH/LL</span>
-              <span class="leg"><i class="sw reg30"></i>15m EMA</span>
-              <span class="leg"><i class="sw stoch-k"></i>30m EMA</span>
+              <span class="leg"><i class="sw reg30"></i>15m</span>
+              <span class="leg"><i class="sw stoch-k"></i>30m</span>
+              <span class="leg"><i class="sw ext"></i>Ext cap</span>
+              <span class="leg"><i class="sw guard"></i>Guard</span>
               <span class="leg"><i class="sw entry"></i>Entry</span>
               <span class="leg"><i class="sw sl"></i>SL</span>
               <span class="leg"><i class="sw tp"></i>TP</span>
@@ -143,7 +145,17 @@
               <span id="hud-mark">Mark —</span>
             </div>
           </div>
-          <div id="tv-chart" class="tv-chart"></div>
+          <div class="tv-chart-wrap">
+            <div id="chart-analysis" class="chart-analysis" hidden>
+              <div class="ca-title">Live analysis</div>
+              <div class="ca-row" id="ca-trend">Trend —</div>
+              <div class="ca-row" id="ca-structure">Structure —</div>
+              <div class="ca-row" id="ca-high">High-rev —</div>
+              <div class="ca-row" id="ca-metrics">RSI · range · ext —</div>
+              <div class="ca-row" id="ca-place">Place —</div>
+            </div>
+            <div id="tv-chart" class="tv-chart"></div>
+          </div>
           <div id="session-stats" class="session-stats">
             <span class="stat"><b id="stat-open">0</b> open</span>
             <span class="stat"><b id="stat-upnl">$0</b> uPnL</span>
@@ -297,6 +309,6 @@
     </footer>
   </div>
 
-  <script src="/static/dashboard.js?v=131"></script>
+  <script src="/static/dashboard.js?v=132"></script>
 </body>
 </html>

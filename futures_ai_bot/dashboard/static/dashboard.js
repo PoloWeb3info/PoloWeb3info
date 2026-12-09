@@ -19,7 +19,11 @@
   let hudEntryLine = null;
   let hudSlLine = null;
   let hudTpLine = null;
+  let analysisExtLine = null;
+  let analysisGuard15Line = null;
+  let analysisGuard30Line = null;
   let lastHudSig = "";
+  let lastChartAnalysisSig = "";
   let userPinnedView = false; // true after manual pan/zoom — stop auto fitContent
   let ignoreRangeEvent = false;
   let chartBootstrapped = false;
@@ -1613,6 +1617,18 @@
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 6)}</span>
         <span class="meta-pill"><span class="reason-ico">T</span>15m ${(a.trend_bias_15m || (a.mtf_trend && a.mtf_trend.bias_a) || "—")}</span>
         <span class="meta-pill"><span class="reason-ico">T</span>30m ${(a.trend_bias_30m || (a.mtf_trend && a.mtf_trend.bias_b) || "—")}</span>
+        <span class="meta-pill"><span class="reason-ico">H</span>High-rev ${
+          a.chart_analysis && a.chart_analysis.high_reversal_ok === true
+            ? "OK"
+            : a.chart_analysis && a.chart_analysis.high_reversal_ok === false
+              ? humanReason(a.chart_analysis.high_reversal_reason || "wait")
+              : "—"
+        }</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>RSI ${
+          a.chart_analysis && a.chart_analysis.rsi != null
+            ? fmtNum(a.chart_analysis.rsi, 1)
+            : "—"
+        }</span>
       </div>
       <div class="meta-row">
         <span class="meta-pill"><span class="reason-ico">🛡</span>SL ${vbr.sl != null ? fmtNum(vbr.sl, 6) : "—"}</span>
@@ -1649,6 +1665,7 @@
     </div>`;
     banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
     banner.className = "why-banner " + (place ? "ok" : "no");
+    renderChartAnalysis(a);
   }
 
   function renderSignals(rows) {
@@ -2443,6 +2460,156 @@
     lastHudSig = "";
   }
 
+  function clearAnalysisLines() {
+    if (!candleSeries) {
+      analysisExtLine = analysisGuard15Line = analysisGuard30Line = null;
+      lastChartAnalysisSig = "";
+      return;
+    }
+    [analysisExtLine, analysisGuard15Line, analysisGuard30Line].forEach((line) => {
+      if (!line) return;
+      try { candleSeries.removePriceLine(line); } catch (_) {}
+    });
+    analysisExtLine = analysisGuard15Line = analysisGuard30Line = null;
+    lastChartAnalysisSig = "";
+  }
+
+  function upsertAnalysisLine(existing, price, color, title) {
+    if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) {
+      if (existing && candleSeries) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+      return null;
+    }
+    const px = Number(price);
+    if (existing) {
+      try {
+        existing.applyOptions({ price: px, color, title });
+        return existing;
+      } catch (_) {
+        try { candleSeries.removePriceLine(existing); } catch (_) {}
+      }
+    }
+    return candleSeries.createPriceLine({
+      price: px,
+      color,
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title,
+    });
+  }
+
+  function biasClass(b) {
+    if (b === "bullish") return "bull";
+    if (b === "bearish") return "bear";
+    return "flat";
+  }
+
+  function biasArrow(b) {
+    if (b === "bullish") return "↑";
+    if (b === "bearish") return "↓";
+    return "·";
+  }
+
+  function renderChartAnalysis(a) {
+    const box = $("chart-analysis");
+    if (!box) return;
+    const focus = String(chartSymbol() || state?.controls?.symbol || "").toUpperCase();
+    const aSym = String((a && a.symbol) || "").toUpperCase();
+    if (!a || (aSym && focus && aSym !== focus)) {
+      box.hidden = true;
+      clearAnalysisLines();
+      return;
+    }
+    box.hidden = false;
+    const ca = a.chart_analysis || {};
+    const mt = a.mtf_trend || {};
+    const hr = a.high_reversal || {};
+    const d = a.decision || {};
+    const b15 = ca.bias_15m || a.trend_bias_15m || mt.bias_a || "—";
+    const b30 = ca.bias_30m || a.trend_bias_30m || mt.bias_b || "—";
+    const mode = ca.mode || mt.mode || "structure";
+    const s15 = ca.structure_15m || (mt.tf_a_detail && mt.tf_a_detail.structure) || "—";
+    const s30 = ca.structure_30m || (mt.tf_b_detail && mt.tf_b_detail.structure) || "—";
+    const hrOk = ca.high_reversal_ok != null ? ca.high_reversal_ok : hr.ok;
+    const hrReason = ca.high_reversal_reason || hr.reason || "—";
+    const rsi = ca.rsi != null ? ca.rsi : ((hr.metrics || {}).rsi || {}).rsi;
+    const rangePos =
+      ca.range_pos_pct != null
+        ? ca.range_pos_pct
+        : ((hr.metrics || {}).range || {}).range_pos_pct;
+    const extPct =
+      ca.extension_pct != null
+        ? ca.extension_pct
+        : ((hr.metrics || {}).extension || {}).extension_pct;
+    const place = !!d.ok;
+
+    const trendEl = $("ca-trend");
+    if (trendEl) {
+      trendEl.innerHTML =
+        `Trend <b class="${biasClass(b15)}">15m ${biasArrow(b15)}</b> · ` +
+        `<b class="${biasClass(b30)}">30m ${biasArrow(b30)}</b> · ${mode}`;
+    }
+    const stEl = $("ca-structure");
+    if (stEl) {
+      stEl.innerHTML =
+        `Structure <b>${s15 || "—"}</b> / <b>${s30 || "—"}</b>` +
+        (ca.guard_15m != null ? ` · g15 ${fmtNum(ca.guard_15m, 6)}` : "") +
+        (ca.guard_30m != null ? ` · g30 ${fmtNum(ca.guard_30m, 6)}` : "");
+    }
+    const hiEl = $("ca-high");
+    if (hiEl) {
+      const cls = hrOk === true ? "ok" : hrOk === false ? "wait" : "flat";
+      hiEl.innerHTML = `High-rev <b class="${cls}">${
+        hrOk === true ? "OK" : hrOk === false ? "WAIT" : "—"
+      }</b> · ${humanReason(hrReason)}`;
+    }
+    const metEl = $("ca-metrics");
+    if (metEl) {
+      metEl.innerHTML =
+        `RSI <b>${rsi != null ? fmtNum(rsi, 1) : "—"}</b> · ` +
+        `range <b>${rangePos != null ? fmtNum(rangePos, 0) + "%" : "—"}</b> · ` +
+        `ext <b>${extPct != null ? fmtNum(extPct, 3) + "%" : "—"}</b>` +
+        (ca.max_extension_pct != null ? ` / ${fmtNum(ca.max_extension_pct, 2)}%` : "");
+    }
+    const plEl = $("ca-place");
+    if (plEl) {
+      plEl.innerHTML = place
+        ? `<b class="ok">PLACE</b> · ${humanReason(d.reason)}`
+        : `<b class="wait">WAIT</b> · ${humanReason(d.reason || a.status || "—")}`;
+    }
+
+    const lines = ca.lines || {};
+    const side = String(hr.side || (a.vbr && a.vbr.side) || d.side || "").toUpperCase();
+    let extPx = null;
+    if (side === "BUY") extPx = lines.ext_cap_buy;
+    else if (side === "SELL") extPx = lines.ext_cap_sell;
+    else extPx = lines.ext_cap_buy || lines.ext_cap_sell;
+    const sig = `${extPx}:${lines.guard_15m}:${lines.guard_30m}:${side}`;
+    if (candleSeries) {
+      analysisExtLine = upsertAnalysisLine(
+        analysisExtLine,
+        extPx,
+        "#e5a84b",
+        side === "SELL" ? "EXT↓" : "EXT↑"
+      );
+      analysisGuard15Line = upsertAnalysisLine(
+        analysisGuard15Line,
+        lines.guard_15m,
+        "#c678dd",
+        "G15"
+      );
+      analysisGuard30Line = upsertAnalysisLine(
+        analysisGuard30Line,
+        lines.guard_30m,
+        "#a78bfa",
+        "G30"
+      );
+      lastChartAnalysisSig = sig;
+    }
+  }
+
   function upsertHudLine(existing, price, color, title) {
     if (!candleSeries || !Number.isFinite(Number(price)) || Number(price) <= 0) {
       if (existing) {
@@ -2554,6 +2721,7 @@
     priceLines = [];
     markPriceLine = null;
     clearHudLines();
+    clearAnalysisLines();
   }
 
   function toTvTime(t) {
@@ -2825,11 +2993,25 @@
       priceLines.forEach((line) => {
         if (line === markPriceLine) return;
         if (line === hudEntryLine || line === hudSlLine || line === hudTpLine) return;
+        if (
+          line === analysisExtLine ||
+          line === analysisGuard15Line ||
+          line === analysisGuard30Line
+        )
+          return;
         try {
           candleSeries.removePriceLine(line);
         } catch (_) {}
       });
-      priceLines = [markPriceLine, hudEntryLine, hudSlLine, hudTpLine].filter(Boolean);
+      priceLines = [
+        markPriceLine,
+        hudEntryLine,
+        hudSlLine,
+        hudTpLine,
+        analysisExtLine,
+        analysisGuard15Line,
+        analysisGuard30Line,
+      ].filter(Boolean);
       lastMarkerSig = markerSig;
     }
 
@@ -2924,6 +3106,11 @@
         reg30DownSeries.applyOptions({ title: "", lastValueVisible: false });
       } catch (_) {}
       lastRegSig = regSig;
+    }
+
+    // Keep on-chart analysis overlay in sync with focused pair
+    if (focusAnalysis && Object.keys(focusAnalysis).length) {
+      renderChartAnalysis(focusAnalysis);
     }
 
     // Auto-fit only on first paint / TF-symbol change — never while user has panned
