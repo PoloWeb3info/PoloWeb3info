@@ -280,6 +280,28 @@ function renderDetail(state) {
     $("sigNote").textContent = sig.note
       || "Step 4.2 · Price+OI / Funding crowding = context only · never alone LONG/SHORT";
   }
+  const heat = r.liquidation_heatmap || (r.layers || {}).liquidation_heatmap || {};
+  const heatEx = heat.example || {};
+  const heatA = heat.assessment || {};
+  const heatR = heat.reversal || {};
+  if ($("heatBox")) {
+    $("heatBox").innerHTML = [
+      ["Price", heatEx.current_price ?? heat.price ?? "—"],
+      ["Up zone", heatEx.upside_liquidity_zone ?? (heat.nearest_up || {}).price ?? "—"],
+      ["Down zone", heatEx.downside_liquidity_zone ?? (heat.nearest_down || {}).price ?? "—"],
+      ["Hunt dir", heatA.likely_direction || "—"],
+      ["Sweep P", heatA.sweep_probability != null ? heatA.sweep_probability : "—"],
+      ["Sweep seen", heatR.sweep_detected ? "YES" : "NO"],
+      ["Reversal", heatR.reversal_ready ? "confirmed" : "waiting"],
+      ["Real book?", (heat.data_quality || {}).is_real_exchange_liq_book ? "YES" : "NO (estimated)"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("heatNote")) {
+    $("heatNote").textContent = heat.disclaimer
+      || "Step 4.3 · Estimated/modelled heatmap ≠ full exchange liquidation order book";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -297,6 +319,7 @@ function renderDetail(state) {
       futures_intel: fi,
       futures_data: fd,
       special_signals: sig,
+      liquidation_heatmap: heat,
       risk_class: r.risk_class,
       reasons: r.reasons,
       structure: r.structure,

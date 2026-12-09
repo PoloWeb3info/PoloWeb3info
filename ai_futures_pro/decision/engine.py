@@ -8,6 +8,7 @@ from ai_futures_pro.analysis.candle_behavior import HTF_MAP, analyze_candle_beha
 from ai_futures_pro.analysis.candle_engine import CandleReport, analyze_symbol
 from ai_futures_pro.analysis.multi_timeframe import analyze_multi_timeframe
 from ai_futures_pro.candles.engine import CandleEngine, CandleSeries
+from ai_futures_pro.futures_intel.heatmap import build_liquidation_heatmap
 from ai_futures_pro.liquidity.engine import LiquidityEngine
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
 from ai_futures_pro.price_action.engine import PriceActionEngine
@@ -300,6 +301,57 @@ class AIDecisionEngine:
             boost += 2
             reasons.append("price_oi_new_shorts_context")
 
+        # Step 4.3 liquidation heatmap — estimated magnets; never places alone
+        atr_now = float(
+            (tech.get("indicators") or {}).get("atr14")
+            or (tech.get("atr") if isinstance(tech.get("atr"), (int, float)) else 0)
+            or (closed.closes[-1] * 0.01 if closed.closes else 0)
+        )
+        fund_rate = None
+        if isinstance(fi.get("funding"), dict):
+            fund_rate = fi["funding"].get("last_funding_rate")
+        heatmap = build_liquidation_heatmap(
+            float(closed.closes[-1]) if closed.closes else 0.0,
+            atr=atr_now,
+            highs=list(closed.highs),
+            lows=list(closed.lows),
+            bsl_level=(liq.get("buy_side_liquidity") or {}).get("level"),
+            ssl_level=(liq.get("sell_side_liquidity") or {}).get("level"),
+            structure=structure,
+            special_signals=special,
+            funding_rate=fund_rate,
+            sweeps=liq.get("sweeps") or [],
+            structure_confirmation=sc,
+            coinglass_heatmap=(fi.get("coinglass") or {}).get("liquidation_heatmap")
+            if isinstance(fi.get("coinglass"), dict)
+            else None,
+        )
+        assess = heatmap.get("assessment") or {}
+        rev = heatmap.get("reversal") or {}
+        confs.append(
+            {
+                "name": "liquidation_heatmap",
+                "ok": False,
+                "detail": (
+                    f"dir={assess.get('likely_direction')} "
+                    f"sweep_p={assess.get('sweep_probability')} "
+                    f"reversal_ready={rev.get('reversal_ready')} "
+                    f"(estimated_not_real_book)"
+                ),
+            }
+        )
+        # Soft context only when already sided + reversal ready after sweep
+        if decision == "LONG" and rev.get("reversal_ready") and any(
+            s.get("side") == "bullish_sweep" for s in (liq.get("sweeps") or [])
+        ):
+            boost += 3
+            reasons.append("heatmap_ssl_sweep_reversal_context")
+        if decision == "SHORT" and rev.get("reversal_ready") and any(
+            s.get("side") == "bearish_sweep" for s in (liq.get("sweeps") or [])
+        ):
+            boost += 3
+            reasons.append("heatmap_bsl_sweep_reversal_context")
+
         out["confirmations"] = confs
         out["decision"] = decision
         out["score"] = min(99.0, float(score) + boost)
@@ -326,6 +378,7 @@ class AIDecisionEngine:
             "futures_intel": fi,
             "futures_data": fi.get("fields") or {},
             "special_signals": special,
+            "liquidation_heatmap": heatmap,
             "candle_closed": closed.closed,
             "htf": {
                 "timeframe": HTF_MAP.get(closed.timeframe, "1h"),
@@ -345,12 +398,13 @@ class AIDecisionEngine:
         out["futures_intel"] = fi
         out["futures_data"] = fi.get("fields") or {}
         out["special_signals"] = special
+        out["liquidation_heatmap"] = heatmap
         out["risk_class"] = mtf_cls.get("risk_class")
         out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
         out["engine"] = "ai_decision_v4_phase4"
         out["phase"] = 4
-        out["step"] = "4.2"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2"]
+        out["step"] = "4.3"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
@@ -361,6 +415,7 @@ class AIDecisionEngine:
             "mtf_hierarchy_1d_4h_1h_15m_5m",
             "futures_data_alone_never_places",
             "special_signals_are_context_not_entry",
+            "heatmap_estimated_not_real_liq_book",
             "interval_or_select_never_every_tick",
         ]
         return out

@@ -85,8 +85,8 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase4_futures_data",
-        "step": "4.2",
-        "steps": ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2"],
+        "step": "4.3",
+        "steps": ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3"],
         "schedule_policy": "candle_close_event_interval",
         "db_namespace": settings.db_namespace,
         "app_root": str(settings.app_root),
@@ -126,8 +126,8 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 4,
         "version": st.get("version"),
-        "step": "4.2",
-        "steps": ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2"],
+        "step": "4.3",
+        "steps": ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1", "4.2", "4.3"],
         "components": st.get("architecture_map"),
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),
@@ -166,6 +166,16 @@ def architecture(
                 "Funding very negative → short crowding risk",
             ],
             "rule": "special_signals_are_context_not_entry",
+        },
+        "liquidation_heatmap": {
+            "identifies": [
+                "upside_liquidity_zone",
+                "downside_liquidity_zone",
+                "sweep_probability",
+                "reversal_confirmation_after_sweep",
+            ],
+            "rule": "heatmap_estimated_not_real_liq_book",
+            "disclaimer": "CoinGlass/modelled heatmap ≠ full real exchange liquidation order book",
         },
         "candle_analysis": {
             "anatomy_fields": [
