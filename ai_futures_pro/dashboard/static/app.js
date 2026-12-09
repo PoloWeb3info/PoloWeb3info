@@ -41,9 +41,11 @@ function toBinancePair(symbol) {
   s = s.replace(/[^A-Z0-9]/g, "");
   // Undo mangled remount: BINANCEBTCUSDTP / BINANCEBTCUSDTPUSDT
   s = s.replace(/^BINANCE/, "");
-  if (s.endsWith("PUSDT")) s = s.slice(0, -5) + "USDT"; // XXXPUSDT → XXXUSDT
-  else if (s.endsWith("USDTP")) s = s.slice(0, -1); // BTCUSDTP → BTCUSDT
+  s = s.replace(/PUSDT$/, "USDT"); // BTCUSDTPUSDT → BTCUSDT
+  s = s.replace(/USDTP$/, "USDT"); // BTCUSDTP → BTCUSDT
   if (!s.endsWith("USDT")) s = `${s}USDT`;
+  // Collapse accidental double USDT
+  s = s.replace(/USDTUSDT$/, "USDT");
   if (!/^[A-Z0-9]+USDT$/.test(s) || s === "USDT") s = "BTCUSDT";
   return s;
 }
