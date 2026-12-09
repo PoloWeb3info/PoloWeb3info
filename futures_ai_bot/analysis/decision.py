@@ -38,7 +38,7 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "VBR HH/LL + vol≥1.5× → 1m strong → place in level±0.05% only with "
+        "VBR HH/LL + vol≥1.5× → 1m strong confirm → place instantly with "
         "15m∧30m EMA50 trend. CHoCH unused. Not a profitability promise."
     )
 
@@ -55,8 +55,8 @@ def decide_from_vbr(
 ) -> TradeDecision:
     """Map a VbrSnapshot into TradeDecision (primary live path).
 
-    Live place: VBR strong-break ∧ HH/LL ∧ vol≥1.5× → 1m strong signal →
-    place only when mark is inside level ±0.05%. CHoCH unused.
+    Live place: VBR strong-break ∧ HH/LL ∧ vol≥1.5× → 1m strong confirm →
+    place immediately (optional ±% band off by default). CHoCH unused.
     """
     settings = settings or load_settings()
     vbr_dict = vbr.as_dict() if hasattr(vbr, "as_dict") else dict(vbr or {})

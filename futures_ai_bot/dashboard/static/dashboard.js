@@ -242,7 +242,7 @@
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
       regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
-      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h HH/LL+vol → 1m @ level±0.05%" },
+      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h HH/LL+vol → 1m confirm → place" },
       vbr_strong_break_1m: {
         icon: "1m",
         cls: "ok",
@@ -741,7 +741,7 @@
       return {
         step: "live",
         side,
-        note: note(side, volTxt, "1m signal · wait ±0.05% place"),
+        note: note(side, volTxt, "1m signal · place now"),
       };
     }
 
@@ -862,7 +862,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "1m signal ready — place when mark is in VBR ±0.05% + 15m∧30m trend",
+        mean: "1m confirm place-ready — 15m∧30m trend (no ±0.05% wait)",
         rows: [],
         group: "action",
       },

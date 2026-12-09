@@ -26,49 +26,40 @@ def test_decide_marks_1m_signal_ok_without_place_band() -> None:
     assert d.side == "BUY"
 
 
-def test_waiting_place_zone_still_signal_ready_semantics() -> None:
-    """Hub zeros decision.ok for place band, but signal_ready must stay true.
+def test_waiting_place_zone_only_when_band_required() -> None:
+    """Legacy ±0.05% gate only when vbr_require_place_band=True."""
+    from dataclasses import replace
 
-    Mirrors the live bug: Signal tab stayed empty while 4 pairs sat in
-    waiting_place_zone after 1m confirm + MTF aligned.
-    """
-    settings = FuturesSettings(vbr_require_choch=False, min_signal_score=80)
+    settings_off = FuturesSettings(
+        vbr_require_choch=False, vbr_require_place_band=False, min_signal_score=80
+    )
+    settings_on = replace(settings_off, vbr_require_place_band=True)
     vbr = {
         "ok": True,
         "state": "ENTRY_SIGNAL",
         "side": "BUY",
         "reason": "vbr_1m_retouch",
         "rejects": [],
-        "notes": ["signal_1m_ok", "place_when_in_0.05pct_band"],
+        "notes": ["signal_1m_ok"],
         "score": 86.0,
         "break_volume_ratio": 1.8,
         "break_time": 1_700_000_000,
         "level": {"price": 100.0},
         "signal_id": "BUY:vbr_break:1700000000",
     }
-    d = decide_from_vbr(vbr, settings=settings, now_ts=1_700_001_000)
+    d = decide_from_vbr(vbr, settings=settings_off, now_ts=1_700_001_000)
     assert d.ok is True
-    # Simulate hub place-band gate
-    from dataclasses import replace
-
-    mark = 100.72  # 0.72% away — outside ±0.05%
+    mark = 100.72
     level = 100.0
     place_pct = 0.0005
     lo = level * (1.0 - place_pct)
     hi = level * (1.0 + place_pct)
-    signal_ready = bool(d.ok and d.side in {"BUY", "SELL"})
-    if d.ok and (mark < lo or mark > hi):
-        gated = replace(
-            d,
-            ok=False,
-            reason="waiting_place_zone",
-            tier="watch",
-            rejects=("waiting_place_zone", "place_when_in_0.05pct_band"),
-            soft_notes=tuple([*d.soft_notes, "signal_1m_ok", "waiting_place_zone"]),
-        )
-    else:
-        gated = d
-    assert signal_ready is True
-    assert gated.ok is False
-    assert gated.reason == "waiting_place_zone"
-    assert "signal_1m_ok" in gated.soft_notes
+
+    def _gate(require_band: bool):
+        if require_band and d.ok and (mark < lo or mark > hi):
+            return replace(d, ok=False, reason="waiting_place_zone")
+        return d
+
+    assert _gate(settings_off.vbr_require_place_band).ok is True
+    assert _gate(settings_on.vbr_require_place_band).ok is False
+    assert _gate(settings_on.vbr_require_place_band).reason == "waiting_place_zone"

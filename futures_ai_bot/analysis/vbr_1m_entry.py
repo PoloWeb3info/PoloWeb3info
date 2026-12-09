@@ -1,8 +1,8 @@
 """VBR entry gate: strong **1m** candle for break + retouch.
 
 1h HH/LL + vol≥1.5× arms the setup.
-- Signal: fresh strong 1m candle after break / retouch (close does NOT need ±0.05%)
-- Place: only when mark is inside VBR level ±0.05% (hub place gate)
+- Signal + place: fresh strong 1m candle after break / retouch
+- Optional legacy ±% place band is off by default (hub)
 """
 
 from __future__ import annotations

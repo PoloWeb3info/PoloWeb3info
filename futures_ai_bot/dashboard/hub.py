@@ -127,8 +127,10 @@ class BotHub:
     _last_analysis_trade_ts: float = 0.0
     _last_trade_ts_by_symbol: dict[str, float] = field(default_factory=dict)
     _place_band_miss_log_ts: dict[str, float] = field(default_factory=dict)
-    # One Signal-feed push per VBR signal_id (1m confirm), even while waiting ±0.05% place
+    # One Signal-feed push per VBR signal_id (1m confirm)
     _pushed_signal_ids: set[str] = field(default_factory=set)
+    # Serialize instant place from concurrent watchlist scan
+    _instant_place_lock: asyncio.Lock | None = None
     # Legacy Reg arm slot (unused on VBR path; cleared in analyze_symbol)
     _armed_signals: dict[str, Any] = field(default_factory=dict)
     # Durable place ledger: symbol -> signal_id -> placed_at (hard one-place by default)
@@ -818,13 +820,15 @@ class BotHub:
             require_htf=bool(settings.vbr_require_htf),
             require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
         )
-        # Break + retouch both confirm on 1m strong candle — place only at VBR ±0.05%
+        # Break + retouch both confirm on 1m strong candle → place instantly
         require_1m = bool(getattr(settings, "vbr_require_1m_entry", True))
         entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "1m") or "1m")
         retouch_tf = str(getattr(settings, "vbr_retouch_confirm_tf", "1m") or "1m")
-        place_pct = max(
-            0.0005,
-            float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0,
+        require_place_band = bool(getattr(settings, "vbr_require_place_band", False))
+        place_pct = (
+            max(0.0005, float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+            if require_place_band
+            else 0.0
         )
         armed_entry = bool(
             require_1m
@@ -861,11 +865,11 @@ class BotHub:
                 ),
                 max_place_pct=place_pct,
             )
-        # Fixed % exits (user: SL 0.7% / TP 1.2%) only when mark is in place band
+        # Fixed % exits (user: SL 0.7% / TP 1.2%) as soon as 1m signal is ok
         mark_px_pre = float((candles_s[-1] or {}).get("close") or 0)
         level_px_pre = float((vbr.level or {}).get("price") or 0)
-        in_place_pre = False
-        if level_px_pre > 0 and mark_px_pre > 0:
+        in_place_pre = True
+        if require_place_band and level_px_pre > 0 and mark_px_pre > 0 and place_pct > 0:
             in_place_pre = (
                 level_px_pre * (1.0 - place_pct)
                 <= mark_px_pre
@@ -954,7 +958,7 @@ class BotHub:
             "tf_b_detail": tf_trend_b.as_dict(),
             "reason": "chart_trend",
         }
-        # 1m VBR confirm = Signal (UI feed). MTF + ±0.05% are place-only gates.
+        # 1m VBR confirm = Signal + place (MTF still a place gate when enabled).
         signal_ready = bool(decision.ok and decision.side in {"BUY", "SELL"})
         signal_side = decision.side
         signal_score = float(decision.score or 0.0)
@@ -1001,8 +1005,14 @@ class BotHub:
                     ),
                 )
 
-        # 1m signal may be ready on vbr, but place only when mark is in ±0.05%
-        if decision.ok and level_px_gate > 0 and mark > 0:
+        # Optional legacy ±% place band (OFF by default — instant place on 1m)
+        if (
+            require_place_band
+            and place_pct > 0
+            and decision.ok
+            and level_px_gate > 0
+            and mark > 0
+        ):
             lo_gate = level_px_gate * (1.0 - place_pct)
             hi_gate = level_px_gate * (1.0 + place_pct)
             if mark < lo_gate or mark > hi_gate:
@@ -1517,7 +1527,14 @@ class BotHub:
                             "why": "binance_ip_ban_wait",
                         }
                     try:
-                        return sym, await self.analyze_symbol(sym)
+                        payload = await self.analyze_symbol(sym)
+                        self.analyses[sym] = payload
+                        # Instant place on 1m confirm — don't wait for full batch
+                        if (payload.get("decision") or {}).get("ok") or payload.get(
+                            "place_ready"
+                        ):
+                            await self._place_signal_now(sym, payload)
+                        return sym, payload
                     except Exception as exc:  # noqa: BLE001
                         msg = str(exc)[:220]
                         if "http_418" in msg or "binance_ip_ban_wait" in msg or "-1003" in msg:
@@ -1556,7 +1573,7 @@ class BotHub:
                     "analyses": dict(self.analyses),
                 }
             )
-            # Place as soon as a Live decision appears in this chunk (don't wait full 200)
+            # Catch any place-ready that missed the in-flight instant path
             if live_hits:
                 await self.maybe_auto_trade_watchlist()
         finally:
@@ -2121,37 +2138,51 @@ class BotHub:
             pass
         return True
 
-    async def maybe_auto_trade_watchlist(self) -> None:
-        """Auto place when VBR retest-hold signals on any watchlist pair."""
+    def _get_instant_place_lock(self) -> asyncio.Lock:
+        if self._instant_place_lock is None:
+            self._instant_place_lock = asyncio.Lock()
+        return self._instant_place_lock
+
+    async def _place_signal_now(
+        self,
+        sym: str,
+        payload: dict[str, Any],
+        *,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Place as soon as 1m confirm is place-ready (serialized, low latency)."""
         if not self.controls.trading_enabled or self.controls.kill_switch:
-            return
+            return None
         if self.controls.mode not in {"paper", "live", "public_lead"}:
-            return
-        now = time.time()
-        for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
-            payload = self.analyses.get(sym) or {}
-            d = payload.get("decision") or {}
-            # Place only when mark is in ±0.05% (decision.ok). Signal feed is
-            # pushed earlier from analyze_symbol on 1m confirm.
-            if not d.get("ok") and not payload.get("place_ready"):
-                continue
-            side = str(d.get("side") or "").upper()
-            score = float(d.get("score") or 0)
-            if side not in {"BUY", "SELL"} or score < 80:
-                continue
-            last_ts = float(self._last_trade_ts_by_symbol.get(sym) or 0)
-            if now - last_ts < 90:
-                continue
-            # Same-side already open → skip; opposite → smart close then flip
+            return None
+        d = payload.get("decision") or {}
+        if not d.get("ok") and not payload.get("place_ready"):
+            return None
+        side = str(d.get("side") or "").upper()
+        score = float(d.get("score") or 0)
+        if side not in {"BUY", "SELL"} or score < 80:
+            return None
+        now = float(now_ts if now_ts is not None else time.time())
+        # Success cooldown only (fail clears stamp for immediate retry)
+        last_ok = float(self._last_trade_ts_by_symbol.get(sym) or 0)
+        if last_ok > 0 and (now - last_ok) < 90:
+            return None
+
+        async with self._get_instant_place_lock():
+            now = time.time()
+            last_ok = float(self._last_trade_ts_by_symbol.get(sym) or 0)
+            if last_ok > 0 and (now - last_ok) < 90:
+                return None
             existing = self._open_side_for_symbol(sym)
             if existing == side:
-                continue
+                return None
             structure = (
                 (payload.get("last_event") or {}).get("event_type")
                 or payload.get("bias")
                 or "structure"
             )
             why = payload.get("why_place") or d.get("reason")
+            t0 = time.perf_counter()
             if existing and existing != side:
                 from futures_ai_bot.config import load_settings as _load_settings
 
@@ -2160,12 +2191,13 @@ class BotHub:
                         symbol=sym, reason=f"signal_flip_to_{side}", exit_side=existing
                     )
             placed_ok = False
+            result: dict[str, Any]
             if self.controls.mode in {"live", "public_lead"}:
                 result = await self.place_live_trade(
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "vbr_retest_hold"),
+                    reason=str(d.get("reason") or "vbr_1m_instant"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
@@ -2177,17 +2209,16 @@ class BotHub:
                     side=side,
                     score=score,
                     structure=str(structure),
-                    reason=str(d.get("reason") or "vbr_retest_hold"),
+                    reason=str(d.get("reason") or "vbr_1m_instant"),
                     why=str(why or ""),
                     symbol=sym,
                     mark=float(payload.get("mark") or 0) or None,
                 )
                 placed_ok = bool(isinstance(result, dict) and result.get("ok"))
-            # Only cool down after a successful place — failed lead/key checks must retry.
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if placed_ok:
-                self._last_trade_ts_by_symbol[sym] = now
-                self._last_analysis_trade_ts = now
-                # Hard one-place: consume VBR signal_id (no soft re-entry).
+                self._last_trade_ts_by_symbol[sym] = time.time()
+                self._last_analysis_trade_ts = self._last_trade_ts_by_symbol[sym]
                 from futures_ai_bot.analysis.consumed_signals import record_consumed
 
                 self.ensure_consumed_loaded()
@@ -2199,25 +2230,45 @@ class BotHub:
                     self._consumed_signals,
                     symbol=sym,
                     signal_id=str(sid) if sid else None,
-                    placed_at=now,
+                    placed_at=self._last_trade_ts_by_symbol[sym],
                 )
                 self.persist_consumed_signals()
                 await self.log_activity(
-                    f"signal_consumed {sym} id={sid or '?'} — "
-                    "one signal → one trade (no 10m re-place)",
-                    level="info",
+                    f"instant_place {sym} {side} in {elapsed_ms:.0f}ms id={sid or '?'} "
+                    "— 1m confirm → place (no ±0.05% wait)",
+                    level="trade",
                     extra={
                         "symbol": sym,
                         "signal_id": sid,
-                        "event": "signal_consumed",
-                        "placed_at": now,
+                        "event": "instant_place",
+                        "elapsed_ms": round(elapsed_ms, 1),
                         "hard_one_place": True,
-                        "cooldown_sec": 0,
                     },
                 )
             else:
-                # Brief backoff so we do not hammer Binance on hard rejects.
-                self._last_trade_ts_by_symbol[sym] = now - 60
+                # Clear so next scan can retry immediately
+                self._last_trade_ts_by_symbol.pop(sym, None)
+                await self.log_activity(
+                    f"instant_place_fail {sym} {elapsed_ms:.0f}ms "
+                    f"{(result or {}).get('reason')}",
+                    level="warn",
+                    extra={"symbol": sym, "elapsed_ms": round(elapsed_ms, 1), "result": result},
+                )
+            return result if isinstance(result, dict) else None
+
+    async def maybe_auto_trade_watchlist(self) -> None:
+        """Auto place when 1m VBR confirm is place-ready on any watchlist pair."""
+        if not self.controls.trading_enabled or self.controls.kill_switch:
+            return
+        if self.controls.mode not in {"paper", "live", "public_lead"}:
+            return
+        now = time.time()
+        for sym in list(self.controls.watchlist) or list(DEFAULT_WATCHLIST):
+            payload = self.analyses.get(sym) or {}
+            d = payload.get("decision") or {}
+            if not d.get("ok") and not payload.get("place_ready"):
+                continue
+            await self._place_signal_now(sym, payload, now_ts=now)
 
     def _open_side_for_symbol(self, symbol: str) -> str | None:
         sym = str(symbol).upper()
@@ -2461,20 +2512,21 @@ class BotHub:
         client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
         broker = LiveBroker(settings=settings, client=client, state=state)
         use_mark = float(mark or self.mark_price or self.last_price)
-        # Hard safety: live mark must sit at VBR HH/LL ±0.05% (no tip chase fill)
+        # Optional legacy ±% place band (OFF by default)
         analysis_pre = self.analyses.get(sym) or {}
         vbr_pre = analysis_pre.get("vbr") or {}
         level_pre = float((vbr_pre.get("level") or {}).get("price") or 0)
-        chase_pre = max(
-            0.0005,
-            float(getattr(load_settings(), "vbr_max_chase_pct", 0.05) or 0.05) / 100.0,
+        require_band = bool(getattr(load_settings(), "vbr_require_place_band", False))
+        chase_pre = (
+            max(0.0005, float(getattr(load_settings(), "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+            if require_band
+            else 0.0
         )
-        if level_pre > 0 and use_mark > 0:
+        if require_band and chase_pre > 0 and level_pre > 0 and use_mark > 0:
             lo_pre = level_pre * (1.0 - chase_pre)
             hi_pre = level_pre * (1.0 + chase_pre)
             if use_mark < lo_pre or use_mark > hi_pre:
                 dist_pct = abs(use_mark - level_pre) / level_pre * 100.0
-                # Rate-limit spam: same symbol place-band miss at most every 5 min
                 miss_key = f"place_band_miss:{sym}"
                 if not hasattr(self, "_place_band_miss_log_ts") or self._place_band_miss_log_ts is None:
                     self._place_band_miss_log_ts = {}
@@ -2752,8 +2804,13 @@ class BotHub:
         analysis = self.analyses.get(sym) or {}
         vbr = analysis.get("vbr") or {}
         level_px = float((vbr.get("level") or {}).get("price") or 0)
-        chase_pct = max(0.0005, float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
-        if level_px > 0 and px > 0:
+        require_band = bool(getattr(settings, "vbr_require_place_band", False))
+        chase_pct = (
+            max(0.0005, float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+            if require_band
+            else 0.0
+        )
+        if require_band and chase_pct > 0 and level_px > 0 and px > 0:
             lo = level_px * (1.0 - chase_pct)
             hi = level_px * (1.0 + chase_pct)
             if px < lo or px > hi:

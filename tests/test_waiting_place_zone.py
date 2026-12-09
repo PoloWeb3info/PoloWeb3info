@@ -62,5 +62,5 @@ def test_decide_from_vbr_passes_1m_signal() -> None:
     }
     d = decide_from_vbr(vbr, settings=settings, now_ts=1_700_001_000)
     assert d.ok is True
-    assert "level±0.05%" in d.honesty
+    assert "1m strong" in d.honesty or "instant" in d.honesty
     assert "15m" in d.honesty

@@ -77,8 +77,10 @@ class FuturesSettings:
     vbr_min_break_atr: float = 0.1
     # After breakout: ATR pad for zone math (hard place band is max_chase_pct)
     vbr_entry_zone_atr: float = 0.45
-    # Hard place band vs HH/LL: only at level ± this % (0.05% up/down)
+    # Legacy place-band % (unused when vbr_require_place_band=False)
     vbr_max_chase_pct: float = 0.05
+    # False = 1m confirm places immediately (no ±0.05% wait)
+    vbr_require_place_band: bool = False
     # Clean LVL: wider pivot + extreme swing with ATR prominence (not mid-trend tick)
     vbr_min_swing_atr: float = 1.0
     vbr_level_mode: str = "extreme"  # extreme|latest
@@ -331,8 +333,9 @@ def load_settings() -> FuturesSettings:
         vbr_late_pump_atr=max(0.15, _env_float("VBR_LATE_PUMP_ATR", 0.5)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
         vbr_entry_zone_atr=max(0.15, _env_float("VBR_ENTRY_ZONE_ATR", 0.45)),
-        # Hard floor 0.05% — place only at VBR level ±0.05%
-        vbr_max_chase_pct=max(0.05, min(1.0, _env_float("VBR_MAX_CHASE_PCT", 0.05))),
+        vbr_max_chase_pct=max(0.0, min(5.0, _env_float("VBR_MAX_CHASE_PCT", 0.05))),
+        # Default OFF — 1m confirm → instant place (user: remove ±0.05% wait)
+        vbr_require_place_band=_env_bool("VBR_REQUIRE_PLACE_BAND", False),
         vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
