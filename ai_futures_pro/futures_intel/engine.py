@@ -1,13 +1,25 @@
-"""Futures Intelligence — OI, funding, liquidation proxies.
+"""Futures Intelligence — Step 4.1 Futures Data Collection.
 
-Uses Binance public derivatives endpoints first; CoinGlass when API key set.
-Refreshed on interval / selected-symbol events — never every tick.
+Collects OI, OI change, funding, L/S ratio, liquidations, taker buy/sell,
+CVD (aggTrades), order book, and basis. Interval / selected-symbol only —
+never every tick. CoinGlass optional enrichment later.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ai_futures_pro.futures_intel.collect import (
+    FIELD_MEANINGS,
+    summarize_basis,
+    summarize_cvd_from_agg,
+    summarize_funding,
+    summarize_liquidations,
+    summarize_long_short,
+    summarize_oi,
+    summarize_order_book,
+    summarize_taker,
+)
 from ai_futures_pro.market_data.binance_public import BinancePublicClient
 from ai_futures_pro.storage.cache import MemoryCache, RedisCache
 
@@ -22,62 +34,156 @@ class FuturesIntelligenceEngine:
         *,
         coinglass_api_key: str = "",
         ttl_sec: float = 90.0,
+        period: str = "15m",
     ):
         self.client = client
         self.cache = cache
         self.coinglass_api_key = coinglass_api_key
         self.ttl_sec = ttl_sec
+        self.period = period
 
     def snapshot(self, symbol: str) -> dict[str, Any]:
-        key = f"fi:{symbol}"
+        key = f"fi:{symbol}:4.1"
         hit = self.cache.get(key)
         if hit is not None:
             return hit
-        data: dict[str, Any] = {
-            "symbol": symbol,
-            "source": "binance_public",
-            "oi": None,
-            "funding": None,
-            "mark_price": None,
-            "liquidations": None,
-            "coinglass": None,
-            "status": "ok",
-        }
-        try:
-            prem = self.client.premium_index(symbol)
-            data["funding"] = {
-                "last_funding_rate": float(prem.get("lastFundingRate") or 0),
-                "next_funding_time": prem.get("nextFundingTime"),
-                "mark_price": float(prem.get("markPrice") or 0),
-            }
-            data["mark_price"] = data["funding"]["mark_price"]
-        except Exception as exc:  # noqa: BLE001
-            data["funding_error"] = f"{type(exc).__name__}"
 
-        try:
-            oi = self.client.open_interest(symbol)
-            data["oi"] = {
-                "open_interest": float(oi.get("openInterest") or 0),
-                "symbol": oi.get("symbol") or symbol,
-            }
-        except Exception as exc:  # noqa: BLE001
-            data["oi_error"] = f"{type(exc).__name__}"
+        errors: dict[str, str] = {}
+        prem: dict[str, Any] = {}
+        oi_cur: dict[str, Any] = {}
+        oi_hist: list[dict[str, Any]] = []
+        fund_hist: list[dict[str, Any]] = []
+        gls: list[dict[str, Any]] = []
+        top_acct: list[dict[str, Any]] = []
+        top_pos: list[dict[str, Any]] = []
+        taker_rows: list[dict[str, Any]] = []
+        depth: dict[str, Any] = {}
+        trades: list[dict[str, Any]] = []
+        spot_px = 0.0
+
+        def _try(label: str, fn):
+            try:
+                return fn()
+            except Exception as exc:  # noqa: BLE001
+                errors[label] = f"{type(exc).__name__}: {exc}"[:160]
+                return None
+
+        prem = _try("premium_index", lambda: self.client.premium_index(symbol)) or {}
+        oi_cur = _try("open_interest", lambda: self.client.open_interest(symbol)) or {}
+        oi_hist = _try(
+            "open_interest_hist",
+            lambda: self.client.open_interest_hist(symbol, self.period, 30),
+        ) or []
+        fund_hist = _try(
+            "funding_rate_hist",
+            lambda: self.client.funding_rate_hist(symbol, 20),
+        ) or []
+        gls = _try(
+            "global_ls",
+            lambda: self.client.global_long_short_ratio(symbol, self.period, 30),
+        ) or []
+        top_acct = _try(
+            "top_ls_account",
+            lambda: self.client.top_long_short_account_ratio(symbol, self.period, 30),
+        ) or []
+        top_pos = _try(
+            "top_ls_position",
+            lambda: self.client.top_long_short_position_ratio(symbol, self.period, 30),
+        ) or []
+        taker_rows = _try(
+            "taker_ls",
+            lambda: self.client.taker_long_short_ratio(symbol, self.period, 30),
+        ) or []
+        depth = _try("depth", lambda: self.client.depth(symbol, 20)) or {}
+        trades = _try("agg_trades", lambda: self.client.agg_trades(symbol, 500)) or []
+        spot = _try("spot_price", lambda: self.client.spot_price(symbol)) or {}
+        spot_px = float(spot.get("price") or 0) if spot else 0.0
 
         if self.coinglass_api_key:
-            data["coinglass"] = {
+            coinglass = {
                 "status": "key_present_not_wired",
-                "note": "Live CoinGlass HTTP wiring lands in a later phase",
+                "note": "Live CoinGlass HTTP wiring lands in a later step",
             }
         else:
-            data["coinglass"] = {
+            coinglass = {
                 "status": "stub",
                 "note": "Set COINGLASS_API_KEY for derivatives enrichment",
             }
 
-        # Liquidation stream needs authenticated/specialized feed — placeholder
-        data["liquidations"] = {
-            "status": "deferred",
-            "note": "Interval fetch via CoinGlass/Binance forceOrder later",
+        oi = summarize_oi(oi_cur, oi_hist)
+        funding = summarize_funding(prem, fund_hist)
+        long_short = summarize_long_short(gls, top_acct, top_pos)
+        taker = summarize_taker(taker_rows)
+        cvd = summarize_cvd_from_agg(trades)
+        order_book = summarize_order_book(depth, levels=10)
+        basis = summarize_basis(
+            funding.get("mark_price"),
+            funding.get("index_price"),
+            spot_px,
+        )
+        liquidations = summarize_liquidations(coinglass=coinglass)
+
+        oi_change = {
+            "value": oi.get("oi_change"),
+            "pct": oi.get("oi_change_pct"),
+            "direction": oi.get("direction"),
+            "meaning": FIELD_MEANINGS["oi_change"],
+        }
+        fields = {
+            "open_interest": oi,
+            "oi_change": oi_change,
+            "funding_rate": funding,
+            "long_short_ratio": long_short,
+            "liquidations": liquidations,
+            "taker_buy_sell": taker,
+            "cvd": cvd,
+            "order_book": order_book,
+            "basis": basis,
+        }
+
+        collected: list[str] = []
+        if oi.get("open_interest"):
+            collected.append("open_interest")
+        if oi.get("oi_change") is not None:
+            collected.append("oi_change")
+        if funding.get("mark_price") or funding.get("last_funding_rate") is not None:
+            collected.append("funding_rate")
+        if (long_short.get("global") or long_short.get("top_accounts") or long_short.get("top_positions")):
+            collected.append("long_short_ratio")
+        if liquidations.get("status") not in {None, "deferred_ws_or_coinglass", "empty"}:
+            collected.append("liquidations")
+        if taker.get("status") != "empty" and taker.get("buy_sell_ratio") is not None:
+            collected.append("taker_buy_sell")
+        if cvd.get("status") != "empty" and cvd.get("trade_count"):
+            collected.append("cvd")
+        if order_book.get("best_bid") is not None:
+            collected.append("order_book")
+        if basis.get("basis") is not None:
+            collected.append("basis")
+
+        data: dict[str, Any] = {
+            "symbol": symbol,
+            "step": "4.1",
+            "engine": "futures_data_collection_v1",
+            "source": "binance_public",
+            "period": self.period,
+            "meanings": FIELD_MEANINGS,
+            "fields": fields,
+            # Back-compat aliases used by older decision/UI paths
+            "oi": oi,
+            "funding": funding,
+            "mark_price": funding.get("mark_price"),
+            "liquidations": liquidations,
+            "long_short_ratio": long_short,
+            "taker_buy_sell": taker,
+            "cvd": cvd,
+            "order_book": order_book,
+            "basis": basis,
+            "coinglass": coinglass,
+            "collected": sorted(set(collected)),
+            "errors": errors,
+            "status": "ok" if not errors else ("partial" if collected else "error"),
+            "rule": "interval_or_select_never_every_tick",
         }
         self.cache.set(key, data, ttl_sec=self.ttl_sec)
         return data

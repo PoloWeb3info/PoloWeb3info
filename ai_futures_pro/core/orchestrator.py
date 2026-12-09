@@ -34,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.3.4"
+    VERSION = "0.4.0"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -107,6 +107,7 @@ class CoreOrchestrator:
             "Liquidity & SMC 3.3": "liquidity_smart_money_v1",
             "Technical Indicators 3.4": "technical_indicator_v1",
             "Multi-Timeframe 3.5": "multi_timeframe_v1",
+            "Futures Data 4.1": "futures_data_collection_v1",
             "Futures Intelligence": self.futures_intel.name,
             "Technical Engine": self.technical.name,
             "Price Action Engine": self.price_action.name,
@@ -285,8 +286,8 @@ class CoreOrchestrator:
                 "ok": True,
                 "product": "AI Expert Futures Trading System",
                 "version": self.VERSION,
-                "phase": 3,
-                "architecture": "phase3_candle_behavior",
+                "phase": 4,
+                "architecture": "phase4_futures_data",
                 "architecture_map": dict(self.architecture),
                 "db_namespace": self.settings.db_namespace,
                 "app_root": str(self.settings.app_root),

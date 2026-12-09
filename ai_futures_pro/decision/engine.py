@@ -239,6 +239,33 @@ class AIDecisionEngine:
         if decision == "SHORT" and mtf_cls.get("alignment") == "aligned_trend" and mtf_cls.get("opportunity") == "SHORT":
             boost += 4
 
+        # Step 4.1 futures data — soft score only (collection step; never places alone)
+        fi = futures_intel or {}
+        taker = fi.get("taker_buy_sell") or {}
+        cvd_fi = fi.get("cvd") or {}
+        book = fi.get("order_book") or {}
+        if decision == "LONG":
+            if taker.get("aggressor") == "buyers":
+                boost += 2
+            if cvd_fi.get("bias") == "buy":
+                boost += 2
+            if book.get("side") == "bid_heavy":
+                boost += 1
+        if decision == "SHORT":
+            if taker.get("aggressor") == "sellers":
+                boost += 2
+            if cvd_fi.get("bias") == "sell":
+                boost += 2
+            if book.get("side") == "ask_heavy":
+                boost += 1
+        confs.append(
+            {
+                "name": "futures_data",
+                "ok": bool(fi.get("collected")),
+                "detail": f"collected={len(fi.get('collected') or [])} status={fi.get('status')}",
+            }
+        )
+
         out["confirmations"] = confs
         out["decision"] = decision
         out["score"] = min(99.0, float(score) + boost)
@@ -262,7 +289,8 @@ class AIDecisionEngine:
             "order_flow": oflow,
             "candle_behavior": behavior,
             "multi_timeframe": mtf,
-            "futures_intel": futures_intel or {},
+            "futures_intel": fi,
+            "futures_data": fi.get("fields") or {},
             "candle_closed": closed.closed,
             "htf": {
                 "timeframe": HTF_MAP.get(closed.timeframe, "1h"),
@@ -279,12 +307,14 @@ class AIDecisionEngine:
         out["smart_money"] = out["layers"]["smart_money"]
         out["technical"] = tech
         out["multi_timeframe"] = mtf
+        out["futures_intel"] = fi
+        out["futures_data"] = fi.get("fields") or {}
         out["risk_class"] = mtf_cls.get("risk_class")
         out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
-        out["engine"] = "ai_decision_v3_phase3"
-        out["phase"] = 3
-        out["step"] = "3.5"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5"]
+        out["engine"] = "ai_decision_v4_phase4"
+        out["phase"] = 4
+        out["step"] = "4.1"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5", "4.1"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
@@ -293,5 +323,7 @@ class AIDecisionEngine:
             "all_indicators_together_do_not_increase_accuracy",
             "counter_trend_gets_separate_risk_class",
             "mtf_hierarchy_1d_4h_1h_15m_5m",
+            "futures_data_alone_never_places",
+            "interval_or_select_never_every_tick",
         ]
         return out

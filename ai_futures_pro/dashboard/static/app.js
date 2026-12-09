@@ -227,6 +227,40 @@ function renderDetail(state) {
             ? "Standard"
             : "Normal";
   }
+  const fi = r.futures_intel || (r.layers || {}).futures_intel || {};
+  const fd = r.futures_data || (r.layers || {}).futures_data || fi.fields || {};
+  if ($("futBox")) {
+    const oi = fd.open_interest || fi.oi || {};
+    const fund = fd.funding_rate || fi.funding || {};
+    const ls = fd.long_short_ratio || fi.long_short_ratio || {};
+    const taker = fd.taker_buy_sell || fi.taker_buy_sell || {};
+    const cvd = fd.cvd || fi.cvd || {};
+    const book = fd.order_book || fi.order_book || {};
+    const basis = fd.basis || fi.basis || {};
+    const liqs = fd.liquidations || fi.liquidations || {};
+    $("futBox").innerHTML = [
+      ["OI", oi.open_interest != null ? Number(oi.open_interest).toFixed(2) : "—"],
+      ["OI Δ", oi.oi_change != null ? Number(oi.oi_change).toFixed(2) : "—"],
+      ["OI dir", oi.direction || "—"],
+      ["Funding %", fund.last_funding_rate_pct != null ? Number(fund.last_funding_rate_pct).toFixed(4) : "—"],
+      ["Fund imb", fund.imbalance || "—"],
+      ["L/S bias", ls.bias || "—"],
+      ["L/S ratio", ((ls.global || {}).long_short_ratio) ?? "—"],
+      ["Taker", taker.aggressor || "—"],
+      ["CVD", cvd.cvd != null ? Number(cvd.cvd).toFixed(2) : "—"],
+      ["Book", book.side || "—"],
+      ["Basis %", basis.basis_pct != null ? Number(basis.basis_pct).toFixed(4) : "—"],
+      ["Liq", liqs.activity || liqs.status || "—"],
+    ]
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("futNote")) {
+    const n = (fi.collected || []).length;
+    $("futNote").textContent = n
+      ? `Step 4.1 · collected ${n}/9 · ${fi.status || "ok"} · interval/select only`
+      : "Step 4.1 Futures Data — OI · Funding · L/S · Taker · CVD · Book · Basis";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -241,6 +275,8 @@ function renderDetail(state) {
       smart_money: sm,
       technical: tech,
       multi_timeframe: mtf,
+      futures_intel: fi,
+      futures_data: fd,
       risk_class: r.risk_class,
       reasons: r.reasons,
       structure: r.structure,
@@ -249,7 +285,6 @@ function renderDetail(state) {
       order_flow: (r.layers || {}).order_flow,
       risk: d.risk,
       plan: d.plan,
-      futures_intel: r.futures_intel || (r.layers || {}).futures_intel,
       rules: r.rules,
     },
     null,

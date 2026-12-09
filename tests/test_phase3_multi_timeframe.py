@@ -93,8 +93,8 @@ def test_decision_exposes_mtf_layer():
         "5m": eng.parse("ETHUSDT", "5m", _trend_rows(up=True, start=100.0, step=0.05)),
     }
     rep = AIDecisionEngine(min_confirmations=3).evaluate(primary, mtf_series=mtf)
-    assert rep["step"] == "3.5"
     assert "3.5" in rep["steps"]
+    assert rep["step"] in {"3.5", "4.1"}
     assert "multi_timeframe" in rep["layers"]
     assert rep["multi_timeframe"]["classification"]["risk_class"] in {
         "standard",
