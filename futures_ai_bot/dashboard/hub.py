@@ -807,7 +807,11 @@ class BotHub:
             min_break_atr=float(settings.vbr_min_break_atr),
             min_swing_atr=float(getattr(settings, "vbr_min_swing_atr", 1.0)),
             level_mode=str(getattr(settings, "vbr_level_mode", "extreme") or "extreme"),
-            allow_break_entry=bool(getattr(settings, "vbr_allow_break_entry", True)),
+            allow_break_entry=(
+                False
+                if bool(getattr(settings, "vbr_human_entry", True))
+                else bool(getattr(settings, "vbr_allow_break_entry", True))
+            ),
             allow_retest_entry=bool(getattr(settings, "vbr_allow_retest_entry", True)),
             break_entry_max_age_bars=int(getattr(settings, "vbr_break_entry_max_age_bars", 2)),
             break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
@@ -1024,19 +1028,69 @@ class BotHub:
                     ),
                 )
 
-        # High-reversal analysis for chart + place (always compute when side+level)
+        # Human pullback + high-reversal (shared 5m) — place like a patient trader
         extension_meta: dict[str, Any] = {"enabled": True, "ok": None, "reason": "idle"}
+        human_meta: dict[str, Any] = {
+            "enabled": bool(getattr(settings, "vbr_human_entry", True)),
+            "ok": None,
+            "reason": "idle",
+        }
         max_ext_pct = float(getattr(settings, "vbr_max_extension_pct", 0.25) or 0.25)
         side_hr = (
             decision.side
             if decision.side in {"BUY", "SELL"}
             else (vbr.side if vbr.side in {"BUY", "SELL"} else None)
         )
+        candles_5m: list[Any] = []
         if side_hr in {"BUY", "SELL"} and level_px_gate > 0 and mark > 0:
-            from futures_ai_bot.analysis.vbr_extension import vbr_high_reversal_gate
-
             rows_5m = await self._paced_public_klines(sym, "5m", limit=80)
             candles_5m = parse_kline_rows(rows_5m)
+
+            if bool(getattr(settings, "vbr_human_entry", True)):
+                from futures_ai_bot.analysis.human_entry import evaluate_human_pullback
+
+                human_gate = evaluate_human_pullback(
+                    side=side_hr,  # type: ignore[arg-type]
+                    mark=mark,
+                    level_px=level_px_gate,
+                    candles=candles_5m,
+                    atr_length=int(settings.anti_chase_atr_length),
+                    lookback=int(getattr(settings, "vbr_human_lookback", 24) or 24),
+                    min_pullback_atr=float(
+                        getattr(settings, "vbr_human_pullback_atr", 0.35) or 0.35
+                    ),
+                    max_level_dist_pct=float(
+                        getattr(settings, "vbr_human_zone_pct", 0.45) or 0.45
+                    ),
+                )
+                human_meta = {"enabled": True, "side": side_hr, **human_gate.as_dict()}
+                if decision.ok and not human_gate.ok:
+                    from dataclasses import replace as dc_replace
+
+                    decision = dc_replace(
+                        decision,
+                        ok=False,
+                        reason=str(human_gate.reason),
+                        tier="watch",
+                        rejects=tuple(
+                            dict.fromkeys(
+                                [*list(human_gate.rejects), *list(decision.rejects)]
+                            )
+                        ),
+                        soft_notes=tuple(
+                            dict.fromkeys(
+                                [
+                                    *list(decision.soft_notes),
+                                    *list(human_gate.notes),
+                                    "signal_1m_ok",
+                                    "human_pullback_wait",
+                                ]
+                            )
+                        ),
+                    )
+
+            from futures_ai_bot.analysis.vbr_extension import vbr_high_reversal_gate
+
             ext_gate = vbr_high_reversal_gate(
                 side=side_hr,  # type: ignore[arg-type]
                 mark=mark,
@@ -1101,7 +1155,7 @@ class BotHub:
                     cool_down=(ext_gate.metrics or {}).get("cool_down") or {},
                 )
 
-        # Chart-facing analysis pack (sticky trend + high-reversal + guide lines)
+        # Chart-facing analysis pack (sticky trend + human pullback + high-reversal)
         ext_cap_buy = (
             round(level_px_gate * (1.0 + max_ext_pct / 100.0), 10)
             if level_px_gate > 0
@@ -1112,14 +1166,20 @@ class BotHub:
             if level_px_gate > 0
             else None
         )
+        human_zone = float(getattr(settings, "vbr_human_zone_pct", 0.45) or 0.45)
         chart_analysis: dict[str, Any] = {
             "mode": trend_mode,
+            "entry_style": "human_pullback"
+            if bool(getattr(settings, "vbr_human_entry", True))
+            else "instant_1m",
             "bias_15m": tf_trend_a.bias,
             "bias_30m": tf_trend_b.bias,
             "structure_15m": tf_trend_a.structure,
             "structure_30m": tf_trend_b.structure,
             "guard_15m": tf_trend_a.guard,
             "guard_30m": tf_trend_b.guard,
+            "human_ok": human_meta.get("ok"),
+            "human_reason": human_meta.get("reason"),
             "high_reversal_ok": extension_meta.get("ok"),
             "high_reversal_reason": extension_meta.get("reason"),
             "rsi": ((extension_meta.get("metrics") or {}).get("rsi") or {}).get("rsi"),
@@ -1130,9 +1190,16 @@ class BotHub:
                 "extension_pct"
             ),
             "max_extension_pct": max_ext_pct,
+            "human_zone_pct": human_zone,
             "lines": {
                 "ext_cap_buy": ext_cap_buy,
                 "ext_cap_sell": ext_cap_sell,
+                "zone_hi": round(level_px_gate * (1.0 + human_zone / 100.0), 10)
+                if level_px_gate > 0
+                else None,
+                "zone_lo": round(level_px_gate * (1.0 - human_zone / 100.0), 10)
+                if level_px_gate > 0
+                else None,
                 "guard_15m": tf_trend_a.guard,
                 "guard_30m": tf_trend_b.guard,
                 "level": level_px_gate if level_px_gate > 0 else None,
@@ -1455,6 +1522,7 @@ class BotHub:
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
             "mtf_trend": mtf_trend_meta,
             "high_reversal": extension_meta,
+            "human_entry": human_meta,
             "signal_invert": invert_meta,
             "chart_analysis": chart_analysis,
             "trend_lines": trend_lines,

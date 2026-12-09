@@ -96,7 +96,13 @@ class FuturesSettings:
     vbr_trend_pivot_n: int = 3
     vbr_trend_min_break_pct: float = 0.15  # % beyond swing to flip (anti-whipsaw)
     # Invert live signal/place side: analysis BUY → place SELL (fade); SL%/TP% unchanged
-    invert_signal_side: bool = True
+    # Default OFF for human pullback trend-follow (enable via INVERT_SIGNAL_SIDE=1)
+    invert_signal_side: bool = False
+    # Human-style: trend → level → pullback → 1m confirm (no tip-chase break entry)
+    vbr_human_entry: bool = True
+    vbr_human_zone_pct: float = 0.45  # mark must be within this % of HH/LL
+    vbr_human_pullback_atr: float = 0.35  # min pull from local extreme
+    vbr_human_lookback: int = 24
     # Don't buy the tip: max overrun past HH/LL + 5m exhaustion / cool-down
     vbr_require_anti_chase: bool = True
     vbr_max_extension_pct: float = 0.25  # block BUY if mark > HH*(1+0.25%)
@@ -363,7 +369,15 @@ def load_settings() -> FuturesSettings:
         vbr_trend_min_break_pct=max(
             0.0, min(2.0, _env_float("VBR_TREND_MIN_BREAK_PCT", 0.15))
         ),
-        invert_signal_side=_env_bool("INVERT_SIGNAL_SIDE", True),
+        invert_signal_side=_env_bool("INVERT_SIGNAL_SIDE", False),
+        vbr_human_entry=_env_bool("VBR_HUMAN_ENTRY", True),
+        vbr_human_zone_pct=max(
+            0.1, min(2.0, _env_float("VBR_HUMAN_ZONE_PCT", 0.45))
+        ),
+        vbr_human_pullback_atr=max(
+            0.1, min(2.0, _env_float("VBR_HUMAN_PULLBACK_ATR", 0.35))
+        ),
+        vbr_human_lookback=max(8, min(60, _env_int("VBR_HUMAN_LOOKBACK", 24))),
         vbr_require_anti_chase=_env_bool("VBR_REQUIRE_ANTI_CHASE", True),
         vbr_max_extension_pct=max(
             0.05, min(2.0, _env_float("VBR_MAX_EXTENSION_PCT", 0.25))

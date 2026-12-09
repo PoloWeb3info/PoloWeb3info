@@ -392,6 +392,31 @@
         cls: "wait",
         text: "High-reversal filter blocked tip entry",
       },
+      waiting_pullback_to_level: {
+        icon: "P",
+        cls: "wait",
+        text: "Wait pullback to HH/LL zone (human entry)",
+      },
+      waiting_pullback_from_high: {
+        icon: "P",
+        cls: "wait",
+        text: "Wait dip from swing high — no tip buy",
+      },
+      waiting_pullback_from_low: {
+        icon: "P",
+        cls: "wait",
+        text: "Wait bounce from swing low — no tip sell",
+      },
+      human_pullback_ok: {
+        icon: "P",
+        cls: "ok",
+        text: "Human pullback OK — near level",
+      },
+      human_pullback_wait: {
+        icon: "P",
+        cls: "wait",
+        text: "Human entry waiting pullback",
+      },
       signal_side_inverted: {
         icon: "↕",
         cls: "ok",
@@ -2575,10 +2600,19 @@
     }
     const hiEl = $("ca-high");
     if (hiEl) {
+      const hum = a.human_entry || {};
+      const humOk = ca.human_ok != null ? ca.human_ok : hum.ok;
+      const humReason = ca.human_reason || hum.reason || "—";
+      const style = ca.entry_style || "human_pullback";
+      const hcls = humOk === true ? "ok" : humOk === false ? "wait" : "flat";
       const cls = hrOk === true ? "ok" : hrOk === false ? "wait" : "flat";
-      hiEl.innerHTML = `High-rev <b class="${cls}">${
-        hrOk === true ? "OK" : hrOk === false ? "WAIT" : "—"
-      }</b> · ${humanReason(hrReason)}`;
+      hiEl.innerHTML =
+        `${style === "human_pullback" ? "Human" : "Entry"} <b class="${hcls}">${
+          humOk === true ? "OK" : humOk === false ? "WAIT" : "—"
+        }</b> · ${humanReason(humReason)}` +
+        `<br/>High-rev <b class="${cls}">${
+          hrOk === true ? "OK" : hrOk === false ? "WAIT" : "—"
+        }</b> · ${humanReason(hrReason)}`;
     }
     const metEl = $("ca-metrics");
     if (metEl) {
