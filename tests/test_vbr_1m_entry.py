@@ -1,16 +1,16 @@
-"""5m strong-candle entry gate for VBR break + retouch."""
+"""1m strong-candle entry gate for VBR break + retouch at level ±0.05%."""
 
 from __future__ import annotations
 
 from futures_ai_bot.analysis.breakout_retest import VbrSnapshot
 from futures_ai_bot.analysis.vbr_1m_entry import (
     apply_1m_entry_gate,
-    find_retouch_strong,
+    in_place_band,
     is_strong_candle,
 )
 
 
-def _bar(i: int, o: float, h: float, l: float, c: float, *, step_ms: int = 300_000) -> dict:
+def _bar(i: int, o: float, h: float, l: float, c: float, *, step_ms: int = 60_000) -> dict:
     return {
         "open_time": 1_700_000_000_000 + i * step_ms,
         "open": o,
@@ -28,7 +28,13 @@ def test_strong_bull_and_bear_body() -> None:
     assert is_strong_candle(bear, side="SELL") is True
 
 
-def test_break_demoted_without_5m_strong() -> None:
+def test_place_band_is_hard_005_pct() -> None:
+    assert in_place_band(100.04, level_px=100.0, max_place_pct=0.0005) is True
+    assert in_place_band(100.06, level_px=100.0, max_place_pct=0.0005) is False
+    assert in_place_band(99.94, level_px=100.0, max_place_pct=0.0005) is False
+
+
+def test_break_demoted_without_1m_strong() -> None:
     snap = VbrSnapshot(
         ok=True,
         state="ENTRY_SIGNAL",
@@ -37,17 +43,17 @@ def test_break_demoted_without_5m_strong() -> None:
         notes=("break_ok",),
         score=88.0,
         break_time=1_700_000_000,
-        zone_low=99.0,
-        zone_high=100.0,
+        zone_low=99.95,
+        zone_high=100.05,
         level={"price": 100.0, "time": 1_699_999_000},
     )
-    candles = [_bar(i, 100.2, 100.3, 100.1, 100.22) for i in range(5)]
-    out = apply_1m_entry_gate(snap, candles, enabled=True)
+    candles = [_bar(i, 100.01, 100.02, 100.0, 100.015) for i in range(5)]
+    out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert out.ok is False
-    assert out.reason == "waiting_5m_confirm"
+    assert out.reason == "waiting_1m_strong"
 
 
-def test_break_confirmed_with_5m_strong() -> None:
+def test_break_confirmed_with_1m_strong_near_level() -> None:
     snap = VbrSnapshot(
         ok=True,
         state="ENTRY_SIGNAL",
@@ -56,23 +62,49 @@ def test_break_confirmed_with_5m_strong() -> None:
         notes=("break_ok",),
         score=88.0,
         break_time=1_700_000_000,
-        zone_low=100.0,
-        zone_high=100.5,
+        zone_low=99.95,
+        zone_high=100.05,
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
     candles = [
-        _bar(0, 100.05, 100.15, 100.0, 100.12),
-        _bar(1, 100.12, 100.45, 100.1, 100.42),  # strong, still inside zone
-        _bar(2, 100.42, 100.48, 100.4, 100.45),
+        _bar(0, 100.0, 100.02, 99.98, 100.01),
+        _bar(1, 100.0, 100.05, 99.99, 100.04),  # strong, inside ±0.05%
+        _bar(2, 100.04, 100.05, 100.03, 100.04),
     ]
-    out = apply_1m_entry_gate(snap, candles, enabled=True)
+    out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
     assert out.ok is True
-    assert out.reason == "vbr_strong_break_5m"
-    assert out.confirm_tf == "5m"
+    assert out.reason == "vbr_strong_break_1m"
+    assert out.confirm_tf == "1m"
+    assert "at_vbr_level" in out.notes
 
 
-def test_retest_hold_needs_5m_confirm() -> None:
+def test_break_rejects_1m_strong_outside_005() -> None:
+    snap = VbrSnapshot(
+        ok=True,
+        state="ENTRY_SIGNAL",
+        side="BUY",
+        reason="vbr_strong_break",
+        notes=("break_ok",),
+        score=88.0,
+        break_time=1_700_000_000,
+        zone_low=99.95,
+        zone_high=100.05,
+        level={"price": 100.0, "time": 1_699_999_000},
+        markers=[],
+    )
+    candles = [
+        _bar(0, 100.0, 100.1, 99.9, 100.05),
+        _bar(1, 100.1, 100.5, 100.05, 100.42),  # strong but 0.42% away
+        _bar(2, 100.4, 100.5, 100.3, 100.45),
+    ]
+    out = apply_1m_entry_gate(snap, candles, enabled=True, max_place_pct=0.0005)
+    assert out.ok is False
+    assert out.reason == "vbr_entry_zone_missed"
+    assert "need_vbr_level_price" in out.rejects
+
+
+def test_retest_hold_needs_1m_confirm() -> None:
     snap = VbrSnapshot(
         ok=True,
         state="ENTRY_SIGNAL",
@@ -81,32 +113,32 @@ def test_retest_hold_needs_5m_confirm() -> None:
         notes=("break_ok", "retest_hold"),
         score=88.0,
         break_time=1_700_000_000,
-        zone_low=99.8,
-        zone_high=100.5,
+        zone_low=99.95,
+        zone_high=100.05,
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
-    weak = [_bar(i, 100.2, 100.3, 100.1, 100.22) for i in range(4)]
-    out = apply_1m_entry_gate(snap, [], candles_retouch=weak, enabled=True)
+    weak = [_bar(i, 100.01, 100.02, 100.0, 100.015) for i in range(4)]
+    out = apply_1m_entry_gate(snap, [], candles_retouch=weak, enabled=True, max_place_pct=0.0005)
     assert out.ok is False
-    assert out.reason == "waiting_5m_confirm"
+    assert out.reason == "waiting_1m_strong"
 
     strong = [
-        _bar(0, 100.05, 100.15, 99.95, 100.1),
-        _bar(1, 100.0, 100.32, 99.98, 100.30),  # strong bounce inside zone
-        _bar(2, 100.28, 100.32, 100.2, 100.3),
+        _bar(0, 100.0, 100.02, 99.98, 100.01),
+        _bar(1, 99.98, 100.05, 99.97, 100.04),  # strong bounce inside ±0.05%
+        _bar(2, 100.04, 100.05, 100.03, 100.04),
     ]
-    out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong, enabled=True)
+    out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong, enabled=True, max_place_pct=0.0005)
     assert out2.ok is True
-    assert out2.reason == "vbr_retest_hold_5m"
-    assert out2.confirm_tf == "5m"
+    assert out2.reason == "vbr_retest_hold_1m"
+    assert out2.confirm_tf == "1m"
 
 
-def test_5m_retouch_promotes_waiting_break() -> None:
+def test_1m_retouch_promotes_waiting_break() -> None:
     import time
 
     now_ms = int(time.time() * 1000)
-    step = 300_000
+    step = 60_000
 
     def _recent(i: int, o: float, h: float, l: float, c: float) -> dict:
         return {
@@ -128,16 +160,16 @@ def test_5m_retouch_promotes_waiting_break() -> None:
         break_time=break_ts,
         break_volume_ratio=1.8,
         atr=1.0,
-        zone_low=99.8,
-        zone_high=100.2,
+        zone_low=99.95,
+        zone_high=100.05,
         level={"price": 100.0, "time": break_ts - 3600},
         markers=[],
     )
     candles = [
-        _recent(0, 100.5, 100.7, 100.4, 100.6),
-        _recent(1, 100.4, 100.5, 99.85, 100.05),  # tags HH band
-        _recent(2, 100.05, 100.55, 100.0, 100.40),  # strong bounce reclaim near level
-        _recent(3, 100.40, 100.45, 100.35, 100.42),  # forming
+        _recent(0, 100.2, 100.3, 100.1, 100.2),
+        _recent(1, 100.1, 100.15, 99.97, 100.0),  # tags HH band
+        _recent(2, 100.0, 100.06, 99.98, 100.04),  # strong bounce inside ±0.05%
+        _recent(3, 100.04, 100.05, 100.03, 100.04),  # forming
     ]
     out = apply_1m_entry_gate(
         snap,
@@ -146,11 +178,13 @@ def test_5m_retouch_promotes_waiting_break() -> None:
         enabled=True,
         retouch_body_frac=0.45,
         retouch_touch_pct=0.004,
+        max_place_pct=0.0005,
     )
     assert out.ok is True
-    assert out.reason == "vbr_5m_retouch"
-    assert out.confirm_tf == "5m"
+    assert out.reason == "vbr_1m_retouch"
+    assert out.confirm_tf == "1m"
     assert "fresh_retouch" in out.notes
+    assert "at_vbr_level" in out.notes
 
 
 def test_gate_disabled_passthrough() -> None:

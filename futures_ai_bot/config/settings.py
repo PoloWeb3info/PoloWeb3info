@@ -75,10 +75,10 @@ class FuturesSettings:
     vbr_max_wait_bars: int = 12
     vbr_late_pump_atr: float = 0.5  # retest path: too far from level = miss
     vbr_min_break_atr: float = 0.1
-    # After breakout: place only inside level±this ATR (also capped by chase %)
+    # After breakout: ATR pad for zone math (hard place band is max_chase_pct)
     vbr_entry_zone_atr: float = 0.45
-    # Absolute chase cap vs HH/LL price (0.5%) — blocks tip entries far above break lvl
-    vbr_max_chase_pct: float = 0.5
+    # Hard place band vs HH/LL: only at level ± this % (0.05% up/down)
+    vbr_max_chase_pct: float = 0.05
     # Clean LVL: wider pivot + extreme swing with ATR prominence (not mid-trend tick)
     vbr_min_swing_atr: float = 1.0
     vbr_level_mode: str = "extreme"  # extreme|latest
@@ -91,7 +91,7 @@ class FuturesSettings:
     vbr_choch_max_age_sec: int = 72 * 3600  # unused while CHoCH off
     # Strong-break entry: forming break candle only (HH/LL gate)
     vbr_allow_break_entry: bool = True
-    # Retouch/retest place — ON with 5m strong-candle confirm
+    # Retouch/retest place — ON with 1m strong-candle confirm
     vbr_allow_retest_entry: bool = True
     vbr_break_entry_max_age_bars: int = 0  # unused when same-candle-only; kept for env compat
     vbr_break_sl_atr: float = 0.15  # pad beyond break level
@@ -100,13 +100,13 @@ class FuturesSettings:
     vbr_max_risk_usdt: float = 0.55
     # Place/Live only on break of prior HH (BUY) or prior LL (SELL); chart uses same labels
     vbr_require_hh_ll: bool = True
-    # Entry trigger TF: strong 5m candle for break + retouch (no 1m)
-    vbr_require_1m_entry: bool = True  # gate on; name kept for env compat
-    vbr_entry_confirm_tf: str = "5m"
-    vbr_retouch_confirm_tf: str = "5m"
+    # Entry trigger TF: strong 1m candle for break + retouch
+    vbr_require_1m_entry: bool = True
+    vbr_entry_confirm_tf: str = "1m"
+    vbr_retouch_confirm_tf: str = "1m"
     vbr_1m_body_frac: float = 0.55  # body/range for strong break confirm
-    vbr_retouch_body_frac: float = 0.45  # softer bounce-back 5m candle
-    vbr_retouch_touch_pct: float = 0.4  # % around HH/LL for bounce tag (0.4%)
+    vbr_retouch_body_frac: float = 0.45  # softer bounce-back 1m candle
+    vbr_retouch_touch_pct: float = 0.4  # % around HH/LL for bounce *tag* (detect only)
 
     # Dynamic exits (VIP trail): BE @ 1R then ATR/Chandelier when strong
     trail_exits_enabled: bool = True
@@ -325,7 +325,8 @@ def load_settings() -> FuturesSettings:
         vbr_late_pump_atr=max(0.15, _env_float("VBR_LATE_PUMP_ATR", 0.5)),
         vbr_min_break_atr=max(0.0, _env_float("VBR_MIN_BREAK_ATR", 0.1)),
         vbr_entry_zone_atr=max(0.15, _env_float("VBR_ENTRY_ZONE_ATR", 0.45)),
-        vbr_max_chase_pct=max(0.1, min(2.0, _env_float("VBR_MAX_CHASE_PCT", 0.5))),
+        # Hard floor 0.05% — place only at VBR level ±0.05%
+        vbr_max_chase_pct=max(0.05, min(1.0, _env_float("VBR_MAX_CHASE_PCT", 0.05))),
         vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
@@ -340,8 +341,8 @@ def load_settings() -> FuturesSettings:
         vbr_max_risk_usdt=max(0.2, _env_float("VBR_MAX_RISK_USDT", 0.55)),
         vbr_require_hh_ll=_env_bool("VBR_REQUIRE_HH_LL", True),
         vbr_require_1m_entry=_env_bool("VBR_REQUIRE_1M_ENTRY", True),
-        vbr_entry_confirm_tf=(os.getenv("VBR_ENTRY_CONFIRM_TF") or "5m").strip() or "5m",
-        vbr_retouch_confirm_tf=(os.getenv("VBR_RETOUCH_CONFIRM_TF") or "5m").strip() or "5m",
+        vbr_entry_confirm_tf=(os.getenv("VBR_ENTRY_CONFIRM_TF") or "1m").strip() or "1m",
+        vbr_retouch_confirm_tf=(os.getenv("VBR_RETOUCH_CONFIRM_TF") or "1m").strip() or "1m",
         vbr_1m_body_frac=min(0.95, max(0.35, _env_float("VBR_1M_BODY_FRAC", 0.55))),
         vbr_retouch_body_frac=min(0.95, max(0.30, _env_float("VBR_RETOUCH_BODY_FRAC", 0.45))),
         vbr_retouch_touch_pct=max(0.15, min(1.5, _env_float("VBR_RETOUCH_TOUCH_PCT", 0.4))),

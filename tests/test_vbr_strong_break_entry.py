@@ -33,8 +33,8 @@ def _base_with_resistance() -> list[dict]:
 
 def test_strong_break_on_forming_candle_only() -> None:
     rows = _base_with_resistance()
-    # Forming candle IS the break (volume 1.5x+) — stay inside small entry zone
-    rows.append(_c(40, 98, 100.6, 97.8, 100.35, v=350))
+    # Forming candle IS the break — close must sit at HH ±0.05%
+    rows.append(_c(40, 98, 100.6, 97.8, 100.04, v=350))
     snap = compute_breakout_retest(
         rows,
         require_htf=False,
@@ -45,6 +45,8 @@ def test_strong_break_on_forming_candle_only() -> None:
         allow_break_entry=True,
         break_sl_atr=0.15,
         entry_zone_atr=0.45,
+        max_chase_pct=0.0005,
+        min_break_atr=0.0,
         max_risk_atr=0.75,
         require_hh_ll=False,
     )
@@ -56,10 +58,13 @@ def test_strong_break_on_forming_candle_only() -> None:
     assert "entry_zone_gate" in snap.notes
     assert any(m.get("text") == "ENTRY" for m in snap.markers)
     assert snap.atr is not None and snap.sl is not None and snap.tp is not None
-    mark = 100.35
+    mark = 100.04
     risk = mark - float(snap.sl)
     assert risk <= 0.75 * float(snap.atr) + 1e-6
     assert float(snap.tp) - mark <= 1.5 * risk + 1e-6
+    assert float(snap.zone_low) <= 100.0 <= float(snap.zone_high)
+    assert abs(float(snap.zone_high) - 100.0) / 100.0 <= 0.0005 + 1e-9
+    assert abs(100.0 - float(snap.zone_low)) / 100.0 <= 0.0005 + 1e-9
 
 
 def test_extended_break_does_not_chase_past_hh_ll() -> None:
@@ -75,6 +80,7 @@ def test_extended_break_does_not_chase_past_hh_ll() -> None:
         vol_mult=1.5,
         allow_break_entry=True,
         entry_zone_atr=0.45,
+        max_chase_pct=0.0005,
         require_hh_ll=False,
     )
     assert snap.ok is False
@@ -87,7 +93,7 @@ def test_extended_break_does_not_chase_past_hh_ll() -> None:
 def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
     """$0.55 on $30 notional ≈ 1.83% — must beat wide ATR-only SL."""
     rows = _base_with_resistance()
-    rows.append(_c(40, 98, 100.5, 97.8, 100.4, v=400))  # in-zone break
+    rows.append(_c(40, 98, 100.5, 97.8, 100.04, v=400))  # in ±0.05% band
     snap = compute_breakout_retest(
         rows,
         require_htf=False,
@@ -97,6 +103,8 @@ def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
         vol_mult=1.5,
         allow_break_entry=True,
         entry_zone_atr=0.8,
+        max_chase_pct=0.0005,
+        min_break_atr=0.0,
         max_risk_atr=5.0,  # deliberately loose ATR
         max_risk_pct=0.55 / 30.0,  # ~$0.55 / $30
         rr_tp=1.5,
@@ -104,7 +112,7 @@ def test_dollar_risk_pct_cap_keeps_sl_tight() -> None:
     )
     assert snap.ok is True
     assert snap.sl is not None
-    risk_pct = (100.4 - float(snap.sl)) / 100.4 * 100.0
+    risk_pct = (100.04 - float(snap.sl)) / 100.04 * 100.0
     assert risk_pct <= 1.85 + 0.05
 
 

@@ -806,8 +806,8 @@ class BotHub:
             break_sl_atr=float(getattr(settings, "vbr_break_sl_atr", 0.15)),
             entry_zone_atr=float(getattr(settings, "vbr_entry_zone_atr", 0.45)),
             max_chase_pct=max(
-                0.001,
-                float(getattr(settings, "vbr_max_chase_pct", 0.5) or 0.5) / 100.0,
+                0.0005,
+                float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0,
             ),
             max_risk_atr=float(getattr(settings, "vbr_max_risk_atr", 0.75)),
             max_risk_pct=_vbr_max_risk_pct(settings, self.controls),
@@ -816,10 +816,14 @@ class BotHub:
             require_htf=bool(settings.vbr_require_htf),
             require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
         )
-        # Break + retouch both confirm on 5m strong candle — only when setup armed
+        # Break + retouch both confirm on 1m strong candle — place only at VBR ±0.05%
         require_1m = bool(getattr(settings, "vbr_require_1m_entry", True))
-        entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "5m") or "5m")
-        retouch_tf = str(getattr(settings, "vbr_retouch_confirm_tf", "5m") or "5m")
+        entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "1m") or "1m")
+        retouch_tf = str(getattr(settings, "vbr_retouch_confirm_tf", "1m") or "1m")
+        place_pct = max(
+            0.0005,
+            float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0,
+        )
         armed_entry = bool(
             require_1m
             and vbr.side in {"BUY", "SELL"}
@@ -829,11 +833,11 @@ class BotHub:
                 or vbr.state in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"}
             )
         )
-        candles_5m: list[Any] = []
+        candles_1m: list[Any] = []
         if armed_entry:
-            rows_5m = await self._paced_public_klines(sym, entry_tf, limit=99)
-            candles_5m = parse_kline_rows(rows_5m)
-            candles_retouch = candles_5m
+            rows_1m = await self._paced_public_klines(sym, entry_tf, limit=99)
+            candles_1m = parse_kline_rows(rows_1m)
+            candles_retouch = candles_1m
             if retouch_tf != entry_tf:
                 rows_rt = await self._paced_public_klines(sym, retouch_tf, limit=99)
                 candles_retouch = parse_kline_rows(rows_rt)
@@ -841,7 +845,7 @@ class BotHub:
 
             vbr = apply_1m_entry_gate(
                 vbr,
-                candles_5m,
+                candles_1m,
                 candles_retouch=candles_retouch,
                 enabled=True,
                 min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
@@ -853,6 +857,7 @@ class BotHub:
                     0.0015,
                     float(getattr(settings, "vbr_retouch_touch_pct", 0.4) or 0.4) / 100.0,
                 ),
+                max_place_pct=place_pct,
             )
         # Fixed % exits (user: SL 1.5% / TP 1.5% both sides) when structure exits off
         if (
@@ -2320,6 +2325,39 @@ class BotHub:
         client = BinanceFuturesSignedClient(api_key=key, api_secret=secret)
         broker = LiveBroker(settings=settings, client=client, state=state)
         use_mark = float(mark or self.mark_price or self.last_price)
+        # Hard safety: live mark must sit at VBR HH/LL ±0.05% (no tip chase fill)
+        analysis_pre = self.analyses.get(sym) or {}
+        vbr_pre = analysis_pre.get("vbr") or {}
+        level_pre = float((vbr_pre.get("level") or {}).get("price") or 0)
+        chase_pre = max(
+            0.0005,
+            float(getattr(load_settings(), "vbr_max_chase_pct", 0.05) or 0.05) / 100.0,
+        )
+        if level_pre > 0 and use_mark > 0:
+            lo_pre = level_pre * (1.0 - chase_pre)
+            hi_pre = level_pre * (1.0 + chase_pre)
+            if use_mark < lo_pre or use_mark > hi_pre:
+                dist_pct = abs(use_mark - level_pre) / level_pre * 100.0
+                await self.log_activity(
+                    f"{label} entry blocked — mark {use_mark:.6g} outside VBR level "
+                    f"{level_pre:.6g} ±{chase_pre * 100:.3f}% (dist {dist_pct:.3f}%)",
+                    level="warn",
+                    extra={
+                        "symbol": sym,
+                        "mark": use_mark,
+                        "vbr_level": level_pre,
+                        "place_band_pct": chase_pre * 100.0,
+                        "event": "vbr_level_price_miss",
+                    },
+                )
+                return {
+                    "ok": False,
+                    "reason": "vbr_level_price_miss",
+                    "rejects": ["need_vbr_level_price", "no_chase_past_hh_ll"],
+                    "vbr_level": level_pre,
+                    "mark": use_mark,
+                    "place_band_pct": chase_pre * 100.0,
+                }
         # Round qty to exchange LOT_SIZE / MIN_NOTIONAL
         qty = await asyncio.to_thread(self._rounded_qty, sym, use_mark, settings)
         if qty <= 0:
@@ -2569,6 +2607,33 @@ class BotHub:
         settings = _load_settings()
         analysis = self.analyses.get(sym) or {}
         vbr = analysis.get("vbr") or {}
+        level_px = float((vbr.get("level") or {}).get("price") or 0)
+        chase_pct = max(0.0005, float(getattr(settings, "vbr_max_chase_pct", 0.05) or 0.05) / 100.0)
+        if level_px > 0 and px > 0:
+            lo = level_px * (1.0 - chase_pct)
+            hi = level_px * (1.0 + chase_pct)
+            if px < lo or px > hi:
+                dist_pct = abs(px - level_px) / level_px * 100.0
+                await self.log_activity(
+                    f"Paper entry blocked — mark {px:.6g} outside VBR level "
+                    f"{level_px:.6g} ±{chase_pct * 100:.3f}% (dist {dist_pct:.3f}%)",
+                    level="warn",
+                    extra={
+                        "symbol": sym,
+                        "mark": px,
+                        "vbr_level": level_px,
+                        "place_band_pct": chase_pct * 100.0,
+                        "event": "vbr_level_price_miss",
+                    },
+                )
+                return {
+                    "ok": False,
+                    "reason": "vbr_level_price_miss",
+                    "rejects": ["need_vbr_level_price", "no_chase_past_hh_ll"],
+                    "vbr_level": level_px,
+                    "mark": px,
+                    "place_band_pct": chase_pct * 100.0,
+                }
         use_vbr_exits = bool(
             settings.vbr_structure_exits and vbr.get("sl") is not None and vbr.get("tp") is not None
         )

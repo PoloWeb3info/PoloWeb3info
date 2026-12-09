@@ -511,7 +511,7 @@ def compute_breakout_retest(
     atr_length: int = 14,
     require_htf: bool = True,
     require_hh_ll: bool = True,  # BUY only prior HH; SELL only prior LL
-    max_chase_pct: float = 0.005,  # never place >0.5% past HH/LL (no tip-chase)
+    max_chase_pct: float = 0.0005,  # hard place: VBR level ±0.05% only
 ) -> VbrSnapshot:
     """Evaluate VBR on structure TF (default 15m) with optional 5m confirm + 1h filter."""
     base_notes: list[str] = []
@@ -1449,7 +1449,7 @@ def _strong_break_snapshot(
     zone_atr_k: float,
     break_sl_atr: float,
     entry_zone_atr: float = 0.45,
-    max_chase_pct: float = 0.005,
+    max_chase_pct: float = 0.0005,
     max_risk_atr: float = 0.75,
     max_risk_pct: float | None = None,
     rr_tp: float = 1.5,
@@ -1467,17 +1467,11 @@ def _strong_break_snapshot(
     zpad = zone_atr_k * atr
     zone_low = level_px - zpad
     zone_high = level_px + zpad
-    ez = max(0.15, float(entry_zone_atr)) * atr
-    # Hard cap: never chase more than max_chase_pct past HH/LL (SOL tip-chase fix)
-    if level_px > 0 and float(max_chase_pct) > 0:
-        ez = min(ez, float(level_px) * float(max_chase_pct))
-    # Place only near HH/LL break level — no chase after price runs away.
-    if side == "BUY":
-        entry_lo = level_px
-        entry_hi = level_px + ez
-    else:
-        entry_lo = level_px - ez
-        entry_hi = level_px
+    # Hard place band: VBR level ± max_chase_pct (default 0.05% up/down) — never widen with ATR
+    chase = max(0.0005, float(max_chase_pct)) if float(max_chase_pct) > 0 else 0.0005
+    ez = float(level_px) * chase if level_px > 0 else max(0.15, float(entry_zone_atr)) * atr
+    entry_lo = level_px - ez
+    entry_hi = level_px + ez
     bar = structure_candles[break_i]
     mark = float(bar.get("close") or 0)
     lines = _chart_level_lines(
@@ -1535,8 +1529,8 @@ def _strong_break_snapshot(
             chart_lines=lines,
             markers=markers,
         )
-    # Still on break side? If wick/close already reclaimed level → no entry.
-    if side == "BUY" and mark <= level_px:
+    # Reclaimed through the ±chase band → invalidate; inside band is still placeable
+    if side == "BUY" and mark < float(entry_lo):
         return VbrSnapshot(
             ok=False,
             state="INVALID",
@@ -1559,7 +1553,7 @@ def _strong_break_snapshot(
             chart_lines=lines,
             markers=markers,
         )
-    if side == "SELL" and mark >= level_px:
+    if side == "SELL" and mark > float(entry_hi):
         return VbrSnapshot(
             ok=False,
             state="INVALID",
@@ -1582,7 +1576,7 @@ def _strong_break_snapshot(
             chart_lines=lines,
             markers=markers,
         )
-    # Too far past HH/LL → no chase place; wait retouch back to level
+    # Outside VBR level ± chase% → no place; wait retouch back to level
     if mark < float(entry_lo) or mark > float(entry_hi):
         ext = abs(mark - level_px) / atr if atr else 0.0
         return VbrSnapshot(

@@ -1,8 +1,8 @@
-"""VBR entry gate: strong **5m** candle for break + retouch (no 1m).
+"""VBR entry gate: strong **1m** candle for break + retouch.
 
 1h HH/LL + vol≥1.5× arms the setup.
-- Strong-break place: strong 5m continuation candle
-- Retouch place: zone tag + strong 5m confirmation candle
+- Strong-break place: strong 1m continuation candle **and** close at VBR level ±0.05%
+- Retouch place: zone tag + strong 1m confirmation candle **and** close at VBR level ±0.05%
 """
 
 from __future__ import annotations
@@ -88,6 +88,26 @@ def find_strong_candle(
 find_strong_1m = find_strong_candle
 
 
+def place_band(
+    *,
+    level_px: float,
+    max_place_pct: float = 0.0005,
+) -> tuple[float, float]:
+    """Hard place band: VBR level ± max_place_pct (default 0.05%)."""
+    lvl = float(level_px or 0)
+    if lvl <= 0:
+        return (0.0, 0.0)
+    pad = lvl * max(0.0005, float(max_place_pct))
+    return (lvl - pad, lvl + pad)
+
+
+def in_place_band(px: float, *, level_px: float, max_place_pct: float = 0.0005) -> bool:
+    lo, hi = place_band(level_px=level_px, max_place_pct=max_place_pct)
+    if lo <= 0 or hi <= 0:
+        return False
+    return float(lo) <= float(px) <= float(hi)
+
+
 def retouch_band(
     *,
     level_px: float,
@@ -96,7 +116,7 @@ def retouch_band(
     atr: float | None = None,
     touch_pct: float = 0.004,
 ) -> tuple[float, float]:
-    """Wide band around HH/LL for bounce-back detection (not tiny chase entry zone)."""
+    """Wider band for bounce *detection* only (not the hard place band)."""
     lvl = float(level_px or 0)
     if lvl <= 0:
         zlo = float(zone_low or 0)
@@ -124,11 +144,11 @@ def find_retouch_strong(
     atr: float | None = None,
     touch_pct: float = 0.004,
     closed_only: bool = True,
+    max_place_pct: float = 0.0005,
 ) -> dict[str, Any] | None:
-    """Bounce-back: 5m wick tags HH/LL band, then strong closed candle in place side."""
+    """Bounce-back: wick tags HH/LL band, then strong closed candle in place side."""
     bars = _bars_after(candles, after_ts=after_ts, include_forming=not closed_only)
     if closed_only and candles and len(candles) > 1:
-        # Prefer closed bars only (drop forming)
         form_t = _t_sec(candles[-1].get("open_time"))
         bars = [b for b in bars if _t_sec(b.get("open_time")) != form_t]
     if len(bars) < 1:
@@ -142,18 +162,16 @@ def find_retouch_strong(
         atr=atr,
         touch_pct=touch_pct,
     )
+    place_lo, place_hi = place_band(level_px=lvl, max_place_pct=max_place_pct)
     for i, bar in enumerate(window):
         lo = float(bar.get("low") or 0)
         hi = float(bar.get("high") or 0)
         if side == "BUY":
-            # Pullback into/near HH from above
             tagged = lo <= zhi and lo >= zlo
         else:
-            # Rally into/near LL from below
             tagged = hi >= zlo and hi <= zhi
         if not tagged:
             continue
-        # Confirm on touch bar or next closed bar
         candidates = [bar]
         if i + 1 < len(window):
             candidates.append(window[i + 1])
@@ -161,10 +179,10 @@ def find_retouch_strong(
             if not is_strong_candle(cand, side=side, min_body_frac=min_body_frac):
                 continue
             c = float(cand.get("close") or 0)
-            # Bounce must reclaim break side of level
-            if side == "BUY" and c < lvl:
+            # Must reclaim break side inside hard place band (±0.05%)
+            if side == "BUY" and c < place_lo:
                 continue
-            if side == "SELL" and c > lvl:
+            if side == "SELL" and c > place_hi:
                 continue
             return {
                 "time": _t_sec(cand.get("open_time")),
@@ -193,11 +211,12 @@ def apply_1m_entry_gate(
     retouch_body_frac: float | None = None,
     lookback_break: int = 12,
     lookback_retouch: int = 48,
-    break_tf: str = "5m",
-    retouch_tf: str = "5m",
+    break_tf: str = "1m",
+    retouch_tf: str = "1m",
     retouch_touch_pct: float = 0.004,
+    max_place_pct: float = 0.0005,
 ) -> VbrSnapshot:
-    """5m strong-candle confirm for strong-break and bounce-back retouch place."""
+    """1m strong-candle confirm; place only when close is at VBR level ± max_place_pct."""
     if not enabled:
         return snap
     if snap.side not in {"BUY", "SELL"}:
@@ -218,12 +237,16 @@ def apply_1m_entry_gate(
         "vbr_5m_retouch",
     }
 
-    def _in_entry_zone(px: float) -> bool:
-        if snap.zone_low is None or snap.zone_high is None:
-            return True
-        return float(snap.zone_low) <= float(px) <= float(snap.zone_high)
-
     level_px = float((snap.level or {}).get("price") or 0)
+    place_pct = max(0.0005, float(max_place_pct))
+
+    def _near_level(px: float) -> bool:
+        if level_px <= 0:
+            # Fall back to snap zone if level missing
+            if snap.zone_low is None or snap.zone_high is None:
+                return False
+            return float(snap.zone_low) <= float(px) <= float(snap.zone_high)
+        return in_place_band(px, level_px=level_px, max_place_pct=place_pct)
 
     # --- Already ENTRY from 1h path ---
     if snap.ok and snap.state == "ENTRY_SIGNAL":
@@ -236,8 +259,8 @@ def apply_1m_entry_gate(
                 lookback=lookback_retouch,
             )
             label = retouch_tf
-            ok_reason = "vbr_retest_hold_5m"
-            path_note = "5m_strong_retest"
+            ok_reason = "vbr_retest_hold_1m"
+            path_note = "1m_strong_retest"
         else:
             hit = find_strong_candle(
                 break_candles,
@@ -247,29 +270,36 @@ def apply_1m_entry_gate(
                 lookback=lookback_break,
             )
             label = break_tf
-            ok_reason = "vbr_strong_break_5m"
-            path_note = "5m_strong_break"
+            ok_reason = "vbr_strong_break_1m"
+            path_note = "1m_strong_break"
 
         if hit is None:
             return replace(
                 snap,
                 ok=False,
                 state="BREAK_WATCH" if reason0 == "vbr_strong_break" else "RETEST_TOUCH",
-                reason="waiting_5m_confirm",
-                rejects=("waiting_5m_confirm_candle",),
+                reason="waiting_1m_strong",
+                rejects=("waiting_1m_strong_candle",),
                 notes=tuple([*snap.notes, f"need_{label}_strong", f"side={side}"]),
                 confirm_time=None,
                 score=0.0,
             )
-        # Confirm candle must still be near HH/LL break level (no tip-chase)
-        if not _in_entry_zone(float(hit["close"])):
+        # Hard: confirm close must be at VBR level ±0.05%
+        if not _near_level(float(hit["close"])):
             return replace(
                 snap,
                 ok=False,
                 state="BREAK_WATCH",
                 reason="vbr_entry_zone_missed",
-                rejects=("left_entry_zone", "no_chase_past_hh_ll"),
-                notes=tuple([*snap.notes, "5m_too_far_from_level", "wait_retouch_at_level"]),
+                rejects=("left_entry_zone", "no_chase_past_hh_ll", "need_vbr_level_price"),
+                notes=tuple(
+                    [
+                        *snap.notes,
+                        "1m_too_far_from_level",
+                        "wait_retouch_at_level",
+                        f"place_band_pct={place_pct * 100:.3f}",
+                    ]
+                ),
                 confirm_time=None,
                 score=0.0,
                 late_pump=True,
@@ -292,12 +322,20 @@ def apply_1m_entry_gate(
             ok=True,
             confirm_time=int(hit["time"]),
             confirm_tf=label,
-            notes=tuple([*snap.notes, path_note, "entry_gate", "near_hh_ll_level"]),
+            notes=tuple(
+                [
+                    *snap.notes,
+                    path_note,
+                    "entry_gate",
+                    "at_vbr_level",
+                    f"place_band_pct={place_pct * 100:.3f}",
+                ]
+            ),
             markers=markers,
             reason=ok_reason,
         )
 
-    # --- Armed break, waiting: try 5m retouch + strong ---
+    # --- Armed break, waiting: try 1m retouch + strong ---
     waiting = snap.reason in {
         "vbr_waiting_retest",
         "vbr_waiting_hold",
@@ -326,20 +364,21 @@ def apply_1m_entry_gate(
             atr=float(snap.atr) if snap.atr else None,
             touch_pct=float(retouch_touch_pct),
             closed_only=True,
+            max_place_pct=place_pct,
         )
         if hit is None:
-            if snap.break_time and "need_5m_retouch" not in snap.notes:
+            if snap.break_time and "need_1m_retouch" not in snap.notes:
                 return replace(
                     snap,
-                    notes=tuple([*snap.notes, "need_5m_retouch"]),
+                    notes=tuple([*snap.notes, "need_1m_retouch"]),
                     confirm_tf=retouch_tf,
                 )
             return replace(snap, confirm_tf=retouch_tf)
 
-        # Freshness: bounce confirm must be recent (default 30m = six 5m bars)
+        # Freshness: bounce confirm must be recent (15m for 1m bars)
         import time as _time
 
-        max_age = 30 * 60
+        max_age = 15 * 60
         age = float(_time.time()) - float(hit["time"])
         if age > max_age:
             return replace(
@@ -348,28 +387,26 @@ def apply_1m_entry_gate(
                 state="BREAK_WATCH",
                 reason="vbr_waiting_retest",
                 rejects=("retouch_confirm_stale",),
-                notes=tuple([*snap.notes, "need_fresh_5m_retouch", f"retouch_age_sec={int(age)}"]),
+                notes=tuple([*snap.notes, "need_fresh_1m_retouch", f"retouch_age_sec={int(age)}"]),
                 confirm_tf=retouch_tf,
             )
 
-        # Live mark / confirm close must still be near HH/LL (block WET-style tip chase)
-        band_lo, band_hi = retouch_band(
-            level_px=level_px or float(snap.zone_low or 0),
-            zone_low=float(snap.zone_low) if snap.zone_low is not None else None,
-            zone_high=float(snap.zone_high) if snap.zone_high is not None else None,
-            atr=float(snap.atr) if snap.atr else None,
-            touch_pct=float(retouch_touch_pct),
-        )
-        live_px = float(hit["close"] or 0)
-        # Prefer last closed retouch candle close; also require it inside expanded band
-        if live_px < band_lo or live_px > band_hi:
+        # Hard place band at VBR level ±0.05% (not the wide detection band)
+        if not _near_level(float(hit["close"] or 0)):
             return replace(
                 snap,
                 ok=False,
                 state="BREAK_WATCH",
                 reason="vbr_entry_zone_missed",
-                rejects=("retouch_too_far_from_level", "no_chase_past_hh_ll"),
-                notes=tuple([*snap.notes, "stale_or_extended_retouch", "wait_near_level_bounce"]),
+                rejects=("retouch_too_far_from_level", "no_chase_past_hh_ll", "need_vbr_level_price"),
+                notes=tuple(
+                    [
+                        *snap.notes,
+                        "stale_or_extended_retouch",
+                        "wait_near_level_bounce",
+                        f"place_band_pct={place_pct * 100:.3f}",
+                    ]
+                ),
                 confirm_tf=retouch_tf,
                 late_pump=True,
             )
@@ -390,7 +427,7 @@ def apply_1m_entry_gate(
         markers.append(
             {
                 "time": hit["time"],
-                "price": hit["close"],
+                "price": level_px or hit["close"],
                 "position": "belowBar" if side == "BUY" else "aboveBar",
                 "color": "#3ecf8e" if side == "BUY" else "#f07178",
                 "shape": "arrowUp" if side == "BUY" else "arrowDown",
@@ -406,16 +443,17 @@ def apply_1m_entry_gate(
             snap,
             ok=True,
             state="ENTRY_SIGNAL",
-            reason="vbr_5m_retouch",
+            reason="vbr_1m_retouch",
             rejects=(),
             notes=tuple(
                 [
                     *snap.notes,
                     "break_ok",
-                    "5m_retouch",
-                    "5m_confirm_entry",
+                    "1m_retouch",
+                    "1m_confirm_entry",
                     "fresh_retouch",
-                    "near_hh_ll_level",
+                    "at_vbr_level",
+                    f"place_band_pct={place_pct * 100:.3f}",
                     f"vol={float(snap.break_volume_ratio or 0):.2f}",
                 ]
             ),
