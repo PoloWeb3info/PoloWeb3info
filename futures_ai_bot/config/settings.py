@@ -89,7 +89,7 @@ class FuturesSettings:
     vbr_choch_max_age_sec: int = 72 * 3600  # unused while CHoCH off
     # Strong-break entry: forming break candle only (HH/LL gate)
     vbr_allow_break_entry: bool = True
-    # Retouch/retest place — ON with 1m strong-candle confirm
+    # Retouch/retest place — ON with 5m strong-candle confirm
     vbr_allow_retest_entry: bool = True
     vbr_break_entry_max_age_bars: int = 0  # unused when same-candle-only; kept for env compat
     vbr_break_sl_atr: float = 0.15  # pad beyond break level
@@ -98,9 +98,9 @@ class FuturesSettings:
     vbr_max_risk_usdt: float = 0.55
     # Place/Live only on break of prior HH (BUY) or prior LL (SELL); chart uses same labels
     vbr_require_hh_ll: bool = True
-    # Entry trigger: strong 1m on break; strong 5m on retouch
-    vbr_require_1m_entry: bool = True
-    vbr_entry_confirm_tf: str = "1m"
+    # Entry trigger TF: strong 5m candle for break + retouch (no 1m)
+    vbr_require_1m_entry: bool = True  # gate on; name kept for env compat
+    vbr_entry_confirm_tf: str = "5m"
     vbr_retouch_confirm_tf: str = "5m"
     vbr_1m_body_frac: float = 0.55  # body/range for "strong" confirm candle
 
@@ -335,7 +335,7 @@ def load_settings() -> FuturesSettings:
         vbr_max_risk_usdt=max(0.2, _env_float("VBR_MAX_RISK_USDT", 0.55)),
         vbr_require_hh_ll=_env_bool("VBR_REQUIRE_HH_LL", True),
         vbr_require_1m_entry=_env_bool("VBR_REQUIRE_1M_ENTRY", True),
-        vbr_entry_confirm_tf=(os.getenv("VBR_ENTRY_CONFIRM_TF") or "1m").strip() or "1m",
+        vbr_entry_confirm_tf=(os.getenv("VBR_ENTRY_CONFIRM_TF") or "5m").strip() or "5m",
         vbr_retouch_confirm_tf=(os.getenv("VBR_RETOUCH_CONFIRM_TF") or "5m").strip() or "5m",
         vbr_1m_body_frac=min(0.95, max(0.35, _env_float("VBR_1M_BODY_FRAC", 0.55))),
         trail_exits_enabled=_env_bool("TRAIL_EXITS_ENABLED", True),

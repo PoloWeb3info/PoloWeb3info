@@ -773,7 +773,7 @@ class BotHub:
         if len(candles_s) < 30:
             return {"ts": time.time(), "symbol": sym, "status": "warming", "why": "need_more_candles"}
 
-        # CHoCH analysis removed — place is VBR HH/LL + vol → 1m strong candle
+        # CHoCH analysis removed — place is VBR HH/LL + vol → 5m strong candle
         choch_overlay: dict[str, Any] = {
             "chart_only": True,
             "place_path": False,
@@ -812,11 +812,11 @@ class BotHub:
             require_htf=bool(settings.vbr_require_htf),
             require_hh_ll=bool(getattr(settings, "vbr_require_hh_ll", True)),
         )
-        # Break = 1m strong; retouch = 5m confirm — only when setup armed
+        # Break + retouch both confirm on 5m strong candle — only when setup armed
         require_1m = bool(getattr(settings, "vbr_require_1m_entry", True))
-        entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "1m") or "1m")
+        entry_tf = str(getattr(settings, "vbr_entry_confirm_tf", "5m") or "5m")
         retouch_tf = str(getattr(settings, "vbr_retouch_confirm_tf", "5m") or "5m")
-        armed_1m = bool(
+        armed_entry = bool(
             require_1m
             and vbr.side in {"BUY", "SELL"}
             and (
@@ -825,22 +825,20 @@ class BotHub:
                 or vbr.state in {"BREAK_WATCH", "RETEST_TOUCH", "ENTRY_SIGNAL"}
             )
         )
-        candles_1m: list[Any] = []
         candles_5m: list[Any] = []
-        if armed_1m:
-            rows_1m = await self._paced_public_klines(sym, entry_tf, limit=60)
-            candles_1m = parse_kline_rows(rows_1m)
-            if retouch_tf == entry_tf:
-                candles_5m = candles_1m
-            else:
-                rows_5m = await self._paced_public_klines(sym, retouch_tf, limit=60)
-                candles_5m = parse_kline_rows(rows_5m)
+        if armed_entry:
+            rows_5m = await self._paced_public_klines(sym, entry_tf, limit=60)
+            candles_5m = parse_kline_rows(rows_5m)
+            candles_retouch = candles_5m
+            if retouch_tf != entry_tf:
+                rows_rt = await self._paced_public_klines(sym, retouch_tf, limit=60)
+                candles_retouch = parse_kline_rows(rows_rt)
             from futures_ai_bot.analysis.vbr_1m_entry import apply_1m_entry_gate
 
             vbr = apply_1m_entry_gate(
                 vbr,
-                candles_1m,
-                candles_retouch=candles_5m,
+                candles_5m,
+                candles_retouch=candles_retouch,
                 enabled=True,
                 min_body_frac=float(getattr(settings, "vbr_1m_body_frac", 0.55)),
                 break_tf=entry_tf,
@@ -976,9 +974,7 @@ class BotHub:
             f"{ctf}@{int(vbr.confirm_time)}"
             if vbr.confirm_time and ctf
             else (
-                f"{entry_tf}/{retouch_tf} wait"
-                if require_1m
-                else "entry-tf off"
+                f"{entry_tf} wait" if require_1m else "entry-tf off"
             )
         )
         if decision.ok:

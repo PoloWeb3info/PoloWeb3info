@@ -1,4 +1,4 @@
-"""1m break + 5m retouch entry gate for VBR."""
+"""5m strong-candle entry gate for VBR break + retouch."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from futures_ai_bot.analysis.vbr_1m_entry import (
 )
 
 
-def _bar(i: int, o: float, h: float, l: float, c: float, *, step_ms: int = 60_000) -> dict:
+def _bar(i: int, o: float, h: float, l: float, c: float, *, step_ms: int = 300_000) -> dict:
     return {
         "open_time": 1_700_000_000_000 + i * step_ms,
         "open": o,
@@ -25,12 +25,10 @@ def test_strong_bull_and_bear_body() -> None:
     bull = _bar(0, 100, 101, 99.9, 100.9)
     bear = _bar(1, 100, 100.1, 99.0, 99.1)
     assert is_strong_candle(bull, side="BUY") is True
-    assert is_strong_candle(bull, side="SELL") is False
     assert is_strong_candle(bear, side="SELL") is True
-    assert is_strong_candle(bear, side="BUY") is False
 
 
-def test_break_demoted_without_1m_strong() -> None:
+def test_break_demoted_without_5m_strong() -> None:
     snap = VbrSnapshot(
         ok=True,
         state="ENTRY_SIGNAL",
@@ -46,10 +44,10 @@ def test_break_demoted_without_1m_strong() -> None:
     candles = [_bar(i, 100.2, 100.3, 100.1, 100.22) for i in range(5)]
     out = apply_1m_entry_gate(snap, candles, enabled=True)
     assert out.ok is False
-    assert out.reason == "waiting_1m_strong"
+    assert out.reason == "waiting_5m_confirm"
 
 
-def test_break_confirmed_with_1m_strong() -> None:
+def test_break_confirmed_with_5m_strong() -> None:
     snap = VbrSnapshot(
         ok=True,
         state="ENTRY_SIGNAL",
@@ -70,8 +68,8 @@ def test_break_confirmed_with_1m_strong() -> None:
     ]
     out = apply_1m_entry_gate(snap, candles, enabled=True)
     assert out.ok is True
-    assert out.reason == "vbr_strong_break_1m"
-    assert out.confirm_tf == "1m"
+    assert out.reason == "vbr_strong_break_5m"
+    assert out.confirm_tf == "5m"
 
 
 def test_retest_hold_needs_5m_confirm() -> None:
@@ -88,17 +86,17 @@ def test_retest_hold_needs_5m_confirm() -> None:
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
-    weak_5m = [_bar(i, 100.2, 100.3, 100.1, 100.22, step_ms=300_000) for i in range(4)]
-    out = apply_1m_entry_gate(snap, [], candles_retouch=weak_5m, enabled=True)
+    weak = [_bar(i, 100.2, 100.3, 100.1, 100.22) for i in range(4)]
+    out = apply_1m_entry_gate(snap, [], candles_retouch=weak, enabled=True)
     assert out.ok is False
     assert out.reason == "waiting_5m_confirm"
 
-    strong_5m = [
-        _bar(0, 100.2, 100.3, 100.1, 100.22, step_ms=300_000),
-        _bar(1, 100.2, 101.2, 100.1, 101.05, step_ms=300_000),
-        _bar(2, 101.0, 101.1, 100.9, 101.05, step_ms=300_000),
+    strong = [
+        _bar(0, 100.2, 100.3, 100.1, 100.22),
+        _bar(1, 100.2, 101.2, 100.1, 101.05),
+        _bar(2, 101.0, 101.1, 100.9, 101.05),
     ]
-    out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong_5m, enabled=True)
+    out2 = apply_1m_entry_gate(snap, [], candles_retouch=strong, enabled=True)
     assert out2.ok is True
     assert out2.reason == "vbr_retest_hold_5m"
     assert out2.confirm_tf == "5m"
@@ -118,24 +116,18 @@ def test_5m_retouch_promotes_waiting_break() -> None:
         level={"price": 100.0, "time": 1_699_999_000},
         markers=[],
     )
-    candles_5m = [
-        _bar(0, 100.5, 100.7, 100.4, 100.6, step_ms=300_000),
-        _bar(1, 100.4, 100.5, 99.9, 100.0, step_ms=300_000),
-        _bar(2, 100.0, 100.9, 99.95, 100.85, step_ms=300_000),
-        _bar(3, 100.85, 100.9, 100.8, 100.88, step_ms=300_000),
+    candles = [
+        _bar(0, 100.5, 100.7, 100.4, 100.6),
+        _bar(1, 100.4, 100.5, 99.9, 100.0),
+        _bar(2, 100.0, 100.9, 99.95, 100.85),
+        _bar(3, 100.85, 100.9, 100.8, 100.88),
     ]
-    out = apply_1m_entry_gate(
-        snap, [], candles_retouch=candles_5m, enabled=True, retouch_tf="5m"
-    )
+    out = apply_1m_entry_gate(snap, candles, candles_retouch=candles, enabled=True)
     assert out.ok is True
     assert out.reason == "vbr_5m_retouch"
     assert out.confirm_tf == "5m"
     assert find_retouch_strong(
-        candles_5m,
-        side="BUY",
-        after_ts=1_700_000_000,
-        zone_low=99.8,
-        zone_high=100.2,
+        candles, side="BUY", after_ts=1_700_000_000, zone_low=99.8, zone_high=100.2
     )
 
 

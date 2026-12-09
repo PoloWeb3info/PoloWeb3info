@@ -242,16 +242,21 @@
       regression_mtf_stoch: { icon: "RS", cls: "ok", text: "1h arm + 30m Stoch path" },
       regression_arm_confirm: { icon: "RS", cls: "ok", text: "1h arm → 30m Stoch (no time limit)" },
       regression_arm_stoch: { icon: "RS", cls: "ok", text: "Legacy Reg path (disabled)" },
-      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h HH/LL+vol → 1m entry" },
+      vbr_breakout_retest: { icon: "VB", cls: "ok", text: "VBR: 1h HH/LL+vol → 5m entry" },
       vbr_strong_break_1m: {
-        icon: "1m",
+        icon: "5m",
+        cls: "wait",
+        text: "Legacy 1m break (use 5m)",
+      },
+      vbr_strong_break_5m: {
+        icon: "5m",
         cls: "ok",
-        text: "Strong break + 1m strong candle — place",
+        text: "Strong break + 5m strong candle — place",
       },
       vbr_retest_hold_1m: {
-        icon: "1m",
-        cls: "ok",
-        text: "Legacy retest+1m (prefer 5m retouch)",
+        icon: "5m",
+        cls: "wait",
+        text: "Legacy retest+1m (use 5m)",
       },
       vbr_retest_hold_5m: {
         icon: "5m",
@@ -259,7 +264,7 @@
         text: "Retest hold + 5m confirm candle — place",
       },
       vbr_1m_retouch: {
-        icon: "1m",
+        icon: "5m",
         cls: "wait",
         text: "Legacy 1m retouch (use 5m)",
       },
@@ -269,19 +274,19 @@
         text: "Level retouch + 5m confirm — place",
       },
       waiting_1m_strong: {
-        icon: "1m",
+        icon: "5m",
         cls: "wait",
-        text: "Break setup — waiting strong 1m candle",
+        text: "Waiting strong 5m candle",
       },
       waiting_1m_strong_candle: {
-        icon: "1m",
+        icon: "5m",
         cls: "wait",
-        text: "Need strong 1m bull/bear candle",
+        text: "Need strong 5m bull/bear candle",
       },
       waiting_5m_confirm: {
         icon: "5m",
         cls: "wait",
-        text: "Retouch — waiting 5m confirm candle",
+        text: "Setup ok — waiting 5m confirm candle",
       },
       waiting_5m_confirm_candle: {
         icon: "5m",
@@ -289,9 +294,9 @@
         text: "Need strong 5m bull/bear confirm",
       },
       need_1m_or_retouch: {
-        icon: "1m",
+        icon: "5m",
         cls: "wait",
-        text: "Waiting 1m break or 5m retouch",
+        text: "Waiting 5m break or retouch",
       },
       need_5m_retouch: {
         icon: "5m",
@@ -720,7 +725,7 @@
         id: "live",
         ico: "●",
         label: "Live",
-        mean: "HH/LL+vol ≥1.5× + 1m break or 5m retouch — place ready",
+        mean: "HH/LL+vol ≥1.5× + strong 5m (break or retouch) — place ready",
         rows: [],
         group: "action",
       },

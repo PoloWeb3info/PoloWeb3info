@@ -1,8 +1,8 @@
-"""VBR entry gate: 1m strong candle on break, 5m confirmation on retouch.
+"""VBR entry gate: strong **5m** candle for break + retouch (no 1m).
 
 1h HH/LL + vol≥1.5× arms the setup.
-- Strong-break place: strong **1m** continuation candle
-- Retouch place: zone tag + strong **5m** confirmation candle
+- Strong-break place: strong 5m continuation candle
+- Retouch place: zone tag + strong 5m confirmation candle
 """
 
 from __future__ import annotations
@@ -144,10 +144,10 @@ def apply_1m_entry_gate(
     min_body_frac: float = 0.55,
     lookback_break: int = 12,
     lookback_retouch: int = 24,
-    break_tf: str = "1m",
+    break_tf: str = "5m",
     retouch_tf: str = "5m",
 ) -> VbrSnapshot:
-    """1m confirm for strong-break; 5m confirm for retouch/retest place."""
+    """5m strong-candle confirm for strong-break and retouch/retest place."""
     if not enabled:
         return snap
     if snap.side not in {"BUY", "SELL"}:
@@ -160,11 +160,17 @@ def apply_1m_entry_gate(
         after = int(snap.level.get("time") or 0)
 
     reason0 = str(snap.reason or "")
-    is_retest_entry = reason0 in {"vbr_retest_hold", "vbr_retest_hold_1m", "vbr_1m_retouch", "vbr_5m_retouch"}
+    is_retest_entry = reason0 in {
+        "vbr_retest_hold",
+        "vbr_retest_hold_1m",
+        "vbr_retest_hold_5m",
+        "vbr_1m_retouch",
+        "vbr_5m_retouch",
+    }
 
     # --- Already ENTRY from 1h path ---
     if snap.ok and snap.state == "ENTRY_SIGNAL":
-        if is_retest_entry or reason0 == "vbr_retest_hold":
+        if is_retest_entry:
             hit = find_strong_candle(
                 retouch_candles,
                 side=side,
@@ -172,8 +178,6 @@ def apply_1m_entry_gate(
                 min_body_frac=min_body_frac,
                 lookback=lookback_retouch,
             )
-            wait_reason = "waiting_5m_confirm"
-            reject = "waiting_5m_confirm_candle"
             label = retouch_tf
             ok_reason = "vbr_retest_hold_5m"
             path_note = "5m_strong_retest"
@@ -185,19 +189,17 @@ def apply_1m_entry_gate(
                 min_body_frac=min_body_frac,
                 lookback=lookback_break,
             )
-            wait_reason = "waiting_1m_strong"
-            reject = "waiting_1m_strong_candle"
             label = break_tf
-            ok_reason = "vbr_strong_break_1m"
-            path_note = "1m_strong_break"
+            ok_reason = "vbr_strong_break_5m"
+            path_note = "5m_strong_break"
 
         if hit is None:
             return replace(
                 snap,
                 ok=False,
                 state="BREAK_WATCH" if reason0 == "vbr_strong_break" else "RETEST_TOUCH",
-                reason=wait_reason,
-                rejects=(reject,),
+                reason="waiting_5m_confirm",
+                rejects=("waiting_5m_confirm_candle",),
                 notes=tuple([*snap.notes, f"need_{label}_strong", f"side={side}"]),
                 confirm_time=None,
                 score=0.0,
