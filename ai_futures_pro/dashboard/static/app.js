@@ -46,7 +46,7 @@ function drawChart(klines, detail) {
   ctx.fill();
   ctx.fillStyle = "#8aa396";
   ctx.font = "12px sans-serif";
-  ctx.fillText("Step 6.6 · Position Recovery (reload · sync · protective · block · no dup)", 12, 18);
+  ctx.fillText("Step 7.2 · AI Analysis Page (MTF · candle · structure · futures · explain)", 12, 18);
 }
 
 function renderWatch(list, selected) {
@@ -611,12 +611,17 @@ function renderDetail(state) {
     $("ccPanelNote").textContent = cc.note
       || "Step 7.1 · Control Center KPIs always on first page · Analysis Engine decisions not hidden";
   }
+  const aa = state.ai_analysis || {};
+  if ($("aaBox") && !aa.header) {
+    // keep renderAiAnalysis as source of truth when present
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
       trigger: d.trigger,
       legacy: d.legacy,
       control_center: cc,
+      ai_analysis: aa,
       layers: d.layers_present,
       anatomy,
       patterns,
@@ -684,6 +689,145 @@ function setCcMoney(id, v) {
   if (!el) return;
   el.textContent = money(v);
   el.className = pnlClass(v);
+}
+
+function _cells(rows) {
+  return rows
+    .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+    .join("");
+}
+
+function _listBlock(title, items) {
+  const lis = (items || []).map((x) => `<li>${x}</li>`).join("") || "<li>—</li>";
+  return `<article><h4>${title}</h4><ul>${lis}</ul></article>`;
+}
+
+function renderAiAnalysis(state) {
+  const page = state.ai_analysis || {};
+  const h = page.header || {};
+  if ($("aaTitle")) $("aaTitle").textContent = h.title || `Coin Analysis — ${state.selected || "—"}`;
+  if ($("aaPair")) $("aaPair").textContent = h.pair_label || (state.selected ? state.selected : "Select a coin");
+  if ($("aaDecision")) {
+    $("aaDecision").textContent = h.decision_label || h.decision || "—";
+    $("aaDecision").className = h.decision || "";
+  }
+  if ($("aaSetup")) $("aaSetup").textContent = h.setup_score_label || (h.setup_score != null ? `${h.setup_score}/100` : "—");
+  if ($("aaModelP")) {
+    const mp = h.model_probability || {};
+    $("aaModelP").textContent = mp.label || "—";
+  }
+  if ($("aaDisclaimer")) {
+    $("aaDisclaimer").textContent =
+      (h.model_probability && h.model_probability.disclaimer) ||
+      page.disclaimer ||
+      "Model Probability উদাহরণটি Live Prediction নয়";
+  }
+
+  const tbody = $("aaMtf") && $("aaMtf").querySelector("tbody");
+  if (tbody) {
+    const rows = (page.multi_timeframe || {}).rows || [];
+    tbody.innerHTML = rows.length
+      ? rows.map((r) => `<tr><td>${r.timeframe}</td><td>${r.direction}</td></tr>`).join("")
+      : `<tr><td colspan="2">No MTF data</td></tr>`;
+  }
+  const findings = $("aaFindings");
+  if (findings) {
+    const list = page.analysis_findings || [];
+    findings.innerHTML = list.length
+      ? list.map((f) => `<li>${f}</li>`).join("")
+      : "<li>No findings yet — select a coin</li>";
+  }
+
+  const ci = page.candle_inspector || {};
+  const ohlcv = ci.ohlcv || {};
+  const bw = ci.body_wick_pct || {};
+  const vc = ci.volume_comparison || {};
+  const rej = ci.rejection_strength || {};
+  if ($("aaCandle")) {
+    $("aaCandle").innerHTML = _cells([
+      ["Open", ohlcv.open],
+      ["High", ohlcv.high],
+      ["Low", ohlcv.low],
+      ["Close", ohlcv.close],
+      ["Volume", ohlcv.volume],
+      ["Body %", bw.body_pct != null ? `${bw.body_pct}%` : "—"],
+      ["Upper wick %", bw.upper_wick_pct != null ? `${bw.upper_wick_pct}%` : "—"],
+      ["Lower wick %", bw.lower_wick_pct != null ? `${bw.lower_wick_pct}%` : "—"],
+      ["Rel volume", vc.rel_volume],
+      ["Patterns", (ci.pattern_detection || []).join(", ") || "—"],
+      ["Formation", ci.candle_formation_time || "—"],
+      ["Rejection", rej.type === "none" ? "none" : `${rej.type} · ${rej.strength_pct ?? "—"}%`],
+    ]);
+  }
+
+  const msv = page.market_structure_viewer || {};
+  const bos = msv.bos_choch || {};
+  const swings = msv.swing_high_low || {};
+  const liq = msv.liquidity_levels || {};
+  if ($("aaStructure")) {
+    $("aaStructure").innerHTML = _cells([
+      ["BOS/CHoCH", bos.event || "—"],
+      ["Bias", bos.bias || "—"],
+      ["Swing high", swings.swing_high],
+      ["Swing low", swings.swing_low],
+      ["Order blocks", (msv.order_blocks || []).length],
+      ["FVG", (msv.fvg || []).length],
+      ["BSL", (liq.buy_side && (liq.buy_side.price || liq.buy_side.level)) || "—"],
+      ["SSL", (liq.sell_side && (liq.sell_side.price || liq.sell_side.level)) || "—"],
+    ]);
+  }
+  if ($("aaStructureLists")) {
+    const ob = (msv.order_blocks || []).slice(0, 3).map((x) => JSON.stringify(x));
+    const fvg = (msv.fvg || []).slice(0, 3).map((x) => JSON.stringify(x));
+    $("aaStructureLists").innerHTML = `
+      <div><b>Order Blocks</b><br/>${ob.join("<br/>") || "—"}</div>
+      <div><b>FVG</b><br/>${fvg.join("<br/>") || "—"}</div>
+      <div><b>Sweeps</b><br/>${((liq.sweeps || []).length) || 0} events</div>`;
+  }
+
+  const fi = page.futures_intelligence || {};
+  if ($("aaFutures")) {
+    $("aaFutures").innerHTML = _cells([
+      ["OI", (fi.oi_chart || {}).latest],
+      ["OI direction", (fi.oi_chart || {}).direction],
+      ["Funding", (fi.funding_history || {}).last_funding_rate],
+      ["L/S ratio", (fi.long_short_ratio || {}).ratio],
+      ["CVD bias", (fi.cvd || {}).bias],
+      ["CVD slope", (fi.cvd || {}).slope],
+      ["Book imbalance", (fi.order_book_imbalance || {}).imbalance],
+      ["Liq sweep P", ((fi.liquidation_data || {}).heatmap || {}).sweep_probability],
+    ]);
+  }
+
+  const ex = page.ai_explanation || {};
+  if ($("aaExplain")) {
+    $("aaExplain").innerHTML = [
+      _listBlock("কেন LONG?", ex.why_long),
+      _listBlock("কেন SHORT?", ex.why_short),
+      _listBlock("কেন WAIT?", ex.why_wait),
+      _listBlock("Confirmations পাওয়া গেছে", ex.confirmations_got),
+      _listBlock("Confirmations পাওয়া যায়নি", ex.confirmations_missing),
+      _listBlock("Signal বাতিল শর্ত", ex.signal_cancel_conditions),
+      `<article><h4>Invalidation Price</h4><div class="inv">${ex.invalidation_price ?? "—"}</div></article>`,
+    ].join("");
+  }
+
+  if ($("aaBox")) {
+    $("aaBox").innerHTML = _cells([
+      ["Symbol", h.symbol],
+      ["Decision", h.decision],
+      ["Setup", h.setup_score_label],
+      ["Model P", (h.model_probability || {}).label],
+      ["Live prediction?", (h.model_probability || {}).live_prediction ? "YES" : "NO"],
+      ["Findings", (page.analysis_findings || []).length],
+      ["MTF rows", ((page.multi_timeframe || {}).rows || []).length],
+      ["Hidden?", page.hidden_from_admin ? "YES" : "NO"],
+    ]);
+  }
+  if ($("aaPanelNote")) {
+    $("aaPanelNote").textContent = page.disclaimer
+      || "Step 7.2 · Advanced AI Analysis · Model Probability is not a live prediction";
+  }
 }
 
 function renderControlCenter(state) {
@@ -782,13 +926,14 @@ async function refresh() {
   if (fs) {
     fs.textContent = state.legacy_bot
       ? "Legacy stack detected — unexpected."
-      : `Phase ${state.phase || 7} · step 7.1 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
+      : `Phase ${state.phase || 7} · step 7.2 · risk ${state.risk_per_trade_pct ?? 0.5}% · trades ${state.new_trades_allowed === false ? "blocked" : "ok"} · ${state.architecture}`;
   }
   renderControlCenter(state);
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(state.watchlist, state.selected);
   renderDetail(state);
+  renderAiAnalysis(state);
 }
 
 $("loginBtn").onclick = async () => {

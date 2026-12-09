@@ -85,7 +85,7 @@ def health() -> dict:
         "trading_enabled": settings.trading_enabled,
         "legacy": False,
         "architecture": "phase7_admin_control_center",
-        "step": "7.1",
+        "step": "7.2",
         "steps": [
             "3.1",
             "3.2",
@@ -110,6 +110,7 @@ def health() -> dict:
             "6.6",
             "7",
             "7.1",
+            "7.2",
         ],
         "risk_per_trade_pct": settings.risk_per_trade_pct,
         "schedule_policy": "candle_close_event_interval",
@@ -150,6 +151,17 @@ def control_center(
     return JSONResponse(hub.control_center(force_api_ping=True))
 
 
+@app.get("/api/analysis")
+def analysis_page(
+    symbol: str | None = Query(default=None),
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Step 7.2 — advanced AI Analysis Page for selected coin."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.ai_analysis_page(symbol))
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),
@@ -161,7 +173,7 @@ def architecture(
         "ok": True,
         "phase": st.get("phase") or 7,
         "version": st.get("version"),
-        "step": "7.1",
+        "step": "7.2",
         "steps": [
             "3.1",
             "3.2",
@@ -186,6 +198,7 @@ def architecture(
             "6.6",
             "7",
             "7.1",
+            "7.2",
         ],
         "components": st.get("architecture_map"),
         "ai_scanner": {
@@ -332,6 +345,24 @@ def architecture(
             "snapshot": st.get("control_center"),
             "hidden_from_admin": False,
             "rule": "analysis_engine_decisions_never_hidden_from_admin",
+        },
+        "ai_analysis_page": {
+            "step": "7.2",
+            "engine": "ai_analysis_page_v1",
+            "endpoint": "/api/analysis",
+            "sections": [
+                "header",
+                "multi_timeframe",
+                "analysis_findings",
+                "candle_inspector",
+                "market_structure_viewer",
+                "futures_intelligence",
+                "ai_explanation",
+            ],
+            "snapshot": st.get("ai_analysis"),
+            "model_probability_live_prediction": False,
+            "disclaimer": "Model Probability is illustrative — not a live prediction",
+            "rule": "advanced_analysis_page_per_selected_coin",
         },
         "schedule": st.get("schedule"),
         "storage": st.get("storage"),

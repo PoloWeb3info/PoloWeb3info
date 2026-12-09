@@ -39,7 +39,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.7.0"
+    VERSION = "0.7.1"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -168,7 +168,8 @@ class CoreOrchestrator:
             "Stop Loss Management 6.4": self.stop_loss_mgr.name,
             "Trade Execution Safety 6.5": self.execution_safety.name,
             "Position Recovery 6.6": self.recovery.name,
-            "Admin Control Center 7": "admin_control_center_v1",
+            "Admin Control Center 7.1": "admin_control_center_v1",
+            "AI Analysis Page 7.2": "ai_analysis_page_v1",
             "Risk Engine": self.risk.name,
             "Execution Engine": self.execution.name,
             "Position Manager": self.positions.name,
@@ -639,8 +640,30 @@ class CoreOrchestrator:
         cc["hidden_from_admin"] = False
         return cc
 
+    def ai_analysis_page(self, symbol: str | None = None) -> dict[str, Any]:
+        """Step 7.2 — advanced per-coin AI Analysis Page."""
+        from ai_futures_pro.dashboard.ai_analysis import build_ai_analysis_page
+
+        sym = (symbol or "").upper() or None
+        with self._lock:
+            selected = self.selected
+            detail = self.detail
+            klines = list(self.klines[-80:])
+        target = sym or selected
+        if target and (not detail or (detail.get("report") or {}).get("symbol") != target):
+            # Refresh detail for requested coin when mismatched / empty
+            if target != selected or detail is None:
+                self._refresh_detail(target, trigger="analysis_page")
+                with self._lock:
+                    detail = self.detail
+                    klines = list(self.klines[-80:])
+                    selected = self.selected
+        page = build_ai_analysis_page(detail, symbol=target or selected, klines=klines)
+        return page
+
     def state(self) -> dict[str, Any]:
         cc = self.control_center()
+        analysis_page = self.ai_analysis_page()
         with self._lock:
             return {
                 "ok": True,
@@ -671,6 +694,7 @@ class CoreOrchestrator:
                 "position_recovery": self.recovery.snapshot(),
                 "new_trades_allowed": self.recovery.new_trades_allowed(),
                 "control_center": cc,
+                "ai_analysis": analysis_page,
                 "storage": {
                     "cache": self.cache.stats(),
                     "db": self.store.stats(),

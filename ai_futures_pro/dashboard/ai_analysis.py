@@ -1,0 +1,553 @@
+"""Step 7.2 — AI Analysis Page payload.
+
+Advanced per-coin analysis view for Admin. Surfaces candle inspector,
+market structure, futures intelligence, and AI explanation. Model
+Probability on this page is illustrative / not a live prediction.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+
+ANALYSIS_PAGE_SECTIONS = (
+    "header",
+    "multi_timeframe",
+    "analysis_findings",
+    "candle_inspector",
+    "market_structure_viewer",
+    "futures_intelligence",
+    "ai_explanation",
+)
+
+MTF_ORDER = ("1d", "4h", "1h", "15m", "5m")
+
+
+def _f(v: Any, default: float | None = None) -> float | None:
+    if v is None:
+        return default
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _pct(frac: float | None) -> float | None:
+    if frac is None:
+        return None
+    return round(float(frac) * 100.0, 2)
+
+
+def _base_quote(symbol: str | None) -> tuple[str, str]:
+    sym = (symbol or "").upper()
+    if sym.endswith("USDT"):
+        return sym[:-4] or sym, "USDT"
+    if sym.endswith("USD"):
+        return sym[:-3] or sym, "USD"
+    if "/" in sym:
+        a, b = sym.split("/", 1)
+        return a, b
+    return sym or "—", "—"
+
+
+def _fmt_ts(ms: Any) -> str | None:
+    try:
+        t = int(float(ms))
+    except (TypeError, ValueError):
+        return None
+    if t > 10_000_000_000:  # ms
+        t = t // 1000
+    try:
+        return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _bias_label(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in {"bull", "bullish", "long", "up"}:
+        return "Bullish"
+    if s in {"bear", "bearish", "short", "down"}:
+        return "Bearish"
+    if s in {"range", "ranging", "sideways", "neutral"}:
+        return "Range"
+    if s in {"unknown", "missing", ""}:
+        return "Unknown"
+    if "confirm" in s or "pending" in s:
+        return "Confirmation Pending"
+    return str(raw)
+
+
+def _direction_for_tf(reading: dict[str, Any]) -> str:
+    status = str(reading.get("status") or "").lower()
+    role = str(reading.get("role") or "").lower()
+    bias = _bias_label(reading.get("bias") or reading.get("direction"))
+    if status == "missing":
+        return "Unknown"
+    if role in {"execution", "entry_timing", "timing"} and bias in {"Bullish", "Bearish"}:
+        # 5M often execution timing — pending until confirmations align
+        if reading.get("confirmed") is False or reading.get("pending"):
+            return "Confirmation Pending"
+    if bias == "Unknown" and reading.get("label"):
+        return str(reading.get("label"))
+    return bias
+
+
+def _build_findings(report: dict[str, Any]) -> list[str]:
+    findings: list[str] = []
+    seen: set[str] = set()
+
+    def add(text: str) -> None:
+        t = text.strip()
+        if not t or t in seen:
+            return
+        seen.add(t)
+        findings.append(t)
+
+    ms = report.get("market_structure") or report.get("structure") or {}
+    event = str(ms.get("event") or ms.get("last_event") or "").upper()
+    flags = ms.get("flags") or {}
+    if event == "BOS" or flags.get("bos") or flags.get("BOS"):
+        bias = _bias_label(ms.get("bias"))
+        add(f"{bias} BOS detected" if bias not in {"Unknown", "Range"} else "BOS detected")
+    if event == "CHOCH" or flags.get("choch") or flags.get("CHoCH"):
+        add("CHoCH detected")
+
+    liq = report.get("liquidity") or {}
+    sc = liq.get("structure_confirmation") or {}
+    sweeps = liq.get("sweeps") or []
+    if sc.get("confirmed") or any(s.get("confirmed") for s in sweeps if isinstance(s, dict)):
+        add("Liquidity sweep confirmed")
+    elif sweeps:
+        add("Liquidity sweep detected (awaiting structure confirmation)")
+
+    vol = report.get("volume") or {}
+    rel = _f(vol.get("rel_volume"))
+    if rel is not None and rel >= 1.2:
+        add("Relative volume increased")
+    elif vol.get("spike") or vol.get("elevated"):
+        add("Relative volume increased")
+
+    fi = report.get("futures_intel") or {}
+    oi = fi.get("oi") or {}
+    if oi.get("direction") in {"increasing", "up"}:
+        add("OI movement supportive")
+    elif oi.get("direction") in {"decreasing", "down"}:
+        add("OI movement declining")
+
+    funding = fi.get("funding") or {}
+    fr = _f(funding.get("last_funding_rate"))
+    if fr is not None and abs(fr) < 0.001:
+        add("Funding risk acceptable")
+    elif fr is not None and abs(fr) >= 0.0015:
+        add("Funding crowding risk elevated")
+
+    special = report.get("special_signals") or {}
+    primary = (special.get("primary") or {}).get("id") or (special.get("primary") or {}).get("label")
+    if primary:
+        add(str(primary).replace("_", " "))
+
+    td = report.get("trade_decision") or {}
+    for r in (td.get("reasons") or report.get("reasons") or [])[:8]:
+        if isinstance(r, str):
+            add(r.replace("_", " "))
+
+    return findings[:12]
+
+
+def _candle_inspector(
+    report: dict[str, Any],
+    klines: list[list[Any]] | None,
+) -> dict[str, Any]:
+    anatomy = report.get("anatomy") or {}
+    patterns = report.get("patterns") or []
+    vol = report.get("volume") or {}
+    last_k = klines[-1] if klines else None
+    open_ms = None
+    if last_k and len(last_k) >= 6:
+        open_ms = last_k[0]
+        # Prefer live OHLCV from last closed kline when anatomy sparse
+        if anatomy.get("open") is None:
+            anatomy = {
+                **anatomy,
+                "open": _f(last_k[1]),
+                "high": _f(last_k[2]),
+                "low": _f(last_k[3]),
+                "close": _f(last_k[4]),
+                "volume": _f(last_k[5]),
+            }
+
+    body_pct = _pct(_f(anatomy.get("body_frac")))
+    upper_pct = _pct(_f(anatomy.get("upper_wick_frac")))
+    lower_pct = _pct(_f(anatomy.get("lower_wick_frac")))
+
+    rejection = "none"
+    if anatomy.get("rejection_up"):
+        rejection = "upper_wick_rejection"
+    elif anatomy.get("rejection_down"):
+        rejection = "lower_wick_rejection"
+    strength = None
+    if rejection != "none":
+        strength = max(upper_pct or 0.0, lower_pct or 0.0)
+
+    pattern_names: list[str] = []
+    for p in patterns:
+        if isinstance(p, dict):
+            name = p.get("name") or p.get("pattern") or p.get("id")
+            if name:
+                pattern_names.append(str(name))
+        elif isinstance(p, str):
+            pattern_names.append(p)
+
+    return {
+        "ohlcv": {
+            "open": anatomy.get("open"),
+            "high": anatomy.get("high"),
+            "low": anatomy.get("low"),
+            "close": anatomy.get("close"),
+            "volume": anatomy.get("volume"),
+            "side": anatomy.get("side"),
+        },
+        "body_wick_pct": {
+            "body_pct": body_pct,
+            "upper_wick_pct": upper_pct,
+            "lower_wick_pct": lower_pct,
+            "range": anatomy.get("range"),
+        },
+        "volume_comparison": {
+            "last": vol.get("last") or anatomy.get("volume"),
+            "avg": vol.get("avg"),
+            "rel_volume": vol.get("rel_volume"),
+            "spike": bool(vol.get("spike")),
+            "elevated": bool(vol.get("elevated")),
+            "dry": bool(vol.get("dry")),
+        },
+        "pattern_detection": pattern_names[:8],
+        "candle_formation_time": _fmt_ts(open_ms) or report.get("candle_open_time"),
+        "candle_formation_ts": open_ms,
+        "rejection_strength": {
+            "type": rejection,
+            "strength_pct": strength,
+            "buyer_strength": anatomy.get("buyer_strength"),
+            "seller_strength": anatomy.get("seller_strength"),
+        },
+    }
+
+
+def _market_structure_viewer(report: dict[str, Any]) -> dict[str, Any]:
+    ms = report.get("market_structure") or report.get("structure") or {}
+    liq = report.get("liquidity") or {}
+    sm = report.get("smart_money") or {}
+    pivots = ms.get("pivots") or ms.get("swings") or []
+    swing_high = None
+    swing_low = None
+    for p in pivots[-12:]:
+        if not isinstance(p, dict):
+            continue
+        kind = str(p.get("kind") or "").upper()
+        if kind in {"HH", "LH", "SWING_HIGH"} or "high" in kind.lower():
+            swing_high = p.get("price")
+        if kind in {"HL", "LL", "SWING_LOW"} or "low" in kind.lower():
+            swing_low = p.get("price")
+
+    return {
+        "bos_choch": {
+            "event": ms.get("event") or ms.get("last_event"),
+            "bias": ms.get("bias"),
+            "flags": ms.get("flags") or {},
+            "continuation": ms.get("continuation"),
+            "reversal": ms.get("reversal"),
+            "range": ms.get("range") or ms.get("in_range"),
+        },
+        "swing_high_low": {
+            "swing_high": swing_high or (liq.get("buy_side_liquidity") or {}).get("price"),
+            "swing_low": swing_low or (liq.get("sell_side_liquidity") or {}).get("price"),
+            "pivots_tail": pivots[-8:] if isinstance(pivots, list) else [],
+        },
+        "order_blocks": (sm.get("order_blocks") or liq.get("order_blocks") or [])[-4:],
+        "fvg": (sm.get("fair_value_gaps") or liq.get("fair_value_gaps") or [])[-4:],
+        "liquidity_levels": {
+            "buy_side": sm.get("buy_side_liquidity") or liq.get("buy_side_liquidity"),
+            "sell_side": sm.get("sell_side_liquidity") or liq.get("sell_side_liquidity"),
+            "supply_zone": sm.get("supply_zone") or liq.get("supply_zone"),
+            "demand_zone": sm.get("demand_zone") or liq.get("demand_zone"),
+            "premium_discount": sm.get("premium_discount") or liq.get("premium_discount"),
+            "sweeps": liq.get("sweeps") or [],
+        },
+    }
+
+
+def _futures_intelligence(report: dict[str, Any]) -> dict[str, Any]:
+    fi = report.get("futures_intel") or {}
+    fields = report.get("futures_data") or fi.get("fields") or {}
+    oi = fi.get("oi") or fields.get("open_interest") or {}
+    funding = fi.get("funding") or fields.get("funding_rate") or {}
+    ls = fi.get("long_short") or fields.get("long_short_ratio") or {}
+    cvd = fi.get("cvd") or fields.get("cvd") or {}
+    book = fi.get("order_book") or fields.get("order_book") or {}
+    liq_data = fi.get("liquidations") or fields.get("liquidation_data") or {}
+    heat = report.get("liquidation_heatmap") or {}
+
+    oi_points = oi.get("history") or oi.get("series") or oi.get("chart") or []
+    fund_points = funding.get("history") or funding.get("series") or []
+
+    imbalance = book.get("imbalance")
+    if imbalance is None:
+        imbalance = book.get("bid_ask_imbalance") or book.get("imbalance_ratio")
+
+    return {
+        "oi_chart": {
+            "latest": oi.get("latest") or oi.get("open_interest") or oi.get("value"),
+            "direction": oi.get("direction") or oi.get("change_direction"),
+            "change_pct": oi.get("change_pct") or oi.get("oi_change_pct"),
+            "points": oi_points[-48:] if isinstance(oi_points, list) else [],
+        },
+        "funding_history": {
+            "last_funding_rate": funding.get("last_funding_rate") or funding.get("rate"),
+            "mark_price": funding.get("mark_price"),
+            "points": fund_points[-48:] if isinstance(fund_points, list) else [],
+        },
+        "liquidation_data": {
+            "summary": liq_data,
+            "heatmap": {
+                "upside": heat.get("upside_liquidity_zone") or heat.get("upside"),
+                "downside": heat.get("downside_liquidity_zone") or heat.get("downside"),
+                "sweep_probability": heat.get("sweep_probability"),
+            },
+        },
+        "long_short_ratio": {
+            "ratio": ls.get("ratio") or ls.get("long_short_ratio"),
+            "long_pct": ls.get("long_pct") or ls.get("longAccount"),
+            "short_pct": ls.get("short_pct") or ls.get("shortAccount"),
+        },
+        "cvd": {
+            "value": cvd.get("value") or cvd.get("cvd"),
+            "bias": cvd.get("bias"),
+            "slope": cvd.get("slope") or cvd.get("cvd_slope"),
+        },
+        "order_book_imbalance": {
+            "imbalance": imbalance,
+            "bid_qty": book.get("bid_qty") or book.get("bids"),
+            "ask_qty": book.get("ask_qty") or book.get("asks"),
+            "spread": book.get("spread"),
+        },
+    }
+
+
+def _ai_explanation(report: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:
+    decision = str(report.get("decision") or "WAIT").upper()
+    confs = report.get("confirmations") or []
+    got = [c.get("name") or c.get("id") for c in confs if isinstance(c, dict) and c.get("ok")]
+    missing = [
+        c.get("name") or c.get("id") for c in confs if isinstance(c, dict) and not c.get("ok")
+    ]
+    reasons = list(report.get("reasons") or [])
+    td = report.get("trade_decision") or detail.get("trade_decision") or {}
+    td_reasons = td.get("reasons") or []
+
+    why_long: list[str] = []
+    why_short: list[str] = []
+    why_wait: list[str] = []
+
+    for r in reasons + list(td_reasons):
+        if not isinstance(r, str):
+            continue
+        text = r.replace("_", " ")
+        low = text.lower()
+        if any(k in low for k in ("short", "bear", "sell", "downside", "lh", "ll")):
+            why_short.append(text)
+        elif any(k in low for k in ("long", "bull", "buy", "upside", "hh", "hl")):
+            why_long.append(text)
+        else:
+            if decision == "LONG":
+                why_long.append(text)
+            elif decision == "SHORT":
+                why_short.append(text)
+            else:
+                why_wait.append(text)
+
+    if decision == "WAIT" and not why_wait:
+        why_wait.append("Insufficient independent confirmations for entry")
+        if report.get("signal_cancelled"):
+            why_wait.append("Signal cancelled by data quality / risk gate")
+        if missing:
+            why_wait.append("Missing confirmations: " + ", ".join(str(m) for m in missing[:4]))
+
+    if decision == "LONG" and not why_long:
+        why_long.append("Aligned bullish structure with multi-confirm stack")
+    if decision == "SHORT" and not why_short:
+        why_short.append("Aligned bearish structure with multi-confirm stack")
+
+    cancel_conditions: list[str] = [
+        "Missing critical futures data (no estimate fill)",
+        "Confirm score / setup falls below tradeable band",
+        "Counter-trend elevated without reduced-size allowance",
+        "Liquidity touch-only without structure confirmation",
+        "WebSocket disconnect / position recovery blocks new trades",
+    ]
+    dq = report.get("data_quality") or {}
+    if dq.get("missing_critical"):
+        cancel_conditions.insert(0, f"Critical missing: {dq.get('missing_critical')}")
+    if report.get("signal_cancelled"):
+        cancel_conditions.insert(0, "Signal already cancelled on this candle")
+
+    invalidation = (
+        report.get("invalidation")
+        or td.get("invalidation")
+        or (detail.get("plan") or {}).get("stop_loss")
+    )
+
+    return {
+        "decision": decision,
+        "why_long": why_long[:6],
+        "why_short": why_short[:6],
+        "why_wait": why_wait[:6],
+        "confirmations_got": [str(x) for x in got if x][:12],
+        "confirmations_missing": [str(x) for x in missing if x][:12],
+        "signal_cancel_conditions": cancel_conditions[:8],
+        "invalidation_price": invalidation,
+        "entry_confirmation": report.get("entry_confirmation")
+        if report.get("entry_confirmation") is not None
+        else td.get("entry_confirmation"),
+        "should_trade": report.get("should_trade")
+        if report.get("should_trade") is not None
+        else td.get("should_trade"),
+    }
+
+
+def _model_probability(report: dict[str, Any]) -> dict[str, Any]:
+    """Illustrative probability for UI — never presented as live prediction."""
+    cal = _f(report.get("calibrated_probability"))
+    raw = _f(report.get("raw_probability"))
+    mp = report.get("model_prediction") or {}
+    if cal is None:
+        cal = _f(mp.get("calibrated_probability"))
+    if raw is None:
+        raw = _f(mp.get("raw_probability"))
+
+    # Display %: prefer calibrated bucket rate; else map setup score as illustrative only
+    setup = _f(report.get("setup_score"))
+    if setup is None:
+        ai = report.get("ai_score") or {}
+        setup = _f(ai.get("total") if isinstance(ai, dict) else None, 0.0)
+
+    if cal is not None:
+        display = round(cal * 100.0, 1) if cal <= 1.0 else round(cal, 1)
+        source = "calibrated_bucket_hit_rate"
+    elif raw is not None:
+        display = round(raw * 100.0, 1) if raw <= 1.0 else round(raw, 1)
+        source = "raw_model_score_uncalibrated"
+    else:
+        display = round(float(setup or 0.0) * 0.85, 1)  # illustrative mapping only
+        source = "illustrative_from_setup_score"
+
+    return {
+        "display_pct": display,
+        "label": f"{display:.0f}%",
+        "live_prediction": False,
+        "illustrative": True,
+        "source": source,
+        "raw_probability": raw,
+        "calibrated_probability": cal,
+        "disclaimer": (
+            "Model Probability উদাহরণটি Live Prediction নয় — "
+            "illustrative UI metric only; score ≠ win probability"
+        ),
+    }
+
+
+def build_ai_analysis_page(
+    detail: dict[str, Any] | None,
+    *,
+    symbol: str | None = None,
+    klines: list[list[Any]] | None = None,
+) -> dict[str, Any]:
+    """Assemble Step 7.2 AI Analysis Page — all sections always present."""
+    detail = detail or {}
+    report = dict(detail.get("report") or {})
+    sym = (symbol or report.get("symbol") or detail.get("symbol") or "").upper() or None
+    base, quote = _base_quote(sym)
+    decision = str(report.get("decision") or "WAIT").upper()
+    if decision not in {"LONG", "SHORT", "WAIT"}:
+        decision = "WAIT"
+
+    setup = _f(report.get("setup_score"))
+    if setup is None:
+        ai = report.get("ai_score") or {}
+        setup = _f(ai.get("total") if isinstance(ai, dict) else None, 0.0) or 0.0
+
+    mtf = report.get("multi_timeframe") or {}
+    readings = mtf.get("readings") or []
+    stack = mtf.get("stack") or {}
+    rows: list[dict[str, str]] = []
+    if readings:
+        for r in readings:
+            if not isinstance(r, dict):
+                continue
+            tf = str(r.get("timeframe") or r.get("tf") or "").lower()
+            rows.append(
+                {
+                    "timeframe": tf.upper() if tf else "—",
+                    "direction": _direction_for_tf(r),
+                }
+            )
+    else:
+        for tf in MTF_ORDER:
+            r = stack.get(tf) or stack.get(tf.upper()) or {}
+            rows.append(
+                {
+                    "timeframe": tf.upper(),
+                    "direction": _direction_for_tf(r) if r else "Unknown",
+                }
+            )
+    # Ensure 5M shows pending when execution bias exists but entry not confirmed
+    if rows and str(rows[-1].get("timeframe")).upper() == "5M":
+        if decision in {"LONG", "SHORT"} and not (
+            report.get("entry_confirmation")
+            or (report.get("trade_decision") or {}).get("entry_confirmation")
+        ):
+            if rows[-1]["direction"] in {"Bullish", "Bearish"}:
+                rows[-1]["direction"] = "Confirmation Pending"
+
+    model_p = _model_probability(report)
+    cls_label = report.get("classification_label") or report.get("classification") or "—"
+
+    return {
+        "ok": True,
+        "phase": 7,
+        "step": "7.2",
+        "engine": "ai_analysis_page_v1",
+        "product": "AI Expert Futures Trading System",
+        "sections": list(ANALYSIS_PAGE_SECTIONS),
+        "header": {
+            "title": f"Coin Analysis — {sym or '—'}",
+            "symbol": sym,
+            "base": base,
+            "quote": quote,
+            "pair_label": f"{base} / {quote}",
+            "decision": decision,
+            "decision_label": f"Illustrative {decision}",
+            "classification": cls_label,
+            "setup_score": round(float(setup), 1),
+            "setup_score_label": f"{round(float(setup)):.0f}/100",
+            "model_probability": model_p,
+            "should_trade": report.get("should_trade"),
+            "signal_cancelled": bool(report.get("signal_cancelled")),
+        },
+        "multi_timeframe": {
+            "rows": rows,
+            "classification": (mtf.get("classification") or {}),
+            "rule": "counter_trend_gets_separate_risk_class",
+        },
+        "analysis_findings": _build_findings(report),
+        "candle_inspector": _candle_inspector(report, klines),
+        "market_structure_viewer": _market_structure_viewer(report),
+        "futures_intelligence": _futures_intelligence(report),
+        "ai_explanation": _ai_explanation(report, detail),
+        "disclaimer": (
+            "সম্পূর্ণ Analysis UI engine-derived; Model Probability Live Prediction নয়"
+        ),
+        "hidden_from_admin": False,
+        "rule": "advanced_analysis_page_per_selected_coin",
+    }

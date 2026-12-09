@@ -33,6 +33,9 @@ class Hub:
     def control_center(self, *, force_api_ping: bool = False) -> dict[str, Any]:
         return self.core.control_center(force_api_ping=force_api_ping)
 
+    def ai_analysis_page(self, symbol: str | None = None) -> dict[str, Any]:
+        return self.core.ai_analysis_page(symbol)
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

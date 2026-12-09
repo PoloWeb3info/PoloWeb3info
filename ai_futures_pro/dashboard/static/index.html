@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
-  <link rel="stylesheet" href="/static/app.css?v=8" />
+  <link rel="stylesheet" href="/static/app.css?v=9" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 7 — Admin Control Center</p>
+    <p class="eyebrow">Phase 7 — Admin Control Center · AI Analysis</p>
     <h1>AI Expert Futures Trading System</h1>
     <p class="sub">Greenfield · paper-first · full bot control center</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -102,6 +102,50 @@
         <canvas id="chart" width="900" height="320"></canvas>
         <div id="decision" class="decision"></div>
         <div id="confirms" class="confirms"></div>
+
+        <section class="ai-analysis" id="aiAnalysis" aria-label="AI Analysis Page">
+          <div class="aa-head">
+            <div>
+              <p class="eyebrow">Step 7.2 — AI Analysis Page</p>
+              <h2 id="aaTitle">Coin Analysis — —</h2>
+              <p id="aaPair" class="sub">Select a coin</p>
+            </div>
+            <div class="aa-badges">
+              <div class="aa-badge"><span>Decision</span><strong id="aaDecision">—</strong></div>
+              <div class="aa-badge"><span>Setup Score</span><strong id="aaSetup">—</strong></div>
+              <div class="aa-badge"><span>Model Probability</span><strong id="aaModelP">—</strong></div>
+            </div>
+          </div>
+          <p id="aaDisclaimer" class="aa-disclaimer muted"></p>
+
+          <div class="aa-columns">
+            <div>
+              <h3>Multi-Timeframe</h3>
+              <table class="aa-table" id="aaMtf">
+                <thead><tr><th>Timeframe</th><th>Direction</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div>
+              <h3>Analysis Findings</h3>
+              <ul class="aa-findings" id="aaFindings"></ul>
+            </div>
+          </div>
+
+          <h3>Candle Inspector</h3>
+          <div id="aaCandle" class="anatomy-grid"></div>
+
+          <h3>Market Structure Viewer</h3>
+          <div id="aaStructure" class="anatomy-grid"></div>
+          <div id="aaStructureLists" class="aa-lists"></div>
+
+          <h3>Futures Intelligence</h3>
+          <div id="aaFutures" class="anatomy-grid"></div>
+
+          <h3>AI Explanation</h3>
+          <div id="aaExplain" class="aa-explain"></div>
+        </section>
+
         <section class="anatomy-panel" aria-label="Candle anatomy">
           <h3>Candle Anatomy (Step 3.1)</h3>
           <div id="anatomyBox" class="anatomy-grid"></div>
@@ -163,11 +207,14 @@
           <h3>Admin Control Center (Step 7.1)</h3>
           <div id="ccBox" class="anatomy-grid"></div>
           <p id="ccPanelNote" class="muted"></p>
+          <h3>AI Analysis Page (Step 7.2)</h3>
+          <div id="aaBox" class="anatomy-grid"></div>
+          <p id="aaPanelNote" class="muted"></p>
         </section>
         <pre id="detail"></pre>
       </main>
     </section>
   </div>
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>
