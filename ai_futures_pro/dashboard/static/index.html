@@ -5,26 +5,46 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=16" />
+  <link rel="stylesheet" href="/static/app.css?v=17" />
 </head>
 <body>
   <div id="login" class="panel login">
-    <p class="eyebrow">Phase 8 — Security · Testing · Launch · Free Architecture</p>
-    <h1>AI Expert Futures Trading System</h1>
-    <p class="sub">Argon2id · free-only stack · zero paid API · paper</p>
+    <p class="eyebrow">Admin login</p>
+    <h1>AI Futures Pro</h1>
+    <p class="sub">Paper mode · free market data</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <input id="totp" type="text" inputmode="numeric" placeholder="2FA code (if enabled)" autocomplete="one-time-code" class="hidden" />
-    <button id="loginBtn">Enter Command Center</button>
+    <button id="loginBtn">Log in</button>
     <p id="loginErr" class="err"></p>
   </div>
 
   <div id="app" class="hidden">
-    <header>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Main menu">
+      <div class="sidebar-brand">
+        <strong>AI Futures Pro</strong>
+        <span>Paper</span>
+      </div>
+      <nav class="sidebar-nav">
+        <button type="button" class="nav-item active" data-page="dashboard">Dashboard</button>
+        <button type="button" class="nav-item" data-page="market">Market</button>
+        <button type="button" class="nav-item" data-page="analysis">Analysis</button>
+        <button type="button" class="nav-item" data-page="positions">Positions</button>
+        <button type="button" class="nav-item" data-page="strategies">Strategies</button>
+        <button type="button" class="nav-item" data-page="risk">Risk</button>
+        <button type="button" class="nav-item" data-page="history">History</button>
+        <button type="button" class="nav-item" data-page="security">Security</button>
+        <button type="button" class="nav-item" data-page="system">System</button>
+      </nav>
+      <button type="button" class="nav-logout" id="logoutBtn">Log out</button>
+    </aside>
+    <div class="shell-main">
+    <header class="topbar">
       <div>
-        <p class="eyebrow">Phase 8 — Security first · Admin Control Center</p>
-        <h1>AI Expert Futures Trading System</h1>
-        <p class="sub">Auth · Control · Analysis · Live · Strategies · Risk · History · paper</p>
+        <p class="eyebrow" id="pageEyebrow">Dashboard</p>
+        <h1>AI Futures Pro</h1>
+        <p class="sub">Paper trading · free data · admin</p>
       </div>
       <div class="stats">
         <div><span>Balance</span><strong id="bal">—</strong></div>
@@ -33,213 +53,9 @@
         <div><span>Risk</span><strong id="risk">Normal</strong></div>
       </div>
     </header>
-
-    <section class="admin-auth" id="adminAuth" aria-label="Admin Authentication">
-      <div class="aa-sec-head">
-        <div>
-          <p class="eyebrow">Step 8.1 — Admin Authentication</p>
-          <h2>Security</h2>
-          <p id="authMeta" class="muted">Argon2id · session TTL · 2FA · rate limit · login history</p>
-        </div>
-        <div class="aa-sec-summary">
-          <div><span>Hash</span><strong id="authHash">argon2id</strong></div>
-          <div><span>2FA</span><strong id="auth2fa">—</strong></div>
-          <div><span>Sessions</span><strong id="authSessions">—</strong></div>
-          <div><span>TTL</span><strong id="authTtl">—</strong></div>
-        </div>
-      </div>
-      <div class="aa-sec-grid">
-        <div class="aa-sec-cell">
-          <h3>Change password</h3>
-          <input id="pwCur" type="password" placeholder="Current password" autocomplete="current-password" />
-          <input id="pwNew" type="password" placeholder="New password (min 12)" autocomplete="new-password" />
-          <button type="button" id="pwSave">Update password</button>
-          <p id="pwMsg" class="muted"></p>
-        </div>
-        <div class="aa-sec-cell">
-          <h3>Two-factor (TOTP)</h3>
-          <button type="button" id="totpSetup">Setup 2FA</button>
-          <input id="totpEnable" type="text" inputmode="numeric" placeholder="Confirm code to enable" />
-          <button type="button" id="totpEnableBtn">Enable 2FA</button>
-          <input id="totpDisablePw" type="password" placeholder="Password to disable" />
-          <input id="totpDisableCode" type="text" inputmode="numeric" placeholder="TOTP to disable" />
-          <button type="button" id="totpDisableBtn" class="danger">Disable 2FA</button>
-          <p id="totpMsg" class="muted"></p>
-          <p id="totpSecret" class="muted" style="word-break:break-all;font-size:.75rem"></p>
-        </div>
-        <div class="aa-sec-cell aa-sec-wide">
-          <h3>Login history</h3>
-          <table class="th-table" id="loginHistTable">
-            <thead>
-              <tr><th>Time</th><th>User</th><th>IP</th><th>OK</th><th>Reason</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="admin-auth" id="apiSecurity" aria-label="API Security">
-      <div class="aa-sec-head">
-        <div>
-          <p class="eyebrow">Step 8.2 — API Security</p>
-          <h2>Exchange &amp; Admin API</h2>
-          <p id="apiSecMeta" class="muted">Encrypted keys · no browser secrets · withdrawal off · HTTPS · IP whitelist</p>
-        </div>
-        <div class="aa-sec-summary">
-          <div><span>Keys</span><strong id="apiSecKeys">—</strong></div>
-          <div><span>Withdraw</span><strong id="apiSecWithdraw">—</strong></div>
-          <div><span>HTTPS</span><strong id="apiSecHttps">—</strong></div>
-          <div><span>IP list</span><strong id="apiSecIp">—</strong></div>
-          <div><span>WS auth</span><strong id="apiSecWs">—</strong></div>
-          <div><span>DB</span><strong id="apiSecDb">—</strong></div>
-        </div>
-      </div>
-      <div class="aa-sec-grid">
-        <div class="aa-sec-cell aa-sec-wide">
-          <h3>Credential fingerprints (never plaintext)</h3>
-          <table class="th-table" id="apiCredTable">
-            <thead>
-              <tr><th>Name</th><th>Configured</th><th>Encrypted</th><th>Fingerprint</th><th>Masked</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="admin-auth" id="wsReliability" aria-label="WebSocket Reliability">
-      <div class="aa-sec-head">
-        <div>
-          <p class="eyebrow">Step 8.3 — WebSocket Reliability</p>
-          <h2>Stream Health</h2>
-          <p id="wsMeta" class="muted">Reconnect · heartbeat · gap · dedupe · REST reconcile · no stale trades</p>
-        </div>
-        <div class="aa-sec-summary">
-          <div><span>Link</span><strong id="wsLink">—</strong></div>
-          <div><span>Heartbeat</span><strong id="wsHb">—</strong></div>
-          <div><span>Gaps</span><strong id="wsGaps">—</strong></div>
-          <div><span>Dupes</span><strong id="wsDupes">—</strong></div>
-          <div><span>Reconnects</span><strong id="wsRe">—</strong></div>
-          <div><span>Trade</span><strong id="wsTrade">—</strong></div>
-        </div>
-      </div>
-      <div class="aa-sec-grid">
-        <div class="aa-sec-cell">
-          <h3>Controls</h3>
-          <button type="button" id="wsReconcileBtn">REST Reconcile</button>
-          <button type="button" id="wsReconnectBtn">Force Reconnect</button>
-          <button type="button" id="wsDisconnectBtn" class="danger">Simulate Disconnect</button>
-          <p id="wsMsg" class="muted"></p>
-        </div>
-        <div class="aa-sec-cell aa-sec-wide">
-          <h3>Rule</h3>
-          <p class="muted">WebSocket বন্ধ বা stale হলে নতুন Trade ব্লক — ভুল Price / পুরোনো Position Data দিয়ে Entry নয়।</p>
-        </div>
-      </div>
-    </section>
-
-    <section class="admin-auth" id="testingCenter" aria-label="Testing Center">
-      <div class="aa-sec-head">
-        <div>
-          <p class="eyebrow">Step 8.4 — Testing</p>
-          <h2>Validation Suites</h2>
-          <p id="testMeta" class="muted">Unit · backtest · walk-forward · stress · execution · recovery · paper · gated live</p>
-        </div>
-        <div class="aa-sec-summary">
-          <div><span>Passed</span><strong id="testPassed">—</strong></div>
-          <div><span>Total</span><strong id="testTotal">—</strong></div>
-          <div><span>Live</span><strong id="testLive">Blocked</strong></div>
-        </div>
-      </div>
-      <div class="aa-sec-grid">
-        <div class="aa-sec-cell">
-          <h3>Run</h3>
-          <button type="button" id="testRunAll">Run all suites</button>
-          <p id="testMsg" class="muted"></p>
-        </div>
-        <div class="aa-sec-cell aa-sec-wide">
-          <h3>Last results</h3>
-          <table class="th-table" id="testTable">
-            <thead>
-              <tr><th>Suite</th><th>OK</th><th>Detail</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="admin-auth" id="prodLaunch" aria-label="Production Launch">
-      <div class="aa-sec-head">
-        <div>
-          <p class="eyebrow">Step 8.5 — Production Launch</p>
-          <h2>Launch Sequence</h2>
-          <p id="launchMeta" class="muted">Dev → Backtest → Paper → Live Pilot → Production · live initially off</p>
-        </div>
-        <div class="aa-sec-summary">
-          <div><span>Stage</span><strong id="launchStage">—</strong></div>
-          <div><span>Live</span><strong id="launchLive">Disabled</strong></div>
-          <div><span>Risk/Trade</span><strong id="launchRisk">$1.50</strong></div>
-          <div><span>Daily Max</span><strong id="launchDaily">$6</strong></div>
-          <div><span>Lev</span><strong id="launchLev">3x</strong></div>
-          <div><span>Pos</span><strong id="launchPos">2</strong></div>
-        </div>
-      </div>
-      <div class="aa-sec-grid">
-        <div class="aa-sec-cell">
-          <h3>$300 Conservative Profile</h3>
-          <p id="launchNote" class="muted">Proposed initial limits — not a profit guarantee. Correlated coins use combined risk.</p>
-          <button type="button" id="launchReapply">Re-apply conservative risk</button>
-          <p id="launchMsg" class="muted"></p>
-        </div>
-        <div class="aa-sec-cell aa-sec-wide">
-          <h3>Sequence</h3>
-          <table class="th-table" id="launchTable">
-            <thead>
-              <tr><th>#</th><th>Stage</th><th>Now</th><th>Live</th><th>Notes</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="admin-auth" id="freeArch" aria-label="Free Architecture">
-      <div class="aa-sec-head">
-        <div>
-          <p class="eyebrow">Step 8.6 — Free / Zero Paid Subscription</p>
-          <h2>Free-Only Architecture</h2>
-          <p id="freeArchMeta" class="muted">Binance free data · local ML · own indicators · self-hosted dashboard</p>
-        </div>
-        <div class="aa-sec-summary">
-          <div><span>Paid API</span><strong id="freePaidApi">None</strong></div>
-          <div><span>Paid AI</span><strong id="freePaidAi">None</strong></div>
-          <div><span>CoinGlass</span><strong id="freeCg">Free/Unused</strong></div>
-          <div><span>Fake Data</span><strong id="freeFake">Forbidden</strong></div>
-          <div><span>Missing Data</span><strong id="freeMiss">Skip Trade</strong></div>
-          <div><span>Audit</span><strong id="freeAudit">—</strong></div>
-        </div>
-      </div>
-      <div class="aa-sec-grid">
-        <div class="aa-sec-cell">
-          <h3>Policy (10)</h3>
-          <p id="freeArchNote" class="muted">Exchange trading fee &amp; funding fee allowed — not subscriptions.</p>
-          <ol id="freePolicyList" class="muted" style="margin:0.5rem 0 0;padding-left:1.2rem;font-size:0.85rem;line-height:1.45"></ol>
-        </div>
-        <div class="aa-sec-cell aa-sec-wide">
-          <h3>Free Stack</h3>
-          <table class="th-table" id="freeStackTable">
-            <thead>
-              <tr><th>Service</th><th>Our use</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="control-center" aria-label="Admin Control Center">
+      <div class="pages">
+      <div class="page" id="page-dashboard" data-page="dashboard">
+<section class="control-center" aria-label="Admin Control Center">
       <div class="cc-head">
         <h2>Control Center</h2>
         <p id="ccNote" class="muted">All KPIs · Analysis Engine decisions visible to admin</p>
@@ -262,12 +78,180 @@
       </div>
       <div id="ccAnalysis" class="cc-analysis" aria-label="Visible analysis decision"></div>
     </section>
+<section class="kpi-row" aria-label="Architecture KPIs">
+      <div><strong id="kpiPhase">7</strong><span>Phase Live</span></div>
+      <div><strong id="kpiEngines">15</strong><span>Core Engines</span></div>
+      <div><strong>5–10</strong><span>Selected Coins</span></div>
+      <div><strong id="kpiSched">Interval</strong><span id="kpiSchedLabel">Scan cadence</span></div>
+    </section>
+<section class="flow" aria-label="System Flow">
+      <h2>System Flow</h2>
+      <ol class="flow-steps">
+        <li class="on" data-step="1"><b>1. Exchange Market Data</b><span>Price · Candles · Volume · Order Book · Futures Data</span></li>
+        <li class="on" data-step="2"><b>2. AI Analysis Engine</b><span>Technical · Price Action · Liquidity · Order Flow · ML</span></li>
+        <li class="on" data-step="3"><b>3. AI Scanner &amp; Ranking</b><span>Step 5.1 · 10 filters · Top 5–10</span></li>
+        <li class="on" data-step="4"><b>4. Trade Decision Engine</b><span>Step 5.3 · Strong/Qualified/Watch/No Trade</span></li>
+        <li class="on" data-step="5"><b>5. Execution &amp; Position Manager</b><span>Phase 6 · Position recovery</span></li>
+        <li class="on" data-step="6"><b>6. Admin Control Center</b><span>Phase 7 · Full KPIs · No hidden decisions</span></li>
+      </ol>
+      <p id="flowStatus" class="muted"></p>
+    </section>
+      </div>
+      <div class="page hidden" id="page-market" data-page="market">
+<section class="grid">
+      <aside>
+        <div class="row">
+          <h2>Scanner</h2>
+          <button id="scanBtn">Scan market</button>
+        </div>
+        <p id="scanMeta" class="muted"></p>
+        <p id="filterMeta" class="muted" style="font-size:0.8rem"></p>
+        <h3 class="muted" style="margin:0.4rem 0 0.2rem;font-size:0.85rem">Trade ideas</h3>
+        <ul id="tradeList"></ul>
+        <h3 class="muted" style="margin:0.6rem 0 0.2rem;font-size:0.85rem">Watchlist</h3>
+        <ul id="watch"></ul>
+      </aside>
+      <main>
+        <div class="row">
+          <h2 id="symTitle">Select a coin</h2>
+          <button id="paperBtn">Place paper trade</button>
+        </div>
+        <div class="tv-wrap">
+          <div id="tvChart" class="tv-chart"></div>
+          <p class="muted tv-note">TradingView chart · Binance USDT-M perpetual</p>
+        </div>
+        <div id="decision" class="decision"></div>
+        <div id="confirms" class="confirms"></div>
 
-    <section class="live-trading" id="liveTrading" aria-label="Live Trading Page">
+        
+
+        
+        
+      </main>
+    </section>
+      </div>
+      <div class="page hidden" id="page-analysis" data-page="analysis">
+<section class="ai-analysis" id="aiAnalysis" aria-label="AI Analysis Page">
+          <div class="aa-head">
+            <div>
+              <p class="eyebrow">Analysis</p>
+              <h2 id="aaTitle">Coin Analysis — —</h2>
+              <p id="aaPair" class="sub">Select a coin</p>
+            </div>
+            <div class="aa-badges">
+              <div class="aa-badge"><span>Decision</span><strong id="aaDecision">—</strong></div>
+              <div class="aa-badge"><span>Setup Score</span><strong id="aaSetup">—</strong></div>
+              <div class="aa-badge"><span>Model Probability</span><strong id="aaModelP">—</strong></div>
+            </div>
+          </div>
+          <p id="aaDisclaimer" class="aa-disclaimer muted"></p>
+
+          <div class="aa-columns">
+            <div>
+              <h3>Multi-Timeframe</h3>
+              <table class="aa-table" id="aaMtf">
+                <thead><tr><th>Timeframe</th><th>Direction</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div>
+              <h3>Analysis Findings</h3>
+              <ul class="aa-findings" id="aaFindings"></ul>
+            </div>
+          </div>
+
+          <h3>Candle Inspector</h3>
+          <div id="aaCandle" class="anatomy-grid"></div>
+
+          <h3>Market Structure Viewer</h3>
+          <div id="aaStructure" class="anatomy-grid"></div>
+          <div id="aaStructureLists" class="aa-lists"></div>
+
+          <h3>Futures Intelligence</h3>
+          <div id="aaFutures" class="anatomy-grid"></div>
+
+          <h3>AI Explanation</h3>
+          <div id="aaExplain" class="aa-explain"></div>
+        </section>
+<section class="anatomy-panel" aria-label="Candle anatomy">
+          <h3>Candle Anatomy (Step 3.1)</h3>
+          <div id="anatomyBox" class="anatomy-grid"></div>
+          <h3>Patterns</h3>
+          <div id="patternBox"></div>
+          <p id="patternNote" class="muted"></p>
+          <h3>Market Structure (Step 3.2)</h3>
+          <div id="structureBox" class="anatomy-grid"></div>
+          <p id="structureNote" class="muted"></p>
+          <h3>Liquidity &amp; Smart Money (Step 3.3)</h3>
+          <div id="liqBox" class="anatomy-grid"></div>
+          <p id="liqNote" class="muted"></p>
+          <h3>Technical Indicators (Step 3.4)</h3>
+          <div id="techBox" class="anatomy-grid"></div>
+          <p id="techNote" class="muted"></p>
+          <h3>Multi-Timeframe (Step 3.5)</h3>
+          <div id="mtfBox" class="anatomy-grid"></div>
+          <p id="mtfNote" class="muted"></p>
+          <h3>Futures Data (Step 4.1)</h3>
+          <div id="futBox" class="anatomy-grid"></div>
+          <p id="futNote" class="muted"></p>
+          <h3>Special Signals (Step 4.2)</h3>
+          <div id="sigBox" class="anatomy-grid"></div>
+          <p id="sigNote" class="muted"></p>
+          <h3>Liquidation Heatmap (Step 4.3)</h3>
+          <div id="heatBox" class="anatomy-grid"></div>
+          <p id="heatNote" class="muted"></p>
+          <h3>Data Quality (Step 4.4)</h3>
+          <div id="dqBox" class="anatomy-grid"></div>
+          <p id="dqNote" class="muted"></p>
+          <h3>AI Scoring (Step 5.2)</h3>
+          <div id="scoreBox" class="anatomy-grid"></div>
+          <p id="scoreNote" class="muted"></p>
+          <h3>Trade Decision (Step 5.3)</h3>
+          <div id="tdBox" class="anatomy-grid"></div>
+          <pre id="tdOutput" class="muted" style="white-space:pre-wrap;font-size:0.8rem"></pre>
+          <p id="tdNote" class="muted"></p>
+          <h3>AI Models (Step 5.4)</h3>
+          <div id="modelBox" class="anatomy-grid"></div>
+          <p id="modelNote" class="muted"></p>
+          <h3>Position Sizing (Step 6.1)</h3>
+          <div id="sizeBox" class="anatomy-grid"></div>
+          <p id="sizeNote" class="muted"></p>
+          <h3>Multi-Entry (Step 6.2)</h3>
+          <div id="meBox" class="anatomy-grid"></div>
+          <p id="meNote" class="muted"></p>
+          <h3>Multi-TP (Step 6.3)</h3>
+          <div id="mtpBox" class="anatomy-grid"></div>
+          <p id="mtpNote" class="muted"></p>
+          <h3>Stop Loss Management (Step 6.4)</h3>
+          <div id="slBox" class="anatomy-grid"></div>
+          <p id="slNote" class="muted"></p>
+          <h3>Execution Safety (Step 6.5)</h3>
+          <div id="safeBox" class="anatomy-grid"></div>
+          <p id="safeNote" class="muted"></p>
+          <h3>Position Recovery (Step 6.6)</h3>
+          <div id="recBox" class="anatomy-grid"></div>
+          <p id="recNote" class="muted"></p>
+          <h3>Admin Control Center (Step 7.1)</h3>
+          <div id="ccBox" class="anatomy-grid"></div>
+          <p id="ccPanelNote" class="muted"></p>
+          <h3>AI Analysis Page (Step 7.2)</h3>
+          <div id="aaBox" class="anatomy-grid"></div>
+          <p id="aaPanelNote" class="muted"></p>
+          <h3>Live Trading Page (Step 7.3)</h3>
+          <div id="ltBox" class="anatomy-grid"></div>
+          <p id="ltPanelNote" class="muted"></p>
+          <h3>Strategy Management (Step 7.4)</h3>
+          <div id="smBox" class="anatomy-grid"></div>
+          <p id="smPanelNote" class="muted"></p>
+        </section>
+<pre id="detail"></pre>
+      </div>
+      <div class="page hidden" id="page-positions" data-page="positions">
+<section class="live-trading" id="liveTrading" aria-label="Live Trading Page">
       <div class="lt-head">
         <div>
-          <p class="eyebrow">Step 7.3 — Live Trading Page</p>
-          <h2>Live Open Positions</h2>
+          <p class="eyebrow">Positions</p>
+          <h2>Open Positions</h2>
           <p id="ltMeta" class="muted">Paper · mark-price closes · liq modelled proxy</p>
         </div>
         <div class="lt-summary">
@@ -278,11 +262,12 @@
       </div>
       <div id="ltList" class="lt-list"></div>
     </section>
-
-    <section class="strategy-mgmt" id="strategyMgmt" aria-label="Strategy Management">
+      </div>
+      <div class="page hidden" id="page-strategies" data-page="strategies">
+<section class="strategy-mgmt" id="strategyMgmt" aria-label="Strategy Management">
       <div class="sm-head">
         <div>
-          <p class="eyebrow">Step 7.4 — Strategy Management</p>
+          <p class="eyebrow">Strategies</p>
           <h2>Strategies</h2>
           <p id="smMeta" class="muted">Enable/Disable · separate backtest performance per strategy</p>
         </div>
@@ -308,11 +293,12 @@
       </table>
       <p id="smDisclaimer" class="aa-disclaimer muted"></p>
     </section>
-
-    <section class="risk-control" id="riskControl" aria-label="Risk Control Center">
+      </div>
+      <div class="page hidden" id="page-risk" data-page="risk">
+<section class="risk-control" id="riskControl" aria-label="Risk Control Center">
       <div class="rc-head">
         <div>
-          <p class="eyebrow">Step 7.5 — Risk Control Center</p>
+          <p class="eyebrow">Risk</p>
           <h2>Risk Limits</h2>
           <p id="rcMeta" class="muted">Admin-tunable gates · paper pretrade enforced</p>
         </div>
@@ -384,8 +370,9 @@
         </div>
       </div>
     </section>
-
-    <section class="trade-history" id="tradeHistory" aria-label="Trade History and Performance">
+      </div>
+      <div class="page hidden" id="page-history" data-page="history">
+<section class="trade-history" id="tradeHistory" aria-label="Trade History and Performance">
       <div class="th-head">
         <div>
           <p class="eyebrow">Step 7.6 — Trade History &amp; Performance</p>
@@ -433,172 +420,220 @@
       </table>
       <p id="thDisclaimer" class="aa-disclaimer muted"></p>
     </section>
-
-    <section class="kpi-row" aria-label="Architecture KPIs">
-      <div><strong id="kpiPhase">7</strong><span>Phase Live</span></div>
-      <div><strong id="kpiEngines">15</strong><span>Core Engines</span></div>
-      <div><strong>5–10</strong><span>Selected Coins</span></div>
-      <div><strong id="kpiSched">Interval</strong><span id="kpiSchedLabel">Scan cadence</span></div>
+      </div>
+      <div class="page hidden" id="page-security" data-page="security">
+<section class="admin-auth" id="adminAuth" aria-label="Admin Authentication">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Security</p>
+          <h2>Login &amp; Password</h2>
+          <p id="authMeta" class="muted">Argon2id · session TTL · 2FA · rate limit · login history</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Hash</span><strong id="authHash">argon2id</strong></div>
+          <div><span>2FA</span><strong id="auth2fa">—</strong></div>
+          <div><span>Sessions</span><strong id="authSessions">—</strong></div>
+          <div><span>TTL</span><strong id="authTtl">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Change password</h3>
+          <input id="pwCur" type="password" placeholder="Current password" autocomplete="current-password" />
+          <input id="pwNew" type="password" placeholder="New password (min 12)" autocomplete="new-password" />
+          <button type="button" id="pwSave">Update password</button>
+          <p id="pwMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell">
+          <h3>Two-factor (TOTP)</h3>
+          <button type="button" id="totpSetup">Setup 2FA</button>
+          <input id="totpEnable" type="text" inputmode="numeric" placeholder="Confirm code to enable" />
+          <button type="button" id="totpEnableBtn">Enable 2FA</button>
+          <input id="totpDisablePw" type="password" placeholder="Password to disable" />
+          <input id="totpDisableCode" type="text" inputmode="numeric" placeholder="TOTP to disable" />
+          <button type="button" id="totpDisableBtn" class="danger">Disable 2FA</button>
+          <p id="totpMsg" class="muted"></p>
+          <p id="totpSecret" class="muted" style="word-break:break-all;font-size:.75rem"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Login history</h3>
+          <table class="th-table" id="loginHistTable">
+            <thead>
+              <tr><th>Time</th><th>User</th><th>IP</th><th>OK</th><th>Reason</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
     </section>
-    <section class="arch-map" aria-label="Engine map">
+<section class="admin-auth" id="apiSecurity" aria-label="API Security">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Security</p>
+          <h2>API Keys</h2>
+          <p id="apiSecMeta" class="muted">Encrypted keys · no browser secrets · withdrawal off · HTTPS · IP whitelist</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Keys</span><strong id="apiSecKeys">—</strong></div>
+          <div><span>Withdraw</span><strong id="apiSecWithdraw">—</strong></div>
+          <div><span>HTTPS</span><strong id="apiSecHttps">—</strong></div>
+          <div><span>IP list</span><strong id="apiSecIp">—</strong></div>
+          <div><span>WS auth</span><strong id="apiSecWs">—</strong></div>
+          <div><span>DB</span><strong id="apiSecDb">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Credential fingerprints (never plaintext)</h3>
+          <table class="th-table" id="apiCredTable">
+            <thead>
+              <tr><th>Name</th><th>Configured</th><th>Encrypted</th><th>Fingerprint</th><th>Masked</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+      </div>
+      <div class="page hidden" id="page-system" data-page="system">
+<section class="admin-auth" id="wsReliability" aria-label="WebSocket Reliability">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.3 — WebSocket Reliability</p>
+          <h2>Stream Health</h2>
+          <p id="wsMeta" class="muted">Reconnect · heartbeat · gap · dedupe · REST reconcile · no stale trades</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Link</span><strong id="wsLink">—</strong></div>
+          <div><span>Heartbeat</span><strong id="wsHb">—</strong></div>
+          <div><span>Gaps</span><strong id="wsGaps">—</strong></div>
+          <div><span>Dupes</span><strong id="wsDupes">—</strong></div>
+          <div><span>Reconnects</span><strong id="wsRe">—</strong></div>
+          <div><span>Trade</span><strong id="wsTrade">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Controls</h3>
+          <button type="button" id="wsReconcileBtn">REST Reconcile</button>
+          <button type="button" id="wsReconnectBtn">Force Reconnect</button>
+          <button type="button" id="wsDisconnectBtn" class="danger">Simulate Disconnect</button>
+          <p id="wsMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Rule</h3>
+          <p class="muted">WebSocket বন্ধ বা stale হলে নতুন Trade ব্লক — ভুল Price / পুরোনো Position Data দিয়ে Entry নয়।</p>
+        </div>
+      </div>
+    </section>
+<section class="admin-auth" id="testingCenter" aria-label="Testing Center">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">Step 8.4 — Testing</p>
+          <h2>Validation Suites</h2>
+          <p id="testMeta" class="muted">Unit · backtest · walk-forward · stress · execution · recovery · paper · gated live</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Passed</span><strong id="testPassed">—</strong></div>
+          <div><span>Total</span><strong id="testTotal">—</strong></div>
+          <div><span>Live</span><strong id="testLive">Blocked</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Run</h3>
+          <button type="button" id="testRunAll">Run all suites</button>
+          <p id="testMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Last results</h3>
+          <table class="th-table" id="testTable">
+            <thead>
+              <tr><th>Suite</th><th>OK</th><th>Detail</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+<section class="admin-auth" id="prodLaunch" aria-label="Production Launch">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">System</p>
+          <h2>Launch</h2>
+          <p id="launchMeta" class="muted">Dev → Backtest → Paper → Live Pilot → Production · live initially off</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Stage</span><strong id="launchStage">—</strong></div>
+          <div><span>Live</span><strong id="launchLive">Disabled</strong></div>
+          <div><span>Risk/Trade</span><strong id="launchRisk">$1.50</strong></div>
+          <div><span>Daily Max</span><strong id="launchDaily">$6</strong></div>
+          <div><span>Lev</span><strong id="launchLev">3x</strong></div>
+          <div><span>Pos</span><strong id="launchPos">2</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>$300 Conservative Profile</h3>
+          <p id="launchNote" class="muted">Proposed initial limits — not a profit guarantee. Correlated coins use combined risk.</p>
+          <button type="button" id="launchReapply">Re-apply conservative risk</button>
+          <p id="launchMsg" class="muted"></p>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Sequence</h3>
+          <table class="th-table" id="launchTable">
+            <thead>
+              <tr><th>#</th><th>Stage</th><th>Now</th><th>Live</th><th>Notes</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+<section class="admin-auth" id="freeArch" aria-label="Free Architecture">
+      <div class="aa-sec-head">
+        <div>
+          <p class="eyebrow">System</p>
+          <h2>Free Setup</h2>
+          <p id="freeArchMeta" class="muted">Binance free data · local ML · own indicators · self-hosted dashboard</p>
+        </div>
+        <div class="aa-sec-summary">
+          <div><span>Paid API</span><strong id="freePaidApi">None</strong></div>
+          <div><span>Paid AI</span><strong id="freePaidAi">None</strong></div>
+          <div><span>CoinGlass</span><strong id="freeCg">Free/Unused</strong></div>
+          <div><span>Fake Data</span><strong id="freeFake">Forbidden</strong></div>
+          <div><span>Missing Data</span><strong id="freeMiss">Skip Trade</strong></div>
+          <div><span>Audit</span><strong id="freeAudit">—</strong></div>
+        </div>
+      </div>
+      <div class="aa-sec-grid">
+        <div class="aa-sec-cell">
+          <h3>Policy (10)</h3>
+          <p id="freeArchNote" class="muted">Exchange trading fee &amp; funding fee allowed — not subscriptions.</p>
+          <ol id="freePolicyList" class="muted" style="margin:0.5rem 0 0;padding-left:1.2rem;font-size:0.85rem;line-height:1.45"></ol>
+        </div>
+        <div class="aa-sec-cell aa-sec-wide">
+          <h3>Free Stack</h3>
+          <table class="th-table" id="freeStackTable">
+            <thead>
+              <tr><th>Service</th><th>Our use</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+<section class="arch-map" aria-label="Engine map">
       <h2>Core Engines</h2>
       <ul id="archList"></ul>
       <p id="schedMeta" class="muted"></p>
     </section>
-
-    <section class="flow" aria-label="System Flow">
-      <h2>System Flow</h2>
-      <ol class="flow-steps">
-        <li class="on" data-step="1"><b>1. Exchange Market Data</b><span>Price · Candles · Volume · Order Book · Futures Data</span></li>
-        <li class="on" data-step="2"><b>2. AI Analysis Engine</b><span>Technical · Price Action · Liquidity · Order Flow · ML</span></li>
-        <li class="on" data-step="3"><b>3. AI Scanner &amp; Ranking</b><span>Step 5.1 · 10 filters · Top 5–10</span></li>
-        <li class="on" data-step="4"><b>4. Trade Decision Engine</b><span>Step 5.3 · Strong/Qualified/Watch/No Trade</span></li>
-        <li class="on" data-step="5"><b>5. Execution &amp; Position Manager</b><span>Phase 6 · Position recovery</span></li>
-        <li class="on" data-step="6"><b>6. Admin Control Center</b><span>Phase 7 · Full KPIs · No hidden decisions</span></li>
-      </ol>
-      <p id="flowStatus" class="muted"></p>
-    </section>
-
-    <section class="grid">
-      <aside>
-        <div class="row">
-          <h2>Market-Wide Scanner (5.1)</h2>
-          <button id="scanBtn">Rescan</button>
-        </div>
-        <p id="scanMeta" class="muted"></p>
-        <p id="filterMeta" class="muted" style="font-size:0.8rem"></p>
-        <h3 class="muted" style="margin:0.4rem 0 0.2rem;font-size:0.85rem">Trade candidates</h3>
-        <ul id="tradeList"></ul>
-        <h3 class="muted" style="margin:0.6rem 0 0.2rem;font-size:0.85rem">Top 5–10 Watchlist</h3>
-        <ul id="watch"></ul>
-      </aside>
-      <main>
-        <div class="row">
-          <h2 id="symTitle">Select a coin</h2>
-          <button id="paperBtn">Paper place</button>
-        </div>
-        <canvas id="chart" width="900" height="320"></canvas>
-        <div id="decision" class="decision"></div>
-        <div id="confirms" class="confirms"></div>
-
-        <section class="ai-analysis" id="aiAnalysis" aria-label="AI Analysis Page">
-          <div class="aa-head">
-            <div>
-              <p class="eyebrow">Step 7.2 — AI Analysis Page</p>
-              <h2 id="aaTitle">Coin Analysis — —</h2>
-              <p id="aaPair" class="sub">Select a coin</p>
-            </div>
-            <div class="aa-badges">
-              <div class="aa-badge"><span>Decision</span><strong id="aaDecision">—</strong></div>
-              <div class="aa-badge"><span>Setup Score</span><strong id="aaSetup">—</strong></div>
-              <div class="aa-badge"><span>Model Probability</span><strong id="aaModelP">—</strong></div>
-            </div>
-          </div>
-          <p id="aaDisclaimer" class="aa-disclaimer muted"></p>
-
-          <div class="aa-columns">
-            <div>
-              <h3>Multi-Timeframe</h3>
-              <table class="aa-table" id="aaMtf">
-                <thead><tr><th>Timeframe</th><th>Direction</th></tr></thead>
-                <tbody></tbody>
-              </table>
-            </div>
-            <div>
-              <h3>Analysis Findings</h3>
-              <ul class="aa-findings" id="aaFindings"></ul>
-            </div>
-          </div>
-
-          <h3>Candle Inspector</h3>
-          <div id="aaCandle" class="anatomy-grid"></div>
-
-          <h3>Market Structure Viewer</h3>
-          <div id="aaStructure" class="anatomy-grid"></div>
-          <div id="aaStructureLists" class="aa-lists"></div>
-
-          <h3>Futures Intelligence</h3>
-          <div id="aaFutures" class="anatomy-grid"></div>
-
-          <h3>AI Explanation</h3>
-          <div id="aaExplain" class="aa-explain"></div>
-        </section>
-
-        <section class="anatomy-panel" aria-label="Candle anatomy">
-          <h3>Candle Anatomy (Step 3.1)</h3>
-          <div id="anatomyBox" class="anatomy-grid"></div>
-          <h3>Patterns</h3>
-          <div id="patternBox"></div>
-          <p id="patternNote" class="muted"></p>
-          <h3>Market Structure (Step 3.2)</h3>
-          <div id="structureBox" class="anatomy-grid"></div>
-          <p id="structureNote" class="muted"></p>
-          <h3>Liquidity &amp; Smart Money (Step 3.3)</h3>
-          <div id="liqBox" class="anatomy-grid"></div>
-          <p id="liqNote" class="muted"></p>
-          <h3>Technical Indicators (Step 3.4)</h3>
-          <div id="techBox" class="anatomy-grid"></div>
-          <p id="techNote" class="muted"></p>
-          <h3>Multi-Timeframe (Step 3.5)</h3>
-          <div id="mtfBox" class="anatomy-grid"></div>
-          <p id="mtfNote" class="muted"></p>
-          <h3>Futures Data (Step 4.1)</h3>
-          <div id="futBox" class="anatomy-grid"></div>
-          <p id="futNote" class="muted"></p>
-          <h3>Special Signals (Step 4.2)</h3>
-          <div id="sigBox" class="anatomy-grid"></div>
-          <p id="sigNote" class="muted"></p>
-          <h3>Liquidation Heatmap (Step 4.3)</h3>
-          <div id="heatBox" class="anatomy-grid"></div>
-          <p id="heatNote" class="muted"></p>
-          <h3>Data Quality (Step 4.4)</h3>
-          <div id="dqBox" class="anatomy-grid"></div>
-          <p id="dqNote" class="muted"></p>
-          <h3>AI Scoring (Step 5.2)</h3>
-          <div id="scoreBox" class="anatomy-grid"></div>
-          <p id="scoreNote" class="muted"></p>
-          <h3>Trade Decision (Step 5.3)</h3>
-          <div id="tdBox" class="anatomy-grid"></div>
-          <pre id="tdOutput" class="muted" style="white-space:pre-wrap;font-size:0.8rem"></pre>
-          <p id="tdNote" class="muted"></p>
-          <h3>AI Models (Step 5.4)</h3>
-          <div id="modelBox" class="anatomy-grid"></div>
-          <p id="modelNote" class="muted"></p>
-          <h3>Position Sizing (Step 6.1)</h3>
-          <div id="sizeBox" class="anatomy-grid"></div>
-          <p id="sizeNote" class="muted"></p>
-          <h3>Multi-Entry (Step 6.2)</h3>
-          <div id="meBox" class="anatomy-grid"></div>
-          <p id="meNote" class="muted"></p>
-          <h3>Multi-TP (Step 6.3)</h3>
-          <div id="mtpBox" class="anatomy-grid"></div>
-          <p id="mtpNote" class="muted"></p>
-          <h3>Stop Loss Management (Step 6.4)</h3>
-          <div id="slBox" class="anatomy-grid"></div>
-          <p id="slNote" class="muted"></p>
-          <h3>Execution Safety (Step 6.5)</h3>
-          <div id="safeBox" class="anatomy-grid"></div>
-          <p id="safeNote" class="muted"></p>
-          <h3>Position Recovery (Step 6.6)</h3>
-          <div id="recBox" class="anatomy-grid"></div>
-          <p id="recNote" class="muted"></p>
-          <h3>Admin Control Center (Step 7.1)</h3>
-          <div id="ccBox" class="anatomy-grid"></div>
-          <p id="ccPanelNote" class="muted"></p>
-          <h3>AI Analysis Page (Step 7.2)</h3>
-          <div id="aaBox" class="anatomy-grid"></div>
-          <p id="aaPanelNote" class="muted"></p>
-          <h3>Live Trading Page (Step 7.3)</h3>
-          <div id="ltBox" class="anatomy-grid"></div>
-          <p id="ltPanelNote" class="muted"></p>
-          <h3>Strategy Management (Step 7.4)</h3>
-          <div id="smBox" class="anatomy-grid"></div>
-          <p id="smPanelNote" class="muted"></p>
-        </section>
-        <pre id="detail"></pre>
-      </main>
-    </section>
+      </div>
+      </div>
+    </div>
   </div>
-  <script src="/static/app.js?v=30"></script>
+</div>
+  <script src="https://s3.tradingview.com/tv.js"></script>
+  <script src="/static/app.js?v=31"></script>
 </body>
 </html>

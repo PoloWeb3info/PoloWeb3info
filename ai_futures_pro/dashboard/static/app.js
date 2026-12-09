@@ -1,6 +1,71 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("afp_token") || "";
 let pending2fa = "";
+let tvWidget = null;
+let tvSymbol = "";
+const PAGE_LABELS = {
+  dashboard: "Dashboard",
+  market: "Market",
+  analysis: "Analysis",
+  positions: "Positions",
+  strategies: "Strategies",
+  risk: "Risk",
+  history: "History",
+  security: "Security",
+  system: "System",
+};
+
+function showPage(page) {
+  const id = PAGE_LABELS[page] ? page : "dashboard";
+  document.querySelectorAll(".page").forEach((el) => {
+    el.classList.toggle("hidden", el.dataset.page !== id);
+  });
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.page === id);
+  });
+  if ($("pageEyebrow")) $("pageEyebrow").textContent = PAGE_LABELS[id] || id;
+  localStorage.setItem("afp_page", id);
+  if (id === "market") {
+    // TradingView needs visible container to size correctly
+    setTimeout(() => mountTradingView(tvSymbol || "BTCUSDT"), 40);
+  }
+}
+
+function toTvSymbol(symbol) {
+  const raw = String(symbol || "BTCUSDT").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const base = raw.endsWith("USDT") ? raw : `${raw}USDT`;
+  return `BINANCE:${base}.P`;
+}
+
+function mountTradingView(symbol) {
+  const host = $("tvChart");
+  if (!host || typeof TradingView === "undefined") return;
+  const sym = toTvSymbol(symbol);
+  if (tvWidget && tvSymbol === sym && host.querySelector("iframe")) return;
+  tvSymbol = sym;
+  host.innerHTML = "";
+  tvWidget = new TradingView.widget({
+    container_id: "tvChart",
+    symbol: sym,
+    interval: "15",
+    timezone: "Etc/UTC",
+    theme: "light",
+    style: "1",
+    locale: "en",
+    toolbar_bg: "#ffffff",
+    enable_publishing: false,
+    hide_top_toolbar: false,
+    hide_legend: false,
+    save_image: false,
+    withdateranges: true,
+    allow_symbol_change: true,
+    details: true,
+    calendar: false,
+    studies: ["Volume@tv-basicstudies"],
+    width: "100%",
+    height: 520,
+  });
+}
 
 async function api(path, opts = {}) {
   const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
@@ -20,43 +85,12 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function drawChart(klines, detail) {
-  const canvas = $("chart");
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-  if (!klines || klines.length < 2) return;
-  const closes = klines.map((k) => +k[4]);
-  const highs = klines.map((k) => +k[2]);
-  const lows = klines.map((k) => +k[3]);
-  const min = Math.min(...lows);
-  const max = Math.max(...highs);
-  const pad = (max - min) * 0.05 || 1;
-  const y0 = min - pad;
-  const y1 = max + pad;
-  const n = klines.length;
-  const x = (i) => (i / (n - 1)) * (w - 20) + 10;
-  const y = (p) => h - ((p - y0) / (y1 - y0)) * (h - 20) - 10;
-  ctx.strokeStyle = "#3dcf8e";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  closes.forEach((c, i) => {
-    const X = x(i);
-    const Y = y(c);
-    if (i === 0) ctx.moveTo(X, Y);
-    else ctx.lineTo(X, Y);
-  });
-  ctx.stroke();
-  // mark last decision
-  const dec = detail?.report?.decision;
-  ctx.fillStyle = dec === "LONG" ? "#3dcf8e" : dec === "SHORT" ? "#e06b6b" : "#e6b35a";
-  ctx.beginPath();
-  ctx.arc(x(n - 1), y(closes[n - 1]), 4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#8aa396";
-  ctx.font = "12px sans-serif";
-  ctx.fillText("Step 7.4 · Strategy Management (enable/disable · backtest slots)", 12, 18);
+function drawChart(_klines, detail) {
+  const sym =
+    (detail && detail.report && detail.report.symbol) ||
+    (window.__afpSelected || "") ||
+    "BTCUSDT";
+  mountTradingView(sym);
 }
 
 function renderWatch(list, selected) {
@@ -103,11 +137,13 @@ function renderTradeCandidates(list, selected) {
 
 function renderDetail(state) {
   const d = state.detail;
-  $("symTitle").textContent = state.selected || "Select a coin";
+  window.__afpSelected = state.selected || "";
+  if ($("symTitle")) $("symTitle").textContent = state.selected || "Select a coin";
   if (!d) {
-    $("decision").textContent = "Waiting for first scan…";
-    $("confirms").innerHTML = "";
-    $("detail").textContent = "";
+    if ($("decision")) $("decision").textContent = "Waiting for first scan…";
+    if ($("confirms")) $("confirms").innerHTML = "";
+    if ($("detail")) $("detail").textContent = "";
+    mountTradingView(state.selected || "BTCUSDT");
     return;
   }
   const r = d.report;
@@ -1644,8 +1680,25 @@ async function finishLogin(data) {
   pending2fa = "";
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
+  showPage(localStorage.getItem("afp_page") || "dashboard");
   await refresh();
   setInterval(() => refresh().catch(() => {}), 15000);
+}
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => showPage(btn.dataset.page));
+});
+if ($("logoutBtn")) {
+  $("logoutBtn").onclick = async () => {
+    try {
+      await api("/api/logout", { method: "POST", body: "{}" });
+    } catch (_) {
+      /* ignore */
+    }
+    token = "";
+    localStorage.removeItem("afp_token");
+    location.reload();
+  };
 }
 
 $("loginBtn").onclick = async () => {
@@ -1801,6 +1854,7 @@ if (token) {
     .then(() => {
       $("login").classList.add("hidden");
       $("app").classList.remove("hidden");
+      showPage(localStorage.getItem("afp_page") || "dashboard");
       refresh();
       setInterval(() => refresh().catch(() => {}), 15000);
     })
