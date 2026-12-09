@@ -194,6 +194,39 @@ function renderDetail(state) {
       ? `Feature selection · kept ${(fs.selected || []).join(", ")} · dropped redundant: ${dropped}`
       : `Feature selection · kept ${(fs.selected || []).join(", ") || "—"} · correlated indicators count once`;
   }
+  const mtf = r.multi_timeframe || (r.layers || {}).multi_timeframe || {};
+  const mtfCls = mtf.classification || {};
+  if ($("mtfBox")) {
+    const rows = (mtf.readings || []).map((x) => [
+      x.timeframe || "—",
+      `${x.bias || "—"}${x.pullback ? " (pullback)" : ""}${x.structure_event ? " · " + x.structure_event : ""}`,
+    ]);
+    rows.push(["Opportunity", mtfCls.opportunity || "—"]);
+    rows.push(["Alignment", mtfCls.alignment || "—"]);
+    rows.push(["Risk class", mtfCls.risk_class || "—"]);
+    rows.push(["Size mult", mtfCls.risk_size_mult != null ? mtfCls.risk_size_mult : "—"]);
+    $("mtfBox").innerHTML = rows
+      .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
+      .join("");
+  }
+  if ($("mtfNote")) {
+    const narr = (mtfCls.narrative || []).join(" → ");
+    $("mtfNote").textContent = mtfCls.counter_trend
+      ? `Counter-trend · separate risk class · ${narr || "1D vs 4H conflict"}`
+      : narr
+        ? `MTF · ${narr}`
+        : "Hierarchy 1D→4H→1H→15M→5M · aligned = standard · 1D≠4H = counter-trend risk";
+  }
+  if ($("risk") && mtfCls.risk_class) {
+    $("risk").textContent =
+      mtfCls.risk_class === "counter_trend_elevated"
+        ? "Counter-Trend"
+        : mtfCls.risk_class === "reduced_size"
+          ? "Reduced"
+          : mtfCls.risk_class === "standard"
+            ? "Standard"
+            : "Normal";
+  }
   $("detail").textContent = JSON.stringify(
     {
       engine: d.engine,
@@ -207,6 +240,8 @@ function renderDetail(state) {
       liquidity: liq,
       smart_money: sm,
       technical: tech,
+      multi_timeframe: mtf,
+      risk_class: r.risk_class,
       reasons: r.reasons,
       structure: r.structure,
       momentum: r.momentum,

@@ -223,6 +223,21 @@ def architecture(
             "correlation_analysis": True,
             "rule": "correlated_indicators_count_once_per_family",
         },
+        "multi_timeframe": {
+            "hierarchy": [
+                "1D Macro Trend",
+                "4H Primary Structure",
+                "1H Setup Confirmation",
+                "15M Entry Confirmation",
+                "5M Execution Timing",
+            ],
+            "risk_classes": [
+                "standard",
+                "reduced_size",
+                "counter_trend_elevated",
+            ],
+            "rule": "counter_trend_gets_separate_risk_class",
+        },
         "resource_rule": "Calculations run on candle close, event triggers, and configured intervals — not every tick.",
     }
 

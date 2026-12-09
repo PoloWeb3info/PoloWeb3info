@@ -8,6 +8,7 @@ from typing import Any
 
 from ai_futures_pro.audit.engine import AuditEngine
 from ai_futures_pro.analysis.candle_behavior import HTF_MAP
+from ai_futures_pro.analysis.multi_timeframe import MTF_HIERARCHY, MTF_LIMITS
 from ai_futures_pro.candles.engine import CandleEngine
 from ai_futures_pro.config.settings import Settings
 from ai_futures_pro.core.events import EventBus
@@ -33,7 +34,7 @@ from ai_futures_pro.technical.engine import TechnicalEngine
 class CoreOrchestrator:
     """Single composition root for Phase 2 engines."""
 
-    VERSION = "0.3.3"
+    VERSION = "0.3.4"
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -105,6 +106,7 @@ class CoreOrchestrator:
             "Market Structure 3.2": "market_structure_v2",
             "Liquidity & SMC 3.3": "liquidity_smart_money_v1",
             "Technical Indicators 3.4": "technical_indicator_v1",
+            "Multi-Timeframe 3.5": "multi_timeframe_v1",
             "Futures Intelligence": self.futures_intel.name,
             "Technical Engine": self.technical.name,
             "Price Action Engine": self.price_action.name,
@@ -218,8 +220,26 @@ class CoreOrchestrator:
         htf_tf = HTF_MAP.get(self.settings.primary_timeframe, "1h")
         htf_raw = self.market_data.klines(symbol, htf_tf, 120)
         htf_series = self.candles.parse(symbol, htf_tf, htf_raw)
+        # Step 3.5 MTF hierarchy (1D/4H/1H/15M/5M) — detail path only
+        mtf_series: dict[str, Any] = {}
+        for row in MTF_HIERARCHY:
+            tf = row["tf"]
+            if tf == self.settings.primary_timeframe:
+                mtf_series[tf] = series
+                continue
+            if tf == htf_tf:
+                mtf_series[tf] = htf_series
+                continue
+            try:
+                raw_tf = self.market_data.klines(symbol, tf, MTF_LIMITS.get(tf, 120))
+                mtf_series[tf] = self.candles.parse(symbol, tf, raw_tf)
+            except Exception:
+                continue
         report = self.decision.evaluate(
-            series, futures_intel=intel, htf_series=htf_series
+            series,
+            futures_intel=intel,
+            htf_series=htf_series,
+            mtf_series=mtf_series,
         )
         atr = float(
             (report.get("layers") or {}).get("technical", {}).get("atr")
@@ -232,7 +252,12 @@ class CoreOrchestrator:
             plan_obj = build_scaled_plan(report["decision"], float(report["last_close"]), atr)
             plan = plan_obj.to_dict()
             risk = self.risk.evaluate_plan(
-                report["decision"], float(report["last_close"]), plan["stop_loss"], plan["take_profits"]
+                report["decision"],
+                float(report["last_close"]),
+                plan["stop_loss"],
+                plan["take_profits"],
+                risk_class=report.get("risk_class"),
+                risk_size_mult=float(report.get("risk_size_mult") or 1.0),
             )
         detail = {
             "report": report,

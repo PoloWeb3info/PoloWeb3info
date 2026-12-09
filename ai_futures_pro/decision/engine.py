@@ -6,6 +6,7 @@ from typing import Any
 
 from ai_futures_pro.analysis.candle_behavior import HTF_MAP, analyze_candle_behavior
 from ai_futures_pro.analysis.candle_engine import CandleReport, analyze_symbol
+from ai_futures_pro.analysis.multi_timeframe import analyze_multi_timeframe
 from ai_futures_pro.candles.engine import CandleEngine, CandleSeries
 from ai_futures_pro.liquidity.engine import LiquidityEngine
 from ai_futures_pro.order_flow.engine import OrderFlowEngine
@@ -23,6 +24,7 @@ _BULL = {
     "tech_trend_bull",
     "tech_momentum_bull",
     "tech_volume_price_bull",
+    "mtf_align_long",
 }
 _BEAR = {
     "structure_bear",
@@ -34,6 +36,7 @@ _BEAR = {
     "tech_trend_bear",
     "tech_momentum_bear",
     "tech_volume_price_bear",
+    "mtf_align_short",
 }
 # Raw TA confirms replaced by feature-selected tech_* families
 _DROP_WHEN_TECH = {
@@ -70,6 +73,7 @@ class AIDecisionEngine:
         *,
         futures_intel: dict[str, Any] | None = None,
         htf_series: CandleSeries | None = None,
+        mtf_series: dict[str, CandleSeries] | None = None,
     ) -> dict[str, Any]:
         closed = self.candle.closed_bars(series)
         htf_closed = self.candle.closed_bars(htf_series) if htf_series is not None else None
@@ -80,6 +84,16 @@ class AIDecisionEngine:
         liq = self.liquidity.detect(closed, structure=structure)
         oflow = self.order_flow.compute(closed)
         behavior = analyze_candle_behavior(closed, htf_series=htf_closed)
+        mtf_map: dict[str, CandleSeries] = {}
+        if mtf_series:
+            for tf, s in mtf_series.items():
+                mtf_map[tf] = self.candle.closed_bars(s)
+        # Prefer explicit MTF stack; fall back so primary/htf still feed hierarchy slots
+        if closed.timeframe not in mtf_map:
+            mtf_map[closed.timeframe] = closed
+        if htf_closed is not None and htf_closed.timeframe not in mtf_map:
+            mtf_map[htf_closed.timeframe] = htf_closed
+        mtf = analyze_multi_timeframe(mtf_map)
 
         rep: CandleReport = analyze_symbol(
             closed.symbol,
@@ -136,20 +150,67 @@ class AIDecisionEngine:
                 }
             )
 
+        # Step 3.5 multi-timeframe alignment (one confirmation; counter-trend flagged)
+        mtf_cls = mtf.get("classification") or {}
+        if mtf_cls.get("alignment") == "aligned_trend" and mtf_cls.get("opportunity") == "LONG":
+            confs.append(
+                {
+                    "name": "mtf_align_long",
+                    "ok": True,
+                    "detail": " · ".join(mtf_cls.get("narrative") or ["1D→5M aligned"]),
+                }
+            )
+        elif mtf_cls.get("alignment") == "aligned_trend" and mtf_cls.get("opportunity") == "SHORT":
+            confs.append(
+                {
+                    "name": "mtf_align_short",
+                    "ok": True,
+                    "detail": " · ".join(mtf_cls.get("narrative") or ["1D→5M aligned"]),
+                }
+            )
+        elif mtf_cls.get("counter_trend"):
+            confs.append(
+                {
+                    "name": "mtf_counter_trend",
+                    "ok": False,
+                    "detail": f"risk_class={mtf_cls.get('risk_class')} · "
+                    + " · ".join(mtf_cls.get("narrative") or []),
+                }
+            )
+        else:
+            confs.append(
+                {
+                    "name": "mtf",
+                    "ok": False,
+                    "detail": f"alignment={mtf_cls.get('alignment')} opportunity={mtf_cls.get('opportunity')}",
+                }
+            )
+
         side_bull = sum(1 for c in confs if c.get("ok") and c.get("name") in _BULL)
         side_bear = sum(1 for c in confs if c.get("ok") and c.get("name") in _BEAR)
         if side_bull >= self.min_confirmations and side_bull > side_bear:
             decision, score = "LONG", min(99.0, 55 + side_bull * 8)
-            reasons = [f"multi_confirm_long={side_bull}", "feature_selected_technicals"]
+            reasons = [f"multi_confirm_long={side_bull}", "feature_selected_technicals", "mtf_hierarchy"]
         elif side_bear >= self.min_confirmations and side_bear > side_bull:
             decision, score = "SHORT", min(99.0, 55 + side_bear * 8)
-            reasons = [f"multi_confirm_short={side_bear}", "feature_selected_technicals"]
+            reasons = [f"multi_confirm_short={side_bear}", "feature_selected_technicals", "mtf_hierarchy"]
         else:
             decision, score = "WAIT", 50.0
             reasons = [
                 f"need>={self.min_confirmations}_independent confirms (bull={side_bull} bear={side_bear})",
                 "feature_selected_technicals",
+                "mtf_hierarchy",
             ]
+
+        # Counter-trend never auto-promotes to place without aligned multi-confirm;
+        # if other confirms force a side against macro, tag risk and soft-block to WAIT
+        # unless explicit partial/counter risk class is allowed by caller risk engine.
+        if mtf_cls.get("counter_trend") and decision in {"LONG", "SHORT"}:
+            # Keep signal visible but demote decision — risk class handles sizing if unblocked later
+            reasons.append(f"counter_trend_risk_class={mtf_cls.get('risk_class')}")
+            if mtf_cls.get("opportunity") != decision:
+                decision, score = "WAIT", 45.0
+                reasons.append("mtf_counter_trend_blocks_unaligned_side")
 
         boost = 0.0
         pc = behavior.get("pattern_context") or {}
@@ -173,6 +234,10 @@ class AIDecisionEngine:
             boost += min(4.0, float(ts.get("bull_families") or 0))
         if decision == "SHORT" and ts.get("bias") == "bear":
             boost += min(4.0, float(ts.get("bear_families") or 0))
+        if decision == "LONG" and mtf_cls.get("alignment") == "aligned_trend" and mtf_cls.get("opportunity") == "LONG":
+            boost += 4
+        if decision == "SHORT" and mtf_cls.get("alignment") == "aligned_trend" and mtf_cls.get("opportunity") == "SHORT":
+            boost += 4
 
         out["confirmations"] = confs
         out["decision"] = decision
@@ -196,6 +261,7 @@ class AIDecisionEngine:
             },
             "order_flow": oflow,
             "candle_behavior": behavior,
+            "multi_timeframe": mtf,
             "futures_intel": futures_intel or {},
             "candle_closed": closed.closed,
             "htf": {
@@ -212,15 +278,20 @@ class AIDecisionEngine:
         out["liquidity"] = liq
         out["smart_money"] = out["layers"]["smart_money"]
         out["technical"] = tech
+        out["multi_timeframe"] = mtf
+        out["risk_class"] = mtf_cls.get("risk_class")
+        out["risk_size_mult"] = mtf_cls.get("risk_size_mult", 1.0)
         out["engine"] = "ai_decision_v3_phase3"
         out["phase"] = 3
-        out["step"] = "3.4"
-        out["steps"] = ["3.1", "3.2", "3.3", "3.4"]
+        out["step"] = "3.5"
+        out["steps"] = ["3.1", "3.2", "3.3", "3.4", "3.5"]
         out["rules"] = [
             "pattern_alone_never_places",
             "level_touch_alone_never_places",
             "liquidity_sweep_requires_structure_confirmation",
             "correlated_indicators_count_once_per_family",
             "all_indicators_together_do_not_increase_accuracy",
+            "counter_trend_gets_separate_risk_class",
+            "mtf_hierarchy_1d_4h_1h_15m_5m",
         ]
         return out
