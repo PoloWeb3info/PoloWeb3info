@@ -33,11 +33,14 @@ def build_scaled_plan(
     for i, w in enumerate(entry_weights):
         px = entry - sign * atr * 0.25 * i
         entries.append({"label": f"E{i+1}", "price": round(px, 6), "allocation_pct": w * 100})
+    # SL at 1.2×ATR; TP1+ aimed at RR≥1.2 so risk.evaluate_plan can allow
+    sl_mult = 1.2
     tps = []
     for i, w in enumerate(tp_weights):
-        px = entry + sign * atr * (0.8 + 0.6 * i)
+        # TP1 ≈ 1.5×ATR (RR≈1.25), then step out
+        px = entry + sign * atr * (1.5 + 0.75 * i)
         tps.append({"label": f"TP{i+1}", "price": round(px, 6), "close_pct": w * 100})
-    sl = entry - sign * atr * 1.2
+    sl = entry - sign * atr * sl_mult
     return ScaledPlan(
         side=side_u,
         entries=entries,

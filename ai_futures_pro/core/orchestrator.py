@@ -700,7 +700,17 @@ class CoreOrchestrator:
             with self._lock:
                 if total > 0:
                     self.broker.capital = total
-                    self.risk.start_equity = max(float(self.risk.start_equity), total)
+                    self.risk.capital = total
+                    # Keep daily-loss baseline in sync with live wallet (avoid
+                    # start_equity=483 vs sizing capital=300 false daily_loss_gate)
+                    if float(self.risk.start_equity) <= float(
+                        self.settings.initial_capital_usdt
+                    ) + 1e-6:
+                        self.risk.start_equity = total
+                    else:
+                        self.risk.start_equity = max(
+                            float(self.risk.start_equity), total
+                        )
                 out.update(
                     {
                         "ok": True,
@@ -872,7 +882,7 @@ class CoreOrchestrator:
             # Step 6.2 — multi-entry with remaining-risk recalc (fills not guaranteed)
             multi_entry = self.multi_entry.from_scaled_plan(
                 plan,
-                capital=self.settings.initial_capital_usdt,
+                capital=float(self.broker.capital or self.settings.initial_capital_usdt),
                 risk_per_trade_pct=self.settings.risk_per_trade_pct,
                 risk_size_mult=float(report.get("risk_size_mult") or 1.0),
                 symbol=symbol,
@@ -1281,7 +1291,15 @@ class CoreOrchestrator:
                 bal = float(binance["available_balance"])
                 if bal > 0:
                     self.broker.capital = bal
-                    self.risk.start_equity = max(self.risk.start_equity, bal)
+                    self.risk.capital = bal
+                    if float(self.risk.start_equity) <= float(
+                        self.settings.initial_capital_usdt
+                    ) + 1e-6:
+                        self.risk.start_equity = bal
+                    else:
+                        self.risk.start_equity = max(
+                            float(self.risk.start_equity), bal
+                        )
             except (TypeError, ValueError):
                 pass
         result = {
@@ -2188,14 +2206,29 @@ class CoreOrchestrator:
                     "classification": td.get("classification"),
                     "trade_worthiness": worth,
                 }
+            # Step 6.2 — size only next pending entry from remaining risk
+            # Align risk engine capital with live broker before sizing / daily gate
+            live_cap = float(self.broker.capital or self.settings.initial_capital_usdt)
+            self.risk.capital = live_cap
+            if float(self.risk.start_equity) < live_cap:
+                self.risk.start_equity = live_cap
+            # Refresh risk allowance with synced capital + current RR plan
+            risk = self.risk.evaluate_plan(
+                str(rep.get("decision") or plan.get("side") or "LONG"),
+                float(rep["last_close"]),
+                float(plan["stop_loss"]),
+                list(plan.get("take_profits") or []),
+                risk_class=rep.get("risk_class"),
+                risk_size_mult=float(rep.get("risk_size_mult") or 1.0),
+            )
+            self.detail["risk"] = risk
             if risk and not risk.get("allowed", True):
                 return {"ok": False, "error": "risk_blocked", "risk": risk}
-            # Step 6.2 — size only next pending entry from remaining risk
             me_plan = self.detail.get("multi_entry")
             next_leg = self.multi_entry.size_next_entry(
                 me_plan or self.multi_entry.from_scaled_plan(
                     plan,
-                    capital=self.settings.initial_capital_usdt,
+                    capital=live_cap,
                     risk_per_trade_pct=self.settings.risk_per_trade_pct,
                     risk_size_mult=float(rep.get("risk_size_mult") or 1.0),
                     symbol=rep["symbol"],

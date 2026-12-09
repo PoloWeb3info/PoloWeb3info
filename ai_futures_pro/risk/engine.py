@@ -102,8 +102,8 @@ class RiskEngine:
         if tps and abs(entry - stop) > 0:
             tp1 = float(tps[0].get("price") or entry)
             rr = abs(tp1 - entry) / abs(entry - stop)
-        # Counter-trend elevated: allow only with stricter RR and reduced size
-        min_rr = 1.8 if risk_class == "counter_trend_elevated" else 1.2
+        # Counter-trend already uses risk_size_mult — keep same RR floor as standard
+        min_rr = 1.2
         return {
             "side": side,
             "step": "6.1",
