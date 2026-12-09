@@ -38,8 +38,8 @@ class TradeDecision:
     stochastic: dict[str, Any] = field(default_factory=dict)
     cool_down: dict[str, Any] = field(default_factory=dict)
     honesty: str = (
-        "VBR HH/LL + vol≥1.5× → 1m strong signal → place only in level±0.05%. "
-        "CHoCH unused. Not a profitability promise."
+        "VBR HH/LL + vol≥1.5× → 1m strong → place in level±0.05% only with "
+        "15m∧30m EMA50 trend. CHoCH unused. Not a profitability promise."
     )
 
     def as_dict(self) -> dict[str, Any]:

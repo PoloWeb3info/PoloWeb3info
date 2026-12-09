@@ -911,6 +911,62 @@ class BotHub:
         mark = float(candles_s[-1].get("close") or 0)
         level_px_gate = float((vbr.level or {}).get("price") or 0)
 
+        # Popular safe filter: 15m ∧ 30m EMA trend must match side (no counter-trend place)
+        require_mtf_trend = bool(getattr(settings, "vbr_require_mtf_trend", True))
+        trend_tf_a = str(getattr(settings, "vbr_trend_tf_a", "15m") or "15m")
+        trend_tf_b = str(getattr(settings, "vbr_trend_tf_b", "30m") or "30m")
+        mtf_trend_meta: dict[str, Any] = {
+            "enabled": require_mtf_trend,
+            "tf_a": trend_tf_a,
+            "tf_b": trend_tf_b,
+            "ema_len": int(getattr(settings, "vbr_trend_ema_len", 50)),
+            "active": False,
+        }
+        if require_mtf_trend and decision.ok and decision.side in {"BUY", "SELL"}:
+            from futures_ai_bot.analysis.mtf_trend import mtf_trend_allows
+
+            rows_a = await self._paced_public_klines(sym, trend_tf_a, limit=99)
+            rows_b = await self._paced_public_klines(sym, trend_tf_b, limit=99)
+            gate = mtf_trend_allows(
+                decision.side,  # type: ignore[arg-type]
+                candles_a=parse_kline_rows(rows_a),
+                candles_b=parse_kline_rows(rows_b),
+                tf_a=trend_tf_a,
+                tf_b=trend_tf_b,
+                ema_len=int(getattr(settings, "vbr_trend_ema_len", 50)),
+                slope_bars=int(getattr(settings, "vbr_trend_slope_bars", 5)),
+            )
+            mtf_trend_meta = {
+                "enabled": True,
+                "active": True,
+                "tf_a_name": trend_tf_a,
+                "tf_b_name": trend_tf_b,
+                "ema_len": int(getattr(settings, "vbr_trend_ema_len", 50)),
+                **gate.as_dict(),
+            }
+            if not gate.ok:
+                from dataclasses import replace as dc_replace
+
+                decision = dc_replace(
+                    decision,
+                    ok=False,
+                    reason=str(gate.reason),
+                    tier="watch",
+                    rejects=tuple(
+                        dict.fromkeys([*list(gate.rejects), *list(decision.rejects)])
+                    ),
+                    soft_notes=tuple(
+                        dict.fromkeys(
+                            [
+                                *list(decision.soft_notes),
+                                *list(gate.notes),
+                                "signal_1m_ok",
+                                "mtf_trend_block",
+                            ]
+                        )
+                    ),
+                )
+
         # 1m signal may be ready on vbr, but Live/place only when mark is in ±0.05%
         if decision.ok and level_px_gate > 0 and mark > 0:
             lo_gate = level_px_gate * (1.0 - place_pct)
@@ -1166,6 +1222,7 @@ class BotHub:
             "direction_character": state,
             "confirmation_character": vbr.reason,
             "htf": {"ok": vbr.htf_ok, "timeframe": tf_htf},
+            "mtf_trend": mtf_trend_meta,
             "tf_4h_character": None,
             "tf_reg_character": (reg_chart.bias if reg_chart is not None else None),
             "tf_confirm_character": None,

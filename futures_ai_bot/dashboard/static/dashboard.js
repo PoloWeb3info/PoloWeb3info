@@ -328,6 +328,42 @@
         cls: "wait",
         text: "1m signal ok — waiting mark in VBR ±0.05% to place",
       },
+      mtf_trend_aligned: {
+        icon: "T",
+        cls: "ok",
+        text: "15m ∧ 30m EMA50 trend aligned — place with trend",
+      },
+      mtf_trend_against: {
+        icon: "T",
+        cls: "wait",
+        text: "Counter-trend — no place (15m/30m against)",
+      },
+      mtf_trend_unclear: {
+        icon: "T",
+        cls: "wait",
+        text: "15m/30m trend unclear — wait (no place)",
+      },
+      mtf_trend_block: {
+        icon: "T",
+        cls: "wait",
+        text: "Trend gate blocked place",
+      },
+      no_counter_trend_place: {
+        icon: "T",
+        cls: "wait",
+        text: "No counter-trend place",
+      },
+      need_15m_30m_trend: {
+        icon: "T",
+        cls: "wait",
+        text: "Need clear 15m ∧ 30m trend",
+      },
+      with_trend: { icon: "T", cls: "ok", text: "With-trend place path" },
+      counter_trend_block: {
+        icon: "T",
+        cls: "wait",
+        text: "Blocked — against 15m/30m trend",
+      },
       "wait_place_zone_0.05pct": {
         icon: "EZ",
         cls: "wait",
@@ -679,9 +715,15 @@
       "wait_retouch_at_level",
       "vbr_level_price_miss",
       "need_vbr_level_price",
+      "mtf_trend_against",
+      "mtf_trend_unclear",
     ]);
     if (placeWaitReasons.has(reason) || placeWaitReasons.has(vReason)) {
-      return { step: "vbr", side, note: note(side, volTxt, "1m ok · wait ±0.05% place") };
+      const trendWait =
+        reason === "mtf_trend_against" || reason === "mtf_trend_unclear"
+          ? "wait 15m/30m trend"
+          : "1m ok · wait ±0.05% place";
+      return { step: "vbr", side, note: note(side, volTxt, trendWait) };
     }
 
     const missReasons = new Set([

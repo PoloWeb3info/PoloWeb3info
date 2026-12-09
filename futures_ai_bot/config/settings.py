@@ -84,6 +84,12 @@ class FuturesSettings:
     vbr_level_mode: str = "extreme"  # extreme|latest
     # Same-TF HTF is redundant when structure/confirm/htf are all 1h
     vbr_require_htf: bool = False
+    # Popular safe place filter: 15m ∧ 30m EMA trend must match side (no counter-trend place)
+    vbr_require_mtf_trend: bool = True
+    vbr_trend_tf_a: str = "15m"
+    vbr_trend_tf_b: str = "30m"
+    vbr_trend_ema_len: int = 50
+    vbr_trend_slope_bars: int = 5
     # False = place with fixed STOP_LOSS_PCT / TAKE_PROFIT_PCT (user: 0.7% / 1.2%)
     vbr_structure_exits: bool = False
     # CHoCH totally off (env kept for rollback only)
@@ -330,6 +336,11 @@ def load_settings() -> FuturesSettings:
         vbr_min_swing_atr=max(0.0, _env_float("VBR_MIN_SWING_ATR", 1.0)),
         vbr_level_mode=(os.getenv("VBR_LEVEL_MODE") or "extreme").strip().lower() or "extreme",
         vbr_require_htf=_env_bool("VBR_REQUIRE_HTF", False),
+        vbr_require_mtf_trend=_env_bool("VBR_REQUIRE_MTF_TREND", True),
+        vbr_trend_tf_a=(os.getenv("VBR_TREND_TF_A") or "15m").strip() or "15m",
+        vbr_trend_tf_b=(os.getenv("VBR_TREND_TF_B") or "30m").strip() or "30m",
+        vbr_trend_ema_len=max(10, min(200, _env_int("VBR_TREND_EMA_LEN", 50))),
+        vbr_trend_slope_bars=max(2, min(20, _env_int("VBR_TREND_SLOPE_BARS", 5))),
         vbr_structure_exits=_env_bool("VBR_STRUCTURE_EXITS", False),
         vbr_require_choch=_env_bool("VBR_REQUIRE_CHOCH", False),
         vbr_choch_max_age_sec=max(3600, _env_int("VBR_CHOCH_MAX_AGE_SEC", 72 * 3600)),
