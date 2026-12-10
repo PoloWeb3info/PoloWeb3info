@@ -275,8 +275,10 @@ def _bullish_candle_confirm(
         return {"ok": True, "confirm": pname}
     if bull_sweep and (pullback or recent_hl or zone == "demand"):
         return {"ok": True, "confirm": "bullish_sweep"}
-    if event in {"CHOCH_UP", "BOS_UP"} and (pullback or recent_hl) and zone != "supply":
-        return {"ok": True, "confirm": event}
+    # Zone gate already required pullback location — CHOCH/BOS here is the candle
+    if event in {"CHOCH_UP", "BOS_UP"} and zone != "supply":
+        if pullback or recent_hl or zone in {"demand", "compressed"}:
+            return {"ok": True, "confirm": event}
     if zone == "demand" and pc.get("usable") and str(pc.get("bias") or "").lower() in {
         "bull",
         "bullish",
@@ -308,8 +310,10 @@ def _bearish_candle_confirm(
         return {"ok": True, "confirm": pname}
     if bear_sweep and (pullback or recent_lh or zone == "supply"):
         return {"ok": True, "confirm": "bearish_sweep"}
-    if event in {"CHOCH_DOWN", "BOS_DOWN"} and (pullback or recent_lh) and zone != "demand":
-        return {"ok": True, "confirm": event}
+    # Zone gate already required rally-to-resistance location
+    if event in {"CHOCH_DOWN", "BOS_DOWN"} and zone != "demand":
+        if pullback or recent_lh or zone in {"supply", "compressed"}:
+            return {"ok": True, "confirm": event}
     if zone == "supply" and pc.get("usable") and str(pc.get("bias") or "").lower() in {
         "bear",
         "bearish",
@@ -457,10 +461,11 @@ def candle_entry_quality(
             near_demand
             or zone in {"demand", "compressed"}
             or (zone == "mid_range" and structure_pullback)
-            or ema_touch.get("ok")
-            or structure_pullback
+            or (ema_touch.get("ok") and zone != "supply")
         )
-        # Continuation BOS at highs without pullback location → fail zone
+        # HL / 1H pullback flag alone is not enough while still at supply/HH
+        if zone in {"supply"} or (recent_hh and not near_demand and not ema_touch.get("ok")):
+            zone_ok = False
         if recent_hh and zone in {"supply", "unknown", "mid_range"} and not (
             near_demand or ema_touch.get("ok") or pullback
         ):
@@ -565,9 +570,11 @@ def candle_entry_quality(
         near_supply
         or zone in {"supply", "compressed"}
         or (zone == "mid_range" and structure_rally)
-        or ema_touch.get("ok")
-        or structure_rally
+        or (ema_touch.get("ok") and zone != "demand")
     )
+    # LH / pullback flag alone is not enough while still dumping in demand
+    if zone in {"demand"} or (recent_ll and not near_supply and not ema_touch.get("ok")):
+        zone_ok = False
     if recent_ll and zone in {"demand", "unknown", "mid_range"} and not (
         near_supply or ema_touch.get("ok") or pullback
     ):
