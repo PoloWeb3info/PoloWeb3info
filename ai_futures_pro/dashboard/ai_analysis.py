@@ -626,18 +626,49 @@ def _deep_report(report: dict[str, Any]) -> dict[str, Any]:
         }
         if isinstance(mtf, dict)
         else {},
-        "futures_intel": fi if isinstance(fi, dict) else {},
+        # Compact futures intel for UI — fields + quality/signals, not raw dumps
+        "futures_intel": {
+            "status": fi.get("status") if isinstance(fi, dict) else None,
+            "collected": list(fi.get("collected") or [])[:12]
+            if isinstance(fi, dict)
+            else [],
+            "oi": fi.get("oi") if isinstance(fi, dict) else None,
+            "funding": fi.get("funding") if isinstance(fi, dict) else None,
+            "long_short_ratio": fi.get("long_short_ratio")
+            if isinstance(fi, dict)
+            else None,
+            "taker_buy_sell": fi.get("taker_buy_sell")
+            if isinstance(fi, dict)
+            else None,
+            "cvd": fi.get("cvd") if isinstance(fi, dict) else None,
+            "order_book": fi.get("order_book") if isinstance(fi, dict) else None,
+            "basis": fi.get("basis") if isinstance(fi, dict) else None,
+            "liquidations": fi.get("liquidations") if isinstance(fi, dict) else None,
+            "fields": fi.get("fields") if isinstance(fi, dict) else {},
+            "special_signals": fi.get("special_signals")
+            if isinstance(fi, dict)
+            else {},
+            "data_quality": fi.get("data_quality") if isinstance(fi, dict) else {},
+            "source": fi.get("source") if isinstance(fi, dict) else None,
+            "engine": fi.get("engine") if isinstance(fi, dict) else None,
+        }
+        if isinstance(fi, dict)
+        else {},
         "futures_data": report.get("futures_data")
         or layers.get("futures_data")
         or (fi.get("fields") if isinstance(fi, dict) else {})
         or {},
         "special_signals": report.get("special_signals")
         or layers.get("special_signals")
+        or (fi.get("special_signals") if isinstance(fi, dict) else {})
         or {},
         "liquidation_heatmap": report.get("liquidation_heatmap")
         or layers.get("liquidation_heatmap")
         or {},
-        "data_quality": report.get("data_quality") or layers.get("data_quality") or {},
+        "data_quality": report.get("data_quality")
+        or layers.get("data_quality")
+        or (fi.get("data_quality") if isinstance(fi, dict) else {})
+        or {},
         "ai_score": report.get("ai_score") or report.get("scoring"),
         "scoring": report.get("scoring") or report.get("ai_score"),
         "trade_decision": report.get("trade_decision"),
@@ -881,6 +912,9 @@ def build_ai_analysis_page(
                 "multi_timeframe",
                 "futures_intel",
                 "futures_data",
+                "special_signals",
+                "liquidation_heatmap",
+                "data_quality",
                 "confirmations",
                 "risk_class",
                 "risk_size_mult",

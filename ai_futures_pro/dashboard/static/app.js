@@ -62,6 +62,35 @@ function _analysisStateFromPage(page, sym) {
   };
 }
 
+function _rememberAnalysisPage(page) {
+  if (!page || page.ok === false) return;
+  window.__afpAnalysisPage = page;
+  const deep = page.deep_report || page.report || {};
+  if (deep && (deep.anatomy || {}).open != null) {
+    window.__afpLastDeepReport = {
+      anatomy: deep.anatomy,
+      patterns: deep.patterns,
+      pattern_context: deep.pattern_context,
+      market_structure: deep.market_structure,
+      liquidity: deep.liquidity,
+      smart_money: deep.smart_money,
+      technical: deep.technical,
+      multi_timeframe: deep.multi_timeframe,
+      futures_intel: deep.futures_intel,
+      futures_data: deep.futures_data,
+      special_signals: deep.special_signals,
+      liquidation_heatmap: deep.liquidation_heatmap,
+      data_quality: deep.data_quality,
+      ai_score: deep.ai_score || deep.scoring,
+      confirmations: deep.confirmations,
+      decision: deep.decision,
+      setup_score: deep.setup_score,
+      classification: deep.classification,
+      classification_label: deep.classification_label,
+    };
+  }
+}
+
 async function refreshAnalysisPage() {
   const sym = window.__afpSelected || "";
   const base = sym ? `symbol=${encodeURIComponent(sym)}&` : "";
@@ -69,8 +98,9 @@ async function refreshAnalysisPage() {
     $("aaFindings").innerHTML = "<li>Loading analysis…</li>";
   }
   try {
-    // Cached-first (fast) — fills all panels including Step 3.x deep boxes
+    // Cached-first (fast) — fills all panels including Step 3.x / 4.x deep boxes
     const page = await api(`/api/analysis?${base}refresh=false`);
+    _rememberAnalysisPage(page);
     const st = _analysisStateFromPage(page, sym);
     window.__afpSelected = st.selected;
     renderAiAnalysis(st);
@@ -80,6 +110,7 @@ async function refreshAnalysisPage() {
       && !(page.candle_inspector && (page.candle_inspector.ohlcv || {}).open != null);
     if (page.stale || empty || page.ok === false) {
       const page2 = await api(`/api/analysis?${base}refresh=true`);
+      _rememberAnalysisPage(page2);
       const st2 = _analysisStateFromPage(page2, sym);
       renderAiAnalysis(st2);
       renderDetail(st2);
@@ -233,10 +264,15 @@ function renderDetail(state) {
     return;
   }
   // Prefer Analysis deep_report (full Step 3–5 fields). Slim /api/state.detail
-  // alone was why OHLC/tech/MTF showed "—".
-  const page = state.ai_analysis || {};
+  // alone was why OHLC/tech/MTF/futures showed "—". Keep last /api/analysis
+  // page across state polls so panels stay filled.
+  const page =
+    state.ai_analysis ||
+    window.__afpAnalysisPage ||
+    {};
   const deep = page.deep_report || {};
   const slim = d.report || {};
+  const cached = window.__afpLastDeepReport || {};
   const mappedAnatomy = () => {
     const o = (page.candle_inspector || {}).ohlcv || {};
     const bw = (page.candle_inspector || {}).body_wick_pct || {};
@@ -290,18 +326,72 @@ function renderDetail(state) {
         premium_discount: ((page.market_structure_viewer || {}).liquidity_levels || {}).premium_discount,
         sweeps: ((page.market_structure_viewer || {}).liquidity_levels || {}).sweeps || [],
       },
-    technical: deep.technical || slim.technical || {},
+    technical:
+      (deep.technical && (deep.technical.indicators || {}).ema9 != null
+        ? deep.technical
+        : null) ||
+      (slim.technical && (slim.technical.indicators || {}).ema9 != null
+        ? slim.technical
+        : null) ||
+      cached.technical ||
+      deep.technical ||
+      slim.technical ||
+      {},
     multi_timeframe:
       deep.multi_timeframe ||
       slim.multi_timeframe ||
+      cached.multi_timeframe ||
       { classification: (page.multi_timeframe || {}).classification || {} },
-    futures_intel: deep.futures_intel || slim.futures_intel || {},
-    futures_data: deep.futures_data || slim.futures_data || {},
+    futures_intel:
+      deep.futures_intel || slim.futures_intel || cached.futures_intel || {},
+    futures_data:
+      deep.futures_data || slim.futures_data || cached.futures_data || {},
+    special_signals:
+      deep.special_signals ||
+      slim.special_signals ||
+      cached.special_signals ||
+      {},
+    liquidation_heatmap:
+      deep.liquidation_heatmap ||
+      slim.liquidation_heatmap ||
+      cached.liquidation_heatmap ||
+      {},
+    data_quality:
+      deep.data_quality || slim.data_quality || cached.data_quality || {},
   };
   // Don't wipe filled deep panels with an empty slim poll
-  if (!(r.anatomy && r.anatomy.open != null) && window.__afpLastDeepReport) {
-    Object.assign(r, window.__afpLastDeepReport);
-  } else if (r.anatomy && r.anatomy.open != null) {
+  const techOk = (r.technical && (r.technical.indicators || {}).ema9) != null;
+  const futOk =
+    (r.futures_data && (r.futures_data.open_interest || {}).open_interest) !=
+      null ||
+    (r.futures_intel && (r.futures_intel.oi || {}).open_interest) != null;
+  if ((!techOk || !futOk || !(r.anatomy && r.anatomy.open != null)) && cached.anatomy) {
+    Object.assign(r, {
+      anatomy: r.anatomy && r.anatomy.open != null ? r.anatomy : cached.anatomy,
+      patterns: (r.patterns && r.patterns.length ? r.patterns : null) || cached.patterns,
+      pattern_context: r.pattern_context || cached.pattern_context,
+      market_structure: r.market_structure || cached.market_structure,
+      liquidity: r.liquidity || cached.liquidity,
+      smart_money: r.smart_money || cached.smart_money,
+      technical: techOk ? r.technical : cached.technical || r.technical,
+      multi_timeframe: r.multi_timeframe || cached.multi_timeframe,
+      futures_intel: r.futures_intel || cached.futures_intel,
+      futures_data: futOk ? r.futures_data : cached.futures_data || r.futures_data,
+      special_signals:
+        Object.keys(r.special_signals || {}).length
+          ? r.special_signals
+          : cached.special_signals || r.special_signals,
+      liquidation_heatmap:
+        (r.liquidation_heatmap || {}).price != null
+          ? r.liquidation_heatmap
+          : cached.liquidation_heatmap || r.liquidation_heatmap,
+      data_quality:
+        Object.keys((r.data_quality || {}).sources || {}).length
+          ? r.data_quality
+          : cached.data_quality || r.data_quality,
+    });
+  }
+  if (r.anatomy && r.anatomy.open != null) {
     window.__afpLastDeepReport = {
       anatomy: r.anatomy,
       patterns: r.patterns,
@@ -312,7 +402,16 @@ function renderDetail(state) {
       multi_timeframe: r.multi_timeframe,
       futures_intel: r.futures_intel,
       futures_data: r.futures_data,
+      special_signals: r.special_signals,
+      liquidation_heatmap: r.liquidation_heatmap,
+      data_quality: r.data_quality,
       smart_money: r.smart_money,
+      ai_score: r.ai_score || r.scoring,
+      confirmations: r.confirmations,
+      decision: r.decision,
+      setup_score: r.setup_score,
+      classification: r.classification,
+      classification_label: r.classification_label,
     };
   }
   const should = r.should_trade ? "SHOULD TRADE" : "watch/idle";
@@ -480,7 +579,12 @@ function renderDetail(state) {
             : "Normal";
   }
   const fi = r.futures_intel || (r.layers || {}).futures_intel || {};
-  const fd = r.futures_data || (r.layers || {}).futures_data || fi.fields || {};
+  const pageFi = page.futures_intelligence || {};
+  const fd =
+    r.futures_data ||
+    (r.layers || {}).futures_data ||
+    fi.fields ||
+    {};
   if ($("futBox")) {
     const oi = fd.open_interest || fi.oi || {};
     const fund = fd.funding_rate || fi.funding || {};
@@ -490,19 +594,48 @@ function renderDetail(state) {
     const book = fd.order_book || fi.order_book || {};
     const basis = fd.basis || fi.basis || {};
     const liqs = fd.liquidations || fi.liquidations || {};
+    const oiChart = pageFi.oi_chart || {};
+    const fundHist = pageFi.funding_history || {};
+    const lsPage = pageFi.long_short_ratio || {};
+    const cvdPage = pageFi.cvd || {};
+    const bookPage = pageFi.order_book_imbalance || {};
+    const liqPage = ((pageFi.liquidation_data || {}).summary) || {};
+    const oiVal =
+      oi.open_interest != null
+        ? oi.open_interest
+        : oi.latest != null
+          ? oi.latest
+          : oiChart.latest;
+    const oiDelta = oi.oi_change != null ? oi.oi_change : oiChart.change;
+    const oiDir = oi.direction || oiChart.direction || "—";
+    const fundPct =
+      fund.last_funding_rate_pct != null
+        ? fund.last_funding_rate_pct
+        : fundHist.last_funding_rate != null
+          ? Number(fundHist.last_funding_rate) * 100
+          : fund.last_funding_rate != null
+            ? Number(fund.last_funding_rate) * 100
+            : null;
+    const cvdVal =
+      cvd.cvd != null ? cvd.cvd : cvd.value != null ? cvd.value : cvdPage.value;
     $("futBox").innerHTML = [
-      ["OI", oi.open_interest != null ? Number(oi.open_interest).toFixed(2) : "—"],
-      ["OI Δ", oi.oi_change != null ? Number(oi.oi_change).toFixed(2) : "—"],
-      ["OI dir", oi.direction || "—"],
-      ["Funding %", fund.last_funding_rate_pct != null ? Number(fund.last_funding_rate_pct).toFixed(4) : "—"],
+      ["OI", oiVal != null ? Number(oiVal).toFixed(2) : "—"],
+      ["OI Δ", oiDelta != null ? Number(oiDelta).toFixed(2) : "—"],
+      ["OI dir", oiDir],
+      ["Funding %", fundPct != null ? Number(fundPct).toFixed(4) : "—"],
       ["Fund imb", fund.imbalance || "—"],
-      ["L/S bias", ls.bias || "—"],
-      ["L/S ratio", ((ls.global || {}).long_short_ratio) ?? "—"],
+      ["L/S bias", ls.bias || lsPage.bias || "—"],
+      [
+        "L/S ratio",
+        ((ls.global || {}).long_short_ratio) ??
+          lsPage.ratio ??
+          "—",
+      ],
       ["Taker", taker.aggressor || "—"],
-      ["CVD", cvd.cvd != null ? Number(cvd.cvd).toFixed(2) : "—"],
-      ["Book", book.side || "—"],
+      ["CVD", cvdVal != null ? Number(cvdVal).toFixed(2) : "—"],
+      ["Book", book.side || (bookPage.imbalance != null ? Number(bookPage.imbalance).toFixed(3) : "—")],
       ["Basis %", basis.basis_pct != null ? Number(basis.basis_pct).toFixed(4) : "—"],
-      ["Liq", liqs.activity || liqs.status || "—"],
+      ["Liq", liqs.activity || liqs.status || liqPage.activity || liqPage.status || "—"],
     ]
       .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
       .join("");
@@ -513,17 +646,21 @@ function renderDetail(state) {
       ? `Step 4.1 · collected ${n}/9 · ${fi.status || "ok"} · interval/select only`
       : "Step 4.1 Futures Data — OI · Funding · L/S · Taker · CVD · Book · Basis";
   }
-  const sig = r.special_signals || (r.layers || {}).special_signals || fi.special_signals || {};
+  const sig =
+    r.special_signals ||
+    (r.layers || {}).special_signals ||
+    fi.special_signals ||
+    {};
   if ($("sigBox")) {
     const primary = sig.primary || {};
     const crowd = (sig.crowding_risks || []).join(", ") || "—";
     $("sigBox").innerHTML = [
-      ["Price", sig.price_dir || "—"],
-      ["OI", sig.oi_dir || "—"],
+      ["Price", sig.price_dir || primary.price_dir || "—"],
+      ["OI", sig.oi_dir || primary.oi_dir || "—"],
       ["Condition", primary.condition || "—"],
       ["Read", primary.interpretation || "none"],
       ["Crowding", crowd],
-      ["Places?", sig.places_trade ? "YES" : "NO (context only)"],
+      ["Places?", sig.places_trade || primary.places_trade ? "YES" : "NO (context only)"],
     ]
       .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
       .join("");
@@ -554,22 +691,46 @@ function renderDetail(state) {
     $("heatNote").textContent = heat.disclaimer
       || "Step 4.3 · Estimated/modelled heatmap ≠ full exchange liquidation order book";
   }
-  const dq = r.data_quality || (r.layers || {}).data_quality || fi.data_quality || {};
+  const dq =
+    r.data_quality ||
+    (r.layers || {}).data_quality ||
+    fi.data_quality ||
+    {};
   if ($("dqBox")) {
     const srcs = dq.sources || {};
     const critical = dq.critical_sources || [];
-    const upN = Object.values(srcs).filter((s) => s && s.api_availability === "up").length;
-    const sample = critical[0] ? srcs[critical[0]] || {} : {};
+    const srcVals = Object.keys(srcs).length
+      ? Object.values(srcs)
+      : Array.isArray(dq.source_list)
+        ? dq.source_list
+        : Object.values(dq.source_list || {});
+    const upN = srcVals.filter(
+      (s) => s && (s.api_availability === "up" || s.ok === true)
+    ).length;
+    const totalN =
+      Object.keys(srcs).length ||
+      (Array.isArray(dq.source_list)
+        ? dq.source_list.length
+        : Object.keys(dq.source_list || {}).length) ||
+      0;
+    const sample = critical[0]
+      ? srcs[critical[0]] || {}
+      : srcVals[0] || {};
     $("dqBox").innerHTML = [
       ["Cancel?", dq.cancel_signal || r.signal_cancelled ? "YES" : "NO"],
       ["Missing crit", (dq.missing_critical || []).join(", ") || "—"],
-      ["Sources up", `${upN}/${Object.keys(srcs).length || 0}`],
+      ["Sources up", `${upN}/${totalN}`],
       ["Last upd", sample.last_updated_iso || "—"],
-      ["API", sample.api_availability || "—"],
+      ["API", sample.api_availability || (upN ? "up" : "—")],
       ["Delay s", sample.data_delay_sec != null ? sample.data_delay_sec : "—"],
       ["Reliability", sample.source_reliability != null ? sample.source_reliability : "—"],
-      ["Fallback", sample.fallback_provider || "—"],
-      ["Invent fill?", dq.fill_missing_with_estimates ? "YES" : "NO"],
+      ["Fallback", sample.fallback_provider || sample.used_fallback || "—"],
+      [
+        "Invent fill?",
+        dq.fills_missing_with_estimates || dq.fill_missing_with_estimates
+          ? "YES"
+          : "NO",
+      ],
     ]
       .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
       .join("");
@@ -2015,6 +2176,10 @@ async function refresh() {
   renderArch(state);
   renderTradeCandidates(tc, state.selected);
   renderWatch(wl, state.selected);
+  // Keep last /api/analysis page so Step 3.x/4.x/6.x panels survive slim polls
+  if (window.__afpAnalysisPage && !state.ai_analysis) {
+    state.ai_analysis = window.__afpAnalysisPage;
+  }
   renderDetail(state);
   renderAiAnalysis(state);
 }

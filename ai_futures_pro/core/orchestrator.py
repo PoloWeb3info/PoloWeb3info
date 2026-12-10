@@ -442,6 +442,191 @@ class CoreOrchestrator:
         if isinstance(rep, dict):
             ai = rep.get("ai_score") or rep.get("scoring") or {}
             total = ai.get("total") if isinstance(ai, dict) else None
+            layers = rep.get("layers") if isinstance(rep.get("layers"), dict) else {}
+            tech = rep.get("technical") or layers.get("technical") or {}
+            ind = (tech.get("indicators") if isinstance(tech, dict) else {}) or {}
+            slim_ind = {
+                k: ind.get(k)
+                for k in (
+                    "ema9",
+                    "ema21",
+                    "ema50",
+                    "ema200",
+                    "rsi14",
+                    "macd_hist",
+                    "atr14",
+                    "vwap",
+                    "adx",
+                    "stoch_rsi_k",
+                    "rel_volume",
+                )
+                if ind.get(k) is not None
+            }
+            fi = rep.get("futures_intel") or layers.get("futures_intel") or {}
+            fd = (
+                rep.get("futures_data")
+                or layers.get("futures_data")
+                or (fi.get("fields") if isinstance(fi, dict) else {})
+                or {}
+            )
+            # Compact futures fields for Step 4.1 — keep Analysis panels alive on state polls
+            slim_fd = {}
+            if isinstance(fd, dict):
+                for key in (
+                    "open_interest",
+                    "funding_rate",
+                    "long_short_ratio",
+                    "taker_buy_sell",
+                    "cvd",
+                    "order_book",
+                    "basis",
+                    "liquidations",
+                ):
+                    row = fd.get(key)
+                    if isinstance(row, dict):
+                        slim_fd[key] = {
+                            kk: row.get(kk)
+                            for kk in list(row.keys())[:14]
+                            if not isinstance(row.get(kk), (list, dict))
+                            or kk
+                            in {
+                                "global",
+                                "top_accounts",
+                                "top_positions",
+                                "imbalance",
+                            }
+                        }
+                        # keep nested global L/S scalars only
+                        if key == "long_short_ratio":
+                            for nest in ("global", "top_accounts", "top_positions"):
+                                nv = row.get(nest)
+                                if isinstance(nv, dict):
+                                    slim_fd[key][nest] = {
+                                        nk: nv.get(nk)
+                                        for nk in (
+                                            "long_short_ratio",
+                                            "long_pct",
+                                            "short_pct",
+                                        )
+                                        if nv.get(nk) is not None
+                                    }
+            sig = (
+                rep.get("special_signals")
+                or layers.get("special_signals")
+                or (fi.get("special_signals") if isinstance(fi, dict) else {})
+                or {}
+            )
+            slim_sig = None
+            if isinstance(sig, dict) and sig:
+                primary = sig.get("primary") if isinstance(sig.get("primary"), dict) else {}
+                slim_sig = {
+                    "price_dir": sig.get("price_dir"),
+                    "oi_dir": sig.get("oi_dir"),
+                    "places_trade": bool(sig.get("places_trade")),
+                    "crowding_risks": list(sig.get("crowding_risks") or [])[:4],
+                    "primary": {
+                        "condition": primary.get("condition"),
+                        "interpretation": primary.get("interpretation"),
+                        "price_dir": primary.get("price_dir"),
+                        "oi_dir": primary.get("oi_dir"),
+                        "places_trade": primary.get("places_trade"),
+                    }
+                    if primary
+                    else {},
+                    "note": sig.get("note"),
+                }
+            heat = (
+                rep.get("liquidation_heatmap")
+                or layers.get("liquidation_heatmap")
+                or {}
+            )
+            slim_heat = None
+            if isinstance(heat, dict) and heat:
+                ex = heat.get("example") if isinstance(heat.get("example"), dict) else {}
+                assess = (
+                    heat.get("assessment")
+                    if isinstance(heat.get("assessment"), dict)
+                    else {}
+                )
+                rev = heat.get("reversal") if isinstance(heat.get("reversal"), dict) else {}
+                slim_heat = {
+                    "price": heat.get("price"),
+                    "example": {
+                        "current_price": ex.get("current_price"),
+                        "upside_liquidity_zone": ex.get("upside_liquidity_zone"),
+                        "downside_liquidity_zone": ex.get("downside_liquidity_zone"),
+                    }
+                    if ex
+                    else {},
+                    "assessment": {
+                        "likely_direction": assess.get("likely_direction"),
+                        "sweep_probability": assess.get("sweep_probability"),
+                    }
+                    if assess
+                    else {},
+                    "reversal": {
+                        "sweep_detected": rev.get("sweep_detected"),
+                        "reversal_ready": rev.get("reversal_ready"),
+                    }
+                    if rev
+                    else {},
+                    "data_quality": {
+                        "is_real_exchange_liq_book": (
+                            (heat.get("data_quality") or {}).get(
+                                "is_real_exchange_liq_book"
+                            )
+                            if isinstance(heat.get("data_quality"), dict)
+                            else False
+                        )
+                    },
+                    "disclaimer": heat.get("disclaimer"),
+                }
+            dq = (
+                rep.get("data_quality")
+                or layers.get("data_quality")
+                or (fi.get("data_quality") if isinstance(fi, dict) else {})
+                or {}
+            )
+            slim_dq = None
+            if isinstance(dq, dict) and dq:
+                srcs = dq.get("sources") if isinstance(dq.get("sources"), dict) else {}
+                # keep a few critical source rows only
+                keep_src = {}
+                for name in list(dq.get("critical_sources") or [])[:6] or list(srcs)[:6]:
+                    row = srcs.get(name) if isinstance(srcs, dict) else None
+                    if isinstance(row, dict):
+                        keep_src[name] = {
+                            k: row.get(k)
+                            for k in (
+                                "source",
+                                "api_availability",
+                                "last_updated_iso",
+                                "data_delay_sec",
+                                "source_reliability",
+                                "fallback_provider",
+                                "used_fallback",
+                                "ok",
+                            )
+                            if row.get(k) is not None
+                        }
+                slim_dq = {
+                    "cancel_signal": dq.get("cancel_signal"),
+                    "missing_critical": list(dq.get("missing_critical") or [])[:8],
+                    "critical_sources": list(dq.get("critical_sources") or [])[:8],
+                    "sources": keep_src,
+                    "fill_missing_with_estimates": bool(
+                        dq.get("fill_missing_with_estimates")
+                        or dq.get("fills_missing_with_estimates")
+                    ),
+                    "note": dq.get("note"),
+                }
+            mtf = rep.get("multi_timeframe") or layers.get("multi_timeframe") or {}
+            slim_mtf = None
+            if isinstance(mtf, dict) and mtf:
+                slim_mtf = {
+                    "classification": mtf.get("classification") or {},
+                    "readings": list(mtf.get("readings") or [])[-5:],
+                }
             slim_rep = {
                 "symbol": rep.get("symbol"),
                 "decision": rep.get("decision"),
@@ -460,6 +645,35 @@ class CoreOrchestrator:
                 "entry_confirmation": rep.get("entry_confirmation"),
                 "risk_reward": rep.get("risk_reward"),
                 "invalidation": rep.get("invalidation"),
+                "technical": {
+                    "indicators": slim_ind,
+                    "tech_score": (tech or {}).get("tech_score")
+                    if isinstance(tech, dict)
+                    else None,
+                    "feature_selection": {
+                        "selected": list(
+                            ((tech or {}).get("feature_selection") or {}).get(
+                                "selected"
+                            )
+                            or []
+                        )[:10],
+                        "dropped_as_redundant": list(
+                            ((tech or {}).get("feature_selection") or {}).get(
+                                "dropped_as_redundant"
+                            )
+                            or []
+                        )[:6],
+                    }
+                    if isinstance(tech, dict) and tech.get("feature_selection")
+                    else None,
+                }
+                if slim_ind
+                else None,
+                "futures_data": slim_fd or None,
+                "special_signals": slim_sig,
+                "liquidation_heatmap": slim_heat,
+                "data_quality": slim_dq,
+                "multi_timeframe": slim_mtf,
                 "trade_decision": {
                     "should_trade": (rep.get("trade_decision") or {}).get(
                         "should_trade"
