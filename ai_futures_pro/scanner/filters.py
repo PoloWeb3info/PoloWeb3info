@@ -21,10 +21,12 @@ FILTER_NAMES = [
     "risk_reward_availability",
 ]
 
-# Defaults tuned for USDT-M paper on mid-cap universe
+# Defaults tuned for small live pilot (~$500) on mid-cap USDT-M
 DEFAULTS = {
     "min_quote_volume_usdt": 1_000_000.0,
-    "min_book_notional_usdt": 25_000.0,  # top-of-book depth proxy
+    # Top-of-book depth — 25k blocked most high-score alts on thin books;
+    # pilot notionals are ~$10–50 so ~2k depth is enough for entry fill quality.
+    "min_book_notional_usdt": 2_000.0,
     "max_spread_bps": 12.0,
     "max_atr_pct": 6.0,  # 15m ATR / price * 100
     "min_atr_pct": 0.08,
