@@ -157,9 +157,9 @@ def _pick_authorizing_strategy(
     sm = strategy_match or {}
     matched = list(sm.get("matched_enabled") or sm.get("matched") or [])
     preferred = {
-        SETUP_PULLBACK: ("pullback_continuation", "liquidity_sweep"),
-        SETUP_REVERSAL: ("reversal_validated", "counter_trend"),
-        SETUP_RANGING: ("mean_reversion", "range_fade"),
+        SETUP_PULLBACK: ("trend_pullback", "pullback_continuation", "liquidity_sweep"),
+        SETUP_REVERSAL: ("liquidity_reversal", "reversal_validated", "counter_trend"),
+        SETUP_RANGING: ("range_trading", "mean_reversion", "range_fade"),
         SETUP_HIGH_VOL: ("volatility_breakout_validated",),
     }.get(family, ())
     for pid in preferred:
@@ -223,7 +223,7 @@ def run_entry_decision_engine(
             )
         else:
             authorizing = _pick_authorizing_strategy(family, strategy_match)
-            authorizing = authorizing or "pullback_continuation"
+            authorizing = authorizing or "trend_pullback"
     elif family == SETUP_REVERSAL:
         authorizing = _pick_authorizing_strategy(family, strategy_match) or "counter_trend"
         row = _strategy_row(authorizing, strategy_validation)

@@ -1083,8 +1083,10 @@ def build_trade_decision(
     elif trade_blocks.get("side_blocked") == decision:
         entry_ok = False
 
-    # Advanced Entry System (regime → sweep → pullback → closed candles → quality → exec)
+    # Advanced Entry components still computed (diagnostics) — Adaptive Engine
+    # is the authority so sweep is NOT mandatory for every family.
     from ai_futures_pro.decision.advanced_entry import run_advanced_entry
+    from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
 
     # Stash candle gates for pullback detector
     report["_candle_entry"] = candle
@@ -1102,15 +1104,31 @@ def build_trade_decision(
         plan=plan,
         risk=risk,
     )
-    # Only hard-WAIT when gates fail (not when quality is merely deferred)
-    adv_failed = bool(advanced.get("failed_step")) and not (
-        advanced.get("failed_step") == "advanced_entry_wait_plan"
+    live_mode = bool(report.get("_live_mode"))
+    paper_mode = bool(report.get("_paper_mode", True)) or not live_mode
+    adaptive = run_adaptive_entry(
+        report,
+        decision=side_for_adv,
+        plan=plan,
+        risk=risk,
+        strategy_validation=report.get("strategy_validation"),
+        live_mode=live_mode,
+        paper_mode=paper_mode,
     )
-    if side_for_adv in {"LONG", "SHORT"} and adv_failed:
-        # Fail closed → WAIT (do not reverse side)
+    report["adaptive_entry"] = adaptive
+    report["strategy_family"] = adaptive.get("family")
+    report["sl_tp_profile"] = adaptive.get("sl_tp_profile")
+
+    # Adaptive family gates are the hard authority (not one shared sweep stack)
+    adapt_failed = bool(adaptive.get("failed_step")) and not (
+        adaptive.get("failed_step") == "adaptive_wait_plan"
+    )
+    if side_for_adv in {"LONG", "SHORT"} and adapt_failed:
         decision = "WAIT"
         entry_ok = False
-    elif side_for_adv in {"LONG", "SHORT"} and advanced.get("ok"):
+    elif side_for_adv in {"LONG", "SHORT"} and (
+        adaptive.get("ok") or adaptive.get("failed_step") == "adaptive_wait_plan"
+    ):
         decision = side_for_adv
 
     reasons = _build_reasons(report, decision if decision != "WAIT" else (report.get("decision") or "WAIT"), market_trend)
@@ -1119,27 +1137,25 @@ def build_trade_decision(
         reasons = (
             [f"Trade closed: {b0.get('id')} → {b0.get('action')}"] + reasons
         )[:8]
-    if advanced.get("failed_step"):
+    if adaptive.get("family_label"):
+        reasons = (
+            [f"Adaptive family: {adaptive.get('family_label')} ({adaptive.get('entry_condition')})"]
+            + reasons
+        )[:8]
+    if adaptive.get("failed_step"):
+        reasons = ([f"Adaptive entry: {adaptive.get('failed_step')}"] + reasons)[:8]
+    elif advanced.get("failed_step") and advanced.get("failed_step") != "advanced_entry_fail_liquidity_sweep":
+        # Keep non-sweep advanced diagnostics; sweep-only fails are expected for Trend/Range
         reasons = ([f"Advanced entry: {advanced.get('failed_step')}"] + reasons)[:8]
     if decision != "WAIT" and not entry_ok and candle.get("ok") is False and candle.get("reason"):
         reasons = ([f"Entry blocked: {candle.get('reason')}"] + reasons)[:8]
     elif entry_ok and candle.get("confirm"):
         reasons = ([f"Entry candle: {candle.get('confirm')}"] + reasons)[:8]
 
-    # Tradeable for Strong/Qualified + side + entry + filters + advanced gates.
-    # Place path still requires advanced.ok with a real plan (multi-entry).
-    advanced_ready = bool(advanced.get("ok")) or (
-        advanced.get("failed_step") == "advanced_entry_wait_plan"
-        and all(
-            (advanced.get("gates") or {}).get(k)
-            for k in (
-                "regime",
-                "liquidity_sweep",
-                "pullback",
-                "candle_closes",
-                "entry_quality",
-            )
-        )
+    # Adaptive ready = family gates OK (plan may be deferred)
+    adaptive_ready = bool(adaptive.get("ok")) or (
+        adaptive.get("failed_step") == "adaptive_wait_plan"
+        and not adaptive.get("failed_gates")
     )
     tradeable_band = bool(band.get("tradeable"))
     should_trade = (
@@ -1147,7 +1163,7 @@ def build_trade_decision(
         and decision in {"LONG", "SHORT"}
         and entry_ok
         and bool(trade_blocks.get("ok"))
-        and advanced_ready
+        and adaptive_ready
         and not report.get("signal_cancelled")
     )
 
@@ -1171,11 +1187,14 @@ def build_trade_decision(
         "candle_entry": candle,
         "trade_blocks": trade_blocks,
         "advanced_entry": advanced,
+        "adaptive_entry": adaptive,
+        "strategy_family": adaptive.get("family"),
+        "sl_tp_profile": adaptive.get("sl_tp_profile"),
         "thresholds": {**THRESHOLDS, **{"min_rr": TRADE_BLOCK["min_rr"]}},
         "threshold_type": "initial_pending_backtest",
         "step": "5.3",
         "engine": "ai_trade_decision_v1",
-        "rule": "advanced_entry_system_and_entry_filters",
+        "rule": "adaptive_entry_engine_family_gates",
         "note": band.get("note"),
         "schema_example_only": False,
         "output": output,  # clean contract payload

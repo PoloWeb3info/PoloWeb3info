@@ -21,18 +21,53 @@ from ai_futures_pro.strategy.validation import (
 )
 
 
-# Catalog — Entry Decision Engine families (not indicator-threshold tweaks).
+# Catalog — Adaptive Entry Engine strategy families (Upgrade 1).
 DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
     {
-        "id": "pullback_continuation",
-        "name": "Pullback Continuation",
+        "id": "trend_pullback",
+        "name": "Trend Pullback",
         "enabled": True,
         "description": (
-            "Primary Entry Decision strategy — trend bias only after "
-            "pullback + confirmation (trend≠entry)"
+            "Trend + Pullback + Confirmation — sweep optional; "
+            "sweep-less Live needs own backtest+paper validation"
         ),
-        "tags": ["pullback", "confirmation", "entry_decision"],
-        "family": "pullback",
+        "tags": ["trend_pullback", "pullback", "confirmation", "adaptive"],
+        "family": "trend_pullback",
+        "entry_condition": "Trend + Pullback + Confirmation",
+        "sweep_required": False,
+    },
+    {
+        "id": "liquidity_reversal",
+        "name": "Liquidity Reversal",
+        "enabled": True,
+        "description": "Sweep + Reclaim + Reversal Confirmation — own SL/TP profile",
+        "tags": ["liquidity_reversal", "sweep", "reclaim", "adaptive"],
+        "family": "liquidity_reversal",
+        "entry_condition": "Sweep + Reclaim + Reversal Confirmation",
+        "sweep_required": True,
+    },
+    {
+        "id": "range_trading",
+        "name": "Range Trading",
+        "enabled": False,
+        "description": (
+            "Range boundary + Rejection + Confirmation — requires "
+            "Historical Backtest + Paper before Live (sweep optional)"
+        ),
+        "tags": ["range_trading", "range", "rejection", "adaptive"],
+        "family": "range_trading",
+        "entry_condition": "Range boundary + Rejection + Confirmation",
+        "sweep_required": False,
+    },
+    # Legacy ids kept disabled for migration / diagnostics
+    {
+        "id": "pullback_continuation",
+        "name": "Pullback Continuation (alias→Trend Pullback)",
+        "enabled": False,
+        "description": "Alias — use trend_pullback",
+        "tags": ["alias", "legacy"],
+        "family": "trend_pullback",
+        "sweep_required": False,
     },
     {
         "id": "trend_following",
@@ -44,11 +79,12 @@ DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "liquidity_sweep",
-        "name": "Liquidity Sweep",
-        "enabled": True,
-        "description": "Sweep of BSL/SSL with reclaim + pullback confirmation",
-        "tags": ["liquidity", "sweep", "smc", "pullback"],
-        "family": "pullback",
+        "name": "Liquidity Sweep (alias→Liquidity Reversal)",
+        "enabled": False,
+        "description": "Alias — use liquidity_reversal",
+        "tags": ["alias", "legacy"],
+        "family": "liquidity_reversal",
+        "sweep_required": True,
     },
     {
         "id": "breakout",
@@ -60,14 +96,12 @@ DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "mean_reversion",
-        "name": "Mean Reversion",
+        "name": "Mean Reversion (alias→Range Trading)",
         "enabled": False,
-        "description": (
-            "Ranging-market strategy — requires separate Historical Backtest "
-            "+ Paper proof before any trade"
-        ),
-        "tags": ["mean_reversion", "range", "validated_required"],
-        "family": "ranging",
+        "description": "Alias — use range_trading",
+        "tags": ["alias", "legacy"],
+        "family": "range_trading",
+        "sweep_required": False,
     },
     {
         "id": "momentum",
@@ -79,14 +113,12 @@ DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "counter_trend",
-        "name": "Counter-Trend / Reversal",
+        "name": "Counter-Trend (alias→Liquidity Reversal)",
         "enabled": False,
-        "description": (
-            "Reversal setups as a SEPARATE strategy — must be validated "
-            "(backtest → paper → beat baseline) before live"
-        ),
-        "tags": ["counter_trend", "reversal", "validated_required"],
-        "family": "reversal",
+        "description": "Alias — use liquidity_reversal",
+        "tags": ["alias", "legacy"],
+        "family": "liquidity_reversal",
+        "sweep_required": True,
     },
 )
 
@@ -96,6 +128,30 @@ def _default_backtest(strategy_id: str) -> dict[str, Any]:
     # Deterministic illustrative seeds so UI is populated; clearly marked.
     # These seeds NEVER grant live_eligible.
     seeds = {
+        "trend_pullback": {
+            "trades": 0,
+            "win_rate_pct": None,
+            "avg_rr": None,
+            "max_drawdown_pct": None,
+            "profit_factor": None,
+            "expectancy_r": None,
+        },
+        "liquidity_reversal": {
+            "trades": 0,
+            "win_rate_pct": None,
+            "avg_rr": None,
+            "max_drawdown_pct": None,
+            "profit_factor": None,
+            "expectancy_r": None,
+        },
+        "range_trading": {
+            "trades": 0,
+            "win_rate_pct": None,
+            "avg_rr": None,
+            "max_drawdown_pct": None,
+            "profit_factor": None,
+            "expectancy_r": None,
+        },
         "pullback_continuation": {
             "trades": 0,
             "win_rate_pct": None,
@@ -238,16 +294,17 @@ class StrategyManager:
                                 val["live_eligible"] = False
                                 if val.get("validation_stage") == "live_eligible":
                                     val["validation_stage"] = "pending_backtest"
-                            # Reversal / ranging stay disabled until separately validated
+                            # Aliases stay off — prefer canonical Adaptive family ids
                             fam = str(val.get("family") or merged.get("family") or "")
-                            stage = str(val.get("validation_stage") or "pending_backtest")
-                            if fam in {"reversal", "ranging"} and stage in {
-                                "pending_backtest",
-                                "",
-                                "none",
+                            if sid in {
+                                "pullback_continuation",
+                                "liquidity_sweep",
+                                "mean_reversion",
+                                "counter_trend",
                             }:
                                 merged["enabled"] = False
-                                merged["family"] = fam
+                            # range_trading: catalog default false; respect admin toggle on disk
+                            merged["family"] = fam or merged.get("family")
                             merged["validation"] = val
                             self._strategies[sid] = merged
                         # Ensure new catalog entries appear
@@ -451,13 +508,15 @@ class StrategyManager:
             cg.get("candle_confirm") or candle.get("ok") or ag.get("candle_closes")
         )
 
-        # Primary Entry Decision strategy
+        # Adaptive Entry families
         if pullback_ok and confirm_ok and decision in {"LONG", "SHORT"}:
-            add("pullback_continuation", "pullback_plus_confirmation")
+            add("trend_pullback", "trend_plus_pullback_plus_confirmation")
         if sc.get("confirmed") or any(
             isinstance(s, dict) and (s.get("confirmed") or s.get("side")) for s in sweeps
         ):
-            add("liquidity_sweep", "liquidity_sweep_context")
+            add("liquidity_reversal", "sweep_reclaim_reversal_context")
+        if bias in {"range", "ranging"} or mtf.get("opportunity") == "RANGE":
+            add("range_trading", "range_boundary_context")
         # Legacy matches kept for diagnostics only (strategies disabled)
         if mtf.get("alignment") in {"aligned_trend", "partial_align"} or (
             bias in {"bullish", "bearish"} and event == "BOS"
@@ -467,14 +526,12 @@ class StrategyManager:
             (vol.get("rel_volume") or 0) >= 1.4 and bias in {"bullish", "bearish"}
         ):
             add("breakout", "bos_or_volume_break_legacy")
-        if bias in {"range", "ranging"} or mtf.get("opportunity") == "RANGE":
-            add("mean_reversion", "range_context")
         if (vol.get("rel_volume") or 0) >= 1.2 or oflow.get("cvd_slope") or oflow.get(
             "buy_pressure"
         ) is not None:
             add("momentum", "volume_or_cvd_momentum_legacy")
         if risk_class == "counter_trend_elevated" or mtf.get("alignment") == "counter_trend":
-            add("counter_trend", "counter_trend_risk_class")
+            add("counter_trend", "counter_trend_risk_class_legacy")
 
         enabled = set(self.enabled_ids())
         matched_enabled = [s for s in matched if s in enabled]

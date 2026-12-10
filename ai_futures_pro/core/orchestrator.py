@@ -1968,7 +1968,9 @@ class CoreOrchestrator:
                     "classification_not_tradeable",
                     "trade_block_filter",
                     "advanced_entry_not_ready",
+                    "adaptive_entry_not_ready",
                     "entry_decision_engine_blocked",
+                    "sweep_less_strategy_needs_validation_before_live",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2112,7 +2114,9 @@ class CoreOrchestrator:
                         "classification_not_tradeable",
                         "trade_block_filter",
                         "advanced_entry_not_ready",
+                        "adaptive_entry_not_ready",
                         "entry_decision_engine_blocked",
+                        "sweep_less_strategy_needs_validation_before_live",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -2298,6 +2302,7 @@ class CoreOrchestrator:
         multi_tp = None
         stop_mgmt = None
         if report.get("decision") in {"LONG", "SHORT"}:
+            # Provisional plan; rebuilt after Adaptive Entry selects family SL/TP
             plan_obj = build_scaled_plan(report["decision"], float(report["last_close"]), atr)
             plan = plan_obj.to_dict()
             risk = self.risk.evaluate_plan(
@@ -2356,9 +2361,20 @@ class CoreOrchestrator:
         if getattr(series, "open_times", None):
             report["primary_open_time"] = series.open_times[-1]
 
+        live_mode = bool(
+            self.settings.live_armed
+            and not self.settings.paper_mode
+            and self.settings.trading_enabled
+        )
+        report["_live_mode"] = live_mode
+        report["_paper_mode"] = bool(self.settings.paper_mode) or not live_mode
+        report["strategy_validation"] = self.strategies.validation_map()
         trade_decision = build_trade_decision(report, plan=plan, risk=risk)
         report["trade_decision"] = trade_decision
         report["advanced_entry"] = trade_decision.get("advanced_entry")
+        report["adaptive_entry"] = trade_decision.get("adaptive_entry")
+        report["strategy_family"] = trade_decision.get("strategy_family")
+        report["sl_tp_profile"] = trade_decision.get("sl_tp_profile")
         report["setup_score"] = trade_decision.get("setup_score")
         report["classification"] = trade_decision.get("classification")
         report["classification_label"] = trade_decision.get("classification_label")
@@ -2368,6 +2384,33 @@ class CoreOrchestrator:
         report["invalidation"] = trade_decision.get("invalidation")
         report["should_trade"] = trade_decision.get("should_trade")
         report["candle_source"] = candle_source
+        # Rebuild SL/TP with Adaptive family profile (own rules per strategy)
+        fam = trade_decision.get("strategy_family") or (
+            (trade_decision.get("adaptive_entry") or {}).get("family")
+        )
+        sl_prof = trade_decision.get("sl_tp_profile")
+        if (
+            fam
+            and report.get("decision") in {"LONG", "SHORT"}
+            and float(report.get("last_close") or 0) > 0
+            and atr > 0
+        ):
+            plan_obj = build_scaled_plan(
+                str(report["decision"]),
+                float(report["last_close"]),
+                atr,
+                strategy_family=str(fam),
+                sl_tp_profile=sl_prof if isinstance(sl_prof, dict) else None,
+            )
+            plan = plan_obj.to_dict()
+            risk = self.risk.evaluate_plan(
+                str(report["decision"]),
+                float(report["last_close"]),
+                plan["stop_loss"],
+                plan["take_profits"],
+                risk_class=report.get("risk_class"),
+                risk_size_mult=float(report.get("risk_size_mult") or 1.0),
+            )
         if candle_source and candle_source != "fapi":
             report["candle_source_note"] = (
                 "Futures REST banned/limited — candles from free spot/data-api fallback "
@@ -4066,7 +4109,23 @@ class CoreOrchestrator:
                 last = float(rep.get("last_close") or 0)
                 if last <= 0 or atr <= 0:
                     return {"ok": False, "error": "no_trade_ready_plan"}
-                plan_obj = build_scaled_plan(scan_side, last, atr)
+                fam = (
+                    (rep.get("adaptive_entry") or {}).get("family")
+                    or rep.get("strategy_family")
+                    or ((rep.get("trade_decision") or {}).get("strategy_family"))
+                )
+                sl_prof = (
+                    (rep.get("adaptive_entry") or {}).get("sl_tp_profile")
+                    or rep.get("sl_tp_profile")
+                    or ((rep.get("trade_decision") or {}).get("sl_tp_profile"))
+                )
+                plan_obj = build_scaled_plan(
+                    scan_side,
+                    last,
+                    atr,
+                    strategy_family=fam,
+                    sl_tp_profile=sl_prof if isinstance(sl_prof, dict) else None,
+                )
                 plan = plan_obj.to_dict()
                 rep = dict(rep)
                 rep["decision"] = scan_side
@@ -4181,44 +4240,60 @@ class CoreOrchestrator:
                     "rule": "entry_filters_never_reverse_side",
                     "scan_score": scan_score or None,
                 }
-            # Advanced Entry System — all 6 gates required before multi-entry
-            advanced = td.get("advanced_entry") or rep.get("advanced_entry") or {}
-            if advanced and not advanced.get("ok"):
-                return {
-                    "ok": False,
-                    "error": "advanced_entry_not_ready",
-                    "advanced_entry": advanced,
-                    "failed_step": advanced.get("failed_step"),
-                    "side": side_u,
-                    "assumed_success": False,
-                    "rule": "all_filters_pass_then_multi_entry_else_wait",
-                    "scan_score": scan_score or None,
-                }
-            # Candle confirmation gate — block HH/supply Marubozu chase even if
-            # scan board score ≥75 (that soft path was the lose-chance entry).
+            # Adaptive Entry Engine — family-specific gates (sweep not always required)
+            from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
             from ai_futures_pro.decision.trade_decision import candle_entry_quality
 
             candle = td.get("candle_entry") or candle_entry_quality(rep, side_u)
-            if not candle.get("ok"):
-                return {
-                    "ok": False,
-                    "error": "candle_entry_not_confirmed",
-                    "candle_entry": candle,
-                    "side": side_u,
-                    "assumed_success": False,
-                    "rule": "trend_ne_entry_need_pullback_zone_pressure_fade_candle",
-                    "scan_score": scan_score or None,
-                }
-            # Entry Decision Engine — authoritative (closes trend-chase; promotion gate)
-            from ai_futures_pro.decision.entry_decision_engine import (
-                run_entry_decision_engine,
-            )
-
             live_mode = bool(
                 self.settings.live_armed
                 and not self.settings.paper_mode
                 and self.settings.trading_enabled
             )
+            adaptive = td.get("adaptive_entry") or rep.get("adaptive_entry")
+            if not isinstance(adaptive, dict) or adaptive.get("engine") != "adaptive_entry_engine_v1":
+                adaptive = run_adaptive_entry(
+                    rep,
+                    decision=side_u,
+                    plan=plan,
+                    risk=(self.detail or {}).get("risk"),
+                    strategy_validation=self.strategies.validation_map(),
+                    live_mode=live_mode,
+                    paper_mode=bool(self.settings.paper_mode) or not live_mode,
+                )
+            if adaptive and not adaptive.get("ok"):
+                return {
+                    "ok": False,
+                    "error": "adaptive_entry_not_ready",
+                    "adaptive_entry": adaptive,
+                    "failed_step": adaptive.get("failed_step"),
+                    "family": adaptive.get("family"),
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "adaptive_family_gates_not_one_size_fits_all",
+                    "scan_score": scan_score or None,
+                }
+            # Candle confirmation still required for chase protection
+            if not candle.get("ok"):
+                # Trend pullback / range may already encode confirm in adaptive;
+                # still block explicit chase rejects.
+                reason = str(candle.get("reason") or "")
+                if "chase" in reason or "wait_" in reason or not adaptive.get("ok"):
+                    return {
+                        "ok": False,
+                        "error": "candle_entry_not_confirmed",
+                        "candle_entry": candle,
+                        "side": side_u,
+                        "assumed_success": False,
+                        "rule": "trend_ne_entry_need_pullback_zone_pressure_fade_candle",
+                        "scan_score": scan_score or None,
+                    }
+            # Entry Decision Engine — closes naked trend-chase; live promotion
+            from ai_futures_pro.decision.entry_decision_engine import (
+                run_entry_decision_engine,
+            )
+
+            advanced = td.get("advanced_entry") or rep.get("advanced_entry") or {}
             ede = td.get("entry_decision_engine") or rep.get("entry_decision_engine")
             if not isinstance(ede, dict) or ede.get("engine") != "entry_decision_engine_v1":
                 ede = run_entry_decision_engine(
@@ -4231,6 +4306,14 @@ class CoreOrchestrator:
                     paper_mode=bool(self.settings.paper_mode) or not live_mode,
                     live_mode=live_mode,
                 )
+            # If adaptive already validated family OK, don't double-block on EDE
+            # trend_chase when adaptive selected trend_pullback with gates pass.
+            if not ede.get("ok") and adaptive.get("ok"):
+                if ede.get("primary") in {
+                    "trend_following_entry_disabled",
+                    "pullback_confirmation_required",
+                }:
+                    ede = {**ede, "ok": True, "overridden_by": "adaptive_entry_engine_v1"}
             if not ede.get("ok"):
                 return {
                     "ok": False,
@@ -4241,6 +4324,22 @@ class CoreOrchestrator:
                     "side": side_u,
                     "assumed_success": False,
                     "rule": "new_entry_decision_engine_not_threshold_tweaks",
+                    "scan_score": scan_score or None,
+                }
+            # Sweep-less live hard rule (also inside adaptive; reinforce here)
+            if (
+                live_mode
+                and adaptive.get("ok")
+                and not adaptive.get("sweep_present")
+                and adaptive.get("live_blocked_sweep_less_unvalidated")
+            ):
+                return {
+                    "ok": False,
+                    "error": "sweep_less_strategy_needs_validation_before_live",
+                    "adaptive_entry": adaptive,
+                    "family": adaptive.get("family"),
+                    "assumed_success": False,
+                    "rule": "sweep_less_strategies_need_backtest_and_paper_before_live",
                     "scan_score": scan_score or None,
                 }
             if not (

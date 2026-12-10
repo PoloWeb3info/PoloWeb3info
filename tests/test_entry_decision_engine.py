@@ -66,15 +66,15 @@ def test_pullback_confirmation_required_for_continuation():
         paper_mode=True,
         live_mode=False,
         strategy_validation={
-            "pullback_continuation": {
-                **default_validation("pullback_continuation"),
-                "id": "pullback_continuation",
+            "trend_pullback": {
+                **default_validation("trend_pullback"),
+                "id": "trend_pullback",
             }
         },
     )
     assert ede["setup_family"] == "pullback_continuation"
     assert ede["ok"] is True
-    assert ede["authorizing_strategy"] == "pullback_continuation"
+    assert ede["authorizing_strategy"] == "trend_pullback"
 
 
 def test_ranging_requires_validated_strategy():
@@ -206,12 +206,12 @@ def test_baseline_compare_and_registry_defaults(tmp_path: Path):
 
     mgr = StrategyManager(data_dir=tmp_path)
     ids = {s["id"]: s for s in mgr.list_strategies()}
-    assert "pullback_continuation" in ids
-    assert ids["pullback_continuation"]["enabled"] is True
+    assert "trend_pullback" in ids
+    assert ids["trend_pullback"]["enabled"] is True
+    assert ids["liquidity_reversal"]["enabled"] is True
+    assert ids["range_trading"]["enabled"] is False
     assert ids["trend_following"]["enabled"] is False
     assert ids["momentum"]["enabled"] is False
-    assert ids["counter_trend"]["enabled"] is False
-    assert ids["mean_reversion"]["enabled"] is False
     snap = mgr.snapshot()
     assert snap["rule"] == "live_only_if_proven_better_than_old"
     assert snap["baseline_old_logic"]["id"] == BASELINE_OLD_LOGIC["id"]

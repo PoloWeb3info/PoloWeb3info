@@ -18,15 +18,18 @@ VALIDATION_STAGES = (
 
 # Which catalog ids map to which Entry Decision family
 STRATEGY_FAMILIES: dict[str, str] = {
-    "pullback_continuation": "pullback",
-    "liquidity_sweep": "pullback",
+    "trend_pullback": "trend_pullback",
+    "liquidity_reversal": "liquidity_reversal",
+    "range_trading": "range_trading",
+    "pullback_continuation": "trend_pullback",
+    "liquidity_sweep": "liquidity_reversal",
     "trend_following": "legacy_trend",
     "momentum": "legacy_trend",
     "breakout": "legacy_trend",
-    "counter_trend": "reversal",
-    "reversal_validated": "reversal",
-    "mean_reversion": "ranging",
-    "range_fade": "ranging",
+    "counter_trend": "liquidity_reversal",
+    "reversal_validated": "liquidity_reversal",
+    "mean_reversion": "range_trading",
+    "range_fade": "range_trading",
     "volatility_breakout_validated": "high_volatility",
 }
 
@@ -63,27 +66,41 @@ def _f(v: Any, default: float | None = None) -> float | None:
 
 def default_validation(strategy_id: str) -> dict[str, Any]:
     family = STRATEGY_FAMILIES.get(strategy_id, "unknown")
-    # Pullback continuation may enter paper immediately; others need backtest first
-    if family == "pullback":
+    # Trend Pullback + Liquidity Reversal may paper immediately; range needs backtest first
+    if family == "trend_pullback":
         stage = "pending_backtest"
-        paper_ok = True  # paper is how we validate
+        paper_ok = True
         live_ok = False
+        requires_sep = False
+    elif family == "liquidity_reversal":
+        stage = "pending_backtest"
+        paper_ok = True  # sweep-based family can paper
+        live_ok = False
+        requires_sep = False
+    elif family == "range_trading":
+        stage = "pending_backtest"
+        paper_ok = False  # ranging needs backtest before paper trades
+        live_ok = False
+        requires_sep = True
     elif family == "legacy_trend":
         stage = "pending_backtest"
-        paper_ok = False  # closed — no new trend-chase paper either
+        paper_ok = False
         live_ok = False
+        requires_sep = False
     else:
         stage = "pending_backtest"
         paper_ok = False
         live_ok = False
+        requires_sep = True
     return {
         "validation_stage": stage,
         "family": family,
         "paper_authorized": paper_ok,
         "live_eligible": live_ok,
         "beats_baseline": False,
-        "requires_separate_validation": family in {"reversal", "ranging", "high_volatility"},
+        "requires_separate_validation": requires_sep,
         "legacy_trend_entry_closed": family == "legacy_trend",
+        "sweep_required": family == "liquidity_reversal",
         "paper_performance": {
             "net_profit": None,
             "profit_factor": None,
@@ -96,7 +113,8 @@ def default_validation(strategy_id: str) -> dict[str, Any]:
         "live_validated": False,
         "profitability_promised": False,
         "note": (
-            "Promotion: Historical Backtest → Paper → prove better than baseline → Live. "
+            "Adaptive families: sweep not mandatory for all. "
+            "Sweep-less Live requires own Historical Backtest + Paper Validation. "
             "Illustrative seeds never grant live_eligible."
         ),
     }
@@ -152,21 +170,18 @@ def compare_to_baseline(
 
 
 def can_authorize_paper(row: dict[str, Any] | None) -> bool:
-    """Paper path: pullback family always; reversal/ranging need backtested+."""
+    """Paper path: trend_pullback + liquidity_reversal OK; range needs backtested+."""
     r = row or {}
-    if r.get("legacy_trend_entry_closed") or STRATEGY_FAMILIES.get(str(r.get("id") or ""), "") == "legacy_trend":
-        family = r.get("family") or STRATEGY_FAMILIES.get(str(r.get("id") or ""), "")
-        if family == "legacy_trend":
-            return False
-    family = str(r.get("family") or "")
+    family = str(
+        r.get("family") or STRATEGY_FAMILIES.get(str(r.get("id") or ""), "")
+    )
+    if family == "legacy_trend" or r.get("legacy_trend_entry_closed"):
+        return False
     stage = str(r.get("validation_stage") or r.get("stage") or "pending_backtest")
-    if r.get("paper_authorized") is True and family == "pullback":
+    if family in {"trend_pullback", "liquidity_reversal", "pullback"}:
         return True
-    if family == "pullback":
-        return True
-    if family in {"reversal", "ranging", "high_volatility"}:
+    if family in {"range_trading", "ranging", "high_volatility", "reversal"}:
         return stage in {"backtested", "paper_proven", "live_eligible"}
-    # Unknown: require explicit paper_authorized
     return bool(r.get("paper_authorized"))
 
 

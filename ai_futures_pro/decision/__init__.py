@@ -1,4 +1,5 @@
 from ai_futures_pro.decision.engine import AIDecisionEngine
+from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
 from ai_futures_pro.decision.entry_decision_engine import (
     run_entry_decision_engine,
 )
@@ -16,5 +17,6 @@ __all__ = [
     "build_trade_decision",
     "classify_setup_score",
     "compute_ai_score",
+    "run_adaptive_entry",
     "run_entry_decision_engine",
 ]
