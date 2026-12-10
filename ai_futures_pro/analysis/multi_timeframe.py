@@ -192,21 +192,24 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         opportunity = "SHORT"
         alignment = "partial_align"
         risk_class = "reduced_size"
-    # LTF entry against a unified bearish/bullish HTF stack (was wrongly "no_setup")
+    # LTF bounce against a unified 1D+4H stack is watch-only — never a place side.
+    # (Previously tagged counter_trend LONG/SHORT and got auto-placed against macro.)
     elif (d1 == "bearish" and h4 == "bearish") and (
         m15.get("structure_event") in {"CHoCH_up", "BOS_up"}
         or (m15.get("bias") == "bullish" and m5.get("bias") == "bullish")
     ):
-        opportunity = "LONG"
-        alignment = "counter_trend"
-        risk_class = "counter_trend_elevated"
+        opportunity = "WAIT"
+        alignment = "ltf_against_htf"
+        risk_class = "none"
+        narrative.append("LTF vs unified HTF bearish — no place")
     elif (d1 == "bullish" and h4 == "bullish") and (
         m15.get("structure_event") in {"CHoCH_down", "BOS_down"}
         or (m15.get("bias") == "bearish" and m5.get("bias") == "bearish")
     ):
-        opportunity = "SHORT"
-        alignment = "counter_trend"
-        risk_class = "counter_trend_elevated"
+        opportunity = "WAIT"
+        alignment = "ltf_against_htf"
+        risk_class = "none"
+        narrative.append("LTF vs unified HTF bullish — no place")
     # Mixed HTF but clear LTF BOS/CHoCH entry — partial, reduced size
     elif m15.get("structure_event") in {"CHoCH_up", "BOS_up"} and m5.get("bias") in {
         "bullish",

@@ -65,6 +65,23 @@ def test_counter_trend_1d_bearish_4h_bullish():
     assert cls["risk_size_mult"] == 0.35
 
 
+def test_ltf_against_unified_htf_is_wait_not_place():
+    """15m/5m bounce vs bearish 1D+4H must not become a LONG place side."""
+    cls = classify_mtf(
+        {
+            "1d": {"bias": "bearish"},
+            "4h": {"bias": "bearish"},
+            "1h": {"bias": "bearish", "pullback": True},
+            "15m": {"bias": "bullish", "structure_event": "BOS_up"},
+            "5m": {"bias": "bullish"},
+        }
+    )
+    assert cls["opportunity"] == "WAIT"
+    assert cls["alignment"] == "ltf_against_htf"
+    assert cls["risk_class"] == "none"
+    assert cls["risk_size_mult"] == 0.0
+
+
 def test_analyze_multi_timeframe_stack():
     eng = CandleEngine()
     bull = eng.parse("BTCUSDT", "4h", _trend_rows(up=True))

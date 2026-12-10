@@ -3764,6 +3764,39 @@ class CoreOrchestrator:
             scan_entry_ok = bool(
                 scan_board_ready and detail_side == scan_side and plan
             )
+            # Macro / MTF direction gate — never place against 1D, or on counter_trend /
+            # LTF-vs-HTF tags (those were longing while 1D was bearish).
+            mtf_cls = (rep.get("multi_timeframe") or {}).get("classification") or {}
+            gates = mtf_cls.get("gates") or {}
+            macro_1d = str(gates.get("macro_1d") or "").lower()
+            primary_4h = str(gates.get("primary_4h") or "").lower()
+            align = str(mtf_cls.get("alignment") or "")
+            side_u = str(rep.get("decision") or detail_side or scan_side or "").upper()
+            macro_against = (
+                (side_u == "LONG" and macro_1d == "bearish")
+                or (side_u == "SHORT" and macro_1d == "bullish")
+            )
+            htf_unified_against = (
+                (side_u == "LONG" and macro_1d == "bearish" and primary_4h == "bearish")
+                or (side_u == "SHORT" and macro_1d == "bullish" and primary_4h == "bullish")
+            )
+            if (
+                align in {"counter_trend", "ltf_against_htf"}
+                or macro_against
+                or htf_unified_against
+            ):
+                return {
+                    "ok": False,
+                    "error": "mtf_macro_against_side",
+                    "alignment": align,
+                    "macro_1d": macro_1d,
+                    "primary_4h": primary_4h,
+                    "side": side_u,
+                    "narrative": mtf_cls.get("narrative"),
+                    "assumed_success": False,
+                    "rule": "place_only_with_1d_agree_not_counter_trend",
+                    "scan_score": scan_score or None,
+                }
             if not (
                 td.get("should_trade")
                 or worth.get("should_trade")
