@@ -94,29 +94,62 @@ class RiskEngine:
         risk_class: str | None = None,
         risk_size_mult: float = 1.0,
         leverage: float | None = None,
+        report: dict[str, Any] | None = None,
+        dynamic_rr: dict[str, Any] | None = None,
+        atr: float | None = None,
     ) -> dict[str, Any]:
         sizing = self.size_notional(
             entry, stop, risk_size_mult=risk_size_mult, leverage=leverage
         )
-        rr = None
-        if tps and abs(entry - stop) > 0:
-            tp1 = float(tps[0].get("price") or entry)
-            rr = abs(tp1 - entry) / abs(entry - stop)
-        # User entry filter: Risk/Reward must be ≥ 1:2
-        min_rr = 2.0
+        # Upgrade 3 — Dynamic RR (Net after fees/funding/slippage), not ATR TP alone
+        from ai_futures_pro.engine.dynamic_rr import (
+            MIN_GROSS_RR,
+            MIN_NET_RR,
+            run_dynamic_rr_engine,
+        )
+
+        notion = None
+        if isinstance(sizing, dict):
+            notion = sizing.get("notional") or sizing.get("notional_usdt")
+        drr = dynamic_rr
+        if not isinstance(drr, dict) or drr.get("engine") != "dynamic_rr_engine_v1":
+            drr = run_dynamic_rr_engine(
+                side=side,
+                entry=float(entry),
+                stop=float(stop),
+                take_profits=list(tps or []),
+                report=report,
+                notional=float(notion) if notion else None,
+                atr=atr,
+                adjust_tp_to_meet_net=True,
+            )
+        gross = drr.get("gross_rr")
+        net = drr.get("net_rr")
+        # Legacy field stays gross for compatibility; gate on both
+        min_rr = MIN_GROSS_RR
+        min_net = MIN_NET_RR
+        rr_ok = bool(
+            (gross or 0) >= min_rr
+            and (net or 0) >= min_net
+            and drr.get("ok", False)
+        )
         return {
             "side": side,
             "step": "6.1",
             "sizing": sizing,
             "position_sizing": sizing,
-            "reward_risk_tp1": round(rr, 3) if rr is not None else None,
+            "reward_risk_tp1": round(float(gross), 3) if gross is not None else None,
+            "reward_risk_tp1_net": round(float(net), 3) if net is not None else None,
+            "dynamic_rr": drr,
             "risk_class": risk_class or "standard",
             "risk_size_mult": risk_size_mult,
             "risk_per_trade_pct": self.risk_per_trade_pct,
             "min_rr": min_rr,
+            "min_net_rr": min_net,
             "leverage_increases_risk": False,
             "allowed": bool(
-                sizing.get("ok") and sizing.get("daily_ok") and (rr or 0) >= min_rr
+                sizing.get("ok") and sizing.get("daily_ok") and rr_ok
             ),
             "risk_schedule": self.risk_schedule(),
+            "rule": "gate_on_net_rr_not_gross_atr_multiple_alone",
         }

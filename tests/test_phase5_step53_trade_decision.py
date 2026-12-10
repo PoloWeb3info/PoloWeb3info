@@ -360,7 +360,7 @@ def test_trade_block_filters_entry_only_never_reverse():
     assert os_["side_blocked"] == "SHORT"
     assert any(b["id"] == "rsi_oversold" for b in os_["blocks"])
 
-    # RR < 1:2 → no trade / WAIT
+    # RR < min Net RR → no trade / WAIT (Dynamic RR Upgrade 3)
     weak_rr = evaluate_trade_blocks(
         {
             "decision": "LONG",
@@ -374,7 +374,9 @@ def test_trade_block_filters_entry_only_never_reverse():
         rr=1.25,
     )
     assert weak_rr["force_wait"] is True
-    assert any(b["id"] == "rr_below_1_to_2" for b in weak_rr["blocks"])
+    assert any(
+        b["id"] in {"rr_below_1_to_2", "net_rr_below_min"} for b in weak_rr["blocks"]
+    )
 
     # HTF conflict → WAIT
     htf = evaluate_trade_blocks(

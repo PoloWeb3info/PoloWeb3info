@@ -684,8 +684,20 @@ def _estimate_rr_and_invalidation(
     plan: dict[str, Any] | None = None,
     risk: dict[str, Any] | None = None,
 ) -> tuple[float | None, float | None]:
-    """Return (risk_reward, invalidation). Prefer plan/risk; else ATR estimate."""
+    """Return (risk_reward, invalidation). Prefer Dynamic Net RR when available."""
     last = _f(report.get("last_close"))
+    # Prefer Net RR from Dynamic RR Engine / risk evaluation
+    if risk and risk.get("reward_risk_tp1_net") is not None:
+        inv = _f((plan or {}).get("stop_loss")) if plan else None
+        return _f(risk.get("reward_risk_tp1_net")), inv
+    drr = (risk or {}).get("dynamic_rr") or report.get("dynamic_rr") or (
+        (plan or {}).get("dynamic_rr") if plan else None
+    )
+    if isinstance(drr, dict) and drr.get("net_rr") is not None:
+        inv = _f(drr.get("stop_loss")) or (
+            _f((plan or {}).get("stop_loss")) if plan else None
+        )
+        return _f(drr.get("net_rr")), inv
     if risk and risk.get("reward_risk_tp1") is not None:
         rr = _f(risk.get("reward_risk_tp1"))
         inv = _f((plan or {}).get("stop_loss")) if plan else None
@@ -694,6 +706,19 @@ def _estimate_rr_and_invalidation(
     if plan and plan.get("stop_loss") is not None and last:
         sl = _f(plan.get("stop_loss"))
         tps = plan.get("take_profits") or []
+        from ai_futures_pro.engine.dynamic_rr import run_dynamic_rr_engine
+
+        drr = run_dynamic_rr_engine(
+            side=decision,
+            entry=float(last),
+            stop=float(sl or 0),
+            take_profits=list(tps or []),
+            report=report,
+            adjust_tp_to_meet_net=False,
+        )
+        report["dynamic_rr"] = drr
+        if drr.get("net_rr") is not None:
+            return _f(drr.get("net_rr")), sl
         tp1 = _f((tps[0] or {}).get("price")) if tps else None
         if sl is not None and tp1 is not None and abs(last - sl) > 0:
             return abs(tp1 - last) / abs(last - sl), sl
@@ -709,9 +734,22 @@ def _estimate_rr_and_invalidation(
         atr = last * 0.01
 
     from ai_futures_pro.engine.position_plan import build_scaled_plan
+    from ai_futures_pro.engine.dynamic_rr import run_dynamic_rr_engine
 
     est = build_scaled_plan(decision, last, atr).to_dict()
     sl = _f(est.get("stop_loss"))
+    drr = run_dynamic_rr_engine(
+        side=decision,
+        entry=float(last),
+        stop=float(sl or 0),
+        take_profits=list(est.get("take_profits") or []),
+        report=report,
+        atr=atr,
+        adjust_tp_to_meet_net=False,
+    )
+    report["dynamic_rr"] = drr
+    if drr.get("net_rr") is not None:
+        return _f(drr.get("net_rr")), sl
     tp1 = _f((est.get("take_profits") or [{}])[0].get("price"))
     if sl is None or tp1 is None or abs(last - sl) <= 0:
         return None, sl
@@ -896,14 +934,61 @@ def evaluate_trade_blocks(
         if decision_u == "SHORT":
             side_blocked = "SHORT"
 
-    # 5) Risk/Reward < 1:2 → no trade
+    # 5) Risk/Reward — gate on Net RR (fees/funding/slippage), not ATR×2 alone
     if decision_u in {"LONG", "SHORT"}:
-        if rr is None or float(rr) < TRADE_BLOCK["min_rr"]:
+        from ai_futures_pro.engine.dynamic_rr import MIN_NET_RR, run_dynamic_rr_engine
+
+        drr = report.get("dynamic_rr")
+        if not isinstance(drr, dict) or drr.get("engine") != "dynamic_rr_engine_v1":
+            plan = report.get("plan") if isinstance(report.get("plan"), dict) else {}
+            sl = _f(plan.get("stop_loss") or report.get("invalidation"))
+            tps = plan.get("take_profits") if plan else None
+            if last is not None and sl is not None:
+                drr = run_dynamic_rr_engine(
+                    side=decision_u,
+                    entry=float(last),
+                    stop=float(sl),
+                    take_profits=list(tps or []),
+                    report=report,
+                    atr=atr,
+                    adjust_tp_to_meet_net=False,
+                )
+                report["dynamic_rr"] = drr
+        net_rr = None
+        gross_rr = None
+        if isinstance(drr, dict):
+            net_rr = _f(drr.get("net_rr"))
+            gross_rr = _f(drr.get("gross_rr"))
+        check_rr = net_rr if net_rr is not None else rr
+        min_net = MIN_NET_RR
+        if check_rr is None or float(check_rr) < min_net:
+            blocks.append(
+                {
+                    "id": "net_rr_below_min",
+                    "action": "no_trade",
+                    "detail": {
+                        "rr": rr,
+                        "net_rr": net_rr,
+                        "gross_rr": gross_rr,
+                        "min_net_rr": min_net,
+                        "min_rr": TRADE_BLOCK["min_rr"],
+                        "dynamic_rr_primary": (drr or {}).get("primary")
+                        if isinstance(drr, dict)
+                        else None,
+                    },
+                }
+            )
+            force_wait = True
+        elif gross_rr is not None and float(gross_rr) < TRADE_BLOCK["min_rr"]:
             blocks.append(
                 {
                     "id": "rr_below_1_to_2",
                     "action": "no_trade",
-                    "detail": {"rr": rr, "min_rr": TRADE_BLOCK["min_rr"]},
+                    "detail": {
+                        "gross_rr": gross_rr,
+                        "net_rr": net_rr,
+                        "min_rr": TRADE_BLOCK["min_rr"],
+                    },
                 }
             )
             force_wait = True
@@ -1213,9 +1298,16 @@ def build_trade_decision(
         "advanced_entry": advanced,
         "adaptive_entry": adaptive,
         "late_entry": late_entry,
+        "dynamic_rr": report.get("dynamic_rr")
+        or (risk or {}).get("dynamic_rr")
+        or (plan or {}).get("dynamic_rr"),
         "strategy_family": adaptive.get("family"),
         "sl_tp_profile": adaptive.get("sl_tp_profile"),
-        "thresholds": {**THRESHOLDS, **{"min_rr": TRADE_BLOCK["min_rr"]}},
+        "thresholds": {
+            **THRESHOLDS,
+            **{"min_rr": TRADE_BLOCK["min_rr"]},
+            "min_net_rr": 1.5,
+        },
         "threshold_type": "initial_pending_backtest",
         "step": "5.3",
         "engine": "ai_trade_decision_v1",

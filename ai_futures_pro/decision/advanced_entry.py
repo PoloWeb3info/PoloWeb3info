@@ -330,19 +330,50 @@ def entry_quality_check(
 
     sl_dist = abs(last - sl) if last is not None and sl is not None else None
     sl_atr = (sl_dist / atr) if sl_dist is not None and atr and atr > 0 else None
-    gross_rr = None
-    if last is not None and sl is not None and tp1 is not None and sl_dist and sl_dist > 0:
-        gross_rr = abs(tp1 - last) / sl_dist
 
+    # Upgrade 3 — Dynamic RR Engine is the Net RR authority
+    from ai_futures_pro.engine.dynamic_rr import run_dynamic_rr_engine
+
+    drr = None
+    if last is not None and sl is not None and decision_u in {"LONG", "SHORT"}:
+        drr = run_dynamic_rr_engine(
+            side=decision_u,
+            entry=float(last),
+            stop=float(sl),
+            take_profits=list(tps)
+            if tps
+            else (
+                [{"label": "TP1", "price": tp1, "close_pct": 100.0}]
+                if tp1 is not None
+                else []
+            ),
+            report=report,
+            atr=atr,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps=slippage_bps,
+            spread_bps=spread_bps,
+            adjust_tp_to_meet_net=False,
+        )
+    gross_rr = _f((drr or {}).get("gross_rr"))
+    net_rr = _f((drr or {}).get("net_rr"))
+    if gross_rr is None and last is not None and sl is not None and tp1 is not None and sl_dist:
+        gross_rr = abs(tp1 - last) / sl_dist
     fee_rt_bps = float(fee_bps_per_side) * 2.0
-    cost_bps = fee_rt_bps + float(spread_bps or 0.0) + float(slippage_bps or 0.0)
-    # Convert cost bps into RR drag relative to risk distance
-    cost_rr_drag = None
-    net_rr = None
-    if last and sl_dist and sl_dist > 0:
-        cost_frac = cost_bps / 10_000.0
-        cost_rr_drag = (last * cost_frac) / sl_dist
-        if gross_rr is not None:
+    cost_bps = (
+        (drr or {}).get("costs", {}).get("total_cost_bps")
+        if isinstance(drr, dict)
+        else None
+    )
+    if cost_bps is None:
+        cost_bps = fee_rt_bps + float(spread_bps or 0.0) + float(slippage_bps or 0.0)
+    cost_rr_drag = (
+        (drr or {}).get("costs", {}).get("cost_rr_drag")
+        if isinstance(drr, dict)
+        else None
+    )
+    if cost_rr_drag is None and last and sl_dist and sl_dist > 0:
+        cost_rr_drag = (last * (float(cost_bps) / 10_000.0)) / sl_dist
+        if net_rr is None and gross_rr is not None:
             net_rr = gross_rr - cost_rr_drag
 
     problems: list[str] = []
@@ -360,6 +391,8 @@ def entry_quality_check(
         problems.append("net_rr_after_costs_too_low")
     if spread_bps is not None and spread_bps > 12.0:
         problems.append("spread_too_wide")
+    if isinstance(drr, dict) and drr.get("primary") == "tp_not_liquidity_executable":
+        problems.append("tp_not_liquidity_executable")
 
     ok = not problems
     return {
@@ -374,12 +407,14 @@ def entry_quality_check(
         "fee_bps_round_trip": fee_rt_bps,
         "spread_bps": spread_bps,
         "slippage_bps": slippage_bps,
-        "cost_bps": round(cost_bps, 3),
+        "cost_bps": round(float(cost_bps), 3) if cost_bps is not None else None,
         "cost_rr_drag": round(cost_rr_drag, 4) if cost_rr_drag is not None else None,
+        "dynamic_rr": drr,
         "problems": problems,
         "step": 5,
         "name": "entry_quality",
         "reason": None if ok else (problems[0] if problems else "entry_quality_fail"),
+        "rule": "gate_on_net_rr_not_gross_atr_multiple_alone",
     }
 
 

@@ -15,6 +15,7 @@ from ai_futures_pro.core.events import EventBus
 from ai_futures_pro.core.scheduler import SchedulePolicy
 from ai_futures_pro.decision.engine import AIDecisionEngine
 from ai_futures_pro.engine.paper_broker import PaperBroker
+from ai_futures_pro.engine.dynamic_rr import apply_dynamic_rr_to_plan
 from ai_futures_pro.engine.position_plan import build_scaled_plan
 from ai_futures_pro.execution.engine import ExecutionEngine
 from ai_futures_pro.execution.multi_entry import MultiEntryEngine
@@ -1976,6 +1977,7 @@ class CoreOrchestrator:
                     "entry_decision_engine_blocked",
                     "sweep_less_strategy_needs_validation_before_live",
                     "late_entry_blocked",
+                    "dynamic_rr_not_met",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2123,6 +2125,7 @@ class CoreOrchestrator:
                         "entry_decision_engine_blocked",
                         "sweep_less_strategy_needs_validation_before_live",
                         "late_entry_blocked",
+                        "dynamic_rr_not_met",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -2311,6 +2314,13 @@ class CoreOrchestrator:
             # Provisional plan; rebuilt after Adaptive Entry selects family SL/TP
             plan_obj = build_scaled_plan(report["decision"], float(report["last_close"]), atr)
             plan = plan_obj.to_dict()
+            plan, drr0 = apply_dynamic_rr_to_plan(
+                plan,
+                entry=float(report["last_close"]),
+                report=report,
+                atr=atr,
+            )
+            report["dynamic_rr"] = drr0
             risk = self.risk.evaluate_plan(
                 report["decision"],
                 float(report["last_close"]),
@@ -2318,6 +2328,9 @@ class CoreOrchestrator:
                 plan["take_profits"],
                 risk_class=report.get("risk_class"),
                 risk_size_mult=float(report.get("risk_size_mult") or 1.0),
+                report=report,
+                dynamic_rr=drr0,
+                atr=atr,
             )
             # Step 6.2 — multi-entry with remaining-risk recalc (fills not guaranteed)
             multi_entry = self.multi_entry.from_scaled_plan(
@@ -2411,6 +2424,13 @@ class CoreOrchestrator:
                 sl_tp_profile=sl_prof if isinstance(sl_prof, dict) else None,
             )
             plan = plan_obj.to_dict()
+            plan, drr = apply_dynamic_rr_to_plan(
+                plan,
+                entry=float(report["last_close"]),
+                report=report,
+                atr=atr,
+            )
+            report["dynamic_rr"] = drr
             risk = self.risk.evaluate_plan(
                 str(report["decision"]),
                 float(report["last_close"]),
@@ -2418,6 +2438,9 @@ class CoreOrchestrator:
                 plan["take_profits"],
                 risk_class=report.get("risk_class"),
                 risk_size_mult=float(report.get("risk_size_mult") or 1.0),
+                report=report,
+                dynamic_rr=drr,
+                atr=atr,
             )
         if candle_source and candle_source != "fapi":
             report["candle_source_note"] = (
@@ -4137,6 +4160,10 @@ class CoreOrchestrator:
                 plan = plan_obj.to_dict()
                 rep = dict(rep)
                 rep["decision"] = scan_side
+                plan, drr = apply_dynamic_rr_to_plan(
+                    plan, entry=last, report=rep, atr=atr
+                )
+                rep["dynamic_rr"] = drr
                 # Keep counter-trend sizing if MTF tagged elevated risk
                 if not rep.get("risk_class"):
                     mtf_cls = (
@@ -4156,6 +4183,9 @@ class CoreOrchestrator:
                     plan["take_profits"],
                     risk_class=rep.get("risk_class"),
                     risk_size_mult=float(rep.get("risk_size_mult") or 1.0),
+                    report=rep,
+                    dynamic_rr=drr,
+                    atr=atr,
                 )
                 self.detail = dict(self.detail)
                 self.detail["report"] = rep
@@ -4400,6 +4430,32 @@ class CoreOrchestrator:
             self.risk.capital = live_cap
             if float(self.risk.start_equity) < live_cap:
                 self.risk.start_equity = live_cap
+            # Upgrade 3 — refresh Dynamic Net RR on the live place plan
+            atr_place = float(
+                (rep.get("layers") or {}).get("technical", {}).get("atr")
+                or (rep.get("volatility") or {}).get("atr")
+                or float(rep.get("last_close") or 0) * 0.01
+            )
+            plan, drr_place = apply_dynamic_rr_to_plan(
+                dict(plan),
+                entry=float(rep["last_close"]),
+                report=rep,
+                atr=atr_place,
+            )
+            rep["dynamic_rr"] = drr_place
+            self.detail["plan"] = plan
+            if drr_place and not drr_place.get("ok"):
+                return {
+                    "ok": False,
+                    "error": "dynamic_rr_not_met",
+                    "dynamic_rr": drr_place,
+                    "primary": drr_place.get("primary"),
+                    "gross_rr": drr_place.get("gross_rr"),
+                    "net_rr": drr_place.get("net_rr"),
+                    "assumed_success": False,
+                    "rule": "gate_on_net_rr_not_gross_atr_multiple_alone",
+                    "scan_score": scan_score or None,
+                }
             # Refresh risk allowance with synced capital + current RR plan
             risk = self.risk.evaluate_plan(
                 str(rep.get("decision") or plan.get("side") or "LONG"),
@@ -4408,6 +4464,9 @@ class CoreOrchestrator:
                 list(plan.get("take_profits") or []),
                 risk_class=rep.get("risk_class"),
                 risk_size_mult=float(rep.get("risk_size_mult") or 1.0),
+                report=rep,
+                dynamic_rr=drr_place,
+                atr=atr_place,
             )
             self.detail["risk"] = risk
             if risk and not risk.get("allowed", True):
