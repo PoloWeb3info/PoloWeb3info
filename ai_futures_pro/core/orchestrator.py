@@ -2033,18 +2033,30 @@ class CoreOrchestrator:
                 )
                 if not board.get("should_trade") or deep_score < _MIN:
                     # Surface candle / entry block so idle isn't a mystery
+                    entry_reason = board.get("entry_reason") or board.get(
+                        "place_blocked_reason"
+                    )
                     detail = getattr(self, "detail", None) or {}
                     td = {}
-                    if isinstance(detail, dict) and str(detail.get("symbol") or "").upper() == sym_n:
+                    if (
+                        not entry_reason
+                        and isinstance(detail, dict)
+                        and str(detail.get("symbol") or "").upper() == sym_n
+                    ):
                         td = detail.get("trade_decision") or {}
-                    candle = td.get("candle_entry") if isinstance(td, dict) else None
-                    entry_reason = None
-                    if isinstance(candle, dict):
-                        entry_reason = candle.get("reason") or candle.get("confirm")
-                    if not entry_reason and isinstance(td, dict):
-                        reasons = td.get("reasons") or []
-                        if reasons:
-                            entry_reason = str(reasons[0])
+                        candle = (
+                            td.get("candle_entry")
+                            if isinstance(td, dict)
+                            else None
+                        )
+                        if isinstance(candle, dict):
+                            entry_reason = candle.get("reason") or candle.get(
+                                "confirm"
+                            )
+                        if not entry_reason and isinstance(td, dict):
+                            reasons = td.get("reasons") or []
+                            if reasons:
+                                entry_reason = str(reasons[0])
                     if deep_score >= _MIN and entry_reason:
                         try:
                             self._demote_candidate(
@@ -2452,6 +2464,23 @@ class CoreOrchestrator:
             and score >= MIN_TRADE_SCORE
             and decision in {"LONG", "SHORT"}
         )
+        td = report.get("trade_decision") or {}
+        if not isinstance(td, dict):
+            td = {}
+        candle = td.get("candle_entry") if isinstance(td.get("candle_entry"), dict) else {}
+        entry_reason = None
+        if candle:
+            entry_reason = candle.get("reason") or candle.get("confirm")
+        if not entry_reason:
+            reasons = td.get("reasons") or report.get("reasons") or []
+            if reasons:
+                entry_reason = str(reasons[0])
+        class_label = (
+            td.get("classification_label")
+            or report.get("classification_label")
+            or td.get("classification")
+            or report.get("classification")
+        )
         with self._lock:
             updated = False
             for w in self.watchlist or []:
@@ -2462,11 +2491,14 @@ class CoreOrchestrator:
                 w["decision"] = decision
                 w["should_trade"] = tradeable
                 w["selected_for_trade"] = tradeable
-                w["classification"] = (
-                    report.get("classification_label")
-                    or report.get("classification")
-                    or w.get("classification")
-                )
+                if class_label:
+                    w["classification"] = class_label
+                if entry_reason:
+                    w["entry_reason"] = str(entry_reason)[:160]
+                    if not tradeable and score >= MIN_TRADE_SCORE:
+                        w["place_blocked_reason"] = str(entry_reason)[:120]
+                    elif tradeable:
+                        w.pop("place_blocked_reason", None)
                 updated = True
                 break
             if not updated and tradeable:
