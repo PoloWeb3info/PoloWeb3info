@@ -318,6 +318,85 @@ def test_trend_alone_not_entry_needs_pullback_pressure_candle():
     assert short_chase["reason"] == "short_chase_ll_demand"
 
 
+def test_already_down_market_no_short_signal():
+    """Market already extended low must not keep a SHORT signal label."""
+    from ai_futures_pro.decision.trade_decision import (
+        build_trade_decision,
+        evaluate_trade_blocks,
+    )
+
+    blocks = evaluate_trade_blocks(
+        {
+            "decision": "SHORT",
+            "last_close": 90.0,
+            "technical": {"indicators": {"rsi14": 42.0, "ema21": 100.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": False},
+            "candle_behavior": {"location": {"zone": "demand", "near_demand": True}},
+            "market_structure": {"bias": "bearish", "labels": ["LH", "LL", "LL"]},
+            "multi_timeframe": {
+                "classification": {
+                    "alignment": "aligned_trend",
+                    "opportunity": "SHORT",
+                    "gates": {"exec_5m": "bearish"},
+                },
+                "frames": {"1d": {"bias": "bearish"}, "5m": {"bias": "bearish"}},
+            },
+        },
+        "SHORT",
+        rr=2.5,
+    )
+    assert blocks["force_wait"] is True
+    assert any(b["id"] == "price_extended_low" for b in blocks["blocks"])
+
+    td = build_trade_decision(
+        {
+            "symbol": "DUMPUSDT",
+            "decision": "SHORT",
+            "ai_score": {"total": 78},
+            "confirmations": [{"ok": True}] * 5,
+            "last_close": 90.0,
+            "technical": {"indicators": {"rsi14": 42.0, "ema21": 100.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": False},
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_up": True},
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bear",
+                "zone": "demand",
+                "primary": {"name": "Marubozu", "side": "bear"},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "alignment": "aligned_trend",
+                    "opportunity": "SHORT",
+                    "gates": {"setup_1h": "pullback", "exec_5m": "bearish"},
+                    "narrative": ["1D Bearish", "4H Bearish", "5M Bearish Entry"],
+                },
+                "frames": {"1d": {"bias": "bearish"}, "5m": {"bias": "bearish"}},
+            },
+            "market_structure": {
+                "bias": "bearish",
+                "labels": ["LH", "LL", "LL"],
+                "event": "BOS_down",
+            },
+            "liquidity": {"entry_eligible": True, "sweeps": []},
+            "_controlled_live_pilot": True,
+            "_live_mode": True,
+            "_paper_mode": False,
+        }
+    )
+    assert td["decision"] == "WAIT"
+    assert td["signal_side"] == "WAIT"
+    assert td["should_trade"] is False
+    assert any(
+        b["id"] == "price_extended_low" for b in td["trade_blocks"]["blocks"]
+    )
+
+
 def test_xpl_mid_range_never_pullback_zone_pass():
     """XPL fault: mid_range + 1H Pullback / LH must not PASS pullback_zone."""
     from ai_futures_pro.decision.trade_decision import candle_entry_quality

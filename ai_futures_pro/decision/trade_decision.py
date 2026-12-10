@@ -894,6 +894,8 @@ def evaluate_trade_blocks(
         )
         if decision_u == "LONG":
             side_blocked = "LONG"
+            # HARD: already-pumped market is not a LONG signal
+            force_wait = True
 
     # 2) Price extended low → SHORT forbidden (not a LONG signal)
     price_low = False
@@ -906,11 +908,19 @@ def evaluate_trade_blocks(
             {
                 "id": "price_extended_low",
                 "action": "SHORT_forbidden",
-                "detail": {"last": last, "ema": ema, "atr": atr, "zone": zone},
+                "detail": {
+                    "last": last,
+                    "ema": ema,
+                    "atr": atr,
+                    "zone": zone,
+                    "note": "market already down — no dump-chase SHORT signal",
+                },
             }
         )
         if decision_u == "SHORT":
             side_blocked = "SHORT"
+            # HARD: market already down / extended low is not a SHORT signal
+            force_wait = True
 
     # 3/4) RSI extremes — filter only, never reverse
     if rsi_v is not None and rsi_v >= TRADE_BLOCK["rsi_overbought"]:
@@ -1219,11 +1229,24 @@ def build_trade_decision(
         report, decision, plan=plan, risk=risk
     )
     trade_blocks = evaluate_trade_blocks(report, decision, rr=rr)
-    # HTF conflict / no volume / stale / RR → WAIT (do not invent reverse side)
+    block_ids = {
+        str(b.get("id") or "")
+        for b in (trade_blocks.get("blocks") or [])
+        if isinstance(b, dict)
+    }
+    # Dump/pump already done → never keep a directional signal label.
+    chase_extend_blocks = block_ids & {
+        "price_extended_low",
+        "price_extended_high",
+        "mid_range_not_entry_zone",
+    }
+    # HTF conflict / no volume / stale / RR / already-extended → WAIT
+    # (do not invent reverse side; do not keep dump-chase SHORT/LONG label)
     if trade_blocks.get("force_wait") and decision in {"LONG", "SHORT"}:
         decision = "WAIT"
         entry_ok = False
     elif trade_blocks.get("side_blocked") == decision:
+        decision = "WAIT"
         entry_ok = False
 
     # Advanced Entry components still computed (diagnostics) — Adaptive Engine
@@ -1237,11 +1260,15 @@ def build_trade_decision(
     if plan is not None and decision in {"LONG", "SHORT"}:
         # Prefer plan invalidation for quality when present
         pass
+    # Diagnostics may still inspect original side; place/signal use cleared decision.
     side_for_adv = (
         decision
         if decision in {"LONG", "SHORT"}
         else str(report.get("decision") or "WAIT").upper()
     )
+    if chase_extend_blocks:
+        # Already extended in trend direction — diagnostics stay WAIT too.
+        side_for_adv = "WAIT"
     advanced = run_advanced_entry(
         report,
         decision=side_for_adv,
@@ -1275,10 +1302,9 @@ def build_trade_decision(
     )
     report["late_entry"] = late_entry
 
-    # Keep the directional signal (SHORT/LONG) for Gate Intelligence / Market board.
-    # Only place-authorization (should_trade) requires adaptive.ok — do NOT wipe the
-    # side to WAIT when family gates passed and only live-validation is pending, or
-    # when controlled live pilot already authorized pullback+confirm.
+    # Keep directional signal ONLY for true pullback setups that are merely
+    # waiting on plan/auth. Never keep SHORT/LONG when the market already
+    # dumped/pumped (extended) or late-entry says the move already happened.
     signal_side = side_for_adv if side_for_adv in {"LONG", "SHORT"} else "WAIT"
     adapt_failed = bool(adaptive.get("failed_step")) and not (
         adaptive.get("failed_step") == "adaptive_wait_plan"
@@ -1291,7 +1317,15 @@ def build_trade_decision(
         "liquidity_reversal",
         "range_trading",
     }
-    if signal_side in {"LONG", "SHORT"} and (
+    dump_chase_blocked = bool(chase_extend_blocks) or (
+        bool(late_entry.get("late")) and not bool(late_entry.get("eligible"))
+    )
+    if dump_chase_blocked:
+        # Market already down/up — no down/up signal label.
+        decision = "WAIT"
+        signal_side = "WAIT"
+        entry_ok = False
+    elif signal_side in {"LONG", "SHORT"} and (
         adaptive.get("ok")
         or adaptive.get("failed_step") == "adaptive_wait_plan"
         or (auth_only_block and family_gates_ok)
@@ -1320,9 +1354,14 @@ def build_trade_decision(
             decision = signal_side
         else:
             decision = "WAIT"
+            signal_side = "WAIT"
             entry_ok = False
 
-    reasons = _build_reasons(report, decision if decision != "WAIT" else (report.get("decision") or "WAIT"), market_trend)
+    reasons = _build_reasons(
+        report,
+        decision if decision != "WAIT" else (signal_side if signal_side != "WAIT" else "WAIT"),
+        market_trend,
+    )
     if trade_blocks.get("blocks"):
         b0 = trade_blocks["blocks"][0]
         reasons = (
@@ -1366,12 +1405,29 @@ def build_trade_decision(
         and bool(late_entry.get("ok", True))
         and not report.get("signal_cancelled")
     )
-    # Persist intended side so Gate Intelligence / EDE never see a false WAIT
-    # when candle+pullback already confirmed a directional setup.
-    result_signal_side = decision if decision in {"LONG", "SHORT"} else signal_side
+    # Persist intended side only for real pullback setups (not dump-chase).
+    # Gate Intelligence / EDE need the side when pullback+confirm is alive;
+    # already-extended / late dump must stay WAIT so Market does not flash
+    # another down signal while price is already down.
+    result_signal_side = decision if decision in {"LONG", "SHORT"} else "WAIT"
+    if (
+        result_signal_side == "WAIT"
+        and signal_side in {"LONG", "SHORT"}
+        and not dump_chase_blocked
+        and (
+            adaptive.get("ok")
+            or adaptive.get("controlled_live_pilot_authorized")
+            or (auth_only_block and family_gates_ok)
+            or adaptive.get("failed_step") == "adaptive_wait_plan"
+        )
+    ):
+        result_signal_side = signal_side
     if result_signal_side in {"LONG", "SHORT"}:
         report["decision"] = result_signal_side
         report["signal_side"] = result_signal_side
+    else:
+        report["decision"] = "WAIT"
+        report["signal_side"] = "WAIT"
 
     # Schema fields (example contract)
     output = {
