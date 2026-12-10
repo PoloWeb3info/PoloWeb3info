@@ -1576,21 +1576,36 @@ function renderApiSecurity(state) {
 function renderTradeHistory(state) {
   const page = state.trade_history || {};
   const perf = page.performance || {};
+  const spa = page.strategy_performance_analysis || {};
+  const headline = spa.headline || {};
+  const lossEng = page.loss_analysis_engine || {};
   const wr = (perf.win_rate || {}).value_pct;
+  const pf = (headline.profit_factor || perf.profit_factor || {}).value;
+  const exp = (headline.expectancy || perf.expectancy || {}).value;
+  const dd =
+    (headline.maximum_drawdown || {}).value_pct
+    ?? (perf.maximum_drawdown || {}).maximum_drawdown_pct;
   if ($("thClosed")) $("thClosed").textContent = String(page.closed_count ?? 0);
   if ($("thOpen")) $("thOpen").textContent = String(page.open_count ?? 0);
   if ($("thNet")) {
     $("thNet").textContent = money(perf.net_pnl);
     $("thNet").className = pnlClass(perf.net_pnl);
   }
+  if ($("thPF")) $("thPF").textContent = pf == null ? "—" : String(pf);
+  if ($("thExp")) $("thExp").textContent = exp == null ? "—" : money(exp);
+  if ($("thDD")) $("thDD").textContent = dd == null ? "—" : `${dd}%`;
   if ($("thWin")) $("thWin").textContent = wr != null ? `${wr}%` : "—";
   if ($("thMeta")) {
     $("thMeta").textContent = page.note
-      || "Per-trade archive · strategy keep/disable signal · not a profit promise";
+      || "Net Profit / PF / Expectancy / Max DD first · Win Rate secondary · not a profit promise";
+  }
+  if ($("thLossMeta")) {
+    $("thLossMeta").textContent = lossEng.note
+      || `Losses reviewed: ${lossEng.loss_count ?? 0} · unknown cause: ${lossEng.unknown_count ?? 0}`;
   }
   if ($("thDisclaimer")) {
     $("thDisclaimer").textContent =
-      "Paper fees/slippage modelled · funding 0 until live feed · metrics sample-limited · not a profitability promise.";
+      "Paper fees/slippage modelled · Loss Analysis is heuristic from entry snapshot · Win Rate is secondary · not a profitability promise.";
   }
   const metrics = page.metrics_table || [];
   if ($("thMetrics")) {
@@ -1598,9 +1613,22 @@ function renderTradeHistory(state) {
       .map((m) => {
         const v = m.value == null ? "—" : m.value;
         const unit = m.unit && m.value != null ? ` ${m.unit}` : "";
-        return `<div class="th-metric"><span>${m.label}</span><strong>${v}${unit}</strong></div>`;
+        const pri = m.priority ? " th-metric-priority" : "";
+        return `<div class="th-metric${pri}"><span>${m.label}</span><strong>${v}${unit}</strong></div>`;
       })
       .join("");
+  }
+  if ($("thLossCauses")) {
+    const causes = lossEng.cause_frequency || [];
+    $("thLossCauses").innerHTML = causes.length
+      ? causes
+          .map((c) => {
+            const n = c.flagged_count ?? 0;
+            const share = c.share_of_losses_pct != null ? ` · ${c.share_of_losses_pct}%` : "";
+            return `<div class="th-metric"><span>${c.label || c.id}</span><strong>${n}${share}</strong></div>`;
+          })
+          .join("")
+      : `<div class="th-metric"><span>No losses yet</span><strong>—</strong></div>`;
   }
   const stratBody = $("thStratTable") && $("thStratTable").querySelector("tbody");
   if (stratBody) {
@@ -1618,16 +1646,19 @@ function renderTradeHistory(state) {
               : "Need sample";
         const pf =
           r.profit_factor_undefined ? "∞*" : r.profit_factor != null ? r.profit_factor : "—";
+        const net = r.net_profit != null ? r.net_profit : r.net_pnl;
         return `<tr>
           <td><b>${r.strategy_name || "—"}</b></td>
           <td>${r.trades ?? 0}</td>
-          <td>${r.win_rate_pct != null ? r.win_rate_pct : "—"}</td>
-          <td class="${pnlClass(r.net_pnl)}">${money(r.net_pnl)}</td>
+          <td class="${pnlClass(net)}">${money(net)}</td>
           <td>${pf}</td>
+          <td class="${pnlClass(r.expectancy)}">${r.expectancy != null ? money(r.expectancy) : "—"}</td>
+          <td>${r.maximum_drawdown_pct != null ? r.maximum_drawdown_pct : "—"}</td>
+          <td>${r.win_rate_pct != null ? r.win_rate_pct : "—"}</td>
           <td class="${sigCls}">${sigLabel}</td>
         </tr>`;
       })
-      .join("") || `<tr><td colspan="6">No closed trades yet — place &amp; close paper trades to populate.</td></tr>`;
+      .join("") || `<tr><td colspan="8">No closed trades yet — place &amp; close paper trades to populate.</td></tr>`;
   }
   const tradeBody = $("thTradeTable") && $("thTradeTable").querySelector("tbody");
   if (tradeBody) {
@@ -1637,6 +1668,10 @@ function renderTradeHistory(state) {
         const out = t.trade_outcome || t.status || "—";
         const outCls =
           out === "win" ? "out-win" : out === "loss" ? "out-loss" : "";
+        const cause =
+          t.loss_primary_label
+          || t.loss_primary_cause
+          || (out === "loss" ? "review pending" : "—");
         return `<tr>
           <td><b>${t.symbol || "—"}</b></td>
           <td>${t.side || "—"}</td>
@@ -1645,7 +1680,7 @@ function renderTradeHistory(state) {
           <td class="${pnlClass(t.realized_pnl)}">${t.status === "open" ? money(t.realized_pnl) + "*" : money(t.realized_pnl)}</td>
           <td>${t.fees != null ? Number(t.fees).toFixed(4) : "—"}</td>
           <td>${t.strategy_name || "—"}</td>
-          <td>${t.ai_model_version || "—"}</td>
+          <td>${cause}</td>
           <td class="${outCls}">${out}</td>
         </tr>`;
       })

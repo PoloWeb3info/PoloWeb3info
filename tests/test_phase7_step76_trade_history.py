@@ -31,6 +31,7 @@ def test_trade_and_metric_fields():
         "strategy_name",
         "ai_model_version",
         "trade_outcome",
+        "loss_analysis",
     }
     assert len(PERFORMANCE_METRIC_FIELDS) == 10
     assert "strategy_wise_performance" in PERFORMANCE_METRIC_FIELDS
@@ -99,7 +100,10 @@ def test_open_close_persist_and_snapshot(tmp_path: Path):
     assert snap["closed_count"] == 1
     assert snap["profitability_promised"] is False
     assert snap["rule"] == "history_supports_strategy_keep_or_disable_decisions"
-    assert len(snap["metrics_table"]) == 10
+    assert len(snap["metrics_table"]) >= 10
+    assert snap["metrics_table"][0]["key"] == "net_profit"
+    assert "loss_analysis_engine" in snap
+    assert "strategy_performance_analysis" in snap
     assert snap["performance"]["win_rate"]["wins"] >= 1
 
 

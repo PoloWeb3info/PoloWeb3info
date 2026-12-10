@@ -15,6 +15,11 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from ai_futures_pro.performance.loss_analysis import (
+    aggregate_loss_analysis,
+    analyze_losing_trade,
+    strategy_performance_analysis,
+)
 from ai_futures_pro.performance.metrics import (
     compute_performance,
     modelled_fees,
@@ -36,6 +41,7 @@ TRADE_HISTORY_FIELDS = (
     "strategy_name",
     "ai_model_version",
     "trade_outcome",
+    "loss_analysis",
 )
 
 
@@ -46,26 +52,166 @@ def _f(v: Any, default: float = 0.0) -> float:
         return default
 
 
+def _compact_futures(rep: dict[str, Any]) -> dict[str, Any]:
+    """Compact free futures intel for loss attribution (no invented values)."""
+    layers = rep.get("layers") if isinstance(rep.get("layers"), dict) else {}
+    fi = (
+        rep.get("futures_intel")
+        or layers.get("futures_intel")
+        or {}
+    )
+    fields = (
+        rep.get("futures_data")
+        or layers.get("futures_data")
+        or (fi.get("fields") if isinstance(fi, dict) else None)
+        or {}
+    )
+    if not isinstance(fields, dict):
+        fields = {}
+    funding = fields.get("funding_rate") or fields.get("funding") or {}
+    oi = fields.get("open_interest") or fields.get("oi") or {}
+    cvd = fields.get("cvd") or {}
+    volume = fields.get("volume") or fields.get("taker_buy_sell") or {}
+    if not isinstance(funding, dict):
+        funding = {"last_funding_rate": _f(funding)} if funding not in (None, "") else {}
+    if not isinstance(oi, dict):
+        oi = {"open_interest": _f(oi)} if oi not in (None, "") else {}
+    return {
+        "funding": {
+            "last_funding_rate": funding.get("last_funding_rate")
+            or funding.get("rate")
+            or fields.get("last_funding_rate"),
+            "imbalance": funding.get("imbalance"),
+        },
+        "open_interest": {
+            "open_interest": oi.get("open_interest") or oi.get("value"),
+            "direction": oi.get("direction") or fields.get("oi_direction"),
+            "oi_change_pct": oi.get("oi_change_pct") or fields.get("oi_change_pct"),
+        },
+        "cvd": {
+            "bias": (cvd.get("bias") if isinstance(cvd, dict) else None)
+            or fields.get("cvd_bias"),
+        },
+        "volume": {
+            "confirm": (volume.get("confirm") if isinstance(volume, dict) else None),
+            "trend": (volume.get("trend") if isinstance(volume, dict) else None)
+            or fields.get("volume_trend"),
+        },
+        "special_signals": rep.get("special_signals")
+        or fields.get("special_signals")
+        or (fi.get("special_signals") if isinstance(fi, dict) else None),
+    }
+
+
+def _compact_mtf(rep: dict[str, Any]) -> dict[str, Any]:
+    mtf = rep.get("multi_timeframe") or {}
+    classification = mtf.get("classification") if isinstance(mtf.get("classification"), dict) else {}
+    biases = mtf.get("biases") if isinstance(mtf.get("biases"), dict) else {}
+    frames = mtf.get("frames") if isinstance(mtf.get("frames"), dict) else {}
+
+    def _bias(key: str, alts: tuple[str, ...]) -> str | None:
+        for k in (key, *alts):
+            v = biases.get(k) or frames.get(k) or mtf.get(k)
+            if isinstance(v, dict):
+                v = v.get("bias") or v.get("direction") or v.get("trend")
+            if v:
+                return str(v)
+        return None
+
+    return {
+        "alignment": classification.get("alignment") or mtf.get("alignment"),
+        "bias_1d": _bias("1d", ("1D", "d1", "daily")),
+        "bias_4h": _bias("4h", ("4H", "h4")),
+        "bias_1h": _bias("1h", ("1H", "h1")),
+        "bias_15m": _bias("15m", ("15M", "m15")),
+    }
+
+
 def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
     """Keep a reviewable snapshot without dumping full kline history."""
     rep = report or {}
     td = rep.get("trade_decision") or {}
     models = rep.get("ai_models") or rep.get("models") or {}
     smatch = rep.get("strategy_match") or {}
+    candle = td.get("candle_entry_quality") or rep.get("candle_entry_quality") or {}
+    adv = td.get("advanced_entry") or rep.get("advanced_entry") or {}
+    blocks = td.get("trade_blocks") or rep.get("trade_blocks") or {}
+    structure = rep.get("structure") or ((rep.get("layers") or {}).get("structure") if isinstance(rep.get("layers"), dict) else {}) or {}
+    tech = rep.get("technical") or ((rep.get("layers") or {}).get("technical") if isinstance(rep.get("layers"), dict) else {}) or {}
+    liq = rep.get("liquidity") or ((rep.get("layers") or {}).get("liquidity") if isinstance(rep.get("layers"), dict) else {}) or {}
+    atr = tech.get("atr") if isinstance(tech, dict) else None
+    if atr is None:
+        atr = (rep.get("atr") or (td.get("atr") if isinstance(td, dict) else None))
+
+    # Flatten trade_blocks flags for loss engine
+    block_flags: dict[str, bool] = {}
+    if isinstance(blocks, dict):
+        for b in blocks.get("blocks") or blocks.get("active") or []:
+            if isinstance(b, dict) and b.get("id"):
+                block_flags[str(b["id"])] = True
+        for k, v in blocks.items():
+            if isinstance(v, bool):
+                block_flags[str(k)] = v
+
     return {
         "symbol": rep.get("symbol"),
         "decision": rep.get("decision"),
         "setup_score": rep.get("setup_score") or (td.get("setup_score")),
         "classification": td.get("classification") or td.get("output"),
         "should_trade": td.get("should_trade"),
-        "risk_class": rep.get("risk_class"),
+        "risk_class": rep.get("risk_class") or td.get("risk_class"),
         "confirmations": rep.get("confirmations") or rep.get("confirmation_count"),
-        "multi_timeframe": {
-            "alignment": ((rep.get("multi_timeframe") or {}).get("classification") or {}).get(
-                "alignment"
-            )
-            or (rep.get("multi_timeframe") or {}).get("alignment"),
+        "entry_reason": td.get("entry_reason") or rep.get("entry_reason"),
+        "atr": atr,
+        "technical": {"atr": atr, "rsi": (tech.get("rsi") if isinstance(tech, dict) else None)},
+        "structure": {
+            "zone": (structure.get("zone") if isinstance(structure, dict) else None)
+            or rep.get("zone"),
+            "event": (structure.get("event") or structure.get("bos_choch") or structure.get("last_event"))
+            if isinstance(structure, dict)
+            else None,
         },
+        "liquidity": {
+            "sweeps": list((liq.get("sweeps") or [])[:6]) if isinstance(liq, dict) else [],
+        },
+        "liquidity_sweep": (
+            (adv.get("steps") or {}).get("2_liquidity_sweep")
+            if isinstance(adv, dict)
+            else None
+        ),
+        "candle_entry_quality": {
+            "ok": candle.get("ok") if isinstance(candle, dict) else None,
+            "confirm": candle.get("confirm") if isinstance(candle, dict) else None,
+            "gates": candle.get("gates") if isinstance(candle, dict) else None,
+            "reason": candle.get("reason") if isinstance(candle, dict) else None,
+        },
+        "advanced_entry": {
+            "ok": adv.get("ok") if isinstance(adv, dict) else None,
+            "gates": adv.get("gates") if isinstance(adv, dict) else None,
+            "regime": (
+                ((adv.get("steps") or {}).get("1_market_regime") or {}).get("regime")
+                if isinstance(adv, dict)
+                else None
+            ),
+            "steps": {
+                "2_liquidity_sweep": (
+                    (adv.get("steps") or {}).get("2_liquidity_sweep")
+                    if isinstance(adv, dict)
+                    else None
+                ),
+                "5_entry_quality": (
+                    (adv.get("steps") or {}).get("5_entry_quality")
+                    if isinstance(adv, dict)
+                    else None
+                ),
+            }
+            if isinstance(adv, dict)
+            else None,
+            "failed_step": adv.get("failed_step") if isinstance(adv, dict) else None,
+        },
+        "trade_blocks": block_flags,
+        "multi_timeframe": _compact_mtf(rep),
+        "futures": _compact_futures(rep),
         "strategy_match": {
             "matched": smatch.get("matched"),
             "primary": smatch.get("primary") or smatch.get("primary_strategy"),
@@ -81,7 +227,7 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
             "live_prediction": False,
         },
         "signal_cancelled": bool(rep.get("signal_cancelled")),
-        "note": "Compact analysis snapshot for trade review — Model Probability ≠ live prediction",
+        "note": "Compact analysis snapshot for trade review + loss attribution — Model Probability ≠ live prediction",
     }
 
 
@@ -294,6 +440,7 @@ class TradeHistoryStore:
         closed_qty: float | None = None,
         reason: str = "close",
         funding: float | None = None,
+        exit_context: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
             row = self._find(position_id)
@@ -342,6 +489,19 @@ class TradeHistoryStore:
                     "final": True,
                 }
             )
+            # Loss Analysis Engine — every losing trade
+            if row["trade_outcome"] == "loss":
+                row["loss_analysis"] = analyze_losing_trade(
+                    row,
+                    all_trades=list(self.trades),
+                    exit_context=exit_context,
+                )
+            else:
+                row["loss_analysis"] = {
+                    "ok": True,
+                    "applicable": False,
+                    "reason": "not_a_losing_trade",
+                }
             self._persist()
             return deepcopy(row)
 
@@ -408,9 +568,14 @@ class TradeHistoryStore:
             closed = [t for t in self.trades if t.get("status") == "closed"]
             open_n = sum(1 for t in self.trades if t.get("status") == "open")
             perf = compute_performance(self.trades, start_equity=self.start_equity)
+            spa = strategy_performance_analysis(
+                self.trades, start_equity=self.start_equity
+            )
+            loss_eng = aggregate_loss_analysis(self.trades)
             # Compact table for UI
             table = []
             for t in trades:
+                la = t.get("loss_analysis") if isinstance(t.get("loss_analysis"), dict) else {}
                 table.append(
                     {
                         "id": t.get("id"),
@@ -432,20 +597,49 @@ class TradeHistoryStore:
                         "ai_model_version": t.get("ai_model_version"),
                         "trade_outcome": t.get("trade_outcome"),
                         "entry_reason": t.get("entry_reason"),
+                        "close_reason": t.get("close_reason"),
+                        "loss_primary_cause": la.get("primary_cause") if la.get("applicable") else None,
+                        "loss_primary_label": la.get("primary_label") if la.get("applicable") else None,
+                        "loss_flagged_ids": la.get("flagged_ids") if la.get("applicable") else None,
                     }
                 )
+            # Strategy Performance priority: Net Profit → PF → Expectancy → Max DD
+            # (Win Rate is secondary — still listed after)
             metrics_table = [
                 {
-                    "key": "win_rate",
-                    "label": "Win Rate",
-                    "value": perf["win_rate"]["value_pct"],
-                    "unit": "%",
+                    "key": "net_profit",
+                    "label": "Net Profit",
+                    "value": perf.get("net_pnl"),
+                    "unit": "USDT",
+                    "priority": True,
                 },
                 {
                     "key": "profit_factor",
                     "label": "Profit Factor",
                     "value": perf["profit_factor"]["value"],
                     "unit": "x",
+                    "priority": True,
+                },
+                {
+                    "key": "expectancy",
+                    "label": "Expectancy",
+                    "value": perf["expectancy"]["value"],
+                    "unit": "USDT/trade",
+                    "priority": True,
+                },
+                {
+                    "key": "maximum_drawdown",
+                    "label": "Maximum Drawdown",
+                    "value": perf["maximum_drawdown"]["maximum_drawdown_pct"],
+                    "unit": "%",
+                    "priority": True,
+                },
+                {
+                    "key": "win_rate",
+                    "label": "Win Rate (secondary)",
+                    "value": perf["win_rate"]["value_pct"],
+                    "unit": "%",
+                    "priority": False,
                 },
                 {
                     "key": "average_win",
@@ -458,18 +652,6 @@ class TradeHistoryStore:
                     "label": "Average Loss",
                     "value": perf["average_loss"]["value"],
                     "unit": "USDT",
-                },
-                {
-                    "key": "expectancy",
-                    "label": "Expectancy",
-                    "value": perf["expectancy"]["value"],
-                    "unit": "USDT/trade",
-                },
-                {
-                    "key": "maximum_drawdown",
-                    "label": "Maximum Drawdown",
-                    "value": perf["maximum_drawdown"]["maximum_drawdown_pct"],
-                    "unit": "%",
                 },
                 {
                     "key": "sharpe_ratio",
@@ -495,8 +677,14 @@ class TradeHistoryStore:
                 {
                     "key": "strategy_wise_performance",
                     "label": "Strategy-wise Performance",
-                    "value": len(perf["strategy_wise_performance"]["rows"]),
+                    "value": len(spa.get("strategy_rows") or []),
                     "unit": "strategies",
+                },
+                {
+                    "key": "loss_causes_reviewed",
+                    "label": "Losses Reviewed",
+                    "value": loss_eng.get("loss_count"),
+                    "unit": "trades",
                 },
             ]
             return {
@@ -513,10 +701,14 @@ class TradeHistoryStore:
                 "open_count": open_n,
                 "performance": perf,
                 "metrics_table": metrics_table,
-                "strategy_wise": perf["strategy_wise_performance"]["rows"],
+                "strategy_wise": spa.get("strategy_rows")
+                or perf["strategy_wise_performance"]["rows"],
+                "strategy_performance_analysis": spa,
+                "loss_analysis_engine": loss_eng,
                 "note": (
-                    "Trade History & Performance — see which strategies work in paper; "
-                    "not a profitability promise. Fees/slippage modelled on paper."
+                    "Trade History · Loss Analysis Engine · Strategy Performance "
+                    "(Net Profit / PF / Expectancy / Max DD) — not a profitability promise. "
+                    "Fees/slippage modelled on paper."
                 ),
                 "profitability_promised": False,
                 "hidden_from_admin": False,

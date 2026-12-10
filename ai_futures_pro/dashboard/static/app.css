@@ -727,7 +727,7 @@
 }
 .th-summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(70px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
   gap: .45rem;
 }
 .th-summary div {
@@ -756,6 +756,10 @@
   border: 1px solid var(--line);
   padding: .55rem .6rem;
   background: var(--surface);
+}
+.th-metric-priority {
+  border-color: color-mix(in srgb, var(--accent, #3d7ea6) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent, #3d7ea6) 8%, var(--surface));
 }
 .th-metric span {
   display: block;

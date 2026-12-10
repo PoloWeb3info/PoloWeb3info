@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=18" />
+  <link rel="stylesheet" href="/static/app.css?v=19" />
 </head>
 <body>
   <div id="login" class="panel login">
@@ -387,27 +387,35 @@
 <section class="trade-history" id="tradeHistory" aria-label="Trade History and Performance">
       <div class="th-head">
         <div>
-          <p class="eyebrow">Step 7.6 — Trade History &amp; Performance</p>
+          <p class="eyebrow">Step 7.6 — Trade History · Loss Analysis · Strategy Performance</p>
           <h2>Closed Trades · Live Metrics</h2>
-          <p id="thMeta" class="muted">Per-trade archive · strategy keep/disable signal · not a profit promise</p>
+          <p id="thMeta" class="muted">Net Profit / PF / Expectancy / Max DD first · Win Rate secondary · not a profit promise</p>
         </div>
         <div class="th-summary">
           <div><span>Closed</span><strong id="thClosed">—</strong></div>
           <div><span>Open</span><strong id="thOpen">—</strong></div>
-          <div><span>Net PnL</span><strong id="thNet">—</strong></div>
-          <div><span>Win %</span><strong id="thWin">—</strong></div>
+          <div><span>Net Profit</span><strong id="thNet">—</strong></div>
+          <div><span>PF</span><strong id="thPF">—</strong></div>
+          <div><span>Expectancy</span><strong id="thExp">—</strong></div>
+          <div><span>Max DD</span><strong id="thDD">—</strong></div>
+          <div><span>Win %*</span><strong id="thWin">—</strong></div>
         </div>
       </div>
       <div class="th-metrics" id="thMetrics"></div>
+      <h3 class="th-sub">Loss Analysis Engine</h3>
+      <p id="thLossMeta" class="muted">Every losing trade reviewed for late entry, reversal, bad sweep, tight SL, HTF conflict, futures contrary, correlated overcrowding.</p>
+      <div class="th-metrics" id="thLossCauses"></div>
       <h3 class="th-sub">Strategy-wise Performance</h3>
       <table class="th-table" id="thStratTable">
         <thead>
           <tr>
             <th>Strategy</th>
             <th>Trades</th>
-            <th>Win %</th>
-            <th>Net PnL</th>
+            <th>Net Profit</th>
             <th>PF</th>
+            <th>Expectancy</th>
+            <th>Max DD %</th>
+            <th>Win %*</th>
             <th>Signal</th>
           </tr>
         </thead>
@@ -424,7 +432,7 @@
             <th>PnL</th>
             <th>Fees</th>
             <th>Strategy</th>
-            <th>Model</th>
+            <th>Loss cause</th>
             <th>Outcome</th>
           </tr>
         </thead>
@@ -646,6 +654,6 @@
   </div>
 </div>
   <script src="https://s3.tradingview.com/tv.js"></script>
-  <script src="/static/app.js?v=48"></script>
+  <script src="/static/app.js?v=49"></script>
 </body>
 </html>
