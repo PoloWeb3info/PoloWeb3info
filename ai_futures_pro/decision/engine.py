@@ -205,15 +205,14 @@ class AIDecisionEngine:
                 "mtf_hierarchy",
             ]
 
-        # Counter-trend never auto-promotes to place without aligned multi-confirm;
-        # if other confirms force a side against macro, tag risk and soft-block to WAIT
-        # unless explicit partial/counter risk class is allowed by caller risk engine.
+        # Counter-trend keeps the confirmed side — never flip LONG/SHORT → WAIT.
+        # Risk class + risk_size_mult cut size; scan/filters treat it as soft, not a hard veto.
+        # Flipping to WAIT here caused board SHORT/LONG → detail WAIT flaps and killed plans.
         if mtf_cls.get("counter_trend") and decision in {"LONG", "SHORT"}:
-            # Keep signal visible but demote decision — risk class handles sizing if unblocked later
             reasons.append(f"counter_trend_risk_class={mtf_cls.get('risk_class')}")
-            if mtf_cls.get("opportunity") != decision:
-                decision, score = "WAIT", 45.0
-                reasons.append("mtf_counter_trend_blocks_unaligned_side")
+            if mtf_cls.get("opportunity") and mtf_cls.get("opportunity") != decision:
+                reasons.append("mtf_counter_trend_reduced_size_keeps_side")
+                score = min(float(score), 55.0)
 
         boost = 0.0
         pc = behavior.get("pattern_context") or {}

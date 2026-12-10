@@ -260,7 +260,7 @@ def evaluate_pair_filters(
         "detail": f"decision={decision} conf_ok={conf_ok_n}",
     }
 
-    # 9) Multi-Timeframe Agreement (soft; counter_trend hard reject; unknown deferred)
+    # 9) Multi-Timeframe Agreement (soft only; counter_trend = reduced size, not hard reject)
     mtf = report.get("multi_timeframe") or (report.get("layers") or {}).get(
         "multi_timeframe"
     ) or {}
@@ -275,13 +275,11 @@ def evaluate_pair_filters(
             "detail": "mtf_deferred",
         }
     else:
+        # aligned/partial = ok; counter_trend stays soft-fail so ≥75 can place at cut size
         mtf_ok = alignment in {"aligned_trend", "partial_align"}
-        mtf_hard = alignment == "counter_trend"
-        if mtf_hard:
-            mtf_ok = False
         results["multi_timeframe_agreement"] = {
             "ok": mtf_ok,
-            "hard": mtf_hard,
+            "hard": False,
             "evaluated": True,
             "value": alignment,
             "detail": f"alignment={alignment}",

@@ -181,9 +181,10 @@ class SelectiveScanner:
                     "hard_failed": list(filters.get("hard_failed") or [])[:5],
                     "soft_passed": filters.get("soft_passed"),
                 }
-                # Drop fat nested blobs before watchlist storage
+                # Drop fat nested blobs before watchlist storage.
+                # Keep slim market_filters — soft-fill / non-deep rows still need
+                # hard_failed for trade_pool gating and UI consistency.
                 item.pop("layers", None)
-                item.pop("market_filters", None)
                 item.pop("ai_models", None)
                 item.pop("model_prediction", None)
                 item.pop("scoring", None)

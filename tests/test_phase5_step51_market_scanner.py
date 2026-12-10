@@ -63,7 +63,8 @@ def test_spread_and_book_hard_when_measured():
     ]
 
 
-def test_counter_trend_mtf_hard_fails():
+def test_counter_trend_mtf_is_soft_not_hard():
+    # Counter-trend is reduced-size risk class — soft fail only (never hard-reject).
     fr = evaluate_pair_filters(
         symbol="CTUSDT",
         quote_volume=5_000_000,
@@ -81,8 +82,13 @@ def test_counter_trend_mtf_hard_fails():
             },
         },
     )
-    assert fr["passed"] is False
-    assert "multi_timeframe_agreement" in fr["hard_failed"]
+    assert "multi_timeframe_agreement" not in fr["hard_failed"]
+    mtf = (fr.get("filters") or {}).get("multi_timeframe_agreement") or {}
+    assert mtf.get("hard") is False
+    assert mtf.get("ok") is False
+    assert mtf.get("value") == "counter_trend"
+    # Soft miss alone must not hard-kill a otherwise-healthy pair
+    assert fr["passed"] is True
 
 
 def test_light_pass_defers_missing_book_oi_funding():
@@ -226,7 +232,8 @@ def test_scanner_applies_filters_and_caps_watchlist():
     assert len(result.watchlist) >= 1
     assert all("market_filters" in w for w in result.watchlist)
     assert result.selection["step"] == "5.1"
-    assert result.selection["rule"] == "market_wide_ten_filters_then_top_5_10"
+    assert result.selection["rule"] == "crypto_top_n_full_light_scan"
+    assert all("market_filters" in w for w in result.watchlist)
     assert result.filter_board["pairs_evaluated"] == 3
     # AAA should be trade candidate when filters pass
     assert any(c["symbol"] == "AAAUSDT" for c in result.trade_candidates) or result.selection.get(

@@ -18,7 +18,8 @@ def test_default_catalog_matches_admin_example():
     assert names["Breakout"] is True
     assert names["Mean Reversion"] is False
     assert names["Momentum"] is True
-    assert names["Counter-Trend"] is False
+    # Counter-trend places at reduced size — enabled by default (admin can disable)
+    assert names["Counter-Trend"] is True
 
 
 def test_manager_persist_toggle_and_backtest(tmp_path: Path):
@@ -26,11 +27,12 @@ def test_manager_persist_toggle_and_backtest(tmp_path: Path):
     snap = mgr.snapshot()
     assert snap["step"] == "7.4"
     assert snap["engine"] == "strategy_management_v1"
-    assert snap["enabled_count"] == 4
-    assert snap["disabled_count"] == 2
+    assert snap["enabled_count"] == 5
+    assert snap["disabled_count"] == 1
     table = {r["strategy"]: r["status"] for r in snap["table"]}
     assert table["Trend Following"] == "enabled"
     assert table["Mean Reversion"] == "disabled"
+    assert table["Counter-Trend"] == "enabled"
 
     for s in snap["strategies"]:
         bp = s["backtest_performance"]

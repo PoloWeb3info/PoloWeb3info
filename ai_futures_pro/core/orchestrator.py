@@ -359,6 +359,13 @@ class CoreOrchestrator:
                 "ws_connected": self.ws_reliability.health().get("connected"),
             },
         )
+        # Heal paper/ghost locals against exchange (live) so UI/gates match reality
+        try:
+            if self._live_orders_active():
+                self.live_trading_page()
+        except Exception as exc:  # noqa: BLE001
+            self.audit.log_action("live_position_heal_error", {"error": str(exc)})
+
         # Seed pair list immediately so Market UI is never blank while first deep scan runs
         def _boot_seed() -> None:
             for attempt in range(4):
@@ -2690,15 +2697,119 @@ class CoreOrchestrator:
                     "protective_orders_cancelled": False,
                     "assumed_success": False,
                 }
-            if not self.detail or not self.detail.get("plan"):
+            if not self.detail or not isinstance(self.detail.get("report"), dict):
                 return {"ok": False, "error": "no_trade_ready_plan"}
             rep = self.detail["report"]
-            plan = self.detail["plan"]
+            plan = self.detail.get("plan")
             risk = self.detail.get("risk") or {}
-            if rep.get("decision") not in {"LONG", "SHORT"}:
-                return {"ok": False, "error": "wait_only"}
             if rep.get("signal_cancelled"):
                 return {"ok": False, "error": "signal_cancelled_data_quality"}
+            from ai_futures_pro.decision.trade_decision import build_trade_decision
+            from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE, score_trade_worthiness
+
+            # Resolve scan-board authority before WAIT/plan vetoes.
+            # Detail may briefly show WAIT (old counter-trend demote / race) while
+            # the completed board already has LONG/SHORT ≥75 — rebuild plan from board.
+            sym_u = str(rep.get("symbol") or sym or "").upper()
+            cand_snap = next(
+                (
+                    c
+                    for c in (self.trade_candidates or [])
+                    if str(c.get("symbol") or "").upper() == sym_u
+                ),
+                None,
+            )
+            if cand_snap is None:
+                cand_snap = next(
+                    (
+                        w
+                        for w in (self.watchlist or [])
+                        if str(w.get("symbol") or "").upper() == sym_u
+                        and (
+                            w.get("should_trade")
+                            or w.get("selected_for_trade")
+                        )
+                    ),
+                    None,
+                )
+            # Fall back to watchlist row for plan rebuild metadata (not entry authority alone)
+            board_row = cand_snap or next(
+                (
+                    w
+                    for w in (self.watchlist or [])
+                    if str(w.get("symbol") or "").upper() == sym_u
+                ),
+                None,
+            )
+            scan_score = float(
+                (cand_snap or board_row or {}).get("setup_score")
+                or (cand_snap or board_row or {}).get("score")
+                or 0
+            )
+            scan_side = str(
+                (cand_snap or board_row or {}).get("decision") or ""
+            ).upper()
+            detail_side = str(rep.get("decision") or "").upper()
+            listed_candidate = any(
+                str(c.get("symbol") or "").upper() == sym_u
+                for c in (self.trade_candidates or [])
+            )
+            # Entry authority: trade_candidates / should_trade board only (not raw light scores)
+            scan_board_ready = bool(
+                scan_score >= MIN_TRADE_SCORE
+                and scan_side in {"LONG", "SHORT"}
+                and (
+                    listed_candidate
+                    or (cand_snap or {}).get("should_trade")
+                    or (cand_snap or {}).get("selected_for_trade")
+                )
+            )
+            if scan_board_ready and (
+                detail_side not in {"LONG", "SHORT"} or detail_side != scan_side or not plan
+            ):
+                # Align detail to scan side and synthesize SL/TP — never invent fills,
+                # only brackets from last_close + ATR already on the report.
+                atr = float(
+                    (rep.get("layers") or {}).get("technical", {}).get("atr")
+                    or (rep.get("volatility") or {}).get("atr")
+                    or float(rep.get("last_close") or 0) * 0.01
+                )
+                last = float(rep.get("last_close") or 0)
+                if last <= 0 or atr <= 0:
+                    return {"ok": False, "error": "no_trade_ready_plan"}
+                plan_obj = build_scaled_plan(scan_side, last, atr)
+                plan = plan_obj.to_dict()
+                rep = dict(rep)
+                rep["decision"] = scan_side
+                # Keep counter-trend sizing if MTF tagged elevated risk
+                if not rep.get("risk_class"):
+                    mtf_cls = (
+                        (rep.get("multi_timeframe") or {}).get("classification") or {}
+                    )
+                    if mtf_cls.get("counter_trend") or mtf_cls.get("alignment") == "counter_trend":
+                        rep["risk_class"] = (
+                            mtf_cls.get("risk_class") or "counter_trend_elevated"
+                        )
+                        rep["risk_size_mult"] = float(
+                            mtf_cls.get("risk_size_mult") or 0.5
+                        )
+                risk = self.risk.evaluate_plan(
+                    scan_side,
+                    last,
+                    plan["stop_loss"],
+                    plan["take_profits"],
+                    risk_class=rep.get("risk_class"),
+                    risk_size_mult=float(rep.get("risk_size_mult") or 1.0),
+                )
+                self.detail = dict(self.detail)
+                self.detail["report"] = rep
+                self.detail["plan"] = plan
+                self.detail["risk"] = risk
+                detail_side = scan_side
+            if rep.get("decision") not in {"LONG", "SHORT"}:
+                return {"ok": False, "error": "wait_only"}
+            if not plan:
+                return {"ok": False, "error": "no_trade_ready_plan"}
             # Step 8.6 — free-only: never trade on missing/fake free market data
             free_gate = self.free_architecture.trade_gate(
                 report=rep,
@@ -2724,59 +2835,16 @@ class CoreOrchestrator:
                     "strategy_match": smatch,
                     "assumed_success": False,
                 }
-            from ai_futures_pro.decision.trade_decision import build_trade_decision
-            from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE, score_trade_worthiness
 
             # Detail builds SL/TP plan; completed scan board is entry authority.
             # Re-scoring detail must not veto a ≥75 scan candidate on the same cycle.
             td = build_trade_decision(rep, plan=plan, risk=risk)
             rep["trade_decision"] = td
             worth = score_trade_worthiness(rep)
-            sym_u = str(rep.get("symbol") or sym or "").upper()
-            cand_snap = next(
-                (
-                    c
-                    for c in (self.trade_candidates or [])
-                    if str(c.get("symbol") or "").upper() == sym_u
-                ),
-                None,
-            )
-            if cand_snap is None:
-                cand_snap = next(
-                    (
-                        w
-                        for w in (self.watchlist or [])
-                        if str(w.get("symbol") or "").upper() == sym_u
-                        and (
-                            w.get("should_trade")
-                            or w.get("selected_for_trade")
-                        )
-                    ),
-                    None,
-                )
-            scan_score = float(
-                (cand_snap or {}).get("setup_score")
-                or (cand_snap or {}).get("score")
-                or 0
-            )
-            scan_side = str((cand_snap or {}).get("decision") or "").upper()
-            detail_side = str(rep.get("decision") or "").upper()
-            listed_candidate = any(
-                str(c.get("symbol") or "").upper() == sym_u
-                for c in (self.trade_candidates or [])
-            )
             # Permanent rule: completed scan board (≥75 + side) authorizes entry.
             # Detail is for plan/brackets only — it must not veto the same-cycle signal.
             scan_entry_ok = bool(
-                cand_snap
-                and scan_score >= MIN_TRADE_SCORE
-                and scan_side in {"LONG", "SHORT"}
-                and detail_side == scan_side
-                and (
-                    listed_candidate
-                    or cand_snap.get("should_trade")
-                    or cand_snap.get("selected_for_trade")
-                )
+                scan_board_ready and detail_side == scan_side and plan
             )
             if not (
                 td.get("should_trade")
