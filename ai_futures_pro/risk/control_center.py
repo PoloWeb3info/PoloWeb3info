@@ -99,6 +99,7 @@ class RiskControlCenter:
         self.consecutive_losses: int = 0
         self.daily_trades: int = 0
         self.daily_trades_day: str | None = None  # UTC date YYYY-MM-DD
+        self._recorded_trade_keys: set[str] = set()
         self._load_or_seed()
 
     def _today(self) -> str:
@@ -150,6 +151,11 @@ class RiskControlCenter:
 
     def update_limits(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            if patch.get("reset_runtime_counters"):
+                self.consecutive_losses = 0
+                self.daily_trades = 0
+                self.daily_trades_day = self._today()
+                self._recorded_trade_keys.clear()
             allowed = {
                 "maximum_risk_per_trade_pct": lambda v: max(0.05, min(5.0, _f(v, 0.5))),
                 "maximum_daily_loss_pct": lambda v: max(0.1, min(20.0, _f(v, 2.0))),
@@ -165,12 +171,25 @@ class RiskControlCenter:
                 "emergency_stop": lambda v: bool(v),
             }
             changed = {}
+            if patch.get("reset_runtime_counters"):
+                changed["reset_runtime_counters"] = True
+                changed["consecutive_losses"] = 0
+                changed["daily_trades"] = 0
             for k, coerce in allowed.items():
                 if k in patch and patch[k] is not None:
                     self.limits[k] = coerce(patch[k])
                     changed[k] = self.limits[k]
             self._persist()
-            return {"ok": True, "changed": changed, "limits": deepcopy(self.limits)}
+            return {
+                "ok": True,
+                "changed": changed,
+                "limits": deepcopy(self.limits),
+                "runtime": {
+                    "consecutive_losses": self.consecutive_losses,
+                    "daily_trades": self.daily_trades,
+                    "daily_trades_day": self.daily_trades_day,
+                },
+            }
 
     def set_bot_trading(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
@@ -224,15 +243,42 @@ class RiskControlCenter:
                 "limits": deepcopy(self.limits),
             }
 
-    def record_trade_result(self, *, win: bool) -> None:
+    def record_trade_result(
+        self, *, win: bool, trade_key: str | None = None
+    ) -> None:
+        """Count a real closed trade once. Optional trade_key dedupes repeats."""
         with self._lock:
             self._roll_day()
+            if self.daily_trades_day:
+                day_prefix = self.daily_trades_day
+            else:
+                day_prefix = self._today()
+            if trade_key:
+                key = f"{day_prefix}:{trade_key}"
+                if key in self._recorded_trade_keys:
+                    return
+                self._recorded_trade_keys.add(key)
             self.daily_trades += 1
             if win:
                 self.consecutive_losses = 0
             else:
                 self.consecutive_losses += 1
             self._persist()
+
+    def reset_runtime_counters(self) -> dict[str, Any]:
+        """Clear inflated daily/loss counters (does not change limits)."""
+        with self._lock:
+            self.consecutive_losses = 0
+            self.daily_trades = 0
+            self.daily_trades_day = self._today()
+            self._recorded_trade_keys.clear()
+            self._persist()
+            return {
+                "ok": True,
+                "consecutive_losses": 0,
+                "daily_trades": 0,
+                "daily_trades_day": self.daily_trades_day,
+            }
 
     def new_entries_allowed(self) -> dict[str, Any]:
         with self._lock:

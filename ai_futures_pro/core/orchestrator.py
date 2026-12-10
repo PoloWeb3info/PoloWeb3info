@@ -842,9 +842,11 @@ class CoreOrchestrator:
         }
         self.audit.log_action("live_close", result, symbol=sym)
         self.bus.publish("live_close", result)
-        self.risk_controls.record_trade_result(
-            win=float(rows[0].get("unRealizedProfit") or 0) >= 0
-        )
+        if result.get("confirmed"):
+            self.risk_controls.record_trade_result(
+                win=float(rows[0].get("unRealizedProfit") or 0) >= 0,
+                trade_key=f"live_close:{sym}:{result.get('order_id')}",
+            )
         return result
 
     def maybe_score_exit_open_positions(
@@ -2440,14 +2442,31 @@ class CoreOrchestrator:
                     "assumed_success": False,
                 }
             from ai_futures_pro.decision.trade_decision import build_trade_decision
-            from ai_futures_pro.scanner.rank import score_trade_worthiness
+            from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE, score_trade_worthiness
 
             # Recompute with current thresholds (avoid stale watch_wait from older scan)
             td = build_trade_decision(rep, plan=plan, risk=risk)
             rep["trade_decision"] = td
             rep["should_trade"] = bool(td.get("should_trade"))
             worth = score_trade_worthiness(rep)
-            if not (td.get("should_trade") or worth.get("should_trade")):
+            sym_u = str(rep.get("symbol") or sym or "").upper()
+            cand_snap = next(
+                (
+                    c
+                    for c in (self.trade_candidates or [])
+                    if str(c.get("symbol") or "").upper() == sym_u
+                ),
+                None,
+            )
+            honor_scan = bool(
+                cand_snap
+                and cand_snap.get("should_trade")
+                and float(cand_snap.get("score") or 0) >= MIN_TRADE_SCORE
+                and str(cand_snap.get("decision") or "").upper()
+                == str(rep.get("decision") or "").upper()
+                and str(rep.get("decision") or "").upper() in {"LONG", "SHORT"}
+            )
+            if not (td.get("should_trade") or worth.get("should_trade") or honor_scan):
                 return {
                     "ok": False,
                     "error": "classification_not_tradeable",
@@ -2455,6 +2474,12 @@ class CoreOrchestrator:
                     "classification": td.get("classification"),
                     "trade_worthiness": worth,
                 }
+            if honor_scan and not (td.get("should_trade") or worth.get("should_trade")):
+                # Detail rescore can flap below 75 same candle — keep scan candidate
+                rep["should_trade"] = True
+                td["should_trade"] = True
+                td["honored_scan_candidate"] = True
+                td["scan_score"] = cand_snap.get("score")
             # Step 6.2 — size only next pending entry from remaining risk
             # Align risk engine capital with live broker before sizing / daily gate
             live_cap = float(self.broker.capital or self.settings.initial_capital_usdt)

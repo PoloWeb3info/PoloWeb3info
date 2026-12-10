@@ -170,6 +170,7 @@ class RiskLimitsBody(BaseModel):
     maximum_consecutive_losses: int | None = None
     daily_trading_limit: int | None = None
     emergency_stop: bool | None = None
+    reset_runtime_counters: bool | None = None
 
 
 class BoolFlagBody(BaseModel):
