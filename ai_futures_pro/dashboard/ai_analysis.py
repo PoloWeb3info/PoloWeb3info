@@ -19,6 +19,7 @@ ANALYSIS_PAGE_SECTIONS = (
     "market_structure_viewer",
     "futures_intelligence",
     "ai_explanation",
+    "deep_report",
 )
 
 MTF_ORDER = ("1d", "4h", "1h", "15m", "5m")
@@ -527,11 +528,127 @@ def _model_probability(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _deep_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Compact Step 3.1–5.x fields for Analysis deep panels (no fat layer dumps)."""
+    layers = report.get("layers") if isinstance(report.get("layers"), dict) else {}
+    tech = report.get("technical") or layers.get("technical") or {}
+    ind = tech.get("indicators") if isinstance(tech, dict) else {}
+    ind = ind if isinstance(ind, dict) else {}
+    # Keep only scalar indicator keys the UI renders
+    ind_keys = (
+        "ema9",
+        "ema21",
+        "ema50",
+        "ema200",
+        "rsi14",
+        "macd_hist",
+        "atr14",
+        "vwap",
+        "adx",
+        "stoch_rsi_k",
+        "rel_volume",
+    )
+    slim_ind = {k: ind.get(k) for k in ind_keys if ind.get(k) is not None}
+    liq = report.get("liquidity") or layers.get("liquidity") or {}
+    sm = report.get("smart_money") or layers.get("smart_money") or {}
+    mtf = report.get("multi_timeframe") or layers.get("multi_timeframe") or {}
+    fi = report.get("futures_intel") or layers.get("futures_intel") or {}
+    ms = report.get("market_structure") or report.get("structure") or {}
+    if not ms and isinstance(layers.get("price_action"), dict):
+        ms = (layers["price_action"].get("market_structure") or {}) if layers else {}
+
+    def _tail(rows: Any, n: int = 6) -> list[Any]:
+        if not isinstance(rows, list):
+            return []
+        return rows[-n:]
+
+    return {
+        "symbol": report.get("symbol"),
+        "decision": report.get("decision"),
+        "timeframe": report.get("timeframe"),
+        "step": report.get("step"),
+        "setup_score": report.get("setup_score")
+        or ((report.get("ai_score") or {}).get("total") if isinstance(report.get("ai_score"), dict) else None)
+        or report.get("score"),
+        "should_trade": report.get("should_trade"),
+        "classification": report.get("classification"),
+        "classification_label": report.get("classification_label"),
+        "risk_class": report.get("risk_class"),
+        "risk_size_mult": report.get("risk_size_mult"),
+        "last_close": report.get("last_close"),
+        "confirmations": list(report.get("confirmations") or [])[:12],
+        "anatomy": report.get("anatomy") or {},
+        "patterns": list(report.get("patterns") or [])[:8],
+        "pattern_context": report.get("pattern_context") or {},
+        "market_structure": ms if isinstance(ms, dict) else {},
+        "structure": ms if isinstance(ms, dict) else {},
+        "liquidity": {
+            "buy_side_liquidity": (liq or {}).get("buy_side_liquidity"),
+            "sell_side_liquidity": (liq or {}).get("sell_side_liquidity"),
+            "equal_highs": _tail((liq or {}).get("equal_highs"), 4),
+            "equal_lows": _tail((liq or {}).get("equal_lows"), 4),
+            "sweeps": _tail((liq or {}).get("sweeps"), 4),
+            "order_blocks": _tail((liq or {}).get("order_blocks"), 6),
+            "fair_value_gaps": _tail((liq or {}).get("fair_value_gaps"), 6),
+            "premium_discount": (liq or {}).get("premium_discount"),
+            "entry_eligible": (liq or {}).get("entry_eligible"),
+            "touch_only_blocked": (liq or {}).get("touch_only_blocked"),
+            "structure_confirmation": (liq or {}).get("structure_confirmation"),
+        }
+        if isinstance(liq, dict)
+        else {},
+        "smart_money": {
+            "buy_side_liquidity": (sm or {}).get("buy_side_liquidity"),
+            "sell_side_liquidity": (sm or {}).get("sell_side_liquidity"),
+            "premium_discount": (sm or {}).get("premium_discount"),
+            "structure_confirmation": (sm or {}).get("structure_confirmation"),
+            "order_blocks": _tail((sm or {}).get("order_blocks"), 4),
+            "fair_value_gaps": _tail((sm or {}).get("fair_value_gaps"), 4),
+        }
+        if isinstance(sm, dict)
+        else {},
+        "technical": {
+            "indicators": slim_ind,
+            "tech_score": (tech or {}).get("tech_score") if isinstance(tech, dict) else None,
+            "feature_selection": (tech or {}).get("feature_selection")
+            if isinstance(tech, dict)
+            else None,
+        },
+        "multi_timeframe": {
+            "classification": (mtf or {}).get("classification") or {},
+            "readings": _tail((mtf or {}).get("readings"), 8),
+        }
+        if isinstance(mtf, dict)
+        else {},
+        "futures_intel": fi if isinstance(fi, dict) else {},
+        "futures_data": report.get("futures_data")
+        or layers.get("futures_data")
+        or (fi.get("fields") if isinstance(fi, dict) else {})
+        or {},
+        "special_signals": report.get("special_signals")
+        or layers.get("special_signals")
+        or {},
+        "liquidation_heatmap": report.get("liquidation_heatmap")
+        or layers.get("liquidation_heatmap")
+        or {},
+        "data_quality": report.get("data_quality") or layers.get("data_quality") or {},
+        "ai_score": report.get("ai_score") or report.get("scoring"),
+        "scoring": report.get("scoring") or report.get("ai_score"),
+        "trade_decision": report.get("trade_decision"),
+        "model_prediction": report.get("model_prediction"),
+        "raw_probability": report.get("raw_probability"),
+        "calibrated_probability": report.get("calibrated_probability"),
+        "candle_source": report.get("candle_source"),
+        "reasons": list(report.get("reasons") or [])[:10],
+    }
+
+
 def build_ai_analysis_page(
     detail: dict[str, Any] | None,
     *,
     symbol: str | None = None,
     klines: list[list[Any]] | None = None,
+    cache_age_sec: float | None = None,
 ) -> dict[str, Any]:
     """Assemble Step 7.2 AI Analysis Page — all sections always present."""
     detail = detail or {}
@@ -582,6 +699,8 @@ def build_ai_analysis_page(
 
     model_p = _model_probability(report)
     cls_label = report.get("classification_label") or report.get("classification") or "—"
+    deep = _deep_report(report)
+    age = float(cache_age_sec) if cache_age_sec is not None else None
 
     return {
         "ok": True,
@@ -615,6 +734,11 @@ def build_ai_analysis_page(
         "market_structure_viewer": _market_structure_viewer(report),
         "futures_intelligence": _futures_intelligence(report),
         "ai_explanation": _ai_explanation(report, detail),
+        "deep_report": deep,
+        "plan": detail.get("plan"),
+        "risk": detail.get("risk"),
+        "cache_age_sec": round(age, 2) if age is not None else None,
+        "stale": bool(age is not None and age > 90.0),
         "disclaimer": (
             "সম্পূর্ণ Analysis UI engine-derived; Model Probability Live Prediction নয়"
         ),
@@ -628,6 +752,26 @@ def build_ai_analysis_page(
             "reasons": list(report.get("reasons") or [])[:8],
             "candle_source": report.get("candle_source"),
             "last_close": report.get("last_close"),
+            **{k: deep.get(k) for k in (
+                "anatomy",
+                "patterns",
+                "pattern_context",
+                "market_structure",
+                "structure",
+                "liquidity",
+                "smart_money",
+                "technical",
+                "multi_timeframe",
+                "futures_intel",
+                "futures_data",
+                "confirmations",
+                "risk_class",
+                "risk_size_mult",
+                "classification",
+                "classification_label",
+                "trade_decision",
+                "ai_score",
+            )},
         },
         "hidden_from_admin": False,
         "rule": "advanced_analysis_page_per_selected_coin",

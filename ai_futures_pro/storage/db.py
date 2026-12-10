@@ -52,8 +52,15 @@ class SqliteStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn = sqlite3.connect(
+            str(path), check_same_thread=False, timeout=30.0
+        )
+        # Stable + fast local store: WAL, busy wait, sane sync
         self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA busy_timeout=5000;")
+        self._conn.execute("PRAGMA synchronous=NORMAL;")
+        self._conn.execute("PRAGMA temp_store=MEMORY;")
+        self._conn.execute("PRAGMA foreign_keys=ON;")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
         # Step 8.2 — restricted DB file access (owner read/write only)

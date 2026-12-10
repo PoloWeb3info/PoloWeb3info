@@ -233,7 +233,6 @@ def test_scanner_applies_filters_and_caps_watchlist():
     assert all("market_filters" in w for w in result.watchlist)
     assert result.selection["step"] == "5.1"
     assert result.selection["rule"] == "crypto_top_n_full_light_scan"
-    assert all("market_filters" in w for w in result.watchlist)
     assert result.filter_board["pairs_evaluated"] == 3
     # AAA should be trade candidate when filters pass
     assert any(c["symbol"] == "AAAUSDT" for c in result.trade_candidates) or result.selection.get(

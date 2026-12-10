@@ -721,11 +721,15 @@ def control_center(
 @app.get("/api/analysis")
 def analysis_page(
     symbol: str | None = Query(default=None),
-    refresh: bool = Query(default=True),
+    refresh: bool = Query(default=False),
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> JSONResponse:
-    """Step 7.2 — advanced AI Analysis Page for selected coin."""
+    """Step 7.2 — advanced AI Analysis Page for selected coin.
+
+    Default refresh=false serves the cached candle analysis (fast). Pass
+    refresh=true only when the UI needs a forced recomputation.
+    """
     _require(authorization, x_session_token)
     return JSONResponse(hub.ai_analysis_page(symbol, refresh=refresh))
 

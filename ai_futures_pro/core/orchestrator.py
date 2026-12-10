@@ -102,6 +102,13 @@ class CoreOrchestrator:
         self.pusher = PusherBridge()
         # Step 8.3 — WebSocket reliability (reconnect/heartbeat/gap/dedupe/reconcile)
         self.ws_reliability = WebSocketReliability(paper_mode=settings.paper_mode)
+        # Live Binance combined streams (mark + kline) — feeds reliability + fast analysis
+        from ai_futures_pro.market_data.binance_ws import BinanceFuturesWS
+
+        self.binance_ws = BinanceFuturesWS(
+            on_event=self._on_binance_ws_event,
+            primary_tf=settings.primary_timeframe,
+        )
         # Step 8.4 — Testing Center (hooks filled after methods exist via lazy bind)
         self.testing = TestingCenter(
             paper_mode=settings.paper_mode,
@@ -349,6 +356,19 @@ class CoreOrchestrator:
             self.ws_reliability.disconnect(reason=f"start_failed:{exc}")
             self.recovery.block_new_trades(f"ws_start_failed:{exc}")
             self.audit.log_action("ws_reliability_start_error", {"error": str(exc)})
+        # Live Binance mark/kline streams (strong WS) — REST still used for full analysis
+        try:
+            boot_syms = ["BTCUSDT"]
+            if self.selected:
+                boot_syms.append(str(self.selected).upper())
+            self.binance_ws.start(boot_syms)
+            self.ws_reliability.connect(
+                stream="binance:fstream:mark+kline",
+                private_stream="private:order",
+                simulated=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.audit.log_action("binance_ws_start_error", {"error": str(exc)})
         self.audit.log_action(
             "orchestrator_start",
             {
@@ -558,6 +578,14 @@ class CoreOrchestrator:
     def stop(self) -> None:
         self._stop.set()
         try:
+            self.binance_ws.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.ws_reliability.disconnect(reason="orchestrator_stop")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             self.audit.log_action("orchestrator_stop", {"version": self.VERSION})
         except Exception:  # noqa: BLE001
             pass
@@ -569,6 +597,64 @@ class CoreOrchestrator:
             self.store.close()
         except Exception:  # noqa: BLE001
             pass
+
+    def _on_binance_ws_event(self, event: dict[str, Any]) -> None:
+        """Ingest live fstream events into reliability + optional candle-close refresh."""
+        et = event.get("type")
+        sym = str(event.get("symbol") or "").upper() or None
+        try:
+            if et == "mark_price" and sym and event.get("mark") is not None:
+                # seq=None — combined streams are not a single monotonic sequence
+                self.ingest_ws_event(
+                    event_id=f"mark:{sym}:{event.get('event_time') or event.get('ts')}",
+                    seq=None,
+                    stream="public:markPrice",
+                    payload={
+                        "symbol": sym,
+                        "mark_price": float(event["mark"]),
+                        "index": event.get("index"),
+                        "funding": event.get("funding"),
+                        "ts": event.get("ts") or time.time(),
+                    },
+                )
+            elif et == "kline" and sym:
+                self.ingest_ws_event(
+                    event_id=(
+                        f"kline:{sym}:{event.get('interval')}:"
+                        f"{event.get('start_ms')}:{int(bool(event.get('closed')))}"
+                    ),
+                    seq=None,
+                    stream="public:kline",
+                    payload={
+                        "symbol": sym,
+                        "mark_price": float(event.get("close") or 0),
+                        "interval": event.get("interval"),
+                        "closed": bool(event.get("closed")),
+                        "ts": event.get("ts") or time.time(),
+                    },
+                )
+                # Candle close on selected pair → refresh detail for Analysis/place path
+                if (
+                    event.get("closed")
+                    and event.get("interval") == self.settings.primary_timeframe
+                ):
+                    with self._lock:
+                        selected = self.selected
+                    if selected and sym == str(selected).upper():
+                        try:
+                            self._refresh_detail(sym, trigger="ws_kline_close")
+                        except Exception as exc:  # noqa: BLE001
+                            self.audit.log_action(
+                                "ws_kline_close_refresh_error",
+                                {"error": str(exc), "symbol": sym},
+                            )
+            elif et == "ws_connected":
+                self.ws_reliability.connect(
+                    stream=str(event.get("stream") or "binance:fstream"),
+                    simulated=False,
+                )
+        except Exception as exc:  # noqa: BLE001
+            self.audit.log_action("binance_ws_event_error", {"error": str(exc), "type": et})
 
     def _loop(self) -> None:
         # Immediate first scan, then resource-aware cadence
@@ -1404,7 +1490,14 @@ class CoreOrchestrator:
         self.bus.publish("detail_refresh", {"symbol": symbol, "trigger": trigger})
 
     def select(self, symbol: str) -> None:
-        self._refresh_detail(symbol.upper(), trigger="select")
+        sym = symbol.upper()
+        try:
+            self.binance_ws.set_symbols(
+                [sym, "BTCUSDT"] if sym != "BTCUSDT" else ["BTCUSDT"]
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_detail(sym, trigger="select")
 
     def run_position_recovery(self, trigger: str = "manual") -> dict[str, Any]:
         """Step 6.6 — reload exchange positions/orders; block new trades until safe."""
@@ -1927,9 +2020,9 @@ class CoreOrchestrator:
         return cc
 
     def ai_analysis_page(
-        self, symbol: str | None = None, *, refresh: bool = True
+        self, symbol: str | None = None, *, refresh: bool = False
     ) -> dict[str, Any]:
-        """Step 7.2 — advanced per-coin AI Analysis Page."""
+        """Step 7.2 — advanced per-coin AI Analysis Page (cached-first)."""
         from ai_futures_pro.dashboard.ai_analysis import build_ai_analysis_page
 
         sym = (symbol or "").upper() or None
@@ -1938,14 +2031,24 @@ class CoreOrchestrator:
             detail = self.detail
             klines = list(self.klines[-80:])
         target = sym or selected
-        stale = True
+        age = None
         if detail and (detail.get("report") or {}).get("symbol") == target:
             age = time.time() - float(detail.get("refreshed_at") or 0)
-            stale = age > 90.0
-        if refresh and target and (
-            not detail
+        stale = age is None or age > 90.0
+        need_refresh = bool(
+            target
+            and (
+                refresh
+                or not detail
+                or (detail.get("report") or {}).get("symbol") != target
+                or (refresh is False and not detail)
+            )
+        )
+        # Force refresh only when caller asks, or we have no matching detail yet
+        if need_refresh and (
+            refresh
+            or not detail
             or (detail.get("report") or {}).get("symbol") != target
-            or stale
         ):
             try:
                 self._refresh_detail(target, trigger="analysis_page")
@@ -1968,7 +2071,28 @@ class CoreOrchestrator:
                 detail = self.detail
                 klines = list(self.klines[-80:])
                 selected = self.selected
-        page = build_ai_analysis_page(detail, symbol=target or selected, klines=klines)
+            if detail and (detail.get("report") or {}).get("symbol") == target:
+                age = time.time() - float(detail.get("refreshed_at") or 0)
+        # Keep selected WS streams pinned to the analysis coin
+        try:
+            if target and getattr(self, "binance_ws", None) is not None:
+                self.binance_ws.set_symbols(
+                    [target, "BTCUSDT"] if target != "BTCUSDT" else ["BTCUSDT"]
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        page = build_ai_analysis_page(
+            detail,
+            symbol=target or selected,
+            klines=klines,
+            cache_age_sec=age,
+        )
+        page["ws"] = {
+            "reliability": self.ws_reliability.health(),
+            "binance": self.binance_ws.snapshot()
+            if getattr(self, "binance_ws", None) is not None
+            else None,
+        }
         return page
 
     def live_trading_page(self) -> dict[str, Any]:

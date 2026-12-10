@@ -36,15 +36,43 @@ function showPage(page) {
   }
 }
 
+function _analysisStateFromPage(page, sym) {
+  const selected = sym || (page.header || {}).symbol || window.__afpSelected || "";
+  const deep = page.deep_report || page.report || {};
+  return {
+    selected,
+    ai_analysis: page,
+    detail: {
+      report: deep,
+      plan: page.plan || null,
+      risk: page.risk || null,
+      layers_present: true,
+    },
+  };
+}
+
 async function refreshAnalysisPage() {
   const sym = window.__afpSelected || "";
-  const q = sym ? `?symbol=${encodeURIComponent(sym)}` : "";
+  const base = sym ? `symbol=${encodeURIComponent(sym)}&` : "";
   if ($("aaFindings")) {
     $("aaFindings").innerHTML = "<li>Loading analysis…</li>";
   }
   try {
-    const page = await api(`/api/analysis${q}`);
-    renderAiAnalysis({ selected: sym || (page.header || {}).symbol, ai_analysis: page });
+    // Cached-first (fast) — fills all panels including Step 3.x deep boxes
+    const page = await api(`/api/analysis?${base}refresh=false`);
+    const st = _analysisStateFromPage(page, sym);
+    window.__afpSelected = st.selected;
+    renderAiAnalysis(st);
+    renderDetail(st);
+    // Background recompute only when cache is stale / empty anatomy
+    const empty = !(page.deep_report && (page.deep_report.anatomy || {}).open != null)
+      && !(page.candle_inspector && (page.candle_inspector.ohlcv || {}).open != null);
+    if (page.stale || empty || page.ok === false) {
+      const page2 = await api(`/api/analysis?${base}refresh=true`);
+      const st2 = _analysisStateFromPage(page2, sym);
+      renderAiAnalysis(st2);
+      renderDetail(st2);
+    }
   } catch (e) {
     if ($("aaFindings")) {
       $("aaFindings").innerHTML = `<li>Analysis failed · ${e.message || e}</li>`;
@@ -193,7 +221,89 @@ function renderDetail(state) {
     mountTradingView(state.selected || "BTCUSDT");
     return;
   }
-  const r = d.report;
+  // Prefer Analysis deep_report (full Step 3–5 fields). Slim /api/state.detail
+  // alone was why OHLC/tech/MTF showed "—".
+  const page = state.ai_analysis || {};
+  const deep = page.deep_report || {};
+  const slim = d.report || {};
+  const mappedAnatomy = () => {
+    const o = (page.candle_inspector || {}).ohlcv || {};
+    const bw = (page.candle_inspector || {}).body_wick_pct || {};
+    if (o.open == null) return null;
+    return {
+      open: o.open,
+      high: o.high,
+      low: o.low,
+      close: o.close,
+      volume: o.volume,
+      side: o.side,
+      body: bw.body_pct,
+      upper_wick: bw.upper_wick_pct,
+      lower_wick: bw.lower_wick_pct,
+      range: bw.range,
+    };
+  };
+  const r = {
+    ...slim,
+    ...deep,
+    anatomy: deep.anatomy || slim.anatomy || mappedAnatomy() || {},
+    patterns:
+      (deep.patterns && deep.patterns.length ? deep.patterns : null) ||
+      slim.patterns ||
+      ((page.candle_inspector || {}).pattern_detection || []).map((name) => ({
+        name,
+        side: "neutral",
+      })),
+    market_structure:
+      deep.market_structure ||
+      slim.market_structure ||
+      ((page.market_structure_viewer || {}).bos_choch
+        ? {
+            bias: (page.market_structure_viewer.bos_choch || {}).bias,
+            event: (page.market_structure_viewer.bos_choch || {}).event,
+            flags: (page.market_structure_viewer.bos_choch || {}).flags,
+            levels: {
+              last_hh: (page.market_structure_viewer.swing_high_low || {}).swing_high,
+              last_ll: (page.market_structure_viewer.swing_high_low || {}).swing_low,
+            },
+          }
+        : {}),
+    liquidity:
+      deep.liquidity ||
+      slim.liquidity ||
+      {
+        order_blocks: (page.market_structure_viewer || {}).order_blocks || [],
+        fair_value_gaps: (page.market_structure_viewer || {}).fvg || [],
+        buy_side_liquidity: ((page.market_structure_viewer || {}).liquidity_levels || {}).buy_side,
+        sell_side_liquidity: ((page.market_structure_viewer || {}).liquidity_levels || {}).sell_side,
+        premium_discount: ((page.market_structure_viewer || {}).liquidity_levels || {}).premium_discount,
+        sweeps: ((page.market_structure_viewer || {}).liquidity_levels || {}).sweeps || [],
+      },
+    technical: deep.technical || slim.technical || {},
+    multi_timeframe:
+      deep.multi_timeframe ||
+      slim.multi_timeframe ||
+      { classification: (page.multi_timeframe || {}).classification || {} },
+    futures_intel: deep.futures_intel || slim.futures_intel || {},
+    futures_data: deep.futures_data || slim.futures_data || {},
+  };
+  // Don't wipe filled deep panels with an empty slim poll
+  if (!(r.anatomy && r.anatomy.open != null) && window.__afpLastDeepReport) {
+    Object.assign(r, window.__afpLastDeepReport);
+  } else if (r.anatomy && r.anatomy.open != null) {
+    window.__afpLastDeepReport = {
+      anatomy: r.anatomy,
+      patterns: r.patterns,
+      pattern_context: r.pattern_context,
+      market_structure: r.market_structure,
+      liquidity: r.liquidity,
+      technical: r.technical,
+      multi_timeframe: r.multi_timeframe,
+      futures_intel: r.futures_intel,
+      futures_data: r.futures_data,
+      smart_money: r.smart_money,
+    };
+  }
   const should = r.should_trade ? "SHOULD TRADE" : "watch/idle";
   const aiTot = r.setup_score ?? r.ai_score?.total ?? r.scoring?.total ?? r.score;
   const cls = r.classification_label || r.classification || "—";
