@@ -947,7 +947,15 @@ class CoreOrchestrator:
                 for w in (self.watchlist or [])
                 if w.get("symbol")
             }
-            prior_cands = list(self.trade_candidates or [])
+            # Only keep Adaptive/EDE-confirmed candidates across fast seed
+            prior_cands = []
+            for c in self.trade_candidates or []:
+                if not c.get("should_trade") or c.get("provisional_setup"):
+                    continue
+                if str(c.get("pass") or "") in {"deep_confirmed", "deep"} or c.get(
+                    "entry_reason"
+                ):
+                    prior_cands.append(dict(c))
             prior_scan = dict(self.last_scan or {})
         rows = []
         for row in universe[: self.settings.watchlist_size]:
@@ -962,6 +970,16 @@ class CoreOrchestrator:
                 if row.get("last") is not None:
                     merged["last_close"] = float(row.get("last") or merged.get("last_close") or 0)
                 merged["scan_refreshing"] = True
+                # Score bias kept for UI ranking — never flash as trade signal
+                # unless already deep-confirmed.
+                if str(merged.get("pass") or "") != "deep_confirmed":
+                    score_m = float(merged.get("setup_score") or merged.get("score") or 0)
+                    sided_m = str(merged.get("decision") or "").upper() in {"LONG", "SHORT"}
+                    if merged.get("should_trade") or merged.get("selected_for_trade"):
+                        merged["provisional_setup"] = bool(score_m >= 70 and sided_m)
+                        merged["should_trade"] = False
+                        merged["selected_for_trade"] = False
+                        merged["trade_ready"] = False
                 rows.append(merged)
             else:
                 rows.append(
