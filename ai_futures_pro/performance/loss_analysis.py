@@ -168,10 +168,7 @@ def _factor_trend_reversal(trade: dict[str, Any], snap: dict[str, Any]) -> dict[
     if "reversal" in regime:
         reasons.append("entry_regime_already_reversal")
 
-    if alignment in {"conflict", "mixed", "counter_trend", "diverging"}:
-        reasons.append(f"mtf_alignment_{alignment}")
-
-    # Structure: CHoCH against side at entry
+    # Structure: CHoCH against side at entry (HTF alignment alone → htf_conflict)
     structure = snap.get("structure") or {}
     event = str(structure.get("event") or structure.get("bos_choch") or "").lower()
     if decision == "LONG" and ("choch_down" in event or "bos_down" in event):
@@ -179,12 +176,19 @@ def _factor_trend_reversal(trade: dict[str, Any], snap: dict[str, Any]) -> dict[
     if decision == "SHORT" and ("choch_up" in event or "bos_up" in event):
         reasons.append("structure_event_against_short")
 
+    exit_ctx = snap.get("exit_context") if isinstance(snap.get("exit_context"), dict) else {}
+    exit_align = str((exit_ctx.get("multi_timeframe") or {}).get("alignment") or "").lower()
+    entry_align = alignment
+    if entry_align and exit_align and entry_align != exit_align:
+        if exit_align in {"conflict", "counter_trend", "diverging", "opposed"}:
+            reasons.append(f"mtf_flipped_{entry_align}_to_{exit_align}")
+
     flagged = bool(reasons)
     return {
         "id": "trend_reversal",
         "question": "Trend reversal শুরু হয়েছিল কি?",
         "flagged": flagged,
-        "confidence": "high" if "close_reason" in (reasons[0] if reasons else "") else "medium",
+        "confidence": "high" if reasons and str(reasons[0]).startswith("close_reason") else "medium",
         "evidence": reasons,
         "label": LOSS_FACTOR_LABELS["trend_reversal"],
     }
