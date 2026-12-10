@@ -95,10 +95,13 @@ def _factor_weak_pullback(trade: dict[str, Any], snap: dict[str, Any]) -> dict[s
         "soft_pullback",
         "pullback_fail",
         "impulse_entry",
-        "chase",
-        "momentum",
+        "momentum_chase",
+        "hh_chase",
+        "no_pullback_confirm",
     )
-    if any(tok in entry_reason for tok in weak_tokens):
+    # Ignore strategy-catalog tokens embedded in entry_reason (e.g. strategies=momentum)
+    reason_core = entry_reason.split("strategies=")[0]
+    if any(tok in reason_core for tok in weak_tokens):
         reasons.append("entry_reason_weak_or_missing_pullback")
 
     if gates.get("pullback_zone") is False:
@@ -269,12 +272,16 @@ def _factor_early_tp(
             gave_back = True
             reasons.append("profit_excursion_then_loss")
 
-    # Partials show early green then final red
-    partials = list(trade.get("partials") or [])
+    # Prior partials only (ignore the final close row itself)
+    partials = [
+        p
+        for p in list(trade.get("partials") or [])
+        if isinstance(p, dict) and not p.get("final")
+    ]
     peak_partial = 0.0
     for p in partials:
         peak_partial = max(peak_partial, _f(p.get("realized_pnl_delta")))
-    if peak_partial > 0 and (outcome == "loss" or pnl < peak_partial * 0.35):
+    if peak_partial > 0.05 and (outcome == "loss" or pnl < -1e-9) and pnl < peak_partial * 0.35:
         reasons.append("partial_peak_then_weak_final")
         gave_back = True
 

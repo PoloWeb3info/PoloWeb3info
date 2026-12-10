@@ -105,9 +105,12 @@ def _factor_late_entry(trade: dict[str, Any], snap: dict[str, Any]) -> dict[str,
         "ll_demand",
         "breakout_exception",
         "no_pullback",
-        "momentum",
+        "momentum_chase",
+        "hh_chase",
     )
-    if any(tok in entry_reason for tok in chase_tokens):
+    # Ignore catalog names inside strategies=… suffix of entry_reason
+    reason_core = entry_reason.split("strategies=")[0]
+    if any(tok in reason_core for tok in chase_tokens):
         reasons.append("entry_reason_chase_or_extended")
 
     if side == "LONG" and zone in {"supply", "resistance"}:
