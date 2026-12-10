@@ -347,6 +347,7 @@ def run_adaptive_entry(
     strategy_validation: dict[str, Any] | None = None,
     live_mode: bool = False,
     paper_mode: bool = True,
+    controlled_live_pilot: bool = False,
 ) -> dict[str, Any]:
     """Adaptive Entry Engine — family-specific gates + live sweep-less rule."""
     rep = dict(report or {})
@@ -463,10 +464,16 @@ def run_adaptive_entry(
     steps_ok = bool(family_eval.get("ok") and quality_ok)
     exec_ok = bool(steps_ok and plan is not None)
 
-    # Live rule: without sweep → must be validated (backtest + paper)
+    # Live rule: without sweep → must be validated (backtest + paper),
+    # except controlled live pilot for trend_pullback when family gates already pass
+    # (signal + pullback + confirm → place).
     live_block = False
     live_block_reason = None
-    if live_mode and exec_ok and not sweep_present:
+    pilot_pullback = bool(controlled_live_pilot) and family == "trend_pullback" and bool(
+        (family_eval.get("gates") or {}).get("pullback")
+        and (family_eval.get("gates") or {}).get("confirmation")
+    )
+    if live_mode and exec_ok and not sweep_present and not pilot_pullback:
         sid = profile["strategy_id"]
         row = (strategy_validation or {}).get(sid) or {}
         stage = str(row.get("validation_stage") or "pending_backtest")
@@ -534,6 +541,8 @@ def run_adaptive_entry(
         },
         "live_mode": bool(live_mode),
         "paper_mode": bool(paper_mode),
+        "controlled_live_pilot": bool(controlled_live_pilot),
+        "controlled_live_pilot_authorized": bool(pilot_pullback and live_mode),
         "live_blocked_sweep_less_unvalidated": live_block,
         "promotion_rule": "sweep_less_strategies_need_backtest_and_paper_before_live",
         "rule": "per_coin_regime_routes_strategy_not_one_logic_for_all",

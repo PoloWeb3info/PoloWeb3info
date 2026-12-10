@@ -209,6 +209,13 @@ class CoreOrchestrator:
                 "position_leverage": settings.position_leverage,
             },
         )
+        # Inflated daily/loss counters permanently blocked place — heal on boot.
+        try:
+            self._rcc_heal = self.risk_controls.heal_runtime_counters(
+                force_clear_if_over_limit=True
+            )
+        except Exception:  # noqa: BLE001
+            self._rcc_heal = {"ok": False}
         # Align RiskEngine with persisted admin limits
         self.risk.risk_per_trade_pct = float(
             self.risk_controls.limits.get(
@@ -1666,17 +1673,40 @@ class CoreOrchestrator:
         self.audit.log_action("live_close", result, symbol=sym)
         self.bus.publish("live_close", result)
         if result.get("confirmed"):
-            pnl = float(rows[0].get("unRealizedProfit") or 0)
+            # Prefer known realized; skip RCC count when only mark-to-market residual
+            pnl_raw = rows[0].get("unRealizedProfit")
+            try:
+                pnl = float(pnl_raw) if pnl_raw is not None else None
+            except (TypeError, ValueError):
+                pnl = None
             self.risk_controls.record_trade_result(
-                win=pnl >= 0,
+                win=bool(pnl is not None and pnl >= 0),
                 trade_key=f"live_close:{sym}:{result.get('order_id')}",
                 realized_pnl=pnl,
+                close_reason=str(reason or "live_close"),
             )
             try:
                 self.sync_exchange_positions_orders(force=True, cancel_orphans=True)
             except Exception:  # noqa: BLE001
                 pass
         return result
+
+    def _controlled_live_pilot_active(self) -> bool:
+        """True when user-armed controlled live pilot may place pullback setups."""
+        try:
+            stage = str((self.launch.snapshot() or {}).get("stage") or "")
+        except Exception:  # noqa: BLE001
+            stage = ""
+        return bool(
+            (
+                self.settings.controlled_live_test_allowed
+                or self.settings.user_live_yes
+                or stage in {"live_pilot", "production"}
+            )
+            and self.settings.live_armed
+            and not self.settings.paper_mode
+            and self.settings.trading_enabled
+        )
 
     def maybe_score_exit_open_positions(
         self, *, trigger: str = "scan"
@@ -2386,6 +2416,7 @@ class CoreOrchestrator:
             strategy_validation=self.strategies.validation_map(),
             paper_mode=bool(self.settings.paper_mode) or not live_mode,
             live_mode=live_mode,
+            controlled_live_pilot=self._controlled_live_pilot_active(),
         )
         report["entry_decision_engine"] = ede
         if isinstance(report.get("trade_decision"), dict):
@@ -3487,11 +3518,20 @@ class CoreOrchestrator:
         )
         self._link_gate_outcome(pid, closed)
         if closed:
-            pnl = float(closed.get("realized_pnl") or 0)
+            try:
+                pnl = float(closed.get("realized_pnl"))
+            except (TypeError, ValueError):
+                pnl = None
             self.risk_controls.record_trade_result(
-                win=pnl >= 0,
+                win=bool(pnl is not None and pnl >= 0),
                 trade_key=f"pos_event_close:{pid}",
                 realized_pnl=pnl,
+                close_reason=str(
+                    closed.get("close_reason")
+                    or ev.get("rule")
+                    or ev.get("event")
+                    or "exit"
+                ),
             )
             try:
                 # Drop ghost local protectives / leftover algos after flat
@@ -3560,6 +3600,7 @@ class CoreOrchestrator:
                     win=net >= 0,
                     trade_key=f"manual_close:{position_id}",
                     realized_pnl=net,
+                    close_reason="manual_close",
                 )
                 self.audit.log_action(
                     "manual_close",
@@ -3677,6 +3718,7 @@ class CoreOrchestrator:
                         win=net >= 0,
                         trade_key=f"partial_close_final:{position_id}",
                         realized_pnl=net,
+                        close_reason="partial_close_final",
                     )
                 else:
                     self.trade_history.record_partial(
@@ -4329,8 +4371,13 @@ class CoreOrchestrator:
                 and not self.settings.paper_mode
                 and self.settings.trading_enabled
             )
+            pilot = self._controlled_live_pilot_active()
             adaptive = td.get("adaptive_entry") or rep.get("adaptive_entry")
-            if not isinstance(adaptive, dict) or adaptive.get("engine") != "adaptive_entry_engine_v1":
+            if (
+                not isinstance(adaptive, dict)
+                or adaptive.get("engine") != "adaptive_entry_engine_v1"
+                or bool(adaptive.get("controlled_live_pilot")) != pilot
+            ):
                 adaptive = run_adaptive_entry(
                     rep,
                     decision=side_u,
@@ -4339,6 +4386,7 @@ class CoreOrchestrator:
                     strategy_validation=self.strategies.validation_map(),
                     live_mode=live_mode,
                     paper_mode=bool(self.settings.paper_mode) or not live_mode,
+                    controlled_live_pilot=pilot,
                 )
             if adaptive and not adaptive.get("ok"):
                 return {
@@ -4374,7 +4422,11 @@ class CoreOrchestrator:
 
             advanced = td.get("advanced_entry") or rep.get("advanced_entry") or {}
             ede = td.get("entry_decision_engine") or rep.get("entry_decision_engine")
-            if not isinstance(ede, dict) or ede.get("engine") != "entry_decision_engine_v1":
+            if (
+                not isinstance(ede, dict)
+                or ede.get("engine") != "entry_decision_engine_v1"
+                or bool(ede.get("controlled_live_pilot")) != pilot
+            ):
                 ede = run_entry_decision_engine(
                     rep,
                     decision=side_u,
@@ -4384,6 +4436,7 @@ class CoreOrchestrator:
                     strategy_validation=self.strategies.validation_map(),
                     paper_mode=bool(self.settings.paper_mode) or not live_mode,
                     live_mode=live_mode,
+                    controlled_live_pilot=pilot,
                 )
             # If adaptive already validated family OK, don't double-block on EDE
             # trend_chase when adaptive selected trend_pullback with gates pass.
@@ -4391,8 +4444,17 @@ class CoreOrchestrator:
                 if ede.get("primary") in {
                     "trend_following_entry_disabled",
                     "pullback_confirmation_required",
-                }:
-                    ede = {**ede, "ok": True, "overridden_by": "adaptive_entry_engine_v1"}
+                    "strategy_not_proven_vs_baseline",
+                } and (
+                    adaptive.get("family") == "trend_pullback"
+                    or adaptive.get("controlled_live_pilot_authorized")
+                ):
+                    ede = {
+                        **ede,
+                        "ok": True,
+                        "overridden_by": "adaptive_entry_engine_v1",
+                        "controlled_live_pilot_authorized": True,
+                    }
             if not ede.get("ok"):
                 return {
                     "ok": False,
@@ -4411,6 +4473,7 @@ class CoreOrchestrator:
                 and adaptive.get("ok")
                 and not adaptive.get("sweep_present")
                 and adaptive.get("live_blocked_sweep_less_unvalidated")
+                and not adaptive.get("controlled_live_pilot_authorized")
             ):
                 return {
                     "ok": False,

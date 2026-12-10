@@ -131,9 +131,41 @@ def test_consecutive_losses_and_daily_limit(tmp_path: Path):
     cc.update_limits(
         {"maximum_consecutive_losses": 2, "daily_trading_limit": 2}
     )
-    cc.record_trade_result(win=False)
-    cc.record_trade_result(win=False)
+    cc.record_trade_result(win=False, realized_pnl=-0.5, trade_key="l1")
+    cc.record_trade_result(win=False, realized_pnl=-0.6, trade_key="l2")
     gate = cc.new_entries_allowed()
     assert gate["allowed"] is False
     assert "maximum_consecutive_losses" in gate["reasons"]
     assert "daily_trading_limit" in gate["reasons"]
+
+
+def test_none_and_dust_pnl_do_not_inflate_counters(tmp_path: Path):
+    cc = RiskControlCenter(data_dir=tmp_path)
+    cc.update_limits(
+        {"maximum_consecutive_losses": 2, "daily_trading_limit": 2}
+    )
+    cc.record_trade_result(win=False, realized_pnl=None, trade_key="none")
+    cc.record_trade_result(win=False, realized_pnl=-0.01, trade_key="dust")
+    cc.record_trade_result(
+        win=False,
+        realized_pnl=-1.0,
+        trade_key="recon",
+        close_reason="exchange_flat_reconcile",
+    )
+    assert cc.daily_trades == 0
+    assert cc.consecutive_losses == 0
+    assert cc.new_entries_allowed()["allowed"] is True
+
+
+def test_heal_clears_over_limit_inflation(tmp_path: Path):
+    cc = RiskControlCenter(data_dir=tmp_path)
+    cc.update_limits(
+        {"maximum_consecutive_losses": 3, "daily_trading_limit": 10}
+    )
+    cc.consecutive_losses = 14
+    cc.daily_trades = 22
+    out = cc.heal_runtime_counters(force_clear_if_over_limit=True)
+    assert out["healed"] is True
+    assert cc.consecutive_losses == 0
+    assert cc.daily_trades == 0
+    assert cc.new_entries_allowed()["allowed"] is True

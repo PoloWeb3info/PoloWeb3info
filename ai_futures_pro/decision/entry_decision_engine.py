@@ -183,6 +183,7 @@ def run_entry_decision_engine(
     paper_mode: bool = True,
     live_mode: bool = False,
     baseline: dict[str, Any] | None = None,
+    controlled_live_pilot: bool = False,
 ) -> dict[str, Any]:
     """Authoritative entry gate — replaces naked indicator/threshold tweaks."""
     rep = dict(report or {})
@@ -199,6 +200,12 @@ def run_entry_decision_engine(
     family = classified["family"]
     gates = classified["gates"]
     baseline = baseline or BASELINE_OLD_LOGIC
+    # Controlled live pilot: pullback+confirm may place without full proof pack.
+    # Range/reversal still require separate validation. Full proof remains the
+    # path to permanent live_eligible / production hardening.
+    pilot_pullback_ok = bool(controlled_live_pilot) and family == SETUP_PULLBACK and bool(
+        gates.get("pullback_and_confirm")
+    )
 
     blocks: list[dict[str, Any]] = []
     authorizing: str | None = None
@@ -301,13 +308,19 @@ def run_entry_decision_engine(
 
         if live_mode:
             if not can_authorize_live(row):
-                block(
-                    "strategy_not_proven_vs_baseline",
-                    "Live Trading blocked until strategy completes Historical Backtest, "
-                    "Out-of-sample, Walk-forward, and Paper Trading — and beats baseline "
-                    "on Net Profit after fees/funding, Profit Factor, Expectancy, Max DD, "
-                    "and minimum trade sample",
-                )
+                if pilot_pullback_ok:
+                    validation_view["controlled_live_pilot_authorized"] = True
+                    validation_view["pilot_rule"] = (
+                        "pullback_plus_confirm_may_place_in_controlled_live_pilot"
+                    )
+                else:
+                    block(
+                        "strategy_not_proven_vs_baseline",
+                        "Live Trading blocked until strategy completes Historical Backtest, "
+                        "Out-of-sample, Walk-forward, and Paper Trading — and beats baseline "
+                        "on Net Profit after fees/funding, Profit Factor, Expectancy, Max DD, "
+                        "and minimum trade sample",
+                    )
         elif paper_mode:
             # Paper allowed for pullback_continuation even while pending_backtest
             # (paper is the validation path) — but not for unvalidated reversal/range
@@ -346,6 +359,10 @@ def run_entry_decision_engine(
         "primary": primary,
         "paper_mode": bool(paper_mode),
         "live_mode": bool(live_mode),
+        "controlled_live_pilot": bool(controlled_live_pilot),
+        "controlled_live_pilot_authorized": bool(
+            (validation_view or {}).get("controlled_live_pilot_authorized")
+        ),
         "promotion_path": [
             "historical_backtest",
             "paper_trading",

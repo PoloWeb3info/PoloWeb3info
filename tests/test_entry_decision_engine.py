@@ -182,6 +182,44 @@ def test_live_blocked_until_proven_better(tmp_path: Path):
     assert ede["primary"] == "strategy_not_proven_vs_baseline"
 
 
+def test_controlled_live_pilot_allows_pullback_without_full_proof(tmp_path: Path):
+    report = {
+        "decision": "LONG",
+        "advanced_entry": {
+            "gates": {
+                "pullback": True,
+                "candle_closes": True,
+                "liquidity_sweep": False,
+                "regime": True,
+                "entry_quality": True,
+            },
+            "steps": {"1_market_regime": {"regime": "trending"}},
+            "ok": True,
+        },
+        "candle_entry": {
+            "ok": True,
+            "confirm": "bullish_rejection",
+            "gates": {
+                "pullback_zone": True,
+                "pressure_fade": True,
+                "candle_confirm": True,
+            },
+        },
+    }
+    mgr = StrategyManager(data_dir=tmp_path)
+    ede = run_entry_decision_engine(
+        report,
+        decision="LONG",
+        paper_mode=False,
+        live_mode=True,
+        controlled_live_pilot=True,
+        strategy_validation=mgr.validation_map(),
+    )
+    assert ede["ok"] is True
+    assert ede["controlled_live_pilot_authorized"] is True
+    assert ede["setup_family"] == "pullback_continuation"
+
+
 def test_baseline_compare_and_registry_defaults(tmp_path: Path):
     assert compare_to_baseline(
         {

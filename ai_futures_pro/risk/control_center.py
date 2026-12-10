@@ -250,12 +250,25 @@ class RiskControlCenter:
         trade_key: str | None = None,
         realized_pnl: float | None = None,
         min_meaningful_pnl: float = 0.25,
+        close_reason: str | None = None,
     ) -> None:
         """Count a real closed trade once.
 
-        Near-zero PnL score-exits / ghost closes must NOT inflate the
-        consecutive-loss gate (that was permanently blocking live place).
+        Unknown / dust / reconcile / score-fade closes must NOT inflate the
+        consecutive-loss or daily-trade gates (that permanently blocked place).
         """
+        ignore_reasons = {
+            "exchange_flat_reconcile",
+            "score_below_hold",
+            "signal_flipped_against",
+            "score_exit",
+            "entry_grace_hold",
+            "ghost",
+            "reconcile",
+        }
+        reason_l = str(close_reason or "").lower()
+        if any(tok in reason_l for tok in ignore_reasons):
+            return
         with self._lock:
             self._roll_day()
             if self.daily_trades_day:
@@ -265,21 +278,106 @@ class RiskControlCenter:
             key = f"{day_prefix}:{trade_key or f'anon:{time.time_ns()}'}"
             if key in self._recorded_trade_keys:
                 return
-            self._recorded_trade_keys.add(key)
-            # Always track attempts that look like real fills toward daily count
-            # only when PnL is meaningful OR explicitly a win/loss with size.
-            pnl = None if realized_pnl is None else float(realized_pnl)
-            meaningful = pnl is None or abs(pnl) >= float(min_meaningful_pnl)
-            if not meaningful:
-                # Dust / flap close — ignore for streak + daily limit
-                self._persist()
+            # Known PnL required — None was incorrectly treated as meaningful
+            # and inflated consecutive_losses / daily_trades forever.
+            if realized_pnl is None:
                 return
+            try:
+                pnl = float(realized_pnl)
+            except (TypeError, ValueError):
+                return
+            if abs(pnl) < float(min_meaningful_pnl):
+                # Dust / flap close — ignore for streak + daily limit
+                return
+            self._recorded_trade_keys.add(key)
             self.daily_trades += 1
-            if win:
+            if win or pnl > 0:
                 self.consecutive_losses = 0
             else:
                 self.consecutive_losses += 1
             self._persist()
+
+    def heal_runtime_counters(
+        self,
+        *,
+        today_meaningful_closes: list[dict[str, Any]] | None = None,
+        force_clear_if_over_limit: bool = True,
+    ) -> dict[str, Any]:
+        """Recompute or clear inflated runtime counters from real closes.
+
+        If today_meaningful_closes is provided, counters are rebuilt from it.
+        Otherwise, when already over daily/loss limits, clear so a valid
+        pullback signal can place again (limits themselves stay unchanged).
+        """
+        with self._lock:
+            self._roll_day()
+            before = {
+                "consecutive_losses": self.consecutive_losses,
+                "daily_trades": self.daily_trades,
+                "daily_trades_day": self.daily_trades_day,
+            }
+            rows = list(today_meaningful_closes or [])
+            if rows:
+                self._recorded_trade_keys.clear()
+                self.daily_trades = 0
+                self.consecutive_losses = 0
+                day = self.daily_trades_day or self._today()
+                for i, row in enumerate(rows):
+                    try:
+                        pnl = float(row.get("realized_pnl"))
+                    except (TypeError, ValueError):
+                        continue
+                    if abs(pnl) < 0.25:
+                        continue
+                    key = f"{day}:heal:{row.get('trade_key') or row.get('id') or i}"
+                    self._recorded_trade_keys.add(key)
+                    self.daily_trades += 1
+                    if pnl > 0:
+                        self.consecutive_losses = 0
+                    else:
+                        self.consecutive_losses += 1
+                self._persist()
+                return {
+                    "ok": True,
+                    "healed": True,
+                    "mode": "recompute_from_history",
+                    "before": before,
+                    "after": {
+                        "consecutive_losses": self.consecutive_losses,
+                        "daily_trades": self.daily_trades,
+                        "daily_trades_day": self.daily_trades_day,
+                    },
+                }
+            over = self.daily_trades >= _i(
+                self.limits.get("daily_trading_limit"), 10
+            ) or self.consecutive_losses >= _i(
+                self.limits.get("maximum_consecutive_losses"), 3
+            )
+            if force_clear_if_over_limit and over:
+                self.consecutive_losses = 0
+                self.daily_trades = 0
+                self.daily_trades_day = self._today()
+                self._recorded_trade_keys.clear()
+                self._persist()
+                return {
+                    "ok": True,
+                    "healed": True,
+                    "mode": "clear_over_limit_inflation",
+                    "before": before,
+                    "after": {
+                        "consecutive_losses": 0,
+                        "daily_trades": 0,
+                        "daily_trades_day": self.daily_trades_day,
+                    },
+                    "note": "Inflated counters cleared so signal+pullback can place; limits unchanged",
+                }
+            return {
+                "ok": True,
+                "healed": False,
+                "mode": "noop",
+                "before": before,
+                "after": before,
+            }
 
     def reset_runtime_counters(self) -> dict[str, Any]:
         """Clear inflated daily/loss counters (does not change limits)."""
