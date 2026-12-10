@@ -385,6 +385,7 @@ class CoreOrchestrator:
         # Heal paper/ghost locals against exchange (live) so UI/gates match reality
         try:
             if self._live_orders_active():
+                self.sync_exchange_positions_orders(force=True, cancel_orphans=True)
                 self.live_trading_page()
         except Exception as exc:  # noqa: BLE001
             self.audit.log_action("live_position_heal_error", {"error": str(exc)})
@@ -1076,6 +1077,14 @@ class CoreOrchestrator:
 
                 if self.policy.due(self._last_live_sync_ts, 45.0, now):
                     self.sync_live_account(force=False)
+                    try:
+                        self.sync_exchange_positions_orders(
+                            force=False, cancel_orphans=True
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self.audit.log_action(
+                            "exchange_pos_ord_sync_error", {"error": str(exc)}
+                        )
                     self._last_live_sync_ts = now
                 if self.policy.due(self._last_scan_ts, self.policy.scan_interval_sec, now):
                     self.refresh_scan(trigger="interval")
@@ -1266,6 +1275,182 @@ class CoreOrchestrator:
             self.audit.log_action("auto_place_error", {"error": str(exc), "trigger": trigger})
         return last
 
+    def sync_exchange_positions_orders(
+        self, *, force: bool = False, cancel_orphans: bool = True
+    ) -> dict[str, Any]:
+        """Exchange is source of truth for open positions + conditional orders.
+
+        Fixes false Control Center flat (0 positions) while live ALGO/etc still open,
+        and ghost local protective STOP rows after exchange SL fills.
+        """
+        now = time.time()
+        cache = getattr(self, "_exchange_pos_ord_cache", None) or {}
+        if (
+            not force
+            and cache.get("ok")
+            and (now - float(cache.get("ts") or 0)) < 12.0
+        ):
+            return dict(cache)
+        out: dict[str, Any] = {
+            "ok": False,
+            "ts": now,
+            "positions": [],
+            "orders": [],
+            "orphans_cancelled": [],
+            "source": "binance_position_risk_plus_algo",
+        }
+        if not self._live_orders_active() or self.private is None:
+            with self._lock:
+                out["ok"] = True
+                out["skipped"] = True
+                out["source"] = "paper_broker"
+                out["positions"] = self.broker.open_positions_dicts()
+                out["orders"] = self.broker.working_orders()
+                self._exchange_pos_ord_cache = dict(out)
+            return out
+
+        lev = float(self.broker.leverage or self.settings.position_leverage or 5.0)
+        positions: list[dict[str, Any]] = []
+        open_syms: set[str] = set()
+        try:
+            risk = self.private.position_risk()
+            for p in risk:
+                amt = float(p.get("positionAmt") or 0)
+                if abs(amt) <= 0:
+                    continue
+                sym = str(p.get("symbol") or "").upper()
+                open_syms.add(sym)
+                positions.append(
+                    {
+                        "id": f"exch-{sym}",
+                        "symbol": sym,
+                        "side": "LONG" if amt > 0 else "SHORT",
+                        "status": "open",
+                        "entry": float(p.get("entryPrice") or 0),
+                        "qty": abs(amt),
+                        "leverage": float(p.get("leverage") or lev),
+                        "mark_price": float(p.get("markPrice") or 0) or None,
+                        "unRealizedProfit": float(p.get("unRealizedProfit") or 0),
+                        "stop": 0.0,
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001
+            out["error"] = f"position_risk:{exc}"
+            self._exchange_pos_ord_cache = dict(out)
+            return out
+
+        # Build order list from exchange algo + regular open orders
+        orders: list[dict[str, Any]] = []
+        algo_by_sym: dict[str, list[dict[str, Any]]] = {}
+        try:
+            for row in self.private.open_algo_orders() or []:
+                sym = str(row.get("symbol") or "").upper()
+                if not sym:
+                    continue
+                algo_by_sym.setdefault(sym, []).append(row)
+                orders.append(
+                    {
+                        "order_id": str(row.get("algoId") or row.get("clientAlgoId") or ""),
+                        "client_order_id": row.get("clientAlgoId"),
+                        "symbol": sym,
+                        "side": row.get("side"),
+                        "type": row.get("orderType") or row.get("type") or "ALGO",
+                        "status": row.get("algoStatus") or row.get("status") or "NEW",
+                        "price": float(
+                            row.get("triggerPrice")
+                            or row.get("stopPrice")
+                            or row.get("price")
+                            or 0
+                        )
+                        or None,
+                        "qty": float(row.get("quantity") or row.get("origQty") or 0)
+                        or None,
+                        "reduce_only": bool(row.get("reduceOnly")),
+                        "protective": str(row.get("orderType") or "")
+                        .upper()
+                        .startswith("STOP"),
+                        "algo": True,
+                        "source": "binance_openAlgoOrders",
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001
+            out["algo_error"] = str(exc)
+        try:
+            for row in self.private.open_orders() or []:
+                sym = str(row.get("symbol") or "").upper()
+                orders.append(
+                    {
+                        "order_id": str(row.get("orderId") or ""),
+                        "client_order_id": row.get("clientOrderId"),
+                        "symbol": sym,
+                        "side": row.get("side"),
+                        "type": row.get("type"),
+                        "status": row.get("status") or "NEW",
+                        "price": float(
+                            row.get("stopPrice") or row.get("price") or 0
+                        )
+                        or None,
+                        "qty": float(row.get("origQty") or row.get("quantity") or 0)
+                        or None,
+                        "reduce_only": bool(row.get("reduceOnly")),
+                        "protective": str(row.get("type") or "")
+                        .upper()
+                        .startswith("STOP"),
+                        "source": "binance_openOrders",
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001
+            out["orders_error"] = str(exc)
+
+        orphans: list[dict[str, Any]] = []
+        if cancel_orphans:
+            # Any algo/open-order symbol with zero position → cancel leftover brackets
+            orphan_syms = {
+                str(o.get("symbol") or "").upper()
+                for o in orders
+                if o.get("symbol")
+            } - open_syms
+            for sym in sorted(orphan_syms):
+                try:
+                    cancel = self.private.cancel_all_algo_orders(sym)
+                except Exception as exc:  # noqa: BLE001
+                    cancel = {"ok": False, "error": str(exc)}
+                orphans.append({"symbol": sym, "cancel_algo": cancel})
+            if orphan_syms:
+                # Drop cancelled symbols from the visible order list
+                orders = [
+                    o
+                    for o in orders
+                    if str(o.get("symbol") or "").upper() in open_syms
+                ]
+
+        # Broker memory must match exchange — never show ghost locals
+        self.broker.replace_open_positions(positions)
+        self.broker.replace_open_orders(orders)
+        try:
+            self.trade_history.reconcile_flat_exchange(open_syms)
+        except Exception:  # noqa: BLE001
+            pass
+
+        out.update(
+            {
+                "ok": True,
+                "positions": positions,
+                "orders": orders,
+                "position_count": len(positions),
+                "order_count": len(orders),
+                "open_symbols": sorted(open_syms),
+                "orphans_cancelled": orphans,
+            }
+        )
+        self._exchange_pos_ord_cache = dict(out)
+        if orphans:
+            self.audit.log_action(
+                "orphan_protective_cancelled",
+                {"orphans": orphans, "open_symbols": sorted(open_syms)},
+            )
+        return out
+
     def sync_live_account(self, *, force: bool = False) -> dict[str, Any]:
         """Pull real Binance USDT-M wallet into broker capital for Control Center."""
         now = time.time()
@@ -1393,11 +1578,21 @@ class CoreOrchestrator:
                 "assumed_success": False,
             }
         if not rows:
+            # Still cancel leftover algo brackets when exchange is already flat
+            try:
+                cancel = self.private.cancel_all_algo_orders(sym)
+            except Exception as exc:  # noqa: BLE001
+                cancel = {"ok": False, "error": str(exc)}
+            try:
+                self.sync_exchange_positions_orders(force=True, cancel_orphans=True)
+            except Exception:  # noqa: BLE001
+                pass
             return {
                 "ok": True,
                 "skipped": True,
                 "reason": "no_open_position",
                 "symbol": sym,
+                "cancel_algo": cancel,
             }
         amt = float(rows[0].get("positionAmt") or 0)
         qty = abs(amt)
@@ -1450,6 +1645,10 @@ class CoreOrchestrator:
                 trade_key=f"live_close:{sym}:{result.get('order_id')}",
                 realized_pnl=pnl,
             )
+            try:
+                self.sync_exchange_positions_orders(force=True, cancel_orphans=True)
+            except Exception:  # noqa: BLE001
+                pass
         return result
 
     def maybe_score_exit_open_positions(
@@ -2382,14 +2581,18 @@ class CoreOrchestrator:
 
         api_ok, api_err = self._exchange_api_ping(force=force_api_ping)
         live_acct = self.sync_live_account(force=force_api_ping)
+        # Positions/orders from exchange — never trust ghost local protectives alone
+        exch = self.sync_exchange_positions_orders(
+            force=force_api_ping, cancel_orphans=True
+        )
 
         with self._lock:
             scan = dict(self.last_scan)
             # Attach live lists for scanner status counts
             scan["watchlist"] = list(self.watchlist)
             scan["trade_candidates"] = list(self.trade_candidates)
-            open_pos = self.broker.open_positions_dicts()
-            open_ord = self.broker.working_orders()
+            open_pos = list(exch.get("positions") or self.broker.open_positions_dicts())
+            open_ord = list(exch.get("orders") or self.broker.working_orders())
             ledger = list(self.broker.pnl_ledger)
             capital = float(self.broker.capital)
             avail = self.broker.available_margin()
@@ -2398,6 +2601,9 @@ class CoreOrchestrator:
                     capital = float(live_acct["total_wallet_balance"])
                 if live_acct.get("available_balance") is not None:
                     avail = float(live_acct["available_balance"])
+                if live_acct.get("unrealized_pnl") is not None and not open_pos:
+                    # flat account — prefer exchange wallet over stale ledger optics
+                    pass
             lev = float(self.broker.leverage)
             paper = bool(self.settings.paper_mode)
             rec = self.recovery.snapshot()
@@ -2423,9 +2629,45 @@ class CoreOrchestrator:
             websocket_reliability=ws_rel,
         )
         cc["live_account"] = live_acct
+        cc["exchange_exposure"] = {
+            "ok": exch.get("ok"),
+            "source": exch.get("source"),
+            "position_count": exch.get("position_count")
+            if exch.get("position_count") is not None
+            else len(open_pos),
+            "order_count": exch.get("order_count")
+            if exch.get("order_count") is not None
+            else len(open_ord),
+            "open_symbols": exch.get("open_symbols") or [],
+            "orphans_cancelled": exch.get("orphans_cancelled") or [],
+        }
         cc["balance_source"] = live_acct.get("source") or ("paper_broker" if paper else "unknown")
         cc["auto_trade"] = bool(getattr(self.settings, "auto_trade", False))
         cc["last_auto_place"] = self._last_auto_place
+        # Prefer exchange unrealized when live positions exist
+        if live_acct.get("ok") and live_acct.get("unrealized_pnl") is not None:
+            try:
+                cc["unrealized_pnl"] = round(float(live_acct["unrealized_pnl"]), 4)
+                if open_pos:
+                    used = 0.0
+                    for p in open_pos:
+                        qty = float(p.get("qty") or 0)
+                        entry = float(p.get("entry") or 0)
+                        plev = float(p.get("leverage") or lev or 1)
+                        used += abs(qty * entry) / max(plev, 1.0)
+                    cc["used_margin"] = round(used, 4)
+                    if live_acct.get("available_balance") is not None:
+                        cc["available_balance"] = round(
+                            float(live_acct["available_balance"]), 4
+                        )
+                    if live_acct.get("total_wallet_balance") is not None:
+                        cc["total_account_balance"] = round(
+                            float(live_acct["total_wallet_balance"])
+                            + float(live_acct.get("unrealized_pnl") or 0),
+                            4,
+                        )
+            except Exception:  # noqa: BLE001
+                pass
         # Surface latest analysis decision summary so nothing important is hidden
         with self._lock:
             detail = self.detail
@@ -2544,37 +2786,9 @@ class CoreOrchestrator:
         lev = float(self.broker.leverage or self.settings.position_leverage or 5.0)
         positions: list[dict[str, Any]] = []
         if live and self.private is not None:
-            try:
-                risk = self.private.position_risk()
-                for p in risk:
-                    amt = float(p.get("positionAmt") or 0)
-                    if abs(amt) <= 0:
-                        continue
-                    positions.append(
-                        {
-                            "id": f"exch-{p.get('symbol')}",
-                            "symbol": p.get("symbol"),
-                            "side": "LONG" if amt > 0 else "SHORT",
-                            "status": "open",
-                            "entry": float(p.get("entryPrice") or 0),
-                            "qty": abs(amt),
-                            "leverage": float(p.get("leverage") or lev),
-                            "mark_price": float(p.get("markPrice") or 0) or None,
-                            "unRealizedProfit": float(
-                                p.get("unRealizedProfit") or 0
-                            ),
-                            "stop": 0.0,
-                        }
-                    )
-                # Heal paper/ghost locals so correlate/gates match exchange
-                self.broker.replace_open_positions(positions)
-                try:
-                    self.trade_history.reconcile_flat_exchange(
-                        {str(p.get("symbol") or "").upper() for p in positions}
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-            except Exception:  # noqa: BLE001
+            exch = self.sync_exchange_positions_orders(force=True, cancel_orphans=True)
+            positions = list(exch.get("positions") or [])
+            if not exch.get("ok"):
                 with self._lock:
                     positions = self.broker.open_positions_dicts()
         else:
@@ -2746,6 +2960,11 @@ class CoreOrchestrator:
                 trade_key=f"pos_event_close:{pid}",
                 realized_pnl=pnl,
             )
+            try:
+                # Drop ghost local protectives / leftover algos after flat
+                self.sync_exchange_positions_orders(force=True, cancel_orphans=True)
+            except Exception:  # noqa: BLE001
+                pass
 
     def manual_close_position(self, position_id: str) -> dict[str, Any]:
         """Close entire paper position at mark — never invent fills."""
