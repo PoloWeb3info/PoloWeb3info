@@ -31,7 +31,14 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
     dq = report.get("data_quality") or (report.get("futures_intel") or {}).get("data_quality") or {}
 
     td = report.get("trade_decision") or {}
-    classification = td.get("classification")
+    classification = td.get("classification") or report.get("classification")
+    # Accept id or human label (signal board sometimes surfaces the label)
+    tradeable_classes = {
+        "strong_setup_candidate",
+        "qualified_setup",
+        "Strong Setup Candidate",
+        "Qualified Setup",
+    }
     # Counter-trend allowed at reduced size (risk_size_mult) — not a hard block
     gates = {
         "side_long_or_short": decision in {"LONG", "SHORT"},
@@ -39,10 +46,12 @@ def score_trade_worthiness(report: dict[str, Any]) -> dict[str, Any]:
         "not_cancelled": not cancelled,
         "data_quality_ok": not bool(dq.get("cancel_signal")),
         "multi_confirm_present": conf_ok >= 3,
-        "classification_tradeable": classification
-        in {None, "strong_setup_candidate", "qualified_setup"}
-        if classification
-        else score >= MIN_TRADE_SCORE,
+        "classification_tradeable": (
+            classification in tradeable_classes
+            if classification
+            else score >= MIN_TRADE_SCORE
+        )
+        or score >= MIN_TRADE_SCORE,
     }
     why: list[str] = []
     why_not: list[str] = []

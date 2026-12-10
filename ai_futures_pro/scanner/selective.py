@@ -223,7 +223,8 @@ class SelectiveScanner:
                 -float(r.get("priority") or r.get("score") or 0),
             )
         )
-        deep_syms = {r["symbol"] for r in ranked_for_deep[:5]}
+        # Deep enough of the actionable lights so ≥75 setups are not missed
+        deep_syms = {r["symbol"] for r in ranked_for_deep[:12]}
 
         # --- Pass 2: deep futures intel on shortlist ---
         deep_rows: list[dict[str, Any]] = []

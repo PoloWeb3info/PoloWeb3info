@@ -258,12 +258,21 @@ class CoreOrchestrator:
             self.risk.max_daily_loss_pct = float(
                 self.risk_controls.limits.get("maximum_daily_loss_pct", 2.0)
             )
-            self.risk.leverage = float(
-                self.risk_controls.limits.get("maximum_leverage", 3.0)
-            )
-            self.broker.leverage = self.risk.leverage
+            # Env BOT_POSITION_LEVERAGE is operating leverage — keep RCC max in sync
+            # so place is never blocked by stale conservative 3x after a 5x .env.
+            env_lev = float(settings.position_leverage or 5.0)
+            self.risk_controls.limits["maximum_leverage"] = env_lev
+            try:
+                self.risk_controls._persist()
+            except Exception:  # noqa: BLE001
+                pass
+            self.risk.leverage = env_lev
+            self.broker.leverage = env_lev
         except Exception:  # noqa: BLE001
             pass
+
+        # Symbol → unix ts of last confirmed live entry (score-exit grace)
+        self._entry_opened_at: dict[str, float] = {}
 
     def _architecture_map(self) -> dict[str, str]:
         return {
@@ -372,10 +381,14 @@ class CoreOrchestrator:
     @staticmethod
     def _slim_watch_row(w: dict[str, Any]) -> dict[str, Any]:
         """UI/state payload only — drop fat analysis blobs that froze the Market page."""
+        setup = w.get("setup_score")
+        if setup is None:
+            setup = w.get("score") or 0
         return {
             "symbol": w.get("symbol"),
             "decision": w.get("decision") or "WAIT",
-            "score": w.get("score") or w.get("setup_score") or 0,
+            "score": float(setup or 0),
+            "setup_score": float(setup or 0),
             "priority": w.get("priority") or 0,
             "last_close": w.get("last_close"),
             "quote_volume": w.get("quote_volume"),
@@ -852,7 +865,12 @@ class CoreOrchestrator:
     def maybe_score_exit_open_positions(
         self, *, trigger: str = "scan"
     ) -> dict[str, Any]:
-        """If an open live position's rescored signal drops below 75, flatten it."""
+        """Close live when the *scan board* setup score drops below 75 (or flips).
+
+        Entry authority is the completed scan (≥75 → candidate → place).
+        Exit uses the same board score — never a mid-candle detail flap.
+        Fresh entries get one primary-TF candle of grace before score-exit.
+        """
         from ai_futures_pro.scanner.rank import MIN_HOLD_SCORE
 
         if not self._live_orders_active() or self.private is None:
@@ -865,6 +883,15 @@ class CoreOrchestrator:
             ]
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"position_risk_failed:{exc}"}
+        # One primary candle grace so a just-placed ≥75 fill is not flattened
+        # by the next detail tick before the following scan board updates.
+        tf = str(self.settings.primary_timeframe or "15m")
+        grace_sec = 900.0
+        if tf.endswith("m") and tf[:-1].isdigit():
+            grace_sec = float(tf[:-1]) * 60.0
+        elif tf.endswith("h") and tf[:-1].isdigit():
+            grace_sec = float(tf[:-1]) * 3600.0
+        now = time.time()
         exits: list[dict[str, Any]] = []
         for row in open_rows:
             sym = str(row.get("symbol") or "").upper()
@@ -872,22 +899,11 @@ class CoreOrchestrator:
                 continue
             amt = float(row.get("positionAmt") or 0)
             pos_side = "LONG" if amt > 0 else "SHORT"
-            try:
-                self._refresh_detail(sym, trigger=f"score_exit:{trigger}")
-            except Exception as exc:  # noqa: BLE001
-                exits.append({"symbol": sym, "ok": False, "error": f"detail:{exc}"})
-                continue
-            with self._lock:
-                rep = ((self.detail or {}).get("report") or {})
-            detail_score = float(
-                ((rep.get("ai_score") or {}).get("total"))
-                if isinstance(rep.get("ai_score"), dict)
-                else (rep.get("score") or 0)
-            )
-            decision = str(rep.get("decision") or "WAIT").upper()
-            # Prefer scan-board score when it still supports the open side —
-            # detail rescore flaps (e.g. 77→66) were flattening FET right after place.
-            cand = next(
+            opened_at = float(self._entry_opened_at.get(sym) or 0)
+            in_grace = opened_at > 0 and (now - opened_at) < grace_sec
+
+            # Scan-board setup score is the permanent signal/exit authority
+            board_row = next(
                 (
                     c
                     for c in (self.trade_candidates or [])
@@ -895,25 +911,53 @@ class CoreOrchestrator:
                 ),
                 None,
             )
-            cand_score = (
-                float(cand.get("score") or 0) if isinstance(cand, dict) else None
-            )
-            cand_dir = (
-                str(cand.get("decision") or "").upper() if isinstance(cand, dict) else ""
-            )
-            if (
-                cand_score is not None
-                and cand_dir == pos_side
-                and bool(cand.get("should_trade"))
-            ):
-                score = cand_score
-                decision = cand_dir
-                score_source = "scan_candidate"
+            if board_row is None:
+                board_row = next(
+                    (
+                        w
+                        for w in (self.watchlist or [])
+                        if str(w.get("symbol") or "").upper() == sym
+                    ),
+                    None,
+                )
+            if board_row is not None:
+                score = float(
+                    board_row.get("setup_score")
+                    or board_row.get("score")
+                    or 0
+                )
+                decision = str(board_row.get("decision") or "WAIT").upper()
+                score_source = "scan_board"
             else:
-                score = detail_score
-                score_source = "detail_rescore"
+                # No board row this scan — do not invent an exit from detail flap
+                exits.append(
+                    {
+                        "symbol": sym,
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "no_board_row_hold",
+                        "pos_side": pos_side,
+                    }
+                )
+                continue
+
             against = decision in {"LONG", "SHORT"} and decision != pos_side
             weak = score < MIN_HOLD_SCORE
+            if in_grace and weak and not against:
+                exits.append(
+                    {
+                        "symbol": sym,
+                        "ok": True,
+                        "skipped": True,
+                        "score": score,
+                        "score_source": score_source,
+                        "decision": decision,
+                        "pos_side": pos_side,
+                        "reason": "entry_grace_hold",
+                        "grace_sec": grace_sec,
+                    }
+                )
+                continue
             if not (weak or against):
                 exits.append(
                     {
@@ -921,7 +965,6 @@ class CoreOrchestrator:
                         "ok": True,
                         "skipped": True,
                         "score": score,
-                        "detail_score": detail_score,
                         "score_source": score_source,
                         "decision": decision,
                         "pos_side": pos_side,
@@ -933,10 +976,13 @@ class CoreOrchestrator:
             closed = self.live_close_symbol(
                 sym, reason=f"{why}:score={score}:decision={decision}"
             )
+            if closed.get("ok") or closed.get("confirmed"):
+                self._entry_opened_at.pop(sym, None)
             exits.append(
                 {
                     "symbol": sym,
                     "score": score,
+                    "score_source": score_source,
                     "decision": decision,
                     "pos_side": pos_side,
                     "reason": why,
@@ -2501,10 +2547,10 @@ class CoreOrchestrator:
             from ai_futures_pro.decision.trade_decision import build_trade_decision
             from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE, score_trade_worthiness
 
-            # Recompute with current thresholds (avoid stale watch_wait from older scan)
+            # Detail builds SL/TP plan; completed scan board is entry authority.
+            # Re-scoring detail must not veto a ≥75 scan candidate on the same cycle.
             td = build_trade_decision(rep, plan=plan, risk=risk)
             rep["trade_decision"] = td
-            rep["should_trade"] = bool(td.get("should_trade"))
             worth = score_trade_worthiness(rep)
             sym_u = str(rep.get("symbol") or sym or "").upper()
             cand_snap = next(
@@ -2515,28 +2561,64 @@ class CoreOrchestrator:
                 ),
                 None,
             )
-            honor_scan = bool(
-                cand_snap
-                and cand_snap.get("should_trade")
-                and float(cand_snap.get("score") or 0) >= MIN_TRADE_SCORE
-                and str(cand_snap.get("decision") or "").upper()
-                == str(rep.get("decision") or "").upper()
-                and str(rep.get("decision") or "").upper() in {"LONG", "SHORT"}
+            if cand_snap is None:
+                cand_snap = next(
+                    (
+                        w
+                        for w in (self.watchlist or [])
+                        if str(w.get("symbol") or "").upper() == sym_u
+                        and (
+                            w.get("should_trade")
+                            or w.get("selected_for_trade")
+                        )
+                    ),
+                    None,
+                )
+            scan_score = float(
+                (cand_snap or {}).get("setup_score")
+                or (cand_snap or {}).get("score")
+                or 0
             )
-            if not (td.get("should_trade") or worth.get("should_trade") or honor_scan):
+            scan_side = str((cand_snap or {}).get("decision") or "").upper()
+            detail_side = str(rep.get("decision") or "").upper()
+            listed_candidate = any(
+                str(c.get("symbol") or "").upper() == sym_u
+                for c in (self.trade_candidates or [])
+            )
+            # Permanent rule: completed scan board (≥75 + side) authorizes entry.
+            # Detail is for plan/brackets only — it must not veto the same-cycle signal.
+            scan_entry_ok = bool(
+                cand_snap
+                and scan_score >= MIN_TRADE_SCORE
+                and scan_side in {"LONG", "SHORT"}
+                and detail_side == scan_side
+                and (
+                    listed_candidate
+                    or cand_snap.get("should_trade")
+                    or cand_snap.get("selected_for_trade")
+                )
+            )
+            if not (
+                td.get("should_trade")
+                or worth.get("should_trade")
+                or scan_entry_ok
+            ):
                 return {
                     "ok": False,
                     "error": "classification_not_tradeable",
                     "trade_decision": td.get("output") or td,
                     "classification": td.get("classification"),
                     "trade_worthiness": worth,
+                    "scan_score": scan_score or None,
                 }
-            if honor_scan and not (td.get("should_trade") or worth.get("should_trade")):
-                # Detail rescore can flap below 75 same candle — keep scan candidate
+            if scan_entry_ok:
                 rep["should_trade"] = True
                 td["should_trade"] = True
-                td["honored_scan_candidate"] = True
-                td["scan_score"] = cand_snap.get("score")
+                td["setup_score"] = scan_score
+                td["entry_authority"] = "scan_board"
+                td["scan_score"] = scan_score
+            else:
+                rep["should_trade"] = True
             # Step 6.2 — size only next pending entry from remaining risk
             # Align risk engine capital with live broker before sizing / daily gate
             live_cap = float(self.broker.capital or self.settings.initial_capital_usdt)
@@ -2609,7 +2691,12 @@ class CoreOrchestrator:
                 mark_price=float(rep["last_close"]),
                 multi_tp=tp_plan,
                 stop_mgmt=sl_plan,
-                leverage=self.settings.position_leverage,
+                leverage=float(
+                    self.broker.leverage
+                    or self.risk.leverage
+                    or self.settings.position_leverage
+                    or 5.0
+                ),
             )
             self.detail["execution_safety"] = result.get("safety") or result.get("confirmation")
             if not result.get("ok"):
@@ -2620,6 +2707,10 @@ class CoreOrchestrator:
                     "confirmed": bool(result.get("confirmed")),
                 }
             if result.get("ok"):
+                if result.get("confirmed") or result.get("mode") == "live":
+                    self._entry_opened_at[str(rep.get("symbol") or "").upper()] = (
+                        time.time()
+                    )
                 filled = self.multi_entry.apply_fill(
                     next_leg.get("plan") or me_plan or {},
                     label=str(next_leg.get("label") or "E1"),
