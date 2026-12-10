@@ -279,7 +279,13 @@ def summarize_liquidations(
             "source": "force_orders",
             "meaning": FIELD_MEANINGS["liquidations"],
         }
-    if coinglass and coinglass.get("status") not in {None, "stub", "key_present_not_wired"}:
+    # Paid CoinGlass never used; ignore unused/stub policy placeholders
+    if coinglass and coinglass.get("status") not in {
+        None,
+        "stub",
+        "key_present_not_wired",
+        "unused_free_policy",
+    }:
         return {
             "status": "coinglass",
             "payload": coinglass,
