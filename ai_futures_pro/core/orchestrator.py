@@ -1966,6 +1966,7 @@ class CoreOrchestrator:
                     "candle_entry_not_confirmed",
                     "mtf_macro_against_side",
                     "classification_not_tradeable",
+                    "trade_block_filter",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2107,6 +2108,7 @@ class CoreOrchestrator:
                         "candle_entry_not_confirmed",
                         "mtf_macro_against_side",
                         "classification_not_tradeable",
+                        "trade_block_filter",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -4100,6 +4102,19 @@ class CoreOrchestrator:
                     "narrative": mtf_cls.get("narrative"),
                     "assumed_success": False,
                     "rule": "place_only_with_1d_agree_not_counter_trend",
+                    "scan_score": scan_score or None,
+                }
+            # Entry-filter blocks (price/RSI/RR/HTF/volume/stale) — never reverse side
+            trade_blocks = td.get("trade_blocks") or {}
+            if trade_blocks and not trade_blocks.get("ok", True):
+                return {
+                    "ok": False,
+                    "error": "trade_block_filter",
+                    "trade_blocks": trade_blocks,
+                    "primary": trade_blocks.get("primary"),
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "entry_filters_never_reverse_side",
                     "scan_score": scan_score or None,
                 }
             # Candle confirmation gate — block HH/supply Marubozu chase even if

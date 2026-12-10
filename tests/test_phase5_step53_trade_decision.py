@@ -314,6 +314,125 @@ def test_trend_alone_not_entry_needs_pullback_pressure_candle():
     assert short_chase["reason"] == "short_chase_ll_demand"
 
 
+def test_trade_block_filters_entry_only_never_reverse():
+    from ai_futures_pro.decision.trade_decision import (
+        evaluate_trade_blocks,
+        build_trade_decision,
+        TRADE_BLOCK,
+    )
+
+    assert TRADE_BLOCK["min_rr"] == 2.0
+
+    # RSI overbought blocks LONG only — does not become SHORT
+    ob = evaluate_trade_blocks(
+        {
+            "decision": "LONG",
+            "last_close": 100.0,
+            "technical": {"indicators": {"rsi14": 82.0, "ema21": 100.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": True},
+            "multi_timeframe": {"classification": {"alignment": "aligned_trend"}},
+        },
+        "LONG",
+        rr=2.5,
+    )
+    assert ob["ok"] is False
+    assert ob["side_blocked"] == "LONG"
+    assert ob["force_wait"] is False
+    assert any(b["id"] == "rsi_overbought" for b in ob["blocks"])
+
+    # RSI oversold blocks SHORT only — not a LONG signal
+    os_ = evaluate_trade_blocks(
+        {
+            "decision": "SHORT",
+            "last_close": 100.0,
+            "technical": {"indicators": {"rsi14": 18.0, "ema21": 100.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": False},
+            "multi_timeframe": {"classification": {"alignment": "aligned_trend"}},
+        },
+        "SHORT",
+        rr=2.5,
+    )
+    assert os_["side_blocked"] == "SHORT"
+    assert any(b["id"] == "rsi_oversold" for b in os_["blocks"])
+
+    # RR < 1:2 → no trade / WAIT
+    weak_rr = evaluate_trade_blocks(
+        {
+            "decision": "LONG",
+            "last_close": 100.0,
+            "technical": {"indicators": {"rsi14": 50.0, "ema21": 100.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": True},
+            "multi_timeframe": {"classification": {"alignment": "aligned_trend"}},
+        },
+        "LONG",
+        rr=1.25,
+    )
+    assert weak_rr["force_wait"] is True
+    assert any(b["id"] == "rr_below_1_to_2" for b in weak_rr["blocks"])
+
+    # HTF conflict → WAIT
+    htf = evaluate_trade_blocks(
+        {
+            "decision": "LONG",
+            "last_close": 100.0,
+            "technical": {"indicators": {"rsi14": 50.0, "ema21": 100.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": True},
+            "multi_timeframe": {
+                "classification": {
+                    "alignment": "counter_trend",
+                    "counter_trend": True,
+                    "opportunity": "LONG",
+                }
+            },
+        },
+        "LONG",
+        rr=2.5,
+    )
+    assert htf["force_wait"] is True
+    assert any(b["id"] == "htf_conflict" for b in htf["blocks"])
+
+    td = build_trade_decision(
+        {
+            "symbol": "Z",
+            "decision": "LONG",
+            "ai_score": {"total": 80},
+            "confirmations": [{"ok": True}] * 5,
+            "last_close": 100.0,
+            "technical": {"indicators": {"rsi14": 80.0, "ema21": 99.0, "atr14": 1.0}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": True},
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_down": True},
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bull",
+                "zone": "demand",
+                "primary": {"name": "Hammer", "side": "bull"},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "alignment": "aligned_trend",
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback"],
+                }
+            },
+            "market_structure": {"bias": "bullish", "labels": ["HL", "HL"], "event": "CHoCH_up"},
+            "liquidity": {"entry_eligible": True, "sweeps": []},
+        }
+    )
+    # RSI OB: keep filter — should_trade false; must NOT flip to SHORT
+    assert td["decision"] in {"LONG", "WAIT"}
+    assert td["decision"] != "SHORT"
+    assert td["should_trade"] is False
+    assert td["trade_blocks"]["side_blocked"] == "LONG" or td["decision"] == "WAIT"
+
+
 def test_watch_and_no_trade_not_should_trade():
     watch = build_trade_decision(
         {

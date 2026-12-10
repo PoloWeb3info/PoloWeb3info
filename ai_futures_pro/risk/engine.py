@@ -102,8 +102,8 @@ class RiskEngine:
         if tps and abs(entry - stop) > 0:
             tp1 = float(tps[0].get("price") or entry)
             rr = abs(tp1 - entry) / abs(entry - stop)
-        # Counter-trend already uses risk_size_mult — keep same RR floor as standard
-        min_rr = 1.2
+        # User entry filter: Risk/Reward must be ≥ 1:2
+        min_rr = 2.0
         return {
             "side": side,
             "step": "6.1",

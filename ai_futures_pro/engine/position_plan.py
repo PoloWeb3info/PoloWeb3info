@@ -33,12 +33,12 @@ def build_scaled_plan(
     for i, w in enumerate(entry_weights):
         px = entry - sign * atr * 0.25 * i
         entries.append({"label": f"E{i+1}", "price": round(px, 6), "allocation_pct": w * 100})
-    # SL at 1.2×ATR; TP1+ aimed at RR≥1.2 so risk.evaluate_plan can allow
-    sl_mult = 1.2
+    # SL at 1.0×ATR; TP1 at 2.0×ATR → RR 1:2 (user entry filter floor)
+    sl_mult = 1.0
     tps = []
     for i, w in enumerate(tp_weights):
-        # TP1 ≈ 1.5×ATR (RR≈1.25), then step out
-        px = entry + sign * atr * (1.5 + 0.75 * i)
+        # TP1 = 2×ATR (RR=2), then step out
+        px = entry + sign * atr * (2.0 + 1.0 * i)
         tps.append({"label": f"TP{i+1}", "price": round(px, 6), "close_pct": w * 100})
     sl = entry - sign * atr * sl_mult
     return ScaledPlan(
@@ -46,5 +46,5 @@ def build_scaled_plan(
         entries=entries,
         take_profits=tps,
         stop_loss=round(sl, 6),
-        risk_note="single_effective_risk_boundary_structure_atr",
+        risk_note="single_effective_risk_boundary_rr_ge_2",
     )

@@ -16,6 +16,17 @@ THRESHOLDS = {
     "watch_wait_min": 60.0,
 }
 
+# Entry filters only — never invert side (OB≠SHORT, OS≠LONG).
+TRADE_BLOCK = {
+    "rsi_overbought": 75.0,
+    "rsi_oversold": 25.0,
+    "min_rr": 2.0,
+    "price_extend_atr": 2.0,
+    "max_spread_bps": 12.0,
+    "stale_age_sec": 90.0,
+    "min_rel_volume": 1.0,
+}
+
 CLASSIFICATION = {
     "strong_setup_candidate": {
         "id": "strong_setup_candidate",
@@ -776,6 +787,264 @@ def _build_reasons(report: dict[str, Any], decision: str, market_trend: str) -> 
     return out[:8]
 
 
+def evaluate_trade_blocks(
+    report: dict[str, Any],
+    decision: str,
+    *,
+    rr: float | None = None,
+) -> dict[str, Any]:
+    """Situations where new trades must stay closed (entry filters only).
+
+    RSI OB/OS and price extension never flip the side — they only forbid the
+    stretched direction. HTF conflict / no volume → WAIT.
+    """
+    decision_u = (decision or "WAIT").upper()
+    blocks: list[dict[str, Any]] = []
+    force_wait = False
+    side_blocked: str | None = None  # LONG / SHORT direction forbidden
+
+    tech = report.get("technical") or (report.get("layers") or {}).get("technical") or {}
+    ind = tech.get("indicators") or tech
+    mom = (
+        report.get("momentum")
+        or ((report.get("layers") or {}).get("technical") or {}).get("momentum")
+        or {}
+    )
+    rsi_v = _f(ind.get("rsi14") or ind.get("rsi") or mom.get("rsi"))
+    last = _f(report.get("last_close"))
+    atr = _f(ind.get("atr14")) or _f((report.get("volatility") or {}).get("atr"))
+    if atr is None or atr <= 0:
+        atr = (abs(last) * 0.01) if last else None
+    ema = None
+    for key in ("ema21", "ema20", "ema50", "ema9"):
+        ema = _f(ind.get(key)) or _f(mom.get(key))
+        if ema is not None:
+            break
+
+    beh = (
+        report.get("candle_behavior")
+        or ((report.get("layers") or {}).get("candle_behavior") or {})
+    )
+    loc = beh.get("location") or {}
+    pc = report.get("pattern_context") or beh.get("pattern_context") or {}
+    zone = str(loc.get("zone") or pc.get("zone") or "unknown").lower()
+    ms = (
+        report.get("market_structure")
+        or report.get("structure")
+        or ((report.get("layers") or {}).get("price_action") or {}).get("structure")
+        or {}
+    )
+    labels = [str(x).upper() for x in (ms.get("labels") or [])[-4:]]
+    recent_hh = "HH" in labels[-2:]
+    recent_ll = "LL" in labels[-2:]
+
+    # 1) Price extended high → LONG forbidden (not a SHORT signal)
+    price_high = False
+    if last is not None and atr is not None and ema is not None:
+        price_high = last >= ema + TRADE_BLOCK["price_extend_atr"] * atr
+    if zone == "supply" and recent_hh:
+        price_high = True
+    if price_high:
+        blocks.append(
+            {
+                "id": "price_extended_high",
+                "action": "LONG_forbidden",
+                "detail": {"last": last, "ema": ema, "atr": atr, "zone": zone},
+            }
+        )
+        if decision_u == "LONG":
+            side_blocked = "LONG"
+
+    # 2) Price extended low → SHORT forbidden (not a LONG signal)
+    price_low = False
+    if last is not None and atr is not None and ema is not None:
+        price_low = last <= ema - TRADE_BLOCK["price_extend_atr"] * atr
+    if zone == "demand" and recent_ll:
+        price_low = True
+    if price_low:
+        blocks.append(
+            {
+                "id": "price_extended_low",
+                "action": "SHORT_forbidden",
+                "detail": {"last": last, "ema": ema, "atr": atr, "zone": zone},
+            }
+        )
+        if decision_u == "SHORT":
+            side_blocked = "SHORT"
+
+    # 3/4) RSI extremes — filter only, never reverse
+    if rsi_v is not None and rsi_v >= TRADE_BLOCK["rsi_overbought"]:
+        blocks.append(
+            {
+                "id": "rsi_overbought",
+                "action": "LONG_forbidden",
+                "detail": {"rsi": rsi_v, "threshold": TRADE_BLOCK["rsi_overbought"]},
+                "note": "RSI OB is not a SHORT signal",
+            }
+        )
+        if decision_u == "LONG":
+            side_blocked = "LONG"
+    if rsi_v is not None and rsi_v <= TRADE_BLOCK["rsi_oversold"]:
+        blocks.append(
+            {
+                "id": "rsi_oversold",
+                "action": "SHORT_forbidden",
+                "detail": {"rsi": rsi_v, "threshold": TRADE_BLOCK["rsi_oversold"]},
+                "note": "RSI OS is not a LONG signal",
+            }
+        )
+        if decision_u == "SHORT":
+            side_blocked = "SHORT"
+
+    # 5) Risk/Reward < 1:2 → no trade
+    if decision_u in {"LONG", "SHORT"}:
+        if rr is None or float(rr) < TRADE_BLOCK["min_rr"]:
+            blocks.append(
+                {
+                    "id": "rr_below_1_to_2",
+                    "action": "no_trade",
+                    "detail": {"rr": rr, "min_rr": TRADE_BLOCK["min_rr"]},
+                }
+            )
+            force_wait = True
+
+    # 6) Higher timeframe conflict → WAIT
+    mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
+    align = str(mtf.get("alignment") or "")
+    if align in {"counter_trend", "ltf_against_htf", "conflict"} or bool(
+        mtf.get("counter_trend")
+    ):
+        blocks.append(
+            {
+                "id": "htf_conflict",
+                "action": "WAIT",
+                "detail": {
+                    "alignment": align,
+                    "opportunity": mtf.get("opportunity"),
+                    "narrative": mtf.get("narrative"),
+                },
+            }
+        )
+        force_wait = True
+    # Also 1D against the side
+    frames = (report.get("multi_timeframe") or {}).get("frames") or {}
+    d1 = str(
+        ((frames.get("1d") or frames.get("1D") or {}).get("bias") or "")
+    ).lower()
+    if decision_u == "LONG" and d1 == "bearish":
+        blocks.append(
+            {
+                "id": "htf_1d_against_long",
+                "action": "WAIT",
+                "detail": {"d1": d1},
+            }
+        )
+        force_wait = True
+    if decision_u == "SHORT" and d1 == "bullish":
+        blocks.append(
+            {
+                "id": "htf_1d_against_short",
+                "action": "WAIT",
+                "detail": {"d1": d1},
+            }
+        )
+        force_wait = True
+
+    # 7) Volume confirmation missing → WAIT
+    vol = report.get("volume") or beh.get("volume") or {}
+    oflow = report.get("order_flow") or (report.get("layers") or {}).get("order_flow") or {}
+    stf = (
+        report.get("spot_trade_freq")
+        or ((report.get("layers") or {}).get("spot_trade_freq") or {})
+    )
+    rel = _f(vol.get("rel_volume"))
+    vol_ok = False
+    if decision_u == "LONG":
+        vol_ok = bool(
+            oflow.get("buy_pressure") is True
+            or (rel is not None and rel >= TRADE_BLOCK["min_rel_volume"])
+            or vol.get("spike")
+            or (stf.get("surge") and str(stf.get("aggressor") or "") in {"buyers", "mixed", ""})
+        )
+    elif decision_u == "SHORT":
+        vol_ok = bool(
+            oflow.get("buy_pressure") is False
+            or (rel is not None and rel >= TRADE_BLOCK["min_rel_volume"])
+            or vol.get("spike")
+            or (stf.get("surge") and str(stf.get("aggressor") or "") in {"sellers", "mixed", ""})
+        )
+    else:
+        vol_ok = True
+    if decision_u in {"LONG", "SHORT"} and not vol_ok:
+        blocks.append(
+            {
+                "id": "no_volume_confirmation",
+                "action": "WAIT",
+                "detail": {
+                    "rel_volume": rel,
+                    "buy_pressure": oflow.get("buy_pressure"),
+                    "spot_surge": stf.get("surge"),
+                },
+            }
+        )
+        force_wait = True
+
+    # 8) Data stale or spread wide → no trade
+    dq = report.get("data_quality") or {}
+    fi = report.get("futures_intel") or report.get("futures_intelligence") or {}
+    if isinstance(fi, dict):
+        dq = dq or fi.get("data_quality") or {}
+        book = fi.get("order_book") or fi.get("book") or {}
+    else:
+        book = {}
+    liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
+    book = book or liq.get("book") or {}
+    spread_bps = _f(
+        book.get("spread_bps")
+        or liq.get("spread_bps")
+        or report.get("spread_bps")
+    )
+    age = _f(report.get("data_age_sec") or dq.get("age_sec") or report.get("cache_age_sec"))
+    stale = bool(
+        dq.get("cancel_signal")
+        or dq.get("stale")
+        or report.get("signal_cancelled")
+        or (age is not None and age > TRADE_BLOCK["stale_age_sec"])
+    )
+    spread_wide = (
+        spread_bps is not None and spread_bps > TRADE_BLOCK["max_spread_bps"]
+    )
+    if stale or spread_wide:
+        blocks.append(
+            {
+                "id": "stale_or_wide_spread",
+                "action": "no_trade",
+                "detail": {
+                    "stale": stale,
+                    "spread_bps": spread_bps,
+                    "max_spread_bps": TRADE_BLOCK["max_spread_bps"],
+                    "age_sec": age,
+                },
+            }
+        )
+        force_wait = True
+
+    ok = not force_wait and side_blocked is None
+    primary = blocks[0]["id"] if blocks else None
+    return {
+        "ok": ok,
+        "force_wait": force_wait,
+        "side_blocked": side_blocked,
+        "blocks": blocks,
+        "primary": primary,
+        "rsi": rsi_v,
+        "rr": rr,
+        "rule": "entry_filters_never_reverse_side",
+        "note": "RSI OB/OS and price extension only forbid that side — never invert",
+        "thresholds": dict(TRADE_BLOCK),
+    }
+
+
 def build_trade_decision(
     report: dict[str, Any] | None = None,
     *,
@@ -795,25 +1064,43 @@ def build_trade_decision(
 
     band = classify_setup_score(setup_score)
     market_trend = _market_trend(report)
-    candle = candle_entry_quality(report, decision)
-    entry_ok = _entry_confirmation(report, decision)
+    candle = candle_entry_quality(report, decision) if decision in {"LONG", "SHORT"} else {
+        "ok": False,
+        "reason": "no_side",
+        "confirm": None,
+    }
+    entry_ok = _entry_confirmation(report, decision) if decision in {"LONG", "SHORT"} else False
     # Prefer the quality dict produced inside _entry_confirmation when present
     candle = report.get("_candle_entry") or candle
     rr, invalidation = _estimate_rr_and_invalidation(
         report, decision, plan=plan, risk=risk
     )
-    reasons = _build_reasons(report, decision, market_trend)
-    if not entry_ok and candle.get("ok") is False and candle.get("reason"):
+    trade_blocks = evaluate_trade_blocks(report, decision, rr=rr)
+    # HTF conflict / no volume / stale / RR → WAIT (do not invent reverse side)
+    if trade_blocks.get("force_wait") and decision in {"LONG", "SHORT"}:
+        decision = "WAIT"
+        entry_ok = False
+    elif trade_blocks.get("side_blocked") == decision:
+        entry_ok = False
+
+    reasons = _build_reasons(report, decision if decision != "WAIT" else (report.get("decision") or "WAIT"), market_trend)
+    if trade_blocks.get("blocks"):
+        b0 = trade_blocks["blocks"][0]
+        reasons = (
+            [f"Trade closed: {b0.get('id')} → {b0.get('action')}"] + reasons
+        )[:8]
+    if decision != "WAIT" and not entry_ok and candle.get("ok") is False and candle.get("reason"):
         reasons = ([f"Entry blocked: {candle.get('reason')}"] + reasons)[:8]
     elif entry_ok and candle.get("confirm"):
         reasons = ([f"Entry candle: {candle.get('confirm')}"] + reasons)[:8]
 
-    # Tradeable only for Strong/Qualified + side + entry confirmation
+    # Tradeable only for Strong/Qualified + side + entry confirmation + filters clear
     tradeable_band = bool(band.get("tradeable"))
     should_trade = (
         tradeable_band
         and decision in {"LONG", "SHORT"}
         and entry_ok
+        and bool(trade_blocks.get("ok"))
         and not report.get("signal_cancelled")
     )
 
@@ -831,15 +1118,16 @@ def build_trade_decision(
 
     return {
         **output,
-        "classification": band["id"],
+        "classification": band["id"] if decision != "WAIT" or setup_score >= THRESHOLDS["watch_wait_min"] else band["id"],
         "classification_label": band["label"],
         "should_trade": should_trade,
         "candle_entry": candle,
-        "thresholds": dict(THRESHOLDS),
+        "trade_blocks": trade_blocks,
+        "thresholds": {**THRESHOLDS, **{"min_rr": TRADE_BLOCK["min_rr"]}},
         "threshold_type": "initial_pending_backtest",
         "step": "5.3",
         "engine": "ai_trade_decision_v1",
-        "rule": "classification_thresholds_pending_backtest",
+        "rule": "entry_filters_and_classification_thresholds",
         "note": band.get("note"),
         "schema_example_only": False,
         "output": output,  # clean contract payload

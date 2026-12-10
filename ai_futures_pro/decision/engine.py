@@ -238,14 +238,14 @@ class AIDecisionEngine:
                 "mtf_hierarchy",
             ]
 
-        # Counter-trend keeps the confirmed side — never flip LONG/SHORT → WAIT.
-        # Risk class + risk_size_mult cut size; scan/filters treat it as soft, not a hard veto.
-        # Flipping to WAIT here caused board SHORT/LONG → detail WAIT flaps and killed plans.
-        if mtf_cls.get("counter_trend") and decision in {"LONG", "SHORT"}:
-            reasons.append(f"counter_trend_risk_class={mtf_cls.get('risk_class')}")
-            if mtf_cls.get("opportunity") and mtf_cls.get("opportunity") != decision:
-                reasons.append("mtf_counter_trend_reduced_size_keeps_side")
-                score = min(float(score), 55.0)
+        # Higher timeframe conflict → WAIT (user entry filter; not a reverse signal).
+        if (
+            mtf_cls.get("counter_trend")
+            or mtf_cls.get("alignment") in {"counter_trend", "ltf_against_htf", "conflict"}
+        ) and decision in {"LONG", "SHORT"}:
+            reasons.append("htf_conflict_wait")
+            reasons.append(f"mtf_alignment={mtf_cls.get('alignment')}")
+            decision, score = "WAIT", min(float(score), 55.0)
 
         boost = 0.0
         pc = behavior.get("pattern_context") or {}

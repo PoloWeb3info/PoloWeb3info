@@ -527,13 +527,14 @@ def _score_volatility_risk(report: dict[str, Any], decision: str) -> dict[str, A
         notes.append("risk_disallows")
     rr = risk.get("reward_risk_tp1")
     if rr is not None:
-        if _f(rr) >= 1.5:
+        if _f(rr) >= 2.0:
             raw += 12
-            notes.append("rr_good")
-        elif _f(rr) >= 1.2:
-            raw += 6
+            notes.append("rr_ge_1_to_2")
+        elif _f(rr) >= 1.5:
+            raw += 4
+            notes.append("rr_below_1_to_2")
         else:
-            raw -= 10
+            raw -= 12
             notes.append("rr_weak")
 
     if decision == "WAIT":
