@@ -915,6 +915,7 @@ def build_ai_analysis_page(
                 "multi_timeframe",
                 "futures_intel",
                 "futures_data",
+                "spot_trade_freq",
                 "special_signals",
                 "liquidation_heatmap",
                 "data_quality",
@@ -927,6 +928,7 @@ def build_ai_analysis_page(
                 "ai_score",
             )},
         },
+        "spot_trade_freq": deep.get("spot_trade_freq") or {},
         "hidden_from_admin": False,
         "rule": "advanced_analysis_page_per_selected_coin",
     }
