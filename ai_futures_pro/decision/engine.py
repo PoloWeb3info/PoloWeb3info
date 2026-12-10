@@ -26,6 +26,7 @@ _BULL = {
     "tech_momentum_bull",
     "tech_volume_price_bull",
     "mtf_align_long",
+    "spot_freq_surge_bull",
 }
 _BEAR = {
     "structure_bear",
@@ -38,6 +39,7 @@ _BEAR = {
     "tech_momentum_bear",
     "tech_volume_price_bear",
     "mtf_align_short",
+    "spot_freq_surge_bear",
 }
 # Raw TA confirms replaced by feature-selected tech_* families
 _DROP_WHEN_TECH = {
@@ -77,6 +79,7 @@ class AIDecisionEngine:
         futures_intel: dict[str, Any] | None = None,
         htf_series: CandleSeries | None = None,
         mtf_series: dict[str, CandleSeries] | None = None,
+        spot_trade_freq: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         closed = self.candle.closed_bars(series)
         htf_closed = self.candle.closed_bars(htf_series) if htf_series is not None else None
@@ -87,6 +90,7 @@ class AIDecisionEngine:
         liq = self.liquidity.detect(closed, structure=structure)
         oflow = self.order_flow.compute(closed)
         behavior = analyze_candle_behavior(closed, htf_series=htf_closed)
+        stf = spot_trade_freq if isinstance(spot_trade_freq, dict) else {}
         mtf_map: dict[str, CandleSeries] = {}
         if mtf_series:
             for tf, s in mtf_series.items():
@@ -189,6 +193,35 @@ class AIDecisionEngine:
                 }
             )
 
+        # Spot trade-frequency (≥3× baseline) — breakout tape confirm (not alone).
+        # Directional aggressor only before side pick; mixed applied after decision.
+        stf_surge = bool(stf.get("surge"))
+        stf_aggr = str(stf.get("aggressor") or "")
+        stf_detail = (
+            f"spot_tps={stf.get('current_tps')} "
+            f"base={stf.get('baseline_tps')} "
+            f"x{stf.get('ratio')} aggr={stf_aggr}"
+        )
+        if stf_surge and stf_aggr == "buyers":
+            confs.append(
+                {"name": "spot_freq_surge_bull", "ok": True, "detail": stf_detail}
+            )
+        elif stf_surge and stf_aggr == "sellers":
+            confs.append(
+                {"name": "spot_freq_surge_bear", "ok": True, "detail": stf_detail}
+            )
+        elif stf.get("ok") and not stf_surge:
+            confs.append(
+                {
+                    "name": "spot_freq_surge",
+                    "ok": False,
+                    "detail": (
+                        f"no_surge tps={stf.get('current_tps')} "
+                        f"base={stf.get('baseline_tps')} x{stf.get('ratio')}"
+                    ),
+                }
+            )
+
         side_bull = sum(1 for c in confs if c.get("ok") and c.get("name") in _BULL)
         side_bear = sum(1 for c in confs if c.get("ok") and c.get("name") in _BEAR)
         if side_bull >= self.min_confirmations and side_bull > side_bear:
@@ -230,6 +263,32 @@ class AIDecisionEngine:
             boost += 2
         if (not oflow.get("buy_pressure")) and decision == "SHORT":
             boost += 2
+        if stf_surge and decision == "LONG" and stf_aggr in {"buyers", "mixed", ""}:
+            boost += 5
+            reasons.append("spot_trade_freq_surge_confirm")
+            if stf_aggr == "mixed" and not any(
+                c.get("name") == "spot_freq_surge_bull" for c in confs
+            ):
+                confs.append(
+                    {
+                        "name": "spot_freq_surge_bull",
+                        "ok": True,
+                        "detail": stf_detail + " · mixed_after_side",
+                    }
+                )
+        if stf_surge and decision == "SHORT" and stf_aggr in {"sellers", "mixed", ""}:
+            boost += 5
+            reasons.append("spot_trade_freq_surge_confirm")
+            if stf_aggr == "mixed" and not any(
+                c.get("name") == "spot_freq_surge_bear" for c in confs
+            ):
+                confs.append(
+                    {
+                        "name": "spot_freq_surge_bear",
+                        "ok": True,
+                        "detail": stf_detail + " · mixed_after_side",
+                    }
+                )
         # Mild boost from selected tech family majority (not raw indicator pile-on)
         ts = tech.get("tech_score") or {}
         if decision == "LONG" and ts.get("bias") == "bull":
@@ -407,6 +466,7 @@ class AIDecisionEngine:
                 "entry_eligible": liq.get("entry_eligible"),
             },
             "order_flow": oflow,
+            "spot_trade_freq": stf,
             "candle_behavior": behavior,
             "multi_timeframe": mtf,
             "futures_intel": fi,
@@ -430,6 +490,8 @@ class AIDecisionEngine:
         out["smart_money"] = out["layers"]["smart_money"]
         out["technical"] = tech
         out["multi_timeframe"] = mtf
+        out["order_flow"] = oflow
+        out["spot_trade_freq"] = stf
         out["futures_intel"] = fi
         out["futures_data"] = fi.get("fields") or {}
         out["special_signals"] = special

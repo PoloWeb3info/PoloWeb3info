@@ -168,8 +168,27 @@ def candle_entry_quality(
         "Evening Star",
     }
 
+    stf = (
+        report.get("spot_trade_freq")
+        or ((report.get("layers") or {}).get("spot_trade_freq") or {})
+    )
+    spot_surge = bool(stf.get("surge"))
+    spot_aggr = str(stf.get("aggressor") or "")
+
     if decision == "LONG":
+        # HH/supply Marubozu is chase — unless Spot tape ≥3× baseline breakout
         if zone == "supply" and (momentum_name or recent_hh):
+            if spot_surge and spot_aggr in {"buyers", "mixed", ""}:
+                return {
+                    "ok": True,
+                    "reason": "spot_freq_breakout_confirm",
+                    "confirm": "spot_trade_freq_surge",
+                    "zone": zone,
+                    "labels": labels,
+                    "pattern": pname,
+                    "spot_tps": stf.get("current_tps"),
+                    "spot_ratio": stf.get("ratio"),
+                }
             return {
                 "ok": False,
                 "reason": "long_chase_hh_supply",
@@ -212,6 +231,17 @@ def candle_entry_quality(
 
     # SHORT
     if zone == "demand" and (momentum_name or recent_ll):
+        if spot_surge and spot_aggr in {"sellers", "mixed", ""}:
+            return {
+                "ok": True,
+                "reason": "spot_freq_breakout_confirm",
+                "confirm": "spot_trade_freq_surge",
+                "zone": zone,
+                "labels": labels,
+                "pattern": pname,
+                "spot_tps": stf.get("current_tps"),
+                "spot_ratio": stf.get("ratio"),
+            }
         return {
             "ok": False,
             "reason": "short_chase_ll_demand",
@@ -359,6 +389,13 @@ def _build_reasons(report: dict[str, Any], decision: str, market_trend: str) -> 
     pc = report.get("pattern_context") or {}
     if pc.get("usable"):
         reasons.append("Candle pattern context usable")
+
+    stf = report.get("spot_trade_freq") or ((report.get("layers") or {}).get("spot_trade_freq") or {})
+    if stf.get("surge"):
+        reasons.append(
+            f"Spot trade-freq surge x{stf.get('ratio')} "
+            f"({stf.get('current_tps')}/s vs {stf.get('baseline_tps')}/s)"
+        )
 
     special = report.get("special_signals") or {}
     primary = (special.get("primary") or {}).get("id")

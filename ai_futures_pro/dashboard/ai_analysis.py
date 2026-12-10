@@ -658,6 +658,9 @@ def _deep_report(report: dict[str, Any]) -> dict[str, Any]:
         or layers.get("futures_data")
         or (fi.get("fields") if isinstance(fi, dict) else {})
         or {},
+        "spot_trade_freq": report.get("spot_trade_freq")
+        or layers.get("spot_trade_freq")
+        or {},
         "special_signals": report.get("special_signals")
         or layers.get("special_signals")
         or (fi.get("special_signals") if isinstance(fi, dict) else {})

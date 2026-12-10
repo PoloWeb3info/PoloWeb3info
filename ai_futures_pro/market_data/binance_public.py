@@ -376,6 +376,29 @@ class BinancePublicClient:
         data = self._get("/fapi/v1/aggTrades", {"symbol": symbol, "limit": limit})
         return data if isinstance(data, list) else []
 
+    def spot_agg_trades(self, symbol: str, limit: int = 1000) -> list[dict[str, Any]]:
+        """Free spot aggregate trades — trade-frequency / breakout tape confirm."""
+        try:
+            r = self._spot.get(
+                "/api/v3/aggTrades",
+                params={"symbol": symbol, "limit": max(1, min(1000, int(limit)))},
+            )
+            r.raise_for_status()
+            data = r.json()
+            return data if isinstance(data, list) else []
+        except Exception:  # noqa: BLE001
+            # Vision mirror when api.binance.com is blocked
+            try:
+                r = self._vision.get(
+                    "/api/v3/aggTrades",
+                    params={"symbol": symbol, "limit": max(1, min(1000, int(limit)))},
+                )
+                r.raise_for_status()
+                data = r.json()
+                return data if isinstance(data, list) else []
+            except Exception:  # noqa: BLE001
+                return []
+
     def spot_price(self, symbol: str) -> dict[str, Any]:
         r = self._spot.get("/api/v3/ticker/price", params={"symbol": symbol})
         r.raise_for_status()

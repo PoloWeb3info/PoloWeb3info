@@ -78,6 +78,7 @@ function _rememberAnalysisPage(page) {
       multi_timeframe: deep.multi_timeframe,
       futures_intel: deep.futures_intel,
       futures_data: deep.futures_data,
+      spot_trade_freq: deep.spot_trade_freq,
       special_signals: deep.special_signals,
       liquidation_heatmap: deep.liquidation_heatmap,
       data_quality: deep.data_quality,
@@ -346,6 +347,11 @@ function renderDetail(state) {
       deep.futures_intel || slim.futures_intel || cached.futures_intel || {},
     futures_data:
       deep.futures_data || slim.futures_data || cached.futures_data || {},
+    spot_trade_freq:
+      deep.spot_trade_freq ||
+      slim.spot_trade_freq ||
+      cached.spot_trade_freq ||
+      {},
     special_signals:
       deep.special_signals ||
       slim.special_signals ||
@@ -636,6 +642,14 @@ function renderDetail(state) {
       ["Book", book.side || (bookPage.imbalance != null ? Number(bookPage.imbalance).toFixed(3) : "—")],
       ["Basis %", basis.basis_pct != null ? Number(basis.basis_pct).toFixed(4) : "—"],
       ["Liq", liqs.activity || liqs.status || liqPage.activity || liqPage.status || "—"],
+      (() => {
+        const stf = r.spot_trade_freq || (r.layers || {}).spot_trade_freq || {};
+        const surge = stf.surge ? "SURGE" : "quiet";
+        const ratio = stf.ratio != null ? `${Number(stf.ratio).toFixed(1)}x` : "—";
+        const tps =
+          stf.current_tps != null ? `${Number(stf.current_tps).toFixed(1)}/s` : "—";
+        return ["Spot tape", `${surge} ${tps} (${ratio})`];
+      })(),
     ]
       .map(([k, v]) => `<div><span>${k}</span><strong>${v ?? "—"}</strong></div>`)
       .join("");

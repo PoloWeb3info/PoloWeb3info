@@ -421,7 +421,21 @@ def _score_volume_order_flow(report: dict[str, Any], decision: str) -> dict[str,
         elif decision in {"LONG", "SHORT"}:
             raw -= 5
 
-    if not oflow and not vol:
+    stf = report.get("spot_trade_freq") or (report.get("layers") or {}).get(
+        "spot_trade_freq"
+    ) or {}
+    if stf.get("surge"):
+        aggr = str(stf.get("aggressor") or "")
+        if decision == "LONG" and aggr in {"buyers", "mixed", ""}:
+            raw += 18
+            notes.append(f"spot_freq_surge_x{stf.get('ratio')}")
+        elif decision == "SHORT" and aggr in {"sellers", "mixed", ""}:
+            raw += 18
+            notes.append(f"spot_freq_surge_x{stf.get('ratio')}")
+        else:
+            notes.append("spot_freq_surge_aggr_mismatch")
+
+    if not oflow and not vol and not stf:
         return {"raw": 50.0, "notes": ["volume_flow_deferred"], "evaluated": False}
 
     return {"raw": _clamp(raw), "notes": notes, "evaluated": True}

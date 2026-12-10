@@ -675,6 +675,25 @@ class CoreOrchestrator:
                 "liquidation_heatmap": slim_heat,
                 "data_quality": slim_dq,
                 "multi_timeframe": slim_mtf,
+                "spot_trade_freq": (
+                    {
+                        "surge": bool((rep.get("spot_trade_freq") or {}).get("surge")),
+                        "ratio": (rep.get("spot_trade_freq") or {}).get("ratio"),
+                        "current_tps": (rep.get("spot_trade_freq") or {}).get(
+                            "current_tps"
+                        ),
+                        "baseline_tps": (rep.get("spot_trade_freq") or {}).get(
+                            "baseline_tps"
+                        ),
+                        "aggressor": (rep.get("spot_trade_freq") or {}).get(
+                            "aggressor"
+                        ),
+                        "status": (rep.get("spot_trade_freq") or {}).get("status"),
+                    }
+                    if isinstance(rep.get("spot_trade_freq"), dict)
+                    and rep.get("spot_trade_freq")
+                    else None
+                ),
                 "trade_decision": {
                     "should_trade": (rep.get("trade_decision") or {}).get(
                         "should_trade"
@@ -2040,13 +2059,24 @@ class CoreOrchestrator:
                 symbol, tf, MTF_LIMITS.get(tf, 120)
             )
 
+        def _spot_trades():
+            client = getattr(self.market_data, "client", None)
+            if client is None or not hasattr(client, "spot_agg_trades"):
+                return []
+            try:
+                return client.spot_agg_trades(symbol, limit=1000)
+            except Exception:  # noqa: BLE001
+                return []
+
         intel: dict[str, Any] = {}
         htf_raw: list = []
         raw_by_tf: dict[str, list] = {}
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        spot_trades: list = []
+        with ThreadPoolExecutor(max_workers=7) as pool:
             futs = {
                 pool.submit(_intel): "intel",
                 pool.submit(_kl, htf_tf): "htf",
+                pool.submit(_spot_trades): "spot_trades",
             }
             for tf in mtf_tfs:
                 futs[pool.submit(_kl, tf)] = f"mtf:{tf}"
@@ -2060,9 +2090,19 @@ class CoreOrchestrator:
                     intel = val if isinstance(val, dict) else {}
                 elif label == "htf":
                     _tf, htf_raw = val
+                elif label == "spot_trades":
+                    spot_trades = val if isinstance(val, list) else []
                 elif label.startswith("mtf:"):
                     tf_name, raw_tf = val
                     raw_by_tf[tf_name] = raw_tf or []
+
+        from ai_futures_pro.order_flow.spot_trade_freq import (
+            analyze_spot_trade_frequency,
+        )
+
+        spot_trade_freq = analyze_spot_trade_frequency(
+            spot_trades, symbol=symbol
+        )
 
         htf_series = self.candles.parse(symbol, htf_tf, htf_raw or [])
         mtf_series: dict[str, Any] = {
@@ -2079,6 +2119,7 @@ class CoreOrchestrator:
             futures_intel=intel,
             htf_series=htf_series,
             mtf_series=mtf_series,
+            spot_trade_freq=spot_trade_freq,
         )
         report["candle_source"] = candle_source
         atr = float(
