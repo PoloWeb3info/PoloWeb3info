@@ -425,6 +425,32 @@ class CoreOrchestrator:
         self._thread.start()
 
     @staticmethod
+    def _sort_watchlist_by_score(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep top-N volume universe, but list highest setup scores first."""
+
+        def _score(r: dict[str, Any]) -> float:
+            try:
+                return float(r.get("setup_score") if r.get("setup_score") is not None else r.get("score") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        def _vol(r: dict[str, Any]) -> float:
+            try:
+                return float(r.get("quote_volume") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        return sorted(
+            list(rows or []),
+            key=lambda r: (
+                -_score(r),
+                0 if r.get("should_trade") or r.get("selected_for_trade") else 1,
+                0 if str(r.get("decision") or "").upper() in {"LONG", "SHORT"} else 1,
+                -_vol(r),
+            ),
+        )
+
+    @staticmethod
     def _slim_watch_row(w: dict[str, Any]) -> dict[str, Any]:
         """UI/state payload only — drop fat analysis blobs that froze the Market page."""
         setup = w.get("setup_score")
@@ -960,12 +986,12 @@ class CoreOrchestrator:
             1 for w in rows if str(w.get("pass") or "") not in {"ticker_seed", ""}
         )
         with self._lock:
-            self.watchlist = rows
+            self.watchlist = self._sort_watchlist_by_score(rows)
             # Keep prior trade candidates visible until background full scan finishes
             if prior_cands and not self.trade_candidates:
                 self.trade_candidates = prior_cands
-            if not self.selected and rows:
-                self.selected = rows[0]["symbol"]
+            if not self.selected and self.watchlist:
+                self.selected = self.watchlist[0]["symbol"]
             self.last_scan = {
                 "ts": time.time(),
                 "trigger": trigger,
@@ -1251,8 +1277,11 @@ class CoreOrchestrator:
                 )
                 have.add(sym)
         with self._lock:
-            self.watchlist = watch
+            self.watchlist = self._sort_watchlist_by_score(watch)
             self.trade_candidates = list(result.trade_candidates or [])
+            self.trade_candidates.sort(
+                key=lambda r: -float(r.get("setup_score") or r.get("score") or 0)
+            )
             sel = dict(result.selection or {})
             self.last_scan = {
                 "ts": time.time(),
@@ -2667,6 +2696,7 @@ class CoreOrchestrator:
             self.trade_candidates.sort(
                 key=lambda r: -float(r.get("setup_score") or r.get("score") or 0)
             )
+            self.watchlist = self._sort_watchlist_by_score(self.watchlist or [])
 
     def _demote_candidate(self, symbol: str, reason: str) -> None:
         """Drop a board candidate that failed a hard place gate (candle/macro)."""
@@ -3038,7 +3068,7 @@ class CoreOrchestrator:
     def signal_board(self) -> dict[str, Any]:
         """Summarize current watchlist / trade-candidate signals (top N)."""
         rows = []
-        for w in self.watchlist or []:
+        for w in self._sort_watchlist_by_score(self.watchlist or []):
             slim = self._slim_watch_row(w)
             rows.append(
                 {
@@ -3972,7 +4002,10 @@ class CoreOrchestrator:
                 "risk_per_trade_pct": self.risk.risk_per_trade_pct,
                 "position_leverage": self.risk.leverage,
                 "position_sizing": self.risk.risk_schedule(),
-                "watchlist": [self._slim_watch_row(w) for w in self.watchlist],
+                "watchlist": [
+                    self._slim_watch_row(w)
+                    for w in self._sort_watchlist_by_score(self.watchlist or [])
+                ],
                 "trade_candidates": [
                     self._slim_watch_row(w) for w in self.trade_candidates
                 ],

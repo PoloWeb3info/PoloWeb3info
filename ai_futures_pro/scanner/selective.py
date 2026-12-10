@@ -209,7 +209,8 @@ class SelectiveScanner:
             key=lambda r: (
                 0 if r.get("filter_passed") else 1,
                 0 if r.get("decision") in {"LONG", "SHORT"} else 1,
-                -float(r.get("priority") or r.get("score") or 0),
+                -float(r.get("score") or r.get("setup_score") or 0),
+                -float(r.get("priority") or 0),
             )
         )
         # Deep futures intel only on top actionable lights (weight-sensitive endpoints)
@@ -221,7 +222,8 @@ class SelectiveScanner:
         ranked_for_deep.sort(
             key=lambda r: (
                 0 if r.get("filter_passed") else 1,
-                -float(r.get("priority") or r.get("score") or 0),
+                -float(r.get("score") or r.get("setup_score") or 0),
+                -float(r.get("priority") or 0),
             )
         )
         # Deep enough of the actionable lights so ≥70 setups are not missed
@@ -274,17 +276,20 @@ class SelectiveScanner:
         failed = [r for r in deep_rows if not r.get("filter_passed")]
         passed.sort(
             key=lambda r: (
+                -float(r.get("score") or r.get("setup_score") or 0),
                 0 if r.get("should_trade") else 1,
                 0 if r.get("decision") in {"LONG", "SHORT"} else 1,
                 -float(r.get("priority") or 0),
-                -float(r.get("score") or 0),
             )
         )
         # If too few passed, fill watchlist with best soft-fails (still tagged)
         if len(passed) < self.watchlist_size:
             failed_sorted = sorted(
                 failed,
-                key=lambda r: -float(r.get("priority") or r.get("score") or 0),
+                key=lambda r: (
+                    -float(r.get("score") or r.get("setup_score") or 0),
+                    -float(r.get("priority") or 0),
+                ),
             )
             for r in failed_sorted:
                 if len(passed) >= self.watchlist_size:

@@ -211,7 +211,17 @@ function drawChart(_klines, detail) {
 function renderWatch(list, selected) {
   const ul = $("watch");
   ul.innerHTML = "";
-  (list || []).forEach((w) => {
+  // Top-100 volume universe stays intact; display order = highest setup score first
+  const ordered = [...(list || [])].sort((a, b) => {
+    const sa = Number(a.setup_score ?? a.score ?? 0);
+    const sb = Number(b.setup_score ?? b.score ?? 0);
+    if (sb !== sa) return sb - sa;
+    const ta = a.should_trade || a.selected_for_trade ? 1 : 0;
+    const tb = b.should_trade || b.selected_for_trade ? 1 : 0;
+    if (tb !== ta) return tb - ta;
+    return Number(b.quote_volume || 0) - Number(a.quote_volume || 0);
+  });
+  ordered.forEach((w) => {
     const li = document.createElement("li");
     if (w.symbol === selected) li.classList.add("active");
     const tradeTag = w.selected_for_trade || w.should_trade ? " ★" : "";
