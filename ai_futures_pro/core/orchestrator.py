@@ -2032,6 +2032,26 @@ class CoreOrchestrator:
                     board.get("setup_score") or board.get("score") or 0
                 )
                 if not board.get("should_trade") or deep_score < _MIN:
+                    # Surface candle / entry block so idle isn't a mystery
+                    detail = getattr(self, "detail", None) or {}
+                    td = {}
+                    if isinstance(detail, dict) and str(detail.get("symbol") or "").upper() == sym_n:
+                        td = detail.get("trade_decision") or {}
+                    candle = td.get("candle_entry") if isinstance(td, dict) else None
+                    entry_reason = None
+                    if isinstance(candle, dict):
+                        entry_reason = candle.get("reason") or candle.get("confirm")
+                    if not entry_reason and isinstance(td, dict):
+                        reasons = td.get("reasons") or []
+                        if reasons:
+                            entry_reason = str(reasons[0])
+                    if deep_score >= _MIN and entry_reason:
+                        try:
+                            self._demote_candidate(
+                                sym_n, str(entry_reason)[:120]
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
                     attempts.append(
                         {
                             "ok": True,
@@ -2039,6 +2059,9 @@ class CoreOrchestrator:
                             "reason": "near_miss_not_tradeable_after_deep",
                             "symbol": sym_n,
                             "score": deep_score,
+                            "should_trade": bool(board.get("should_trade")),
+                            "entry_reason": entry_reason,
+                            "classification": board.get("classification"),
                         }
                     )
                     continue
