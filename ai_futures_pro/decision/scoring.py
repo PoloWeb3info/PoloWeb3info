@@ -157,6 +157,16 @@ def _score_price_action_candle(report: dict[str, Any], decision: str) -> dict[st
             raw += 4
             notes.append("momentum_candle")
 
+    # Structure entry candle (CHoCH/BOS) even when classic pattern context unused
+    ms = report.get("market_structure") or report.get("structure") or {}
+    ev = str(ms.get("event") or "").upper().replace(" ", "_")
+    if decision == "LONG" and ("CHOCH_UP" in ev or "BOS_UP" in ev):
+        raw += 12
+        notes.append("structure_entry_long")
+    elif decision == "SHORT" and ("CHOCH_DOWN" in ev or "BOS_DOWN" in ev):
+        raw += 12
+        notes.append("structure_entry_short")
+
     return {"raw": _clamp(raw), "notes": notes}
 
 
@@ -235,8 +245,31 @@ def _score_liquidity(report: dict[str, Any], decision: str) -> dict[str, Any]:
         raw += 20
         notes.append("entry_eligible")
     if liq.get("touch_only_blocked"):
-        raw -= 15
-        notes.append("touch_only_blocked")
+        # Soft penalty — touch without sweep is common; do not keep every
+        # otherwise-aligned setup permanently under the 75 place floor.
+        mtf = report.get("multi_timeframe") or (report.get("layers") or {}).get(
+            "multi_timeframe"
+        ) or {}
+        aligned = (mtf.get("classification") or {}).get("alignment") in {
+            "aligned_trend",
+            "partial_align",
+        }
+        ms = (
+            report.get("market_structure")
+            or report.get("structure")
+            or {}
+        )
+        ev = str(ms.get("event") or "").upper().replace(" ", "_")
+        structure_ok = (
+            (decision == "LONG" and ("CHOCH_UP" in ev or "BOS_UP" in ev))
+            or (decision == "SHORT" and ("CHOCH_DOWN" in ev or "BOS_DOWN" in ev))
+        )
+        if aligned or structure_ok:
+            raw -= 5
+            notes.append("touch_only_soft")
+        else:
+            raw -= 15
+            notes.append("touch_only_blocked")
 
     sweeps = liq.get("sweeps") or []
     if decision == "LONG" and any(

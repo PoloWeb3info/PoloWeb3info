@@ -207,7 +207,7 @@ def candle_entry_quality(
         # Accepted candle / structure confirms
         if reject_buy and zone in {"demand", "compressed", "mid_range"}:
             return {"ok": True, "reason": "rejection_down", "confirm": "rejection_down", "zone": zone}
-        if pname in reclaim_names and (pc.get("usable") or zone in {"demand", "compressed", "mid_range"}):
+        if pname in reclaim_names and zone in {"demand", "compressed", "mid_range"}:
             return {"ok": True, "reason": "reclaim_pattern", "confirm": pname, "zone": zone}
         if bull_sweep and (liq.get("entry_eligible") or recent_hl or pullback):
             return {"ok": True, "reason": "bullish_sweep", "confirm": "bullish_sweep", "zone": zone}
@@ -259,7 +259,7 @@ def candle_entry_quality(
         }
     if reject_sell and zone in {"supply", "compressed", "mid_range"}:
         return {"ok": True, "reason": "rejection_up", "confirm": "rejection_up", "zone": zone}
-    if pname in reclaim_names and (pc.get("usable") or zone in {"supply", "compressed", "mid_range"}):
+    if pname in reclaim_names and zone in {"supply", "compressed", "mid_range"}:
         return {"ok": True, "reason": "reclaim_pattern", "confirm": pname, "zone": zone}
     if bear_sweep and (liq.get("entry_eligible") or recent_lh or pullback):
         return {"ok": True, "reason": "bearish_sweep", "confirm": "bearish_sweep", "zone": zone}
@@ -293,21 +293,27 @@ def _entry_confirmation(report: dict[str, Any], decision: str) -> bool:
     conf_ok = sum(1 for c in confs if c.get("ok"))
     if conf_ok < 3:
         return False
+    candle = candle_entry_quality(report, decision)
+    report["_candle_entry"] = candle
+    if not candle.get("ok"):
+        return False
+    # Real candle confirm supersedes liquidity touch-only soft flag.
+    # (Old order vetoed good Pin/CHoCH entries whenever score was still <75.)
     ai = report.get("ai_score") or report.get("scoring") or {}
     setup_score = _f(ai.get("total") if isinstance(ai, dict) else None)
     if setup_score is None:
         setup_score = _f(report.get("score"), 0.0) or 0.0
     mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
     aligned = mtf.get("alignment") in {"aligned_trend", "partial_align"}
-    # Liquidity touch-alone stays soft only when candle entry quality also passes
     liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
-    if liq.get("touch_only_blocked") and setup_score < THRESHOLDS["qualified_setup_min"]:
+    if (
+        liq.get("touch_only_blocked")
+        and not aligned
+        and conf_ok < 5
+        and setup_score < THRESHOLDS["qualified_setup_min"]
+    ):
         return False
-    if liq.get("touch_only_blocked") and not aligned and conf_ok < 5:
-        return False
-    candle = candle_entry_quality(report, decision)
-    report["_candle_entry"] = candle
-    return bool(candle.get("ok"))
+    return True
 
 
 def _estimate_rr_and_invalidation(
@@ -446,8 +452,10 @@ def build_trade_decision(
         report, decision, plan=plan, risk=risk
     )
     reasons = _build_reasons(report, decision, market_trend)
-    if not entry_ok and candle.get("reason"):
+    if not entry_ok and candle.get("ok") is False and candle.get("reason"):
         reasons = ([f"Entry blocked: {candle.get('reason')}"] + reasons)[:8]
+    elif entry_ok and candle.get("confirm"):
+        reasons = ([f"Entry candle: {candle.get('confirm')}"] + reasons)[:8]
 
     # Tradeable only for Strong/Qualified + side + entry confirmation
     tradeable_band = bool(band.get("tradeable"))
