@@ -297,17 +297,19 @@ class SelectiveScanner:
         # Trade candidates: hard filter pass, or ≥75 soft-only fail with should_trade
         from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
 
-        trade_pool = [
-            r
-            for r in watchlist
-            if r.get("filter_passed")
-            or (
-                float(r.get("score") or 0) >= MIN_TRADE_SCORE
-                and r.get("decision") in {"LONG", "SHORT"}
-                and bool(r.get("should_trade"))
-                and not list((r.get("market_filters") or {}).get("hard_failed") or [])
-            )
-        ]
+        trade_pool = []
+        for r in watchlist:
+            hard_failed = list((r.get("market_filters") or {}).get("hard_failed") or [])
+            score = float(r.get("score") or r.get("setup_score") or 0)
+            sided = r.get("decision") in {"LONG", "SHORT"}
+            score_ok = score >= MIN_TRADE_SCORE and sided
+            # Passed filters, or ≥75 with no hard fails (soft-only miss is OK)
+            if r.get("filter_passed") or (score_ok and not hard_failed):
+                if score_ok and not r.get("should_trade") and not hard_failed:
+                    r = dict(r)
+                    r["should_trade"] = True
+                    r["trade_ready"] = True
+                trade_pool.append(r)
         selection = select_trade_candidates(
             trade_pool, max_candidates=self.max_trade_candidates
         )
@@ -385,6 +387,14 @@ class SelectiveScanner:
                 tw["should_trade"] = False
             else:
                 item["filter_soft_only_fail"] = True
+                # Soft miss alone must not veto a Qualified ≥75 LONG/SHORT
+                if item.get("decision") in {"LONG", "SHORT"}:
+                    item["should_trade"] = True
+                    item["trade_ready"] = True
+                    tw["should_trade"] = True
+                    why = list(tw.get("why") or [])
+                    why.append("soft_filter_miss_score_ge_75_keeps_trade")
+                    tw["why"] = why
             tw["why_not"] = reasons
             item["trade_worthiness"] = tw
         return item

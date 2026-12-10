@@ -530,28 +530,57 @@ class CoreOrchestrator:
                 "watchlist_size": existing,
                 "last_scan": dict(self.last_scan or {}),
             }
+        # Merge ticker order with prior analyzed rows — never flash WAIT/0 over real scores.
+        with self._lock:
+            prior = {
+                str(w.get("symbol") or "").upper(): dict(w)
+                for w in (self.watchlist or [])
+                if w.get("symbol")
+            }
+            prior_cands = list(self.trade_candidates or [])
+            prior_scan = dict(self.last_scan or {})
         rows = []
         for row in universe[: self.settings.watchlist_size]:
+            sym = str(row.get("symbol") or "").upper()
             qv = float(row.get("quote_volume") or 0)
-            rows.append(
-                {
-                    "symbol": row.get("symbol"),
-                    "decision": "WAIT",
-                    "score": 0.0,
-                    "priority": round(qv / 1e9, 6),
-                    "last_close": float(row.get("last") or 0),
-                    "quote_volume": row.get("quote_volume"),
-                    "change_pct": row.get("change_pct"),
-                    "should_trade": False,
-                    "selected_for_trade": False,
-                    "filter_passed": False,
-                    "pass": "ticker_seed",
-                    "watchlist_soft_fill": True,
-                    "reasons": ["ticker_seed"],
-                }
-            )
+            prev = prior.get(sym)
+            if prev and str(prev.get("pass") or "") != "ticker_seed":
+                merged = dict(prev)
+                merged["quote_volume"] = row.get("quote_volume")
+                if row.get("change_pct") is not None:
+                    merged["change_pct"] = row.get("change_pct")
+                if row.get("last") is not None:
+                    merged["last_close"] = float(row.get("last") or merged.get("last_close") or 0)
+                merged["scan_refreshing"] = True
+                rows.append(merged)
+            else:
+                rows.append(
+                    {
+                        "symbol": sym,
+                        "decision": "WAIT",
+                        "score": 0.0,
+                        "setup_score": 0.0,
+                        "priority": round(qv / 1e9, 6),
+                        "last_close": float(row.get("last") or 0),
+                        "quote_volume": row.get("quote_volume"),
+                        "change_pct": row.get("change_pct"),
+                        "should_trade": False,
+                        "selected_for_trade": False,
+                        "filter_passed": False,
+                        "pass": "ticker_seed",
+                        "watchlist_soft_fill": True,
+                        "scan_refreshing": True,
+                        "reasons": ["ticker_seed"],
+                    }
+                )
+        kept_analyzed = sum(
+            1 for w in rows if str(w.get("pass") or "") not in {"ticker_seed", ""}
+        )
         with self._lock:
             self.watchlist = rows
+            # Keep prior trade candidates visible until background full scan finishes
+            if prior_cands and not self.trade_candidates:
+                self.trade_candidates = prior_cands
             if not self.selected and rows:
                 self.selected = rows[0]["symbol"]
             self.last_scan = {
@@ -562,14 +591,19 @@ class CoreOrchestrator:
                 "step": "5.1",
                 "universe_size": len(universe),
                 "eligible_pairs": len(universe),
-                "scanned": 0,
-                "deep_scanned": 0,
+                "scanned": int(prior_scan.get("scanned") or prior_scan.get("light_analyzed") or 0),
+                "light_analyzed": int(prior_scan.get("light_analyzed") or 0),
+                "deep_scanned": int(prior_scan.get("deep_scanned") or 0),
                 "watchlist_size": len(rows),
-                "actionable": 0,
-                "trade_candidates": [],
-                "idle": True,
-                "seed_only": True,
-                "rule": "ticker_seed_fast_pair_list",
+                "actionable": int(prior_scan.get("actionable") or kept_analyzed),
+                "trade_candidates": [
+                    c.get("symbol") for c in (self.trade_candidates or []) if c.get("symbol")
+                ],
+                "idle": bool(prior_scan.get("idle", True)),
+                "seed_only": kept_analyzed == 0,
+                "refreshing": True,
+                "kept_analyzed": kept_analyzed,
+                "rule": "ticker_seed_merge_keep_scores",
             }
             last = dict(self.last_scan)
         self.bus.publish("scan_complete", last)
@@ -715,7 +749,13 @@ class CoreOrchestrator:
                 return self.refresh_scan(trigger=f"fallback:{trigger}", mode="full")
 
             def _bg() -> None:
-                if not self._deep_scan_lock.acquire(blocking=False):
+                # Wait briefly if another deep scan is mid-flight so Scan click
+                # still refreshes scores instead of silently no-oping.
+                got = self._deep_scan_lock.acquire(blocking=True, timeout=90.0)
+                if not got:
+                    self.audit.log_action(
+                        "scan_bg_skipped_lock_timeout", {"trigger": trigger}
+                    )
                     return
                 try:
                     self.refresh_scan(trigger=f"bg:{trigger}", mode="full")
@@ -827,6 +867,8 @@ class CoreOrchestrator:
                 "trade_candidates": list(result.trade_candidates or []),
                 "selection": sel,
                 "idle": bool(sel.get("idle")),
+                "refreshing": False,
+                "seed_only": False,
                 "schedule": {
                     "scan_interval_sec": self.policy.scan_interval_sec,
                     "mode": "candle_close_event_interval",
@@ -2128,6 +2170,12 @@ class CoreOrchestrator:
                     )
                 # Heal paper/ghost locals so correlate/gates match exchange
                 self.broker.replace_open_positions(positions)
+                try:
+                    self.trade_history.reconcile_flat_exchange(
+                        {str(p.get("symbol") or "").upper() for p in positions}
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             except Exception:  # noqa: BLE001
                 with self._lock:
                     positions = self.broker.open_positions_dicts()

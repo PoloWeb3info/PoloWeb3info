@@ -2158,7 +2158,7 @@ $("scanBtn").onclick = async () => {
     btn.disabled = true;
     btn.textContent = "Scanning…";
   }
-  if ($("scanMeta")) $("scanMeta").textContent = "Scanning market…";
+  if ($("scanMeta")) $("scanMeta").textContent = "Scan queued · keeping prior scores…";
   try {
     const scan = await api("/api/scan", { method: "POST", body: "{}" });
     if (scan && Array.isArray(scan.watchlist) && scan.watchlist.length) {
@@ -2166,10 +2166,30 @@ $("scanBtn").onclick = async () => {
       renderTradeCandidates(scan.trade_candidates || [], window.__afpSelected || "");
       if ($("scanMeta")) {
         const ls = scan.last_scan || {};
-        $("scanMeta").textContent = `5.1 · ${ls.trigger || "manual"} · top ${scan.watchlist.length} · trade ${(scan.trade_candidates || []).length}`;
+        const kept = ls.kept_analyzed != null ? ` · kept ${ls.kept_analyzed}` : "";
+        const ref = ls.refreshing ? " · refreshing…" : "";
+        $("scanMeta").textContent = `5.1 · ${ls.trigger || "manual"}${kept}${ref} · top ${scan.watchlist.length} · trade ${(scan.trade_candidates || []).length}`;
       }
     }
     await refresh();
+    // Poll until background deep scan replaces the fast merge snapshot
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const st = await api("/api/state");
+      const ls = (st && st.last_scan) || {};
+      if (!ls.refreshing && !ls.seed_only && (ls.light_analyzed || 0) > 0) {
+        renderWatch(st.watchlist || [], st.selected || "");
+        renderTradeCandidates(st.trade_candidates || [], st.selected || "");
+        renderSignalBoard(st);
+        if ($("scanMeta")) {
+          $("scanMeta").textContent = `5.1 · ${ls.trigger || "manual"} · light ${ls.light_analyzed || 0} · deep ${ls.deep_scanned || 0} · top ${(st.watchlist || []).length}`;
+        }
+        break;
+      }
+      if ($("scanMeta") && ls.refreshing) {
+        $("scanMeta").textContent = `Deep scan running… light ${ls.light_analyzed || "—"} · deep ${ls.deep_scanned || "—"}`;
+      }
+    }
   } catch (e) {
     if ($("scanMeta")) $("scanMeta").textContent = `Scan failed · ${e.message || e}`;
   } finally {

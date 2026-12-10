@@ -345,6 +345,49 @@ class TradeHistoryStore:
             self._persist()
             return deepcopy(row)
 
+    def reconcile_flat_exchange(
+        self, exchange_symbols: set[str] | list[str]
+    ) -> dict[str, Any]:
+        """Close local history rows still 'open' when exchange has no position.
+
+        Does not invent PnL — marks flat reconcile at entry (0 delta) so ghost
+        opens stop inflating open_count / UI loss narratives.
+        """
+        live = {str(s).upper() for s in (exchange_symbols or []) if s}
+        closed: list[str] = []
+        with self._lock:
+            for row in self.trades:
+                if row.get("status") != "open":
+                    continue
+                sym = str(row.get("symbol") or "").upper()
+                if not sym or sym in live:
+                    continue
+                pid = str(row.get("position_id") or "")
+                entry = _f(row.get("entry_price"))
+                # Inline close without fees/pnl inflation
+                row["exit_price"] = entry
+                row["closed_at"] = time.time()
+                row["status"] = "closed"
+                row["qty"] = 0.0
+                row["trade_outcome"] = "breakeven"
+                row["close_reason"] = "exchange_flat_reconcile"
+                row["fills_invented"] = False
+                row.setdefault("partials", []).append(
+                    {
+                        "ts": time.time(),
+                        "exit_price": entry,
+                        "closed_qty": 0.0,
+                        "realized_pnl_delta": 0.0,
+                        "fee": 0.0,
+                        "reason": "exchange_flat_reconcile",
+                        "final": True,
+                    }
+                )
+                closed.append(pid or sym)
+            if closed:
+                self._persist()
+        return {"ok": True, "closed_ghosts": closed, "count": len(closed)}
+
     def list_trades(
         self, *, limit: int = 100, status: str | None = None
     ) -> list[dict[str, Any]]:
