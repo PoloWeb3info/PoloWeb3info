@@ -1200,17 +1200,56 @@ pre {
 .aa-chart-head h3 {
   margin: 0;
 }
-.aa-live-chart {
+.aa-live-chart-wrap {
+  position: relative;
   width: 100%;
-  height: 420px;
   border: 1px solid var(--line);
   background: #0f1419;
   overflow: hidden;
 }
+.aa-live-chart {
+  width: 100%;
+  height: 420px;
+  background: #0f1419;
+}
+.aa-chart-hud {
+  position: absolute;
+  top: .55rem;
+  left: .55rem;
+  right: .55rem;
+  z-index: 3;
+  pointer-events: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  max-width: 92%;
+}
+.aa-chart-hud .hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .22rem .5rem;
+  border-radius: 4px;
+  font-size: .72rem;
+  font-weight: 650;
+  letter-spacing: .02em;
+  background: rgba(12, 16, 22, 0.82);
+  border: 1px solid rgba(255,255,255,0.12);
+  color: #e8eef5;
+  backdrop-filter: blur(4px);
+}
+.aa-chart-hud .hud-pill.long { border-color: rgba(38,166,154,.55); color: #7dfff0; }
+.aa-chart-hud .hud-pill.short { border-color: rgba(239,83,80,.55); color: #ffb4b0; }
+.aa-chart-hud .hud-pill.ready { background: rgba(15,122,69,.88); border-color: #26c281; }
+.aa-chart-hud .hud-pill.wait { color: #f0d48a; }
+.aa-chart-hud .hud-pill.muted { font-weight: 500; color: #b7c2ce; }
 .aa-chart-legend {
   margin: .4rem 0 0;
   font-size: .78rem;
   line-height: 1.45;
+}
+.market-live-chart {
+  margin: .85rem 0 1rem;
 }
 .signal-ready-summary {
   margin: .2rem 0 .55rem;

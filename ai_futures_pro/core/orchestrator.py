@@ -3494,6 +3494,21 @@ class CoreOrchestrator:
                 )
         except Exception:  # noqa: BLE001
             pass
+        # Live Analysis Chart needs candles even when cached detail skipped
+        # a full refresh (empty self.klines → blank chart / no overlays).
+        if target and len(klines) < 20:
+            try:
+                fetched = self.market_data.klines(
+                    target, self.settings.primary_timeframe, 120
+                )
+                if fetched:
+                    klines = list(fetched[-120:])
+                    with self._lock:
+                        # Keep in sync for subsequent Analysis opens
+                        if (self.selected or "").upper() == target or not self.klines:
+                            self.klines = list(klines)
+            except Exception:  # noqa: BLE001
+                pass
         page = build_ai_analysis_page(
             detail,
             symbol=target or selected,

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=22" />
+  <link rel="stylesheet" href="/static/app.css?v=23" />
 </head>
 <body>
   <div id="login" class="panel login">
@@ -120,7 +120,18 @@
         </div>
         <div class="tv-wrap">
           <div id="tvChart" class="tv-chart"></div>
-          <p class="muted tv-note">TradingView chart · Binance USDT-M perpetual · open Analysis for AI overlay chart</p>
+          <p class="muted tv-note">TradingView reference · AI analysis overlays are on the live chart below</p>
+        </div>
+        <div class="aa-section aa-live-chart-section market-live-chart">
+          <div class="aa-chart-head">
+            <h3>Live Analysis Chart</h3>
+            <p id="mktChartMeta" class="muted">Engine candles + Entry / SL / TP / structure</p>
+          </div>
+          <div class="aa-live-chart-wrap">
+            <div id="mktLiveChart" class="aa-live-chart" role="img" aria-label="Market live analysis chart"></div>
+            <div id="mktChartHud" class="aa-chart-hud" aria-live="polite"></div>
+          </div>
+          <div id="mktChartLegend" class="aa-chart-legend muted"></div>
         </div>
         <div id="marketSignalReady" class="signal-ready-card muted" aria-label="How signal becomes ready"></div>
         <div id="decision" class="decision"></div>
@@ -152,9 +163,12 @@
           <div class="aa-section aa-live-chart-section">
             <div class="aa-chart-head">
               <h3>Live Analysis Chart</h3>
-              <p id="aaChartMeta" class="muted">Candles + entry / SL / TP / EMA from engine</p>
+              <p id="aaChartMeta" class="muted">Candles + entry / SL / TP / EMA / structure from engine</p>
             </div>
-            <div id="aaLiveChart" class="aa-live-chart" role="img" aria-label="Live analysis candlestick chart"></div>
+            <div class="aa-live-chart-wrap">
+              <div id="aaLiveChart" class="aa-live-chart" role="img" aria-label="Live analysis candlestick chart"></div>
+              <div id="aaChartHud" class="aa-chart-hud" aria-live="polite"></div>
+            </div>
             <div id="aaChartLegend" class="aa-chart-legend muted"></div>
           </div>
 
@@ -684,7 +698,7 @@
   </div>
 </div>
   <script src="https://s3.tradingview.com/tv.js"></script>
-  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script src="/static/app.js?v=57"></script>
+  <script src="/static/lightweight-charts.standalone.js?v=1"></script>
+  <script src="/static/app.js?v=58"></script>
 </body>
 </html>

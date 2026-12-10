@@ -78,6 +78,8 @@ def test_live_chart_and_signal_ready_from_klines():
     assert page["live_chart"]["bars"][0]["open"] == 100.0
     assert page["live_chart"]["overlays"]["entry"] == 107.0
     assert page["live_chart"]["overlays"]["stop"] == 109.5
+    assert page["live_chart"]["overlays"]["decision"] in {"SHORT", "WAIT"}
+    assert "marker_text" in page["live_chart"]["overlays"]
     sr = page["signal_ready"]
     assert sr["ready"] is False
     assert sr["total"] >= 10

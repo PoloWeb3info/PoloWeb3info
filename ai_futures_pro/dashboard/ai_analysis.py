@@ -867,6 +867,16 @@ def _chart_overlays(
         if px is not None:
             emas.append({"label": key.upper(), "price": px})
 
+    decision = str(
+        (report.get("trade_decision") or {}).get("decision")
+        or report.get("decision")
+        or "WAIT"
+    ).upper()
+    structure_event = str(ms.get("event") or ms.get("last_event") or "") or None
+    findings = _build_findings(report)[:6]
+    candle = td.get("candle_entry") or report.get("candle_entry") or {}
+    gates = candle.get("gates") if isinstance(candle.get("gates"), dict) else {}
+
     return {
         "entry": entry,
         "stop": stop,
@@ -875,9 +885,27 @@ def _chart_overlays(
         "zone": str(loc.get("zone") or pc.get("zone") or "unknown"),
         "near_supply": bool(loc.get("near_supply")),
         "near_demand": bool(loc.get("near_demand")),
-        "structure_event": str(ms.get("event") or ms.get("last_event") or "") or None,
+        "structure_event": structure_event,
         "structure_bias": str(ms.get("bias") or "") or None,
         "last_close": _f(report.get("last_close")),
+        "decision": decision if decision in {"LONG", "SHORT", "WAIT"} else "WAIT",
+        "should_trade": bool(
+            td.get("should_trade")
+            if td.get("should_trade") is not None
+            else report.get("should_trade")
+        ),
+        "setup_score": _f(report.get("setup_score"))
+        or _f((report.get("ai_score") or {}).get("total")),
+        "findings": findings,
+        "gates": {
+            "pullback_zone": bool(gates.get("pullback_zone")),
+            "pressure_fade": bool(gates.get("pressure_fade")),
+            "candle_confirm": bool(gates.get("candle_confirm") or candle.get("ok")),
+        },
+        "marker_text": (
+            f"{decision}"
+            + (f" · {structure_event.replace('_', ' ')}" if structure_event else "")
+        ),
     }
 
 
