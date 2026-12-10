@@ -3797,10 +3797,25 @@ class CoreOrchestrator:
                     "rule": "place_only_with_1d_agree_not_counter_trend",
                     "scan_score": scan_score or None,
                 }
+            # Candle confirmation gate — block HH/supply Marubozu chase even if
+            # scan board score ≥75 (that soft path was the lose-chance entry).
+            from ai_futures_pro.decision.trade_decision import candle_entry_quality
+
+            candle = td.get("candle_entry") or candle_entry_quality(rep, side_u)
+            if not candle.get("ok"):
+                return {
+                    "ok": False,
+                    "error": "candle_entry_not_confirmed",
+                    "candle_entry": candle,
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "need_pullback_rejection_or_demand_not_hh_marubozu",
+                    "scan_score": scan_score or None,
+                }
             if not (
                 td.get("should_trade")
                 or worth.get("should_trade")
-                or scan_entry_ok
+                or (scan_entry_ok and candle.get("ok"))
             ):
                 return {
                     "ok": False,

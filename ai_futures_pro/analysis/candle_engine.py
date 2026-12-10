@@ -198,11 +198,36 @@ def analyze_symbol(
         )
     )
 
-    # Candle psychology aligned
-    if psychology.get("rejection_down") or (psychology.get("momentum") and bullish_candle):
+    # Candle psychology: rejection / demand-side momentum only — not supply Marubozu chase
+    near_demand = bool(zones.get("near_demand"))
+    near_supply = bool(zones.get("near_supply"))
+    if psychology.get("rejection_down") or (
+        psychology.get("momentum") and bullish_candle and near_demand and not near_supply
+    ):
         confs.append(Confirmation("candle_bull", True, str(psychology)))
-    elif psychology.get("rejection_up") or (psychology.get("momentum") and not bullish_candle):
+    elif psychology.get("rejection_up") or (
+        psychology.get("momentum")
+        and not bullish_candle
+        and near_supply
+        and not near_demand
+    ):
         confs.append(Confirmation("candle_bear", True, str(psychology)))
+    elif psychology.get("momentum") and bullish_candle and near_supply:
+        confs.append(
+            Confirmation(
+                "candle",
+                False,
+                "momentum_at_supply_chase_not_entry_confirm",
+            )
+        )
+    elif psychology.get("momentum") and (not bullish_candle) and near_demand:
+        confs.append(
+            Confirmation(
+                "candle",
+                False,
+                "momentum_at_demand_chase_not_entry_confirm",
+            )
+        )
     else:
         confs.append(Confirmation("candle", False, str(psychology)))
 

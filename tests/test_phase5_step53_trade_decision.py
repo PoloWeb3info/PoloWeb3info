@@ -27,7 +27,11 @@ def test_output_schema_shape_example_contract():
             "score": 88,
             "ai_score": {"total": 88},
             "last_close": 3500.0,
-            "market_structure": {"bias": "bullish"},
+            "market_structure": {
+                "bias": "bullish",
+                "event": "CHoCH_up",
+                "labels": ["HH", "HL", "HL"],
+            },
             "confirmations": [{"ok": True}] * 3,
             "liquidity": {
                 "entry_eligible": True,
@@ -35,8 +39,31 @@ def test_output_schema_shape_example_contract():
             },
             "volume": {"rel_volume": 1.5},
             "order_flow": {"buy_pressure": True},
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_down": True},
+                "pattern_context": {
+                    "usable": True,
+                    "bias": "bull",
+                    "zone": "demand",
+                    "zone_aligned": True,
+                    "primary": {"name": "Bullish Engulfing", "side": "bull"},
+                },
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bull",
+                "zone": "demand",
+                "zone_aligned": True,
+                "primary": {"name": "Bullish Engulfing", "side": "bull"},
+            },
             "multi_timeframe": {
-                "classification": {"alignment": "aligned_trend", "opportunity": "LONG"}
+                "classification": {
+                    "alignment": "aligned_trend",
+                    "opportunity": "LONG",
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback", "15M CHoCH_up"],
+                }
             },
             "technical": {"indicators": {"atr14": 35.0}},
             "risk_class": "standard",
@@ -66,6 +93,70 @@ def test_output_schema_shape_example_contract():
     assert td["classification"] == "strong_setup_candidate"
     assert td["should_trade"] is True
     assert td["threshold_type"] == "initial_pending_backtest"
+
+
+def test_hh_supply_marubozu_not_entry_confirm():
+    from ai_futures_pro.decision.trade_decision import candle_entry_quality
+
+    chase = candle_entry_quality(
+        {
+            "decision": "LONG",
+            "structure": {
+                "bias": "bullish",
+                "event": "BOS_up",
+                "trend_state": "continuation_bullish",
+                "labels": ["HL", "HH", "HL", "HH"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bull",
+                "zone": "supply",
+                "zone_aligned": False,
+                "primary": {"name": "Marubozu", "side": "bull"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "supply", "near_supply": True},
+                "psychology": {"momentum": True, "rejection_down": False},
+                "anatomy": {"side": "bull", "rejection_down": False},
+            },
+            "liquidity": {"entry_eligible": False, "touch_only_blocked": True, "sweeps": []},
+        },
+        "LONG",
+    )
+    assert chase["ok"] is False
+    assert chase["reason"] == "long_chase_hh_supply"
+
+    good = candle_entry_quality(
+        {
+            "decision": "LONG",
+            "structure": {
+                "bias": "bullish",
+                "event": "CHoCH_up",
+                "labels": ["HH", "HL", "HL"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bull",
+                "zone": "demand",
+                "zone_aligned": True,
+                "primary": {"name": "Bullish Engulfing", "side": "bull"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_down": True},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback", "15M CHoCH_up"],
+                }
+            },
+            "liquidity": {"entry_eligible": True, "sweeps": [{"side": "bullish_sweep"}]},
+        },
+        "LONG",
+    )
+    assert good["ok"] is True
+    assert good["confirm"] in {"rejection_down", "Bullish Engulfing", "bullish_sweep", "CHOCH_UP"}
 
 
 def test_watch_and_no_trade_not_should_trade():

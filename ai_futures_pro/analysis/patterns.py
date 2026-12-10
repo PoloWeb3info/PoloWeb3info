@@ -229,14 +229,24 @@ def score_pattern_context(
         score -= 20
         reasons.append("htf_against")
 
-    # Usable only when pattern + at least zone OR volume, and not fighting HTF hard
+    # Momentum-only (Marubozu) at the wrong zone is a chase — not usable.
+    primary_name = str(primary.name or "")
+    momentum_chase = primary_name in {"Marubozu", "Three Soldiers", "Three Crows"}
+    # Usable: pattern + zone aligned (or mid_range with non-chase), volume helps but
+    # cannot alone green-light a supply Marubozu / demand bear pattern.
     usable = (
         bias in {"bull", "bear"}
         and score >= 55
-        and (zone_ok or vol_ok)
+        and (
+            zone_ok
+            or (zone == "mid_range" and vol_ok and not momentum_chase)
+        )
         and not (htf in {"up", "bull", "bullish"} and bias == "bear" and not zone_ok)
         and not (htf in {"down", "bear", "bearish"} and bias == "bull" and not zone_ok)
+        and not (momentum_chase and not zone_ok)
     )
+    if momentum_chase and not zone_ok:
+        reasons.append("momentum_chase_zone_against")
 
     return {
         "usable": usable,

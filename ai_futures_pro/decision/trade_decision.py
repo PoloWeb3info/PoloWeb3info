@@ -106,6 +106,152 @@ def _market_trend(report: dict[str, Any]) -> str:
     return "UNKNOWN"
 
 
+def candle_entry_quality(
+    report: dict[str, Any], decision: str
+) -> dict[str, Any]:
+    """Which 15m candle confirmation allows entry — blocks HH/supply chase.
+
+    Accept LONG only with pullback / rejection / demand context — not Marubozu
+    continuation into a higher-high supply zone (common lose chase).
+    """
+    if decision not in {"LONG", "SHORT"}:
+        return {"ok": False, "reason": "no_side", "confirm": None}
+
+    beh = (
+        report.get("candle_behavior")
+        or ((report.get("layers") or {}).get("candle_behavior") or {})
+    )
+    pc = report.get("pattern_context") or beh.get("pattern_context") or {}
+    loc = beh.get("location") or {}
+    zone = str(loc.get("zone") or pc.get("zone") or "unknown").lower()
+    anat = beh.get("anatomy") or report.get("anatomy") or {}
+    psy = beh.get("psychology") or {}
+    ms = (
+        report.get("market_structure")
+        or report.get("structure")
+        or ((report.get("layers") or {}).get("price_action") or {}).get("structure")
+        or {}
+    )
+    labels = [str(x).upper() for x in (ms.get("labels") or [])[-6:]]
+    event = str(ms.get("event") or ms.get("structure_event") or "").upper()
+    trend_state = str(ms.get("trend_state") or "").lower()
+    primary = (pc.get("primary") or {}) if isinstance(pc, dict) else {}
+    pname = str(primary.get("name") or "")
+    mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
+    gates = mtf.get("gates") or {}
+    h1_setup = str(gates.get("setup_1h") or "")
+    pullback = h1_setup == "pullback" or bool(
+        (mtf.get("narrative") and any("Pullback" in str(x) for x in (mtf.get("narrative") or [])))
+    )
+    recent_hl = "HL" in labels[-3:]
+    recent_lh = "LH" in labels[-3:]
+    recent_hh = labels[-1:] == ["HH"] or (
+        "HH" in labels[-2:] and trend_state.startswith("continuation")
+    )
+    recent_ll = labels[-1:] == ["LL"] or (
+        "LL" in labels[-2:] and trend_state.startswith("continuation")
+    )
+    liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
+    sweeps = liq.get("sweeps") or []
+    bull_sweep = any(s.get("side") == "bullish_sweep" for s in sweeps)
+    bear_sweep = any(s.get("side") == "bearish_sweep" for s in sweeps)
+    reject_buy = bool(psy.get("rejection_down") or anat.get("rejection_down"))
+    reject_sell = bool(psy.get("rejection_up") or anat.get("rejection_up"))
+    momentum_name = pname in {"Marubozu", "Three Soldiers", "Three Crows"}
+    reclaim_names = {
+        "Bullish Engulfing",
+        "Bearish Engulfing",
+        "Hammer",
+        "Shooting Star",
+        "Pin Bar",
+        "Morning Star",
+        "Evening Star",
+    }
+
+    if decision == "LONG":
+        if zone == "supply" and (momentum_name or recent_hh):
+            return {
+                "ok": False,
+                "reason": "long_chase_hh_supply",
+                "confirm": pname or event or zone,
+                "zone": zone,
+                "labels": labels,
+                "pattern": pname,
+            }
+        if pc.get("zone_aligned") is False and momentum_name:
+            return {
+                "ok": False,
+                "reason": "long_marubozu_zone_against",
+                "confirm": pname,
+                "zone": zone,
+            }
+        # Accepted candle / structure confirms
+        if reject_buy and zone in {"demand", "compressed", "mid_range"}:
+            return {"ok": True, "reason": "rejection_down", "confirm": "rejection_down", "zone": zone}
+        if pname in reclaim_names and (pc.get("usable") or zone in {"demand", "compressed", "mid_range"}):
+            return {"ok": True, "reason": "reclaim_pattern", "confirm": pname, "zone": zone}
+        if bull_sweep and (liq.get("entry_eligible") or recent_hl or pullback):
+            return {"ok": True, "reason": "bullish_sweep", "confirm": "bullish_sweep", "zone": zone}
+        if event in {"CHOCH_UP", "BOS_UP"} and (pullback or recent_hl) and zone != "supply":
+            return {
+                "ok": True,
+                "reason": "structure_after_pullback",
+                "confirm": event,
+                "zone": zone,
+            }
+        if zone == "demand" and (pc.get("usable") or reject_buy):
+            return {"ok": True, "reason": "demand_zone_entry", "confirm": pname or "demand", "zone": zone}
+        return {
+            "ok": False,
+            "reason": "long_no_entry_candle_confirm",
+            "confirm": pname or event or None,
+            "zone": zone,
+            "labels": labels,
+            "need": "pullback_hl_or_rejection_or_demand_not_hh_marubozu",
+        }
+
+    # SHORT
+    if zone == "demand" and (momentum_name or recent_ll):
+        return {
+            "ok": False,
+            "reason": "short_chase_ll_demand",
+            "confirm": pname or event or zone,
+            "zone": zone,
+            "labels": labels,
+            "pattern": pname,
+        }
+    if pc.get("zone_aligned") is False and momentum_name:
+        return {
+            "ok": False,
+            "reason": "short_marubozu_zone_against",
+            "confirm": pname,
+            "zone": zone,
+        }
+    if reject_sell and zone in {"supply", "compressed", "mid_range"}:
+        return {"ok": True, "reason": "rejection_up", "confirm": "rejection_up", "zone": zone}
+    if pname in reclaim_names and (pc.get("usable") or zone in {"supply", "compressed", "mid_range"}):
+        return {"ok": True, "reason": "reclaim_pattern", "confirm": pname, "zone": zone}
+    if bear_sweep and (liq.get("entry_eligible") or recent_lh or pullback):
+        return {"ok": True, "reason": "bearish_sweep", "confirm": "bearish_sweep", "zone": zone}
+    if event in {"CHOCH_DOWN", "BOS_DOWN"} and (pullback or recent_lh) and zone != "demand":
+        return {
+            "ok": True,
+            "reason": "structure_after_pullback",
+            "confirm": event,
+            "zone": zone,
+        }
+    if zone == "supply" and (pc.get("usable") or reject_sell):
+        return {"ok": True, "reason": "supply_zone_entry", "confirm": pname or "supply", "zone": zone}
+    return {
+        "ok": False,
+        "reason": "short_no_entry_candle_confirm",
+        "confirm": pname or event or None,
+        "zone": zone,
+        "labels": labels,
+        "need": "pullback_lh_or_rejection_or_supply_not_ll_marubozu",
+    }
+
+
 def _entry_confirmation(report: dict[str, Any], decision: str) -> bool:
     if decision not in {"LONG", "SHORT"}:
         return False
@@ -122,15 +268,16 @@ def _entry_confirmation(report: dict[str, Any], decision: str) -> bool:
     if setup_score is None:
         setup_score = _f(report.get("score"), 0.0) or 0.0
     mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
-    aligned = mtf.get("alignment") in {"aligned_trend", "partial_align", "counter_trend"}
-    # Liquidity touch-alone is a soft warning — do not veto qualified (≥75) setups
-    # that already have multi-confirm + MTF context (user rule: score≥75 → signal).
+    aligned = mtf.get("alignment") in {"aligned_trend", "partial_align"}
+    # Liquidity touch-alone stays soft only when candle entry quality also passes
     liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
     if liq.get("touch_only_blocked") and setup_score < THRESHOLDS["qualified_setup_min"]:
         return False
     if liq.get("touch_only_blocked") and not aligned and conf_ok < 5:
         return False
-    return True
+    candle = candle_entry_quality(report, decision)
+    report["_candle_entry"] = candle
+    return bool(candle.get("ok"))
 
 
 def _estimate_rr_and_invalidation(
@@ -254,11 +401,16 @@ def build_trade_decision(
 
     band = classify_setup_score(setup_score)
     market_trend = _market_trend(report)
+    candle = candle_entry_quality(report, decision)
     entry_ok = _entry_confirmation(report, decision)
+    # Prefer the quality dict produced inside _entry_confirmation when present
+    candle = report.get("_candle_entry") or candle
     rr, invalidation = _estimate_rr_and_invalidation(
         report, decision, plan=plan, risk=risk
     )
     reasons = _build_reasons(report, decision, market_trend)
+    if not entry_ok and candle.get("reason"):
+        reasons = ([f"Entry blocked: {candle.get('reason')}"] + reasons)[:8]
 
     # Tradeable only for Strong/Qualified + side + entry confirmation
     tradeable_band = bool(band.get("tradeable"))
@@ -286,6 +438,7 @@ def build_trade_decision(
         "classification": band["id"],
         "classification_label": band["label"],
         "should_trade": should_trade,
+        "candle_entry": candle,
         "thresholds": dict(THRESHOLDS),
         "threshold_type": "initial_pending_backtest",
         "step": "5.3",
