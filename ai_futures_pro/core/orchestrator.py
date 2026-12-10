@@ -1853,11 +1853,45 @@ class CoreOrchestrator:
                     }
                 )
                 continue
+            # Deep refresh is authority: only place when still tradeable with side.
+            # Prevents light ≥70 candidates from hitting wait_only after demote.
+            board_now = next(
+                (
+                    w
+                    for w in (self.watchlist or [])
+                    if str(w.get("symbol") or "").upper() == sym
+                ),
+                {},
+            )
+            deep_side = str(board_now.get("decision") or "").upper()
+            deep_score = float(
+                board_now.get("setup_score") or board_now.get("score") or score or 0
+            )
+            if (
+                not board_now.get("should_trade")
+                or deep_side not in {"LONG", "SHORT"}
+                or deep_score < MIN_TRADE_SCORE
+            ):
+                attempts.append(
+                    {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "not_tradeable_after_deep_refresh",
+                        "symbol": sym,
+                        "score": deep_score,
+                        "should_trade": bool(board_now.get("should_trade")),
+                        "entry_reason": board_now.get("entry_reason")
+                        or board_now.get("place_blocked_reason"),
+                        "classification": board_now.get("classification"),
+                        "note": "Need signal + pullback confirmation before place",
+                    }
+                )
+                continue
             placed = self.paper_place_selected()
             row = {
                 "ok": bool(placed.get("ok")),
                 "symbol": sym,
-                "score": score,
+                "score": deep_score or score,
                 "place": {
                     "ok": placed.get("ok"),
                     "error": placed.get("error"),
@@ -2558,6 +2592,23 @@ class CoreOrchestrator:
         if not isinstance(td, dict):
             td = {}
         candle = td.get("candle_entry") if isinstance(td.get("candle_entry"), dict) else {}
+        # Hard rule: signal alone is not enough — need pullback + candle confirm.
+        cg = candle.get("gates") if isinstance(candle.get("gates"), dict) else {}
+        if cg:
+            tradeable = tradeable and bool(
+                cg.get("pullback_zone") and cg.get("candle_confirm")
+            )
+        elif candle:
+            tradeable = tradeable and bool(candle.get("ok"))
+        adaptive = (
+            td.get("adaptive_entry")
+            if isinstance(td.get("adaptive_entry"), dict)
+            else report.get("adaptive_entry")
+            if isinstance(report.get("adaptive_entry"), dict)
+            else {}
+        )
+        if adaptive and adaptive.get("engine") == "adaptive_entry_engine_v1":
+            tradeable = tradeable and bool(adaptive.get("ok"))
         entry_reason = None
         if candle:
             entry_reason = candle.get("reason") or candle.get("confirm")
