@@ -1793,7 +1793,7 @@ class CoreOrchestrator:
         return out
 
     def maybe_auto_place_after_scan(self, *, trigger: str = "scan") -> dict[str, Any]:
-        """Place best trade-candidate when BOT_AUTO_TRADE is on (still gated)."""
+        """Place every ≥75 trade-candidate (not only #1), up to RCC max open positions."""
         # First: negative / weak score → close open live trades
         try:
             self.maybe_score_exit_open_positions(trigger=trigger)
@@ -1829,49 +1829,157 @@ class CoreOrchestrator:
             }
             self._last_auto_place = result
             return result
-        best = candidates[0]
-        sym = str(best.get("symbol") or "")
-        if not sym:
-            result = {"ok": False, "error": "candidate_missing_symbol"}
-            self._last_auto_place = result
-            return result
-        # Hard entry floor: never place below 75 even if stale candidate slipped in
+
         from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
 
-        best_score = float(best.get("score") or best.get("setup_score") or 0)
-        if best_score < MIN_TRADE_SCORE:
-            result = {
-                "ok": True,
-                "skipped": True,
-                "reason": f"score_below_{MIN_TRADE_SCORE}",
-                "symbol": sym,
-                "score": best_score,
-                "trigger": trigger,
-            }
-            self._last_auto_place = result
-            return result
+        # Already-open symbols (exchange truth when live)
+        open_syms: set[str] = set()
+        open_n = 0
         try:
-            self._refresh_detail(sym, trigger=f"auto_place:{trigger}")
-        except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "error": f"detail_failed:{exc}", "symbol": sym}
-            self._last_auto_place = result
-            return result
-        placed = self.paper_place_selected()
+            if self._live_orders_active() and self.private is not None:
+                risk = self.private.position_risk()
+                for p in risk:
+                    if abs(float(p.get("positionAmt") or 0)) > 0:
+                        sym0 = str(p.get("symbol") or "").upper()
+                        if sym0:
+                            open_syms.add(sym0)
+                open_n = len(open_syms)
+            else:
+                for p in self.broker.open_positions_dicts():
+                    sym0 = str(p.get("symbol") or "").upper()
+                    if sym0:
+                        open_syms.add(sym0)
+                open_n = len(open_syms)
+        except Exception:  # noqa: BLE001
+            open_syms = {
+                str(p.get("symbol") or "").upper()
+                for p in self.broker.open_positions_dicts()
+                if p.get("symbol")
+            }
+            open_n = len(open_syms)
+
+        try:
+            max_pos = int(
+                self.risk_controls.limits.get("maximum_open_positions") or 3
+            )
+        except Exception:  # noqa: BLE001
+            max_pos = 3
+        max_pos = max(1, min(20, max_pos))
+
+        attempts: list[dict[str, Any]] = []
+        placed_ok = 0
+        for cand in candidates:
+            if open_n >= max_pos:
+                attempts.append(
+                    {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "max_open_positions",
+                        "symbol": cand.get("symbol"),
+                        "open_n": open_n,
+                        "limit": max_pos,
+                    }
+                )
+                break
+            sym = str(cand.get("symbol") or "").upper()
+            if not sym:
+                attempts.append({"ok": False, "error": "candidate_missing_symbol"})
+                continue
+            if sym in open_syms:
+                attempts.append(
+                    {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "already_open",
+                        "symbol": sym,
+                    }
+                )
+                continue
+            score = float(cand.get("score") or cand.get("setup_score") or 0)
+            if score < MIN_TRADE_SCORE:
+                attempts.append(
+                    {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": f"score_below_{MIN_TRADE_SCORE}",
+                        "symbol": sym,
+                        "score": score,
+                    }
+                )
+                continue
+            try:
+                self._refresh_detail(sym, trigger=f"auto_place:{trigger}")
+            except Exception as exc:  # noqa: BLE001
+                attempts.append(
+                    {
+                        "ok": False,
+                        "error": f"detail_failed:{exc}",
+                        "symbol": sym,
+                        "score": score,
+                    }
+                )
+                continue
+            placed = self.paper_place_selected()
+            row = {
+                "ok": bool(placed.get("ok")),
+                "symbol": sym,
+                "score": score,
+                "place": {
+                    "ok": placed.get("ok"),
+                    "error": placed.get("error"),
+                    "order_id": placed.get("order_id"),
+                    "assumed_success": placed.get("assumed_success"),
+                    "confirmed": placed.get("confirmed"),
+                },
+            }
+            attempts.append(row)
+            if placed.get("ok") and (
+                placed.get("confirmed") or placed.get("mode") == "live" or self.settings.paper_mode
+            ):
+                placed_ok += 1
+                open_syms.add(sym)
+                open_n += 1
+                # Keep broker/exchange exposure fresh before next candidate gate
+                try:
+                    self.sync_exchange_positions_orders(
+                        force=True, cancel_orphans=False
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            elif not placed.get("ok"):
+                # Hard block (daily loss / RCC / launch) — stop burning the rest
+                err = str(placed.get("error") or "")
+                if err in {
+                    "production_launch_gate_blocked",
+                    "risk_control_center_blocked",
+                    "new_trades_blocked_during_recovery",
+                    "websocket_unreliable_blocks_new_trades",
+                    "daily_loss_gate",
+                } or "daily_loss" in err:
+                    break
+
         result = {
-            "ok": bool(placed.get("ok")),
+            "ok": placed_ok > 0 or all(a.get("skipped") for a in attempts),
             "trigger": trigger,
-            "symbol": sym,
             "auto_trade": True,
-            "place": {
-                "ok": placed.get("ok"),
-                "error": placed.get("error"),
-                "order_id": placed.get("order_id"),
-                "assumed_success": placed.get("assumed_success"),
-                "confirmed": placed.get("confirmed"),
-            },
+            "rule": "place_all_ge75_candidates_up_to_max_open_positions",
+            "candidate_count": len(candidates),
+            "placed_ok": placed_ok,
+            "open_before": len(open_syms) - placed_ok,
+            "max_open_positions": max_pos,
+            "attempts": attempts,
+            # Back-compat single-symbol fields = first successful (or first attempt)
+            "symbol": next(
+                (a.get("symbol") for a in attempts if a.get("place", {}).get("ok")),
+                (attempts[0].get("symbol") if attempts else None),
+            ),
+            "place": next(
+                (a.get("place") for a in attempts if a.get("place")),
+                None,
+            ),
         }
         self._last_auto_place = result
-        self.audit.log_action("auto_place", result, symbol=sym)
+        self.audit.log_action("auto_place", result)
         self.bus.publish("auto_place", result)
         return result
 
