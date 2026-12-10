@@ -3,6 +3,10 @@ from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
 from ai_futures_pro.decision.entry_decision_engine import (
     run_entry_decision_engine,
 )
+from ai_futures_pro.decision.late_entry import (
+    MissedEntryTracker,
+    run_late_entry_protection,
+)
 from ai_futures_pro.decision.scoring import ENGINEERING_WEIGHTS, compute_ai_score
 from ai_futures_pro.decision.trade_decision import (
     THRESHOLDS,
@@ -13,10 +17,12 @@ from ai_futures_pro.decision.trade_decision import (
 __all__ = [
     "AIDecisionEngine",
     "ENGINEERING_WEIGHTS",
+    "MissedEntryTracker",
     "THRESHOLDS",
     "build_trade_decision",
     "classify_setup_score",
     "compute_ai_score",
     "run_adaptive_entry",
     "run_entry_decision_engine",
+    "run_late_entry_protection",
 ]

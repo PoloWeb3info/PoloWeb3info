@@ -120,6 +120,18 @@ def _factor_late_entry(trade: dict[str, Any], snap: dict[str, Any]) -> dict[str,
     if adv_gates and adv_gates.get("pullback") is False:
         reasons.append("advanced_pullback_not_confirmed")
 
+    late = snap.get("late_entry") or {}
+    if isinstance(late, dict):
+        if late.get("late") or late.get("status") == "late_entry_block":
+            reasons.append(f"late_entry_engine:{late.get('primary') or 'blocked'}")
+        ext = late.get("extension") or {}
+        if ext.get("hard_extended") or (
+            isinstance(ext.get("atr"), (int, float)) and float(ext["atr"]) >= 1.5
+        ):
+            reasons.append("late_entry_atr_extension")
+        if (late.get("missed_entry") or {}).get("fomo_blocked"):
+            reasons.append("missed_entry_fomo")
+
     # Large adverse move from entry to exit relative to planned SL → late chase into move
     entry = _f(trade.get("entry_price"))
     exit_px = _f(trade.get("exit_price"))

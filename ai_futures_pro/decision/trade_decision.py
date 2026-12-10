@@ -1087,6 +1087,7 @@ def build_trade_decision(
     # is the authority so sweep is NOT mandatory for every family.
     from ai_futures_pro.decision.advanced_entry import run_advanced_entry
     from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
+    from ai_futures_pro.decision.late_entry import run_late_entry_protection
 
     # Stash candle gates for pullback detector
     report["_candle_entry"] = candle
@@ -1119,6 +1120,16 @@ def build_trade_decision(
     report["strategy_family"] = adaptive.get("family")
     report["sl_tp_profile"] = adaptive.get("sl_tp_profile")
 
+    late_tracker = report.get("_missed_entry_tracker")
+    late_entry = run_late_entry_protection(
+        report,
+        decision=side_for_adv,
+        candle=candle,
+        tracker=late_tracker if hasattr(late_tracker, "mark_missed") else None,
+        symbol=str(report.get("symbol") or ""),
+    )
+    report["late_entry"] = late_entry
+
     # Adaptive family gates are the hard authority (not one shared sweep stack)
     adapt_failed = bool(adaptive.get("failed_step")) and not (
         adaptive.get("failed_step") == "adaptive_wait_plan"
@@ -1131,6 +1142,11 @@ def build_trade_decision(
     ):
         decision = side_for_adv
 
+    # Late Entry Protection — never chase; pullback+confirm can re-open
+    if side_for_adv in {"LONG", "SHORT"} and late_entry.get("late"):
+        decision = "WAIT"
+        entry_ok = False
+
     reasons = _build_reasons(report, decision if decision != "WAIT" else (report.get("decision") or "WAIT"), market_trend)
     if trade_blocks.get("blocks"):
         b0 = trade_blocks["blocks"][0]
@@ -1142,6 +1158,13 @@ def build_trade_decision(
             [f"Adaptive family: {adaptive.get('family_label')} ({adaptive.get('entry_condition')})"]
             + reasons
         )[:8]
+    if late_entry.get("late"):
+        reasons = (
+            [f"Late entry block: {late_entry.get('primary') or late_entry.get('status')}"]
+            + reasons
+        )[:8]
+    elif late_entry.get("eligible") and late_entry.get("pullback_confirmation", {}).get("ok"):
+        reasons = (["Late entry: pullback+confirm eligible"] + reasons)[:8]
     if adaptive.get("failed_step"):
         reasons = ([f"Adaptive entry: {adaptive.get('failed_step')}"] + reasons)[:8]
     elif advanced.get("failed_step") and advanced.get("failed_step") != "advanced_entry_fail_liquidity_sweep":
@@ -1164,6 +1187,7 @@ def build_trade_decision(
         and entry_ok
         and bool(trade_blocks.get("ok"))
         and adaptive_ready
+        and bool(late_entry.get("ok", True))
         and not report.get("signal_cancelled")
     )
 
@@ -1188,6 +1212,7 @@ def build_trade_decision(
         "trade_blocks": trade_blocks,
         "advanced_entry": advanced,
         "adaptive_entry": adaptive,
+        "late_entry": late_entry,
         "strategy_family": adaptive.get("family"),
         "sl_tp_profile": adaptive.get("sl_tp_profile"),
         "thresholds": {**THRESHOLDS, **{"min_rr": TRADE_BLOCK["min_rr"]}},

@@ -128,6 +128,10 @@ class CoreOrchestrator:
             self.launch.set_user_live_yes(True, actor="env_BOT_USER_LIVE_YES")
         # Step 8.6 — Free / Zero Paid Subscription Architecture
         self.free_architecture = FreeOnlyArchitecture()
+        # Upgrade 2 — Late Entry / missed-setup FOMO tracker (in-memory)
+        from ai_futures_pro.decision.late_entry import MissedEntryTracker
+
+        self.missed_entries = MissedEntryTracker()
 
         self.market_data = MarketDataEngine(self.client, self.cache)
         self.candles = CandleEngine()
@@ -1971,6 +1975,7 @@ class CoreOrchestrator:
                     "adaptive_entry_not_ready",
                     "entry_decision_engine_blocked",
                     "sweep_less_strategy_needs_validation_before_live",
+                    "late_entry_blocked",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2117,6 +2122,7 @@ class CoreOrchestrator:
                         "adaptive_entry_not_ready",
                         "entry_decision_engine_blocked",
                         "sweep_less_strategy_needs_validation_before_live",
+                        "late_entry_blocked",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -2369,10 +2375,12 @@ class CoreOrchestrator:
         report["_live_mode"] = live_mode
         report["_paper_mode"] = bool(self.settings.paper_mode) or not live_mode
         report["strategy_validation"] = self.strategies.validation_map()
+        report["_missed_entry_tracker"] = self.missed_entries
         trade_decision = build_trade_decision(report, plan=plan, risk=risk)
         report["trade_decision"] = trade_decision
         report["advanced_entry"] = trade_decision.get("advanced_entry")
         report["adaptive_entry"] = trade_decision.get("adaptive_entry")
+        report["late_entry"] = trade_decision.get("late_entry")
         report["strategy_family"] = trade_decision.get("strategy_family")
         report["sl_tp_profile"] = trade_decision.get("sl_tp_profile")
         report["setup_score"] = trade_decision.get("setup_score")
@@ -4240,11 +4248,34 @@ class CoreOrchestrator:
                     "rule": "entry_filters_never_reverse_side",
                     "scan_score": scan_score or None,
                 }
-            # Adaptive Entry Engine — family-specific gates (sweep not always required)
+            # Upgrade 2 — Late Entry Protection (ATR extension / S-R room / no FOMO)
+            from ai_futures_pro.decision.late_entry import run_late_entry_protection
             from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
             from ai_futures_pro.decision.trade_decision import candle_entry_quality
 
             candle = td.get("candle_entry") or candle_entry_quality(rep, side_u)
+            late = td.get("late_entry") or rep.get("late_entry")
+            if not isinstance(late, dict) or late.get("engine") != "late_entry_protection_v1":
+                late = run_late_entry_protection(
+                    rep,
+                    decision=side_u,
+                    candle=candle,
+                    tracker=self.missed_entries,
+                    symbol=str(rep.get("symbol") or ""),
+                )
+            if late and late.get("late"):
+                return {
+                    "ok": False,
+                    "error": "late_entry_blocked",
+                    "late_entry": late,
+                    "primary": late.get("primary"),
+                    "status": late.get("status"),
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "late_entry_block_until_pullback_plus_confirmation",
+                    "scan_score": scan_score or None,
+                }
+            # Adaptive Entry Engine — family-specific gates (sweep not always required)
             live_mode = bool(
                 self.settings.live_armed
                 and not self.settings.paper_mode
