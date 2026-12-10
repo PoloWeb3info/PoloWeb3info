@@ -1838,16 +1838,10 @@ class CoreOrchestrator:
                     for w in (self.watchlist or [])
                     if w.get("should_trade") or w.get("selected_for_trade")
                 ]
-        if not candidates:
-            result = {
-                "ok": True,
-                "skipped": True,
-                "reason": "no_trade_candidates",
-                "idle": True,
-                "trigger": trigger,
-            }
-            self._last_auto_place = result
-            return result
+        # IMPORTANT: do NOT return early when candidates is empty.
+        # Light scan often leaves the board at 70–74 with should_trade=False
+        # while deep analysis is already ≥75 + tradeable (FIGHT case). The
+        # near-miss deep probe below must still run.
 
         from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
 
@@ -2091,6 +2085,20 @@ class CoreOrchestrator:
                         "daily_loss_gate",
                     } or "daily_loss" in err:
                         break
+
+        if placed_ok == 0 and not attempts:
+            result = {
+                "ok": True,
+                "skipped": True,
+                "reason": "no_trade_candidates",
+                "idle": True,
+                "trigger": trigger,
+                "near_miss_probed": True,
+            }
+            self._last_auto_place = result
+            self.audit.log_action("auto_place", result)
+            self.bus.publish("auto_place", result)
+            return result
 
         result = {
             "ok": placed_ok > 0 or all(a.get("skipped") for a in attempts),
