@@ -1969,6 +1969,17 @@ class CoreOrchestrator:
                 # Hard block (daily loss / RCC / launch) — stop burning the rest
                 err = str(placed.get("error") or "")
                 if err in {
+                    "candle_entry_not_confirmed",
+                    "mtf_macro_against_side",
+                    "classification_not_tradeable",
+                }:
+                    # Light board ≥75 without real candle confirm — demote and continue
+                    try:
+                        self._demote_candidate(sym, err)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    continue
+                if err in {
                     "production_launch_gate_blocked",
                     "risk_control_center_blocked",
                     "new_trades_blocked_during_recovery",
@@ -1976,6 +1987,110 @@ class CoreOrchestrator:
                     "daily_loss_gate",
                 } or "daily_loss" in err:
                     break
+
+        # If nothing placed, deep-probe near-miss board rows (≥70) — light scores
+        # often sit 73 while deep is already ≥75 + entry ok (FIGHT case).
+        if placed_ok == 0 and open_n < max_pos:
+            from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE as _MIN
+
+            with self._lock:
+                near = sorted(
+                    [
+                        w
+                        for w in (self.watchlist or [])
+                        if str(w.get("decision") or "").upper() in {"LONG", "SHORT"}
+                        and float(w.get("setup_score") or w.get("score") or 0) >= 70.0
+                        and str(w.get("symbol") or "").upper() not in open_syms
+                        and str(w.get("place_blocked_reason") or "")
+                        not in {
+                            "candle_entry_not_confirmed",
+                            "mtf_macro_against_side",
+                        }
+                    ],
+                    key=lambda r: -float(r.get("setup_score") or r.get("score") or 0),
+                )[:6]
+            for w in near:
+                if open_n >= max_pos:
+                    break
+                sym_n = str(w.get("symbol") or "").upper()
+                if not sym_n or sym_n in open_syms:
+                    continue
+                try:
+                    self._refresh_detail(sym_n, trigger=f"auto_place_near:{trigger}")
+                except Exception as exc:  # noqa: BLE001
+                    attempts.append(
+                        {
+                            "ok": False,
+                            "error": f"near_detail_failed:{exc}",
+                            "symbol": sym_n,
+                        }
+                    )
+                    continue
+                board = next(
+                    (
+                        x
+                        for x in (self.watchlist or [])
+                        if str(x.get("symbol") or "").upper() == sym_n
+                    ),
+                    {},
+                )
+                deep_score = float(
+                    board.get("setup_score") or board.get("score") or 0
+                )
+                if not board.get("should_trade") or deep_score < _MIN:
+                    attempts.append(
+                        {
+                            "ok": True,
+                            "skipped": True,
+                            "reason": "near_miss_not_tradeable_after_deep",
+                            "symbol": sym_n,
+                            "score": deep_score,
+                        }
+                    )
+                    continue
+                placed = self.paper_place_selected()
+                attempts.append(
+                    {
+                        "ok": bool(placed.get("ok")),
+                        "symbol": sym_n,
+                        "score": deep_score,
+                        "near_miss_probe": True,
+                        "place": {
+                            "ok": placed.get("ok"),
+                            "error": placed.get("error"),
+                            "order_id": placed.get("order_id"),
+                            "assumed_success": placed.get("assumed_success"),
+                            "confirmed": placed.get("confirmed"),
+                        },
+                    }
+                )
+                if placed.get("ok") and (
+                    placed.get("confirmed")
+                    or placed.get("mode") == "live"
+                    or self.settings.paper_mode
+                ):
+                    placed_ok += 1
+                    open_syms.add(sym_n)
+                    open_n += 1
+                elif not placed.get("ok"):
+                    err = str(placed.get("error") or "")
+                    if err in {
+                        "candle_entry_not_confirmed",
+                        "mtf_macro_against_side",
+                        "classification_not_tradeable",
+                    }:
+                        try:
+                            self._demote_candidate(sym_n, err)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    elif err in {
+                        "production_launch_gate_blocked",
+                        "risk_control_center_blocked",
+                        "new_trades_blocked_during_recovery",
+                        "websocket_unreliable_blocks_new_trades",
+                        "daily_loss_gate",
+                    } or "daily_loss" in err:
+                        break
 
         result = {
             "ok": placed_ok > 0 or all(a.get("skipped") for a in attempts),
@@ -2274,8 +2389,94 @@ class CoreOrchestrator:
             self.klines = self.candles.to_klines(series)
             self.detail = detail
             self._last_detail_candle_open = open_t
+        # Deep score / entry must update the scan board (light scores alone
+        # were leaving FIGHT-like ≥75 setups off trade_candidates).
+        try:
+            self._sync_board_from_report(symbol, report)
+        except Exception:  # noqa: BLE001
+            pass
         self.audit.log_decision(report)
         self.bus.publish("detail_refresh", {"symbol": symbol, "trigger": trigger})
+
+    def _sync_board_from_report(self, symbol: str, report: dict[str, Any]) -> None:
+        """Push deep analysis score/should_trade onto watchlist + candidates."""
+        from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
+
+        sym_u = str(symbol or "").upper()
+        if not sym_u or not isinstance(report, dict):
+            return
+        score = float(
+            report.get("setup_score")
+            or report.get("score")
+            or ((report.get("ai_score") or {}).get("total") if isinstance(report.get("ai_score"), dict) else 0)
+            or 0
+        )
+        decision = str(report.get("decision") or "WAIT").upper()
+        should = bool(
+            report.get("should_trade")
+            or ((report.get("trade_decision") or {}).get("should_trade"))
+        )
+        tradeable = (
+            should
+            and score >= MIN_TRADE_SCORE
+            and decision in {"LONG", "SHORT"}
+        )
+        with self._lock:
+            updated = False
+            for w in self.watchlist or []:
+                if str(w.get("symbol") or "").upper() != sym_u:
+                    continue
+                w["setup_score"] = score
+                w["score"] = score
+                w["decision"] = decision
+                w["should_trade"] = tradeable
+                w["selected_for_trade"] = tradeable
+                w["classification"] = (
+                    report.get("classification_label")
+                    or report.get("classification")
+                    or w.get("classification")
+                )
+                updated = True
+                break
+            if not updated and tradeable:
+                self.watchlist = list(self.watchlist or []) + [
+                    {
+                        "symbol": sym_u,
+                        "decision": decision,
+                        "setup_score": score,
+                        "score": score,
+                        "should_trade": True,
+                        "selected_for_trade": True,
+                    }
+                ]
+            # Rebuild candidates from board truth
+            self.trade_candidates = [
+                dict(w)
+                for w in (self.watchlist or [])
+                if w.get("should_trade")
+                and str(w.get("decision") or "").upper() in {"LONG", "SHORT"}
+                and float(w.get("setup_score") or w.get("score") or 0) >= MIN_TRADE_SCORE
+            ]
+            self.trade_candidates.sort(
+                key=lambda r: -float(r.get("setup_score") or r.get("score") or 0)
+            )
+
+    def _demote_candidate(self, symbol: str, reason: str) -> None:
+        """Drop a board candidate that failed a hard place gate (candle/macro)."""
+        sym_u = str(symbol or "").upper()
+        with self._lock:
+            for w in self.watchlist or []:
+                if str(w.get("symbol") or "").upper() != sym_u:
+                    continue
+                w["should_trade"] = False
+                w["selected_for_trade"] = False
+                w["place_blocked_reason"] = reason
+                break
+            self.trade_candidates = [
+                c
+                for c in (self.trade_candidates or [])
+                if str(c.get("symbol") or "").upper() != sym_u
+            ]
 
     def select(self, symbol: str) -> None:
         sym = symbol.upper()
