@@ -253,6 +253,62 @@ function renderTradeCandidates(list, selected) {
   });
 }
 
+function renderGateIntelligence(page, report, td, detail) {
+  const gi =
+    page.gate_intelligence
+    || (td && td.gate_intelligence)
+    || (report && report.gate_intelligence)
+    || (detail && detail.gate_intelligence)
+    || {};
+  const board = gi.board || gi.gates || [];
+  const sym = gi.symbol || (td && td.symbol) || (report && report.symbol) || "—";
+  const side = gi.side || (td && td.decision) || "—";
+  const score =
+    gi.setup_score != null
+      ? `${Number(gi.setup_score).toFixed(1)}/100`
+      : "—";
+  if ($("gateIntelHead")) {
+    $("gateIntelHead").textContent =
+      `${sym} — ${side} · ${score} · rule ${gi.rule_version || "—"}`;
+  }
+  if ($("gateIntelBoard")) {
+    $("gateIntelBoard").innerHTML = board.length
+      ? board
+          .map((g) => {
+            const st = String(g.status || "N/A").toUpperCase();
+            const stCls =
+              st === "PASS"
+                ? "gate-pass"
+                : st === "FAIL"
+                  ? "gate-fail"
+                  : st === "WAIT"
+                    ? "gate-wait"
+                    : "gate-na";
+            const msg = g.message ? `<span class="gate-msg">${g.message}</span>` : "";
+            const block = g.blocking ? " gate-blocking" : "";
+            return `<div class="gate-row${block}">
+              <span class="gate-label">${g.label || g.id}</span>
+              <strong class="gate-status ${stCls}">${st}</strong>
+              ${msg}
+            </div>`;
+          })
+          .join("")
+      : `<div class="gate-row"><span class="gate-label">No gate board yet</span><strong class="gate-status gate-na">—</strong></div>`;
+  }
+  if ($("gateIntelFinal")) {
+    $("gateIntelFinal").textContent =
+      gi.final_message
+      || (gi.blocking_gate
+        ? `WAIT — blocked by ${gi.blocking_gate}`
+        : "");
+  }
+  if ($("gateIntelNote")) {
+    $("gateIntelNote").textContent =
+      gi.note
+      || "Gate Intelligence · PASS/FAIL with data + rule version · never auto-changes thresholds";
+  }
+}
+
 function renderDetail(state) {
   const d = state.detail;
   window.__afpSelected = state.selected || "";
@@ -807,6 +863,7 @@ function renderDetail(state) {
     $("tdNote").textContent = td.note
       || "Step 5.3 · Initial thresholds pending backtest before live · output schema example shape";
   }
+  renderGateIntelligence(page, r, td, d);
   const models = r.ai_models || {};
   const primary = r.model_prediction || models.primary || {};
   const mRule = (models.models || {}).rule_based || {};
@@ -1622,6 +1679,25 @@ function renderTradeHistory(state) {
     $("thLearnWorst").textContent = worst
       ? `Highest gross loss: ${worst.strategy_name} · ${worst.gross_loss} USDT across ${worst.loss_count} losses · proposal only (Backtest + Paper required)`
       : (lossRank.note || "No strategy loss ranking yet — auto strategy change disabled.");
+  }
+  const gateLog = page.gate_intelligence_log || {};
+  const gateEff = (gateLog.effectiveness || {}).gates || [];
+  if ($("thGateMeta")) {
+    $("thGateMeta").textContent = gateLog.note
+      || `Gate events: ${gateLog.event_count ?? 0} · rule ${gateLog.rule_version || "—"} · auto-mutation forbidden`;
+  }
+  if ($("thGateEff")) {
+    $("thGateEff").innerHTML = gateEff.length
+      ? gateEff
+          .slice(0, 8)
+          .map((g) => {
+            const blocked = g.blocked_count ?? 0;
+            const wins = g.linked_wins ?? 0;
+            const losses = g.linked_losses ?? 0;
+            return `<div class="th-metric"><span>${g.label || g.gate_id}</span><strong>${blocked} block · W${wins}/L${losses}</strong></div>`;
+          })
+          .join("")
+      : `<div class="th-metric"><span>No gate log yet</span><strong>—</strong></div>`;
   }
   if ($("thLossMeta")) {
     $("thLossMeta").textContent = lossEng.note

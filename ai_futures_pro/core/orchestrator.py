@@ -231,6 +231,9 @@ class CoreOrchestrator:
             data_dir=settings.data_dir,
             start_equity=float(settings.initial_capital_usdt),
         )
+        from ai_futures_pro.decision.gate_intelligence import GateIntelligenceStore
+
+        self.gate_intelligence = GateIntelligenceStore(data_dir=settings.data_dir)
         self.audit = AuditEngine(self.store)
         self.last_recovery: dict[str, Any] | None = None
 
@@ -2522,6 +2525,24 @@ class CoreOrchestrator:
                     out["decision"] = "WAIT"
                     out["reasons"] = reasons
                     report["trade_decision"]["output"] = out
+        # Upgrade 6 — refresh Gate Intelligence after EDE authority
+        if isinstance(report.get("trade_decision"), dict):
+            from ai_futures_pro.decision.gate_intelligence import build_gate_intelligence
+
+            gi = build_gate_intelligence(
+                report["trade_decision"],
+                report=report,
+                ede=ede,
+            )
+            report["trade_decision"]["gate_intelligence"] = gi
+            report["gate_intelligence"] = gi
+            try:
+                self.gate_intelligence.record_evaluation(
+                    gi,
+                    placed=bool(report.get("should_trade")),
+                )
+            except Exception:
+                pass
         # Prefer live open-position Step 6.x state when signal refresh is WAIT/empty
         open_pos = None
         try:
@@ -3442,9 +3463,36 @@ class CoreOrchestrator:
         )
         return {**result, "step": "7.5", "risk_control_center": self.risk_control_center()}
 
+    def _link_gate_outcome(
+        self, position_id: str, closed: dict[str, Any] | None
+    ) -> None:
+        """Attach trade success/fail to the Gate Intelligence evaluation log."""
+        if not closed:
+            return
+        try:
+            snap = closed.get("analysis_snapshot") or {}
+            gi = snap.get("gate_intelligence") or closed.get("gate_intelligence")
+            self.gate_intelligence.link_outcome(
+                position_id=str(position_id),
+                trade_outcome=str(closed.get("trade_outcome") or ""),
+                realized_pnl=float(closed.get("realized_pnl") or 0),
+                close_reason=str(closed.get("close_reason") or ""),
+                gate_intelligence=gi if isinstance(gi, dict) else None,
+            )
+        except Exception:
+            pass
+
+    def gate_intelligence_snapshot(self, *, limit: int = 40) -> dict[str, Any]:
+        return self.gate_intelligence.snapshot(limit=limit)
+
     def trade_history_performance(self, *, limit: int = 50) -> dict[str, Any]:
         """Step 7.6 — Trade History & Performance snapshot."""
-        return self.trade_history.snapshot(limit=limit)
+        snap = self.trade_history.snapshot(limit=limit)
+        try:
+            snap["gate_intelligence_log"] = self.gate_intelligence.snapshot(limit=20)
+        except Exception:
+            snap["gate_intelligence_log"] = {"ok": False}
+        return snap
 
     def _resolve_strategy_name(self, smatch: dict[str, Any] | None) -> str:
         sm = smatch or {}
@@ -3521,6 +3569,7 @@ class CoreOrchestrator:
             closed_qty=float(closed_qty) if closed_qty is not None else None,
             reason=str(ev.get("rule") or ev.get("event") or "exit"),
         )
+        self._link_gate_outcome(pid, closed)
         if closed:
             pnl = float(closed.get("realized_pnl") or 0)
             self.risk_controls.record_trade_result(
@@ -3589,6 +3638,7 @@ class CoreOrchestrator:
                     closed_qty=qty,
                     reason="manual_close",
                 )
+                self._link_gate_outcome(position_id, hist)
                 net = float((hist or {}).get("realized_pnl") or pnl)
                 self.risk_controls.record_trade_result(
                     win=net >= 0,
@@ -3705,6 +3755,7 @@ class CoreOrchestrator:
                         closed_qty=close_qty,
                         reason="partial_close_final",
                     )
+                    self._link_gate_outcome(position_id, hist)
                     net = float((hist or {}).get("realized_pnl") or pnl)
                     self.risk_controls.record_trade_result(
                         win=net >= 0,
@@ -4699,6 +4750,20 @@ class CoreOrchestrator:
                     or "ai_model_stack_v1"
                 ),
             )
+            try:
+                gi = (
+                    (rep.get("gate_intelligence") if isinstance(rep, dict) else None)
+                    or ((rep.get("trade_decision") or {}).get("gate_intelligence") if isinstance(rep, dict) else None)
+                )
+                if isinstance(gi, dict):
+                    self.gate_intelligence.record_evaluation(
+                        gi,
+                        position_id=str(pos["id"]),
+                        placed=True,
+                        dedupe_sec=0,
+                    )
+            except Exception:
+                pass
             result["trade_history_row"] = {
                 "id": hist.get("id"),
                 "strategy_name": hist.get("strategy_name"),

@@ -865,6 +865,17 @@ def trade_history(
     return JSONResponse(hub.trade_history_performance(limit=limit))
 
 
+@app.get("/api/gate-intelligence")
+def gate_intelligence(
+    limit: int = Query(default=40, ge=1, le=200),
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> JSONResponse:
+    """Upgrade 6 — Gate Intelligence PASS/FAIL log + effectiveness."""
+    _require(authorization, x_session_token)
+    return JSONResponse(hub.gate_intelligence_snapshot(limit=limit))
+
+
 @app.get("/api/architecture")
 def architecture(
     authorization: str | None = Header(default=None),

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=19" />
+  <link rel="stylesheet" href="/static/app.css?v=20" />
 </head>
 <body>
   <div id="login" class="panel login">
@@ -222,6 +222,11 @@
           <div id="tdBox" class="anatomy-grid"></div>
           <pre id="tdOutput" class="muted aa-pre"></pre>
           <p id="tdNote" class="muted"></p>
+          <h3>Gate Intelligence</h3>
+          <div id="gateIntelHead" class="gate-intel-head muted"></div>
+          <div id="gateIntelBoard" class="gate-intel-board" aria-label="Gate PASS FAIL board"></div>
+          <p id="gateIntelFinal" class="gate-intel-final"></p>
+          <p id="gateIntelNote" class="muted"></p>
           <h3>AI Models (Step 5.4)</h3>
           <div id="modelBox" class="anatomy-grid"></div>
           <p id="modelNote" class="muted"></p>
@@ -406,6 +411,9 @@
       <p id="thLearnMeta" class="muted">Every close reviewed: late entry, wrong sweep, weak pullback, tight SL, HTF, Funding/OI, early TP — lessons never auto-change strategy.</p>
       <div class="th-metrics" id="thLearnCauses"></div>
       <p id="thLearnWorst" class="muted"></p>
+      <h3 class="th-sub">Gate Intelligence Effectiveness</h3>
+      <p id="thGateMeta" class="muted">Which gates block setups vs which later win/lose — diagnostic only; never auto-disables gates.</p>
+      <div class="th-metrics" id="thGateEff"></div>
       <h3 class="th-sub">Loss Analysis Engine</h3>
       <p id="thLossMeta" class="muted">Every losing trade reviewed for late entry, reversal, bad sweep, tight SL, HTF conflict, futures contrary, correlated overcrowding.</p>
       <div class="th-metrics" id="thLossCauses"></div>
@@ -658,6 +666,6 @@
   </div>
 </div>
   <script src="https://s3.tradingview.com/tv.js"></script>
-  <script src="/static/app.js?v=50"></script>
+  <script src="/static/app.js?v=51"></script>
 </body>
 </html>

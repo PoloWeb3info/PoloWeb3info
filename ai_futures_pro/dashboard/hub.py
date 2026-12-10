@@ -85,6 +85,9 @@ class Hub:
     def trade_history_performance(self, limit: int = 50) -> dict[str, Any]:
         return self.core.trade_history_performance(limit=limit)
 
+    def gate_intelligence_snapshot(self, limit: int = 40) -> dict[str, Any]:
+        return self.core.gate_intelligence_snapshot(limit=limit)
+
     def paper_place_selected(self) -> dict[str, Any]:
         return self.core.paper_place_selected()
 

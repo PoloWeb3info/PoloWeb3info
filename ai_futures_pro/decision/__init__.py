@@ -9,6 +9,11 @@ from ai_futures_pro.decision.late_entry import (
 )
 from ai_futures_pro.decision.market_regime import run_market_regime_engine
 from ai_futures_pro.decision.scoring import ENGINEERING_WEIGHTS, compute_ai_score
+from ai_futures_pro.decision.gate_intelligence import (
+    GATE_RULE_VERSION,
+    GateIntelligenceStore,
+    build_gate_intelligence,
+)
 from ai_futures_pro.decision.trade_decision import (
     THRESHOLDS,
     build_trade_decision,
@@ -18,8 +23,11 @@ from ai_futures_pro.decision.trade_decision import (
 __all__ = [
     "AIDecisionEngine",
     "ENGINEERING_WEIGHTS",
+    "GATE_RULE_VERSION",
+    "GateIntelligenceStore",
     "MissedEntryTracker",
     "THRESHOLDS",
+    "build_gate_intelligence",
     "build_trade_decision",
     "classify_setup_score",
     "compute_ai_score",

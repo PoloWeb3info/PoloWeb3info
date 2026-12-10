@@ -880,6 +880,12 @@ def build_ai_analysis_page(
             "rule": "counter_trend_gets_separate_risk_class",
         },
         "analysis_findings": _build_findings(report),
+        "gate_intelligence": (
+            report.get("gate_intelligence")
+            or (report.get("trade_decision") or {}).get("gate_intelligence")
+            or (deep.get("trade_decision") or {}).get("gate_intelligence")
+            or {}
+        ),
         "candle_inspector": _candle_inspector(report, klines),
         "market_structure_viewer": _market_structure_viewer(report),
         "futures_intelligence": _futures_intelligence(report),

@@ -1212,3 +1212,56 @@ pre {
   .nav-logout { margin-top: 0; width: auto; }
   .tv-chart { height: 360px; }
 }
+
+/* Gate Intelligence board (Upgrade 6) */
+.gate-intel-head {
+  margin: .35rem 0 .6rem;
+  font-size: .85rem;
+  letter-spacing: .02em;
+}
+.gate-intel-board {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  margin: .4rem 0 .75rem;
+  max-width: 42rem;
+}
+.gate-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: .35rem 1rem;
+  align-items: baseline;
+  padding: .45rem .65rem;
+  border-bottom: 1px solid var(--line);
+}
+.gate-row.gate-blocking {
+  background: color-mix(in srgb, var(--bad) 8%, transparent);
+}
+.gate-label {
+  color: var(--text);
+  font-size: .9rem;
+}
+.gate-status {
+  font-size: .75rem;
+  letter-spacing: .06em;
+  font-weight: 700;
+  justify-self: end;
+}
+.gate-status.gate-pass { color: var(--accent); }
+.gate-status.gate-fail { color: var(--bad); }
+.gate-status.gate-wait { color: var(--warn, #c4a35a); }
+.gate-status.gate-na { color: var(--muted); }
+.gate-msg {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: .75rem;
+}
+.gate-intel-final {
+  margin: .25rem 0 .5rem;
+  font-weight: 600;
+  color: var(--text);
+  max-width: 42rem;
+}
+@media (max-width: 700px) {
+  .gate-intel-board { max-width: 100%; }
+}

@@ -138,7 +138,13 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
     td = rep.get("trade_decision") or {}
     models = rep.get("ai_models") or rep.get("models") or {}
     smatch = rep.get("strategy_match") or {}
-    candle = td.get("candle_entry_quality") or rep.get("candle_entry_quality") or {}
+    candle = (
+        td.get("candle_entry")
+        or td.get("candle_entry_quality")
+        or rep.get("candle_entry")
+        or rep.get("candle_entry_quality")
+        or {}
+    )
     adv = td.get("advanced_entry") or rep.get("advanced_entry") or {}
     adaptive = td.get("adaptive_entry") or rep.get("adaptive_entry") or {}
     late = td.get("late_entry") or rep.get("late_entry") or {}
@@ -146,6 +152,11 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
     drr = td.get("dynamic_rr") or rep.get("dynamic_rr") or {}
     plan = td.get("plan") or rep.get("plan") or rep.get("trade_plan") or {}
     blocks = td.get("trade_blocks") or rep.get("trade_blocks") or {}
+    gate_intel = (
+        td.get("gate_intelligence")
+        or rep.get("gate_intelligence")
+        or {}
+    )
     structure = rep.get("structure") or ((rep.get("layers") or {}).get("structure") if isinstance(rep.get("layers"), dict) else {}) or {}
     tech = rep.get("technical") or ((rep.get("layers") or {}).get("technical") if isinstance(rep.get("layers"), dict) else {}) or {}
     liq = rep.get("liquidity") or ((rep.get("layers") or {}).get("liquidity") if isinstance(rep.get("layers"), dict) else {}) or {}
@@ -282,9 +293,40 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
             "live_prediction": False,
         },
         "signal_cancelled": bool(rep.get("signal_cancelled")),
+        "gate_intelligence": {
+            "engine": gate_intel.get("engine") if isinstance(gate_intel, dict) else None,
+            "rule_version": gate_intel.get("rule_version")
+            if isinstance(gate_intel, dict)
+            else None,
+            "evaluated_at": gate_intel.get("evaluated_at")
+            if isinstance(gate_intel, dict)
+            else None,
+            "decision": gate_intel.get("decision") if isinstance(gate_intel, dict) else None,
+            "side": gate_intel.get("side") if isinstance(gate_intel, dict) else None,
+            "setup_score": gate_intel.get("setup_score")
+            if isinstance(gate_intel, dict)
+            else None,
+            "blocking_gate": gate_intel.get("blocking_gate")
+            if isinstance(gate_intel, dict)
+            else None,
+            "blocking_source": gate_intel.get("blocking_source")
+            if isinstance(gate_intel, dict)
+            else None,
+            "final_message": gate_intel.get("final_message")
+            if isinstance(gate_intel, dict)
+            else None,
+            "board": list((gate_intel.get("board") or [])[:12])
+            if isinstance(gate_intel, dict)
+            else [],
+            "gates": list((gate_intel.get("gates") or [])[:12])
+            if isinstance(gate_intel, dict)
+            else [],
+        }
+        if isinstance(gate_intel, dict) and gate_intel
+        else None,
         "note": (
-            "Compact analysis snapshot for trade review + outcome learning — "
-            "Model Probability ≠ live prediction"
+            "Compact analysis snapshot for trade review + outcome learning + "
+            "gate intelligence — Model Probability ≠ live prediction"
         ),
     }
 

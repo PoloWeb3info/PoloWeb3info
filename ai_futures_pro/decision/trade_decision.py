@@ -1288,7 +1288,7 @@ def build_trade_decision(
         "reasons": reasons,
     }
 
-    return {
+    result = {
         **output,
         "classification": band["id"] if decision != "WAIT" or setup_score >= THRESHOLDS["watch_wait_min"] else band["id"],
         "classification_label": band["label"],
@@ -1322,3 +1322,9 @@ def build_trade_decision(
         "schema_example_only": False,
         "output": output,  # clean contract payload
     }
+    # Upgrade 6 — Gate Intelligence board (PASS/FAIL + data + rule version)
+    from ai_futures_pro.decision.gate_intelligence import build_gate_intelligence
+
+    result["gate_intelligence"] = build_gate_intelligence(result, report=report)
+    report["gate_intelligence"] = result["gate_intelligence"]
+    return result
