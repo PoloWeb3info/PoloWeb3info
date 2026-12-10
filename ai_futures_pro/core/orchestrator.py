@@ -2371,6 +2371,9 @@ class CoreOrchestrator:
         )
         report["_live_mode"] = live_mode
         report["_paper_mode"] = bool(self.settings.paper_mode) or not live_mode
+        # Must reach Adaptive/EDE during analyze — otherwise live sweep-less
+        # blocks wipe SHORT/LONG to WAIT before controlled pilot can authorize.
+        report["_controlled_live_pilot"] = self._controlled_live_pilot_active()
         report["strategy_validation"] = self.strategies.validation_map()
         report["_missed_entry_tracker"] = self.missed_entries
         trade_decision = build_trade_decision(report, plan=plan, risk=risk)
@@ -2468,13 +2471,26 @@ class CoreOrchestrator:
             and not self.settings.paper_mode
             and self.settings.trading_enabled
         )
+        # Prefer preserved signal side — never feed a false WAIT into EDE when
+        # candle/adaptive already confirmed SHORT/LONG (was causing decision_wait).
+        td_pre = report.get("trade_decision") if isinstance(report.get("trade_decision"), dict) else {}
+        ede_side = str(
+            td_pre.get("signal_side")
+            or td_pre.get("decision")
+            or report.get("signal_side")
+            or report.get("decision")
+            or "WAIT"
+        ).upper()
+        if ede_side not in {"LONG", "SHORT"}:
+            candle_pre = td_pre.get("candle_entry") if isinstance(td_pre.get("candle_entry"), dict) else {}
+            reason = str(candle_pre.get("reason") or "").lower()
+            if "short" in reason:
+                ede_side = "SHORT"
+            elif "long" in reason:
+                ede_side = "LONG"
         ede = run_entry_decision_engine(
             report,
-            decision=str(
-                (report.get("trade_decision") or {}).get("decision")
-                or report.get("decision")
-                or "WAIT"
-            ),
+            decision=ede_side,
             candle=(report.get("trade_decision") or {}).get("candle_entry"),
             advanced=report.get("advanced_entry")
             or (report.get("trade_decision") or {}).get("advanced_entry"),
@@ -2488,12 +2504,23 @@ class CoreOrchestrator:
         if isinstance(report.get("trade_decision"), dict):
             report["trade_decision"] = dict(report["trade_decision"])
             report["trade_decision"]["entry_decision_engine"] = ede
+            # Keep directional signal on the board even when place is blocked
+            if ede_side in {"LONG", "SHORT"}:
+                report["trade_decision"]["signal_side"] = ede_side
+                if report["trade_decision"].get("decision") == "WAIT":
+                    report["trade_decision"]["decision"] = ede_side
+                    out_keep = report["trade_decision"].get("output")
+                    if isinstance(out_keep, dict):
+                        out_keep = dict(out_keep)
+                        out_keep["decision"] = ede_side
+                        report["trade_decision"]["output"] = out_keep
+                report["decision"] = ede_side
         if not ede.get("ok"):
             report["should_trade"] = False
             if isinstance(report.get("trade_decision"), dict):
                 report["trade_decision"]["should_trade"] = False
-                report["trade_decision"]["decision"] = "WAIT"
-                # Keep reasons visible for Analysis UI
+                # Do NOT wipe SHORT/LONG → WAIT here — that caused Gate Intelligence
+                # Final Decision "decision_wait" while every other gate showed PASS.
                 reasons = list(report["trade_decision"].get("reasons") or [])
                 reasons = (
                     [f"Entry Decision Engine: {ede.get('primary')}"] + reasons
@@ -2502,9 +2529,32 @@ class CoreOrchestrator:
                 out = report["trade_decision"].get("output")
                 if isinstance(out, dict):
                     out = dict(out)
-                    out["decision"] = "WAIT"
                     out["reasons"] = reasons
                     report["trade_decision"]["output"] = out
+        elif ede.get("ok") and ede_side in {"LONG", "SHORT"}:
+            # EDE authorized (incl. controlled live pilot) — promote place when
+            # Adaptive + candle pullback/confirm already ready at ≥70.
+            adaptive_now = report.get("adaptive_entry") or {}
+            adaptive_ok = bool(adaptive_now.get("ok")) or bool(
+                adaptive_now.get("controlled_live_pilot_authorized")
+            )
+            td_now = report.get("trade_decision") or {}
+            if adaptive_ok and isinstance(td_now, dict):
+                score_now = float(
+                    td_now.get("setup_score") or report.get("setup_score") or 0
+                )
+                candle_now = td_now.get("candle_entry") or {}
+                cg = candle_now.get("gates") if isinstance(candle_now.get("gates"), dict) else {}
+                if (
+                    score_now >= 70.0
+                    and bool(candle_now.get("ok"))
+                    and bool(cg.get("pullback_zone"))
+                    and bool(cg.get("candle_confirm"))
+                ):
+                    report["should_trade"] = True
+                    report["trade_decision"]["should_trade"] = True
+                    report["trade_decision"]["decision"] = ede_side
+                    report["decision"] = ede_side
         # Upgrade 6 — refresh Gate Intelligence after EDE authority
         if isinstance(report.get("trade_decision"), dict):
             from ai_futures_pro.decision.gate_intelligence import build_gate_intelligence
@@ -2610,19 +2660,25 @@ class CoreOrchestrator:
             or ((report.get("ai_score") or {}).get("total") if isinstance(report.get("ai_score"), dict) else 0)
             or 0
         )
-        decision = str(report.get("decision") or "WAIT").upper()
+        td = report.get("trade_decision") or {}
+        if not isinstance(td, dict):
+            td = {}
+        decision = str(
+            td.get("signal_side")
+            or td.get("decision")
+            or report.get("signal_side")
+            or report.get("decision")
+            or "WAIT"
+        ).upper()
         should = bool(
             report.get("should_trade")
-            or ((report.get("trade_decision") or {}).get("should_trade"))
+            or td.get("should_trade")
         )
         tradeable = (
             should
             and score >= MIN_TRADE_SCORE
             and decision in {"LONG", "SHORT"}
         )
-        td = report.get("trade_decision") or {}
-        if not isinstance(td, dict):
-            td = {}
         candle = td.get("candle_entry") if isinstance(td.get("candle_entry"), dict) else {}
         # Hard rule: signal alone is not enough — need pullback + candle confirm.
         cg = candle.get("gates") if isinstance(candle.get("gates"), dict) else {}
@@ -2640,7 +2696,22 @@ class CoreOrchestrator:
             else {}
         )
         if adaptive and adaptive.get("engine") == "adaptive_entry_engine_v1":
-            tradeable = tradeable and bool(adaptive.get("ok"))
+            tradeable = tradeable and (
+                bool(adaptive.get("ok"))
+                or bool(adaptive.get("controlled_live_pilot_authorized"))
+            )
+        ede = (
+            td.get("entry_decision_engine")
+            if isinstance(td.get("entry_decision_engine"), dict)
+            else report.get("entry_decision_engine")
+            if isinstance(report.get("entry_decision_engine"), dict)
+            else {}
+        )
+        if ede and ede.get("engine") == "entry_decision_engine_v1":
+            tradeable = tradeable and (
+                bool(ede.get("ok"))
+                or bool(ede.get("controlled_live_pilot_authorized"))
+            )
         entry_reason = None
         if candle:
             entry_reason = candle.get("reason") or candle.get("confirm")

@@ -1192,6 +1192,7 @@ def build_trade_decision(
     )
     live_mode = bool(report.get("_live_mode"))
     paper_mode = bool(report.get("_paper_mode", True)) or not live_mode
+    controlled_live_pilot = bool(report.get("_controlled_live_pilot"))
     adaptive = run_adaptive_entry(
         report,
         decision=side_for_adv,
@@ -1200,6 +1201,7 @@ def build_trade_decision(
         strategy_validation=report.get("strategy_validation"),
         live_mode=live_mode,
         paper_mode=paper_mode,
+        controlled_live_pilot=controlled_live_pilot,
     )
     report["adaptive_entry"] = adaptive
     report["strategy_family"] = adaptive.get("family")
@@ -1215,22 +1217,52 @@ def build_trade_decision(
     )
     report["late_entry"] = late_entry
 
-    # Adaptive family gates are the hard authority (not one shared sweep stack)
+    # Keep the directional signal (SHORT/LONG) for Gate Intelligence / Market board.
+    # Only place-authorization (should_trade) requires adaptive.ok — do NOT wipe the
+    # side to WAIT when family gates passed and only live-validation is pending, or
+    # when controlled live pilot already authorized pullback+confirm.
+    signal_side = side_for_adv if side_for_adv in {"LONG", "SHORT"} else "WAIT"
     adapt_failed = bool(adaptive.get("failed_step")) and not (
         adaptive.get("failed_step") == "adaptive_wait_plan"
     )
-    if side_for_adv in {"LONG", "SHORT"} and adapt_failed:
+    auth_only_block = str(adaptive.get("failed_step") or "") in {
+        "sweep_less_strategy_needs_backtest_and_paper_before_live",
+    } or bool(adaptive.get("controlled_live_pilot_authorized"))
+    family_gates_ok = not adaptive.get("failed_gates") and adaptive.get("family") in {
+        "trend_pullback",
+        "liquidity_reversal",
+        "range_trading",
+    }
+    if signal_side in {"LONG", "SHORT"} and (
+        adaptive.get("ok")
+        or adaptive.get("failed_step") == "adaptive_wait_plan"
+        or (auth_only_block and family_gates_ok)
+        or adaptive.get("controlled_live_pilot_authorized")
+    ):
+        decision = signal_side
+        if adaptive.get("ok") or adaptive.get("controlled_live_pilot_authorized"):
+            entry_ok = True if candle.get("ok") else entry_ok
+        elif auth_only_block and family_gates_ok:
+            # Signal stays visible; place still gated by should_trade/adaptive.ok
+            entry_ok = bool(candle.get("ok")) and bool(
+                adaptive.get("controlled_live_pilot_authorized")
+            )
+    elif signal_side in {"LONG", "SHORT"} and adapt_failed:
+        # Hard family/confirm failure — no signal side on the place path
         decision = "WAIT"
         entry_ok = False
-    elif side_for_adv in {"LONG", "SHORT"} and (
-        adaptive.get("ok") or adaptive.get("failed_step") == "adaptive_wait_plan"
-    ):
-        decision = side_for_adv
 
     # Late Entry Protection — never chase; pullback+confirm can re-open
-    if side_for_adv in {"LONG", "SHORT"} and late_entry.get("late"):
-        decision = "WAIT"
-        entry_ok = False
+    if signal_side in {"LONG", "SHORT"} and late_entry.get("late"):
+        # Keep side visible when pullback+confirm already re-opened eligibility
+        if late_entry.get("eligible") and (
+            (late_entry.get("pullback_confirmation") or {}).get("ok")
+            or bool(candle.get("ok"))
+        ):
+            decision = signal_side
+        else:
+            decision = "WAIT"
+            entry_ok = False
 
     reasons = _build_reasons(report, decision if decision != "WAIT" else (report.get("decision") or "WAIT"), market_trend)
     if trade_blocks.get("blocks"):
@@ -1260,11 +1292,12 @@ def build_trade_decision(
     elif entry_ok and candle.get("confirm"):
         reasons = ([f"Entry candle: {candle.get('confirm')}"] + reasons)[:8]
 
-    # Adaptive ready = family gates OK (plan may be deferred)
+    # Adaptive ready = family gates OK (plan may be deferred) OR controlled
+    # live pilot already authorized trend_pullback pullback+confirm.
     adaptive_ready = bool(adaptive.get("ok")) or (
         adaptive.get("failed_step") == "adaptive_wait_plan"
         and not adaptive.get("failed_gates")
-    )
+    ) or bool(adaptive.get("controlled_live_pilot_authorized"))
     tradeable_band = bool(band.get("tradeable"))
     should_trade = (
         tradeable_band
@@ -1275,6 +1308,12 @@ def build_trade_decision(
         and bool(late_entry.get("ok", True))
         and not report.get("signal_cancelled")
     )
+    # Persist intended side so Gate Intelligence / EDE never see a false WAIT
+    # when candle+pullback already confirmed a directional setup.
+    result_signal_side = decision if decision in {"LONG", "SHORT"} else signal_side
+    if result_signal_side in {"LONG", "SHORT"}:
+        report["decision"] = result_signal_side
+        report["signal_side"] = result_signal_side
 
     # Schema fields (example contract)
     output = {
@@ -1293,6 +1332,7 @@ def build_trade_decision(
         "classification": band["id"] if decision != "WAIT" or setup_score >= THRESHOLDS["watch_wait_min"] else band["id"],
         "classification_label": band["label"],
         "should_trade": should_trade,
+        "signal_side": result_signal_side,
         "candle_entry": candle,
         "trade_blocks": trade_blocks,
         "advanced_entry": advanced,

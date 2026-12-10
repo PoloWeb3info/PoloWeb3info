@@ -154,6 +154,69 @@ def test_sweep_less_live_blocked_until_validated():
         assert "sweep_less" in str(live.get("failed_step") or "")
 
 
+def test_controlled_live_pilot_allows_sweep_less_trend_pullback():
+    """Regression: XPLUSDT-style SHORT with pullback+confirm must not die as WAIT."""
+    rep = _base_report(
+        decision="SHORT",
+        market_structure={"bias": "bearish", "regime": "trending", "zone": "supply"},
+        _candle_entry={
+            "ok": True,
+            "confirm": "rejection_up",
+            "reason": "short_rally_entry",
+            "gates": {
+                "pullback_zone": True,
+                "pressure_fade": True,
+                "candle_confirm": True,
+            },
+        },
+        candle_entry={
+            "ok": True,
+            "confirm": "rejection_up",
+            "reason": "short_rally_entry",
+            "gates": {
+                "pullback_zone": True,
+                "pressure_fade": True,
+                "candle_confirm": True,
+            },
+        },
+    )
+    plan = {"stop_loss": 102.0, "take_profits": [{"price": 96.0}]}
+    blocked = run_adaptive_entry(
+        rep,
+        decision="SHORT",
+        plan=plan,
+        paper_mode=False,
+        live_mode=True,
+        controlled_live_pilot=False,
+        strategy_validation={
+            "trend_pullback": {
+                "validation_stage": "pending_backtest",
+                "live_eligible": False,
+            }
+        },
+    )
+    pilot = run_adaptive_entry(
+        rep,
+        decision="SHORT",
+        plan=plan,
+        paper_mode=False,
+        live_mode=True,
+        controlled_live_pilot=True,
+        strategy_validation={
+            "trend_pullback": {
+                "validation_stage": "pending_backtest",
+                "live_eligible": False,
+            }
+        },
+    )
+    if blocked.get("family") == FAMILY_TREND_PULLBACK and not blocked.get("failed_gates"):
+        assert blocked.get("ok") is False
+        assert "sweep_less" in str(blocked.get("failed_step") or "")
+        assert pilot.get("ok") is True
+        assert pilot.get("decision") == "SHORT"
+        assert pilot.get("controlled_live_pilot_authorized") is True
+
+
 def test_family_sl_tp_profiles_differ():
     tp = build_scaled_plan("LONG", 100.0, 2.0, strategy_family="trend_pullback")
     lr = build_scaled_plan("LONG", 100.0, 2.0, strategy_family="liquidity_reversal")
