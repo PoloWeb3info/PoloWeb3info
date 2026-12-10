@@ -1167,6 +1167,7 @@ def architecture(
                 "ai_model_version",
                 "trade_outcome",
                 "loss_analysis",
+                "outcome_learning",
             ],
             "metrics": [
                 "net_profit",
@@ -1182,6 +1183,9 @@ def architecture(
                 "strategy_wise_performance",
             ],
             "loss_analysis_engine": "loss_analysis_engine_v1",
+            "trade_outcome_learning": "trade_outcome_learning_v1",
+            "auto_mutation_allowed": False,
+            "mutation_rule": "new_versions_require_backtest_and_paper_first",
             "strategy_performance_priority": [
                 "net_profit",
                 "profit_factor",

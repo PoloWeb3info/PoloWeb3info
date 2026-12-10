@@ -375,7 +375,39 @@ class StrategyManager:
             row = self._strategies.get(strategy_id)
             return deepcopy(row) if row else None
 
-    def set_enabled(self, strategy_id: str, enabled: bool) -> dict[str, Any]:
+    def set_enabled(
+        self,
+        strategy_id: str,
+        enabled: bool,
+        *,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        """Enable/disable a strategy. Outcome-learning auto sources are refused."""
+        src = str(source or "admin").lower()
+        blocked_sources = {
+            "outcome_learning",
+            "trade_outcome_learning",
+            "loss_analysis",
+            "auto",
+            "auto_mutation",
+            "learning_engine",
+        }
+        if src in blocked_sources:
+            from ai_futures_pro.performance.trade_outcome_learning import (
+                refuse_auto_mutation,
+            )
+
+            blocked = refuse_auto_mutation(
+                action="set_enabled",
+                strategy_id=strategy_id,
+                proposed={"enabled": bool(enabled), "source": src},
+            )
+            return {
+                **blocked,
+                "id": strategy_id,
+                "enabled_unchanged": True,
+                "error": "auto_mutation_forbidden",
+            }
         with self._lock:
             row = self._strategies.get(strategy_id)
             if row is None:
@@ -391,6 +423,7 @@ class StrategyManager:
                 "name": row.get("name"),
                 "enabled": row["enabled"],
                 "status": row["status"],
+                "source": src,
                 "backtest_performance": deepcopy(row.get("backtest_performance")),
                 "updated_at": row["updated_at"],
             }

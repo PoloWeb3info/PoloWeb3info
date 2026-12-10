@@ -25,6 +25,10 @@ from ai_futures_pro.performance.metrics import (
     modelled_fees,
     modelled_slippage_bps,
 )
+from ai_futures_pro.performance.trade_outcome_learning import (
+    aggregate_outcome_learning,
+    analyze_trade_outcome,
+)
 
 
 TRADE_HISTORY_FIELDS = (
@@ -42,6 +46,7 @@ TRADE_HISTORY_FIELDS = (
     "ai_model_version",
     "trade_outcome",
     "loss_analysis",
+    "outcome_learning",
 )
 
 
@@ -135,6 +140,11 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
     smatch = rep.get("strategy_match") or {}
     candle = td.get("candle_entry_quality") or rep.get("candle_entry_quality") or {}
     adv = td.get("advanced_entry") or rep.get("advanced_entry") or {}
+    adaptive = td.get("adaptive_entry") or rep.get("adaptive_entry") or {}
+    late = td.get("late_entry") or rep.get("late_entry") or {}
+    regime = td.get("market_regime") or rep.get("market_regime") or {}
+    drr = td.get("dynamic_rr") or rep.get("dynamic_rr") or {}
+    plan = td.get("plan") or rep.get("plan") or rep.get("trade_plan") or {}
     blocks = td.get("trade_blocks") or rep.get("trade_blocks") or {}
     structure = rep.get("structure") or ((rep.get("layers") or {}).get("structure") if isinstance(rep.get("layers"), dict) else {}) or {}
     tech = rep.get("technical") or ((rep.get("layers") or {}).get("technical") if isinstance(rep.get("layers"), dict) else {}) or {}
@@ -194,6 +204,12 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
                 else None
             ),
             "steps": {
+                "1_pullback": (
+                    (adv.get("steps") or {}).get("1_pullback")
+                    or (adv.get("steps") or {}).get("pullback")
+                    if isinstance(adv, dict)
+                    else None
+                ),
                 "2_liquidity_sweep": (
                     (adv.get("steps") or {}).get("2_liquidity_sweep")
                     if isinstance(adv, dict)
@@ -209,6 +225,45 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
             else None,
             "failed_step": adv.get("failed_step") if isinstance(adv, dict) else None,
         },
+        "adaptive_entry": {
+            "family": adaptive.get("family") if isinstance(adaptive, dict) else None,
+            "ok": adaptive.get("ok") if isinstance(adaptive, dict) else None,
+            "profile": adaptive.get("profile") if isinstance(adaptive, dict) else None,
+        }
+        if isinstance(adaptive, dict) and adaptive
+        else None,
+        "late_entry": {
+            "late": late.get("late") if isinstance(late, dict) else None,
+            "status": late.get("status") if isinstance(late, dict) else None,
+            "primary": late.get("primary") if isinstance(late, dict) else None,
+            "extension": late.get("extension") if isinstance(late, dict) else None,
+            "missed_entry": late.get("missed_entry") if isinstance(late, dict) else None,
+        }
+        if isinstance(late, dict) and late
+        else None,
+        "market_regime": {
+            "regime": regime.get("regime") if isinstance(regime, dict) else None,
+            "family": regime.get("family") if isinstance(regime, dict) else None,
+            "action": regime.get("action") if isinstance(regime, dict) else None,
+        }
+        if isinstance(regime, dict) and regime
+        else None,
+        "dynamic_rr": {
+            "gross_rr": drr.get("gross_rr") if isinstance(drr, dict) else None,
+            "net_rr": drr.get("net_rr") if isinstance(drr, dict) else None,
+            "take_profits": list((drr.get("take_profits") or [])[:4])
+            if isinstance(drr, dict)
+            else [],
+        }
+        if isinstance(drr, dict) and drr
+        else None,
+        "plan": {
+            "take_profits": list((plan.get("take_profits") or [])[:4])
+            if isinstance(plan, dict)
+            else [],
+        }
+        if isinstance(plan, dict) and plan
+        else None,
         "trade_blocks": block_flags,
         "multi_timeframe": _compact_mtf(rep),
         "futures": _compact_futures(rep),
@@ -227,7 +282,10 @@ def _compact_analysis(report: dict[str, Any] | None) -> dict[str, Any]:
             "live_prediction": False,
         },
         "signal_cancelled": bool(rep.get("signal_cancelled")),
-        "note": "Compact analysis snapshot for trade review + loss attribution — Model Probability ≠ live prediction",
+        "note": (
+            "Compact analysis snapshot for trade review + outcome learning — "
+            "Model Probability ≠ live prediction"
+        ),
     }
 
 
@@ -489,12 +547,24 @@ class TradeHistoryStore:
                     "final": True,
                 }
             )
-            # Loss Analysis Engine — every losing trade
+            # Trade Outcome Learning — every closed trade (win / loss / flat)
+            learning = analyze_trade_outcome(
+                row,
+                all_trades=list(self.trades),
+                exit_context=exit_context,
+            )
+            row["outcome_learning"] = learning
+            # Loss Analysis Engine — losing trades (enriched via outcome learning)
             if row["trade_outcome"] == "loss":
-                row["loss_analysis"] = analyze_losing_trade(
-                    row,
-                    all_trades=list(self.trades),
-                    exit_context=exit_context,
+                la = learning.get("loss_analysis") if isinstance(learning, dict) else None
+                row["loss_analysis"] = (
+                    la
+                    if isinstance(la, dict) and la.get("applicable")
+                    else analyze_losing_trade(
+                        row,
+                        all_trades=list(self.trades),
+                        exit_context=exit_context,
+                    )
                 )
             else:
                 row["loss_analysis"] = {
@@ -572,10 +642,16 @@ class TradeHistoryStore:
                 self.trades, start_equity=self.start_equity
             )
             loss_eng = aggregate_loss_analysis(self.trades)
+            outcome_eng = aggregate_outcome_learning(self.trades)
             # Compact table for UI
             table = []
             for t in trades:
                 la = t.get("loss_analysis") if isinstance(t.get("loss_analysis"), dict) else {}
+                ol = (
+                    t.get("outcome_learning")
+                    if isinstance(t.get("outcome_learning"), dict)
+                    else {}
+                )
                 table.append(
                     {
                         "id": t.get("id"),
@@ -601,6 +677,15 @@ class TradeHistoryStore:
                         "loss_primary_cause": la.get("primary_cause") if la.get("applicable") else None,
                         "loss_primary_label": la.get("primary_label") if la.get("applicable") else None,
                         "loss_flagged_ids": la.get("flagged_ids") if la.get("applicable") else None,
+                        "outcome_primary_lesson": ol.get("primary_lesson")
+                        if ol.get("applicable")
+                        else None,
+                        "outcome_primary_label": ol.get("primary_label")
+                        if ol.get("applicable")
+                        else None,
+                        "outcome_flagged_ids": ol.get("flagged_ids")
+                        if ol.get("applicable")
+                        else None,
                     }
                 )
             # Strategy Performance priority: Net Profit → PF → Expectancy → Max DD
@@ -686,6 +771,24 @@ class TradeHistoryStore:
                     "value": loss_eng.get("loss_count"),
                     "unit": "trades",
                 },
+                {
+                    "key": "outcome_lessons_reviewed",
+                    "label": "Outcome Lessons Reviewed",
+                    "value": outcome_eng.get("reviewed"),
+                    "unit": "closes",
+                },
+            ]
+            strategy_wise = spa.get("strategy_rows") or perf["strategy_wise_performance"]["rows"]
+            # Attach anti-mutation flags onto every strategy row (proposal only)
+            strategy_wise = [
+                {
+                    **r,
+                    "auto_apply": False,
+                    "auto_mutation_allowed": False,
+                    "requires_backtest_and_paper": True,
+                    "proposal_only": True,
+                }
+                for r in strategy_wise
             ]
             return {
                 "ok": True,
@@ -701,17 +804,21 @@ class TradeHistoryStore:
                 "open_count": open_n,
                 "performance": perf,
                 "metrics_table": metrics_table,
-                "strategy_wise": spa.get("strategy_rows")
-                or perf["strategy_wise_performance"]["rows"],
+                "strategy_wise": strategy_wise,
                 "strategy_performance_analysis": spa,
                 "loss_analysis_engine": loss_eng,
+                "trade_outcome_learning": outcome_eng,
+                "strategy_loss_ranking": outcome_eng.get("strategy_loss_ranking"),
                 "note": (
-                    "Trade History · Loss Analysis Engine · Strategy Performance "
-                    "(Net Profit / PF / Expectancy / Max DD) — not a profitability promise. "
-                    "Fees/slippage modelled on paper."
+                    "Trade History · Trade Outcome Learning · Loss Analysis · "
+                    "Strategy Performance (Net Profit / PF / Expectancy / Max DD) — "
+                    "not a profitability promise. Fees/slippage modelled on paper. "
+                    "Lessons never auto-change strategy or thresholds."
                 ),
+                "auto_mutation_allowed": False,
+                "mutation_rule": "new_versions_require_backtest_and_paper_first",
                 "profitability_promised": False,
                 "hidden_from_admin": False,
                 "fills_invented": False,
-                "rule": "history_supports_strategy_keep_or_disable_decisions",
+                "rule": "history_supports_strategy_review_proposals_only",
             }

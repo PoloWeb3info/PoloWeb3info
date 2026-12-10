@@ -1579,6 +1579,8 @@ function renderTradeHistory(state) {
   const spa = page.strategy_performance_analysis || {};
   const headline = spa.headline || {};
   const lossEng = page.loss_analysis_engine || {};
+  const learnEng = page.trade_outcome_learning || {};
+  const lossRank = page.strategy_loss_ranking || learnEng.strategy_loss_ranking || {};
   const wr = (perf.win_rate || {}).value_pct;
   const pf = (headline.profit_factor || perf.profit_factor || {}).value;
   const exp = (headline.expectancy || perf.expectancy || {}).value;
@@ -1599,13 +1601,35 @@ function renderTradeHistory(state) {
     $("thMeta").textContent = page.note
       || "Net Profit / PF / Expectancy / Max DD first · Win Rate secondary · not a profit promise";
   }
+  if ($("thLearnMeta")) {
+    $("thLearnMeta").textContent = learnEng.note
+      || `Closes reviewed: ${learnEng.reviewed ?? 0} · clean: ${learnEng.clean_count ?? 0} · auto-mutation forbidden`;
+  }
+  if ($("thLearnCauses")) {
+    const lessons = learnEng.lesson_frequency || [];
+    $("thLearnCauses").innerHTML = lessons.length
+      ? lessons
+          .map((c) => {
+            const n = c.flagged_count ?? 0;
+            const share = c.share_of_closed_pct != null ? ` · ${c.share_of_closed_pct}%` : "";
+            return `<div class="th-metric"><span>${c.label || c.question || c.id}</span><strong>${n}${share}</strong></div>`;
+          })
+          .join("")
+      : `<div class="th-metric"><span>No closes reviewed yet</span><strong>—</strong></div>`;
+  }
+  if ($("thLearnWorst")) {
+    const worst = lossRank.worst_strategy;
+    $("thLearnWorst").textContent = worst
+      ? `Highest gross loss: ${worst.strategy_name} · ${worst.gross_loss} USDT across ${worst.loss_count} losses · proposal only (Backtest + Paper required)`
+      : (lossRank.note || "No strategy loss ranking yet — auto strategy change disabled.");
+  }
   if ($("thLossMeta")) {
     $("thLossMeta").textContent = lossEng.note
       || `Losses reviewed: ${lossEng.loss_count ?? 0} · unknown cause: ${lossEng.unknown_count ?? 0}`;
   }
   if ($("thDisclaimer")) {
     $("thDisclaimer").textContent =
-      "Paper fees/slippage modelled · Loss Analysis is heuristic from entry snapshot · Win Rate is secondary · not a profitability promise.";
+      "Paper fees/slippage modelled · Outcome Learning / Loss Analysis are heuristic · lessons never auto-change strategy or thresholds · Win Rate is secondary · not a profitability promise.";
   }
   const metrics = page.metrics_table || [];
   if ($("thMetrics")) {
@@ -1642,7 +1666,7 @@ function renderTradeHistory(state) {
           rec === "review_keep"
             ? "Review keep"
             : rec === "consider_disable"
-              ? "Consider disable"
+              ? "Review candidate · backtest+paper"
               : "Need sample";
         const pf =
           r.profit_factor_undefined ? "∞*" : r.profit_factor != null ? r.profit_factor : "—";
@@ -1669,9 +1693,11 @@ function renderTradeHistory(state) {
         const outCls =
           out === "win" ? "out-win" : out === "loss" ? "out-loss" : "";
         const cause =
-          t.loss_primary_label
+          t.outcome_primary_label
+          || t.outcome_primary_lesson
+          || t.loss_primary_label
           || t.loss_primary_cause
-          || (out === "loss" ? "review pending" : "—");
+          || (out === "loss" ? "review pending" : (out === "win" ? "clean/win" : "—"));
         return `<tr>
           <td><b>${t.symbol || "—"}</b></td>
           <td>${t.side || "—"}</td>

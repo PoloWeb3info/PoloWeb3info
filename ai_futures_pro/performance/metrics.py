@@ -168,8 +168,17 @@ def strategy_breakdown(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "recommendation": (
                     "review_keep"
                     if n >= 5 and wr >= 45 and (pf or 0) >= 1.0
-                    else ("consider_disable" if n >= 5 and (wr < 40 or (pf is not None and pf < 0.9)) else "insufficient_sample")
+                    else (
+                        "consider_disable"
+                        if n >= 5 and (wr < 40 or (pf is not None and pf < 0.9))
+                        else "insufficient_sample"
+                    )
                 ),
+                # Soft signal only — never auto-applied from losses / outcome learning
+                "auto_apply": False,
+                "auto_mutation_allowed": False,
+                "requires_backtest_and_paper": True,
+                "proposal_only": True,
             }
         )
     return rows
