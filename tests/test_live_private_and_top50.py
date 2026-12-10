@@ -1,4 +1,4 @@
-"""Live wiring — private client smoke (unsigned), top-50 settings, pusher snapshot."""
+"""Live wiring — private client smoke (unsigned), top-100 settings, pusher snapshot."""
 
 from ai_futures_pro import __version__
 from ai_futures_pro.config.settings import load_settings
@@ -11,13 +11,17 @@ def test_version_086():
     assert parts >= [0, 8, 6]
 
 
-def test_watchlist_allows_50(monkeypatch):
-    monkeypatch.setenv("WATCHLIST_SIZE", "50")
-    monkeypatch.setenv("SCAN_UNIVERSE_SIZE", "100")
+def test_watchlist_allows_100(monkeypatch):
+    monkeypatch.setenv("WATCHLIST_SIZE", "100")
+    monkeypatch.setenv("SCAN_UNIVERSE_SIZE", "150")
     monkeypatch.setenv("BOT_SESSION_SECRET", "test-secret")
     s = load_settings()
-    assert s.watchlist_size == 50
-    assert s.scan_universe_size == 100
+    assert s.watchlist_size == 100
+    assert s.scan_universe_size == 150
+    # Cap still enforces max 100 watchlist
+    monkeypatch.setenv("WATCHLIST_SIZE", "200")
+    s2 = load_settings()
+    assert s2.watchlist_size == 100
 
 
 def test_private_client_missing_keys():

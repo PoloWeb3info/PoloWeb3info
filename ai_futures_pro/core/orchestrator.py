@@ -894,7 +894,10 @@ class CoreOrchestrator:
         """Fast top-N pair list from 24h ticker only (no per-pair klines)."""
         try:
             universe = self.market_data.universe(
-                max(self.settings.watchlist_size, min(50, self.settings.scan_universe_size)),
+                max(
+                    self.settings.watchlist_size,
+                    min(100, self.settings.scan_universe_size),
+                ),
                 self.settings.min_quote_volume_usdt,
             )
         except Exception as exc:  # noqa: BLE001
@@ -1146,7 +1149,7 @@ class CoreOrchestrator:
     def refresh_scan(
         self, trigger: str = "manual", *, mode: str = "full"
     ) -> dict[str, Any]:
-        # Fast path for UI Scan button: ticker top-50 immediately, deepen in background
+        # Fast path for UI Scan button: ticker top-100 immediately, deepen in background
         if mode == "fast":
             seeded = self.seed_watchlist_from_ticker(trigger=f"fast:{trigger}")
             last = (seeded or {}).get("last_scan") or dict(self.last_scan or {})

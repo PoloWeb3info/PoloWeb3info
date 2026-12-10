@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-# Equity / commodity / leveraged / stock-token bases — never in "top 50 crypto"
+# Equity / commodity / leveraged / stock-token bases — never in "top 100 crypto"
 _NON_CRYPTO_BASES = {
     "SOXL",
     "SOXS",

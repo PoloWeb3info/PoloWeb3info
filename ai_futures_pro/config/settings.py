@@ -139,9 +139,10 @@ def load_settings() -> Settings:
         live_orders_enabled=_bool("BOT_LIVE_ORDERS", False),
         # Auto place when scan finds should_trade candidates (live or paper)
         auto_trade=_bool("BOT_AUTO_TRADE", False),
-        scan_universe_size=max(10, min(200, _int("SCAN_UNIVERSE_SIZE", 100))),
-        # Top-N watchlist (user requested top 50)
-        watchlist_size=max(5, min(50, _int("WATCHLIST_SIZE", 50))),
+        # Ranking pool — keep headroom above watchlist for crypto filters
+        scan_universe_size=max(20, min(300, _int("SCAN_UNIVERSE_SIZE", 150))),
+        # Top-N by 24h quote volume (user requested top 100)
+        watchlist_size=max(5, min(100, _int("WATCHLIST_SIZE", 100))),
         min_confirmations=max(2, _int("MIN_CONFIRMATIONS", 3)),
         min_quote_volume_usdt=_float("MIN_QUOTE_VOLUME_USDT", 1_000_000.0),
         primary_timeframe=(os.getenv("PRIMARY_TIMEFRAME") or "15m").strip(),

@@ -2182,7 +2182,7 @@ function renderSignalBoard(state) {
       .sort()
       .map((k) => `${k} ${by[k]}`);
     sm.textContent = board.ok
-      ? `Signals · pairs ${board.watchlist_n ?? 0}/${board.target_watchlist_size ?? 50} · trade-ready ${board.trade_candidates_n ?? 0}${parts.length ? ` · ${parts.join(" · ")}` : ""}`
+      ? `Signals · pairs ${board.watchlist_n ?? 0}/${board.target_watchlist_size ?? 100} · trade-ready ${board.trade_candidates_n ?? 0}${parts.length ? ` · ${parts.join(" · ")}` : ""}`
       : board.error
         ? `Signals error · ${board.error}`
         : "Signals · waiting for first scan…";
@@ -2310,7 +2310,7 @@ async function refresh() {
   }
   if ($("kpiWatch")) {
     $("kpiWatch").textContent = String(
-      (state.live_status || {}).watchlist_size || wl.length || 50
+      (state.live_status || {}).watchlist_size || wl.length || 100
     );
   }
   const fs = $("flowStatus");
