@@ -290,10 +290,15 @@ class ProductionLaunch:
         fam = correlation_family(candidate_symbol)
         existing = 0.0
         members: list[str] = []
+        seen: set[str] = set()
         for p in open_positions:
-            sym = str(p.get("symbol") or "")
-            if correlation_family(sym) != fam:
+            sym = str(p.get("symbol") or "").upper()
+            if not sym or correlation_family(sym) != fam:
                 continue
+            # Dedupe ghost/duplicate local rows for the same symbol
+            if sym in seen:
+                continue
+            seen.add(sym)
             members.append(sym)
             # Approximate open risk as risk_per_trade allocation still at risk
             existing += capital * (per_trade / 100.0)

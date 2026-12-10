@@ -879,12 +879,39 @@ class CoreOrchestrator:
                 continue
             with self._lock:
                 rep = ((self.detail or {}).get("report") or {})
-            score = float(
+            detail_score = float(
                 ((rep.get("ai_score") or {}).get("total"))
                 if isinstance(rep.get("ai_score"), dict)
                 else (rep.get("score") or 0)
             )
             decision = str(rep.get("decision") or "WAIT").upper()
+            # Prefer scan-board score when it still supports the open side —
+            # detail rescore flaps (e.g. 77→66) were flattening FET right after place.
+            cand = next(
+                (
+                    c
+                    for c in (self.trade_candidates or [])
+                    if str(c.get("symbol") or "").upper() == sym
+                ),
+                None,
+            )
+            cand_score = (
+                float(cand.get("score") or 0) if isinstance(cand, dict) else None
+            )
+            cand_dir = (
+                str(cand.get("decision") or "").upper() if isinstance(cand, dict) else ""
+            )
+            if (
+                cand_score is not None
+                and cand_dir == pos_side
+                and bool(cand.get("should_trade"))
+            ):
+                score = cand_score
+                decision = cand_dir
+                score_source = "scan_candidate"
+            else:
+                score = detail_score
+                score_source = "detail_rescore"
             against = decision in {"LONG", "SHORT"} and decision != pos_side
             weak = score < MIN_HOLD_SCORE
             if not (weak or against):
@@ -894,6 +921,8 @@ class CoreOrchestrator:
                         "ok": True,
                         "skipped": True,
                         "score": score,
+                        "detail_score": detail_score,
+                        "score_source": score_source,
                         "decision": decision,
                         "pos_side": pos_side,
                         "reason": "score_still_holds",
@@ -2361,8 +2390,28 @@ class CoreOrchestrator:
             sym = self.selected or (
                 (self.detail or {}).get("report") or {}
             ).get("symbol")
+            # Live: correlate against exchange positions (ignore paper/ghost locals)
+            if self._live_orders_active() and self.private is not None:
+                try:
+                    open_for_corr = [
+                        {
+                            "symbol": p.get("symbol"),
+                            "side": (
+                                "LONG"
+                                if float(p.get("positionAmt") or 0) > 0
+                                else "SHORT"
+                            ),
+                            "qty": abs(float(p.get("positionAmt") or 0)),
+                        }
+                        for p in self.private.position_risk()
+                        if abs(float(p.get("positionAmt") or 0)) > 0
+                    ]
+                except Exception:  # noqa: BLE001
+                    open_for_corr = self.broker.open_positions_dicts()
+            else:
+                open_for_corr = self.broker.open_positions_dicts()
             launch_gate = self.launch.trade_gate(
-                open_positions=self.broker.open_positions_dicts(),
+                open_positions=open_for_corr,
                 candidate_symbol=str(sym) if sym else None,
                 candidate_risk_usdt=candidate_risk if sym else None,
                 capital=capital,
@@ -2389,12 +2438,20 @@ class CoreOrchestrator:
                     "assumed_success": False,
                 }
             # Step 7.5 — Risk / Emergency Control Center gate (pause ≠ cancel protective)
-            open_n, used_margin, leverage = self._pretrade_exposure()
+            open_n, used_margin, _existing_lev = self._pretrade_exposure()
+            # Gate the *new* order's leverage — not max leverage of already-open positions
+            # (an older 5x fill must not block a 3x entry against a 3x RCC cap).
+            intended_leverage = float(
+                self.broker.leverage
+                or self.risk.leverage
+                or self.settings.position_leverage
+                or 1.0
+            )
             rcc_gate = self.risk_controls.pretrade_gate(
                 open_positions=open_n,
                 used_margin=used_margin,
                 capital=float(self.broker.capital),
-                leverage=leverage,
+                leverage=intended_leverage,
                 equity=float(self.broker.capital),
                 start_equity=float(self.risk.start_equity),
             )
