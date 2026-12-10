@@ -402,6 +402,87 @@ class CoreOrchestrator:
             "reasons": list(w.get("reasons") or [])[:3],
         }
 
+    @staticmethod
+    def _slim_detail_for_state(detail: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Strip heavy layers from /api/state — full report stays on /api/analysis."""
+        if not detail:
+            return detail
+        rep = detail.get("report")
+        slim_rep = None
+        if isinstance(rep, dict):
+            ai = rep.get("ai_score") or rep.get("scoring") or {}
+            total = ai.get("total") if isinstance(ai, dict) else None
+            slim_rep = {
+                "symbol": rep.get("symbol"),
+                "decision": rep.get("decision"),
+                "score": rep.get("score") or total,
+                "setup_score": rep.get("setup_score") or total,
+                "should_trade": rep.get("should_trade"),
+                "classification": rep.get("classification_label")
+                or rep.get("classification"),
+                "risk_class": rep.get("risk_class"),
+                "risk_size_mult": rep.get("risk_size_mult"),
+                "last_close": rep.get("last_close"),
+                "reasons": list(rep.get("reasons") or [])[:6],
+                "confirm_score": rep.get("confirm_score"),
+                "signal_cancelled": rep.get("signal_cancelled"),
+                "candle_source": rep.get("candle_source"),
+                "entry_confirmation": rep.get("entry_confirmation"),
+                "risk_reward": rep.get("risk_reward"),
+                "invalidation": rep.get("invalidation"),
+                "trade_decision": {
+                    "should_trade": (rep.get("trade_decision") or {}).get(
+                        "should_trade"
+                    ),
+                    "classification": (rep.get("trade_decision") or {}).get(
+                        "classification"
+                    ),
+                    "setup_score": (rep.get("trade_decision") or {}).get(
+                        "setup_score"
+                    ),
+                }
+                if isinstance(rep.get("trade_decision"), dict)
+                else None,
+            }
+        return {
+            "report": slim_rep,
+            "plan": detail.get("plan"),
+            "risk": {
+                k: (detail.get("risk") or {}).get(k)
+                for k in (
+                    "allowed",
+                    "notional",
+                    "qty",
+                    "risk_usdt",
+                    "rr",
+                    "error",
+                    "reason",
+                )
+            }
+            if isinstance(detail.get("risk"), dict)
+            else detail.get("risk"),
+            "layers_present": detail.get("layers_present"),
+            "trade_decision": detail.get("trade_decision")
+            if not isinstance(detail.get("trade_decision"), dict)
+            else {
+                k: detail["trade_decision"].get(k)
+                for k in (
+                    "should_trade",
+                    "classification",
+                    "classification_label",
+                    "setup_score",
+                    "decision",
+                )
+            },
+            "multi_tp": detail.get("multi_tp"),
+            "stop_mgmt": {
+                k: (detail.get("stop_mgmt") or {}).get(k)
+                for k in ("effective_stop", "breakeven", "status")
+            }
+            if isinstance(detail.get("stop_mgmt"), dict)
+            else detail.get("stop_mgmt"),
+        }
+
     def seed_watchlist_from_ticker(self, *, trigger: str = "seed") -> dict[str, Any]:
         """Fast top-N pair list from 24h ticker only (no per-pair klines)."""
         try:
@@ -1124,25 +1205,58 @@ class CoreOrchestrator:
             and open_t == self._last_detail_candle_open
         ):
             return
-        intel = self.futures_intel.snapshot(symbol)
-        # Higher TF only on detail path (resource-aware; not every scan symbol)
+        # Parallel: futures intel + HTF/MTF klines (serial multi-TF was the slow path)
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
         htf_tf = HTF_MAP.get(self.settings.primary_timeframe, "1h")
-        htf_raw = self.market_data.klines(symbol, htf_tf, 120)
-        htf_series = self.candles.parse(symbol, htf_tf, htf_raw)
-        # Step 3.5 MTF hierarchy (1D/4H/1H/15M/5M) — detail path only
-        mtf_series: dict[str, Any] = {}
-        for row in MTF_HIERARCHY:
-            tf = row["tf"]
-            if tf == self.settings.primary_timeframe:
-                mtf_series[tf] = series
-                continue
-            if tf == htf_tf:
-                mtf_series[tf] = htf_series
-                continue
+        mtf_tfs = [
+            row["tf"]
+            for row in MTF_HIERARCHY
+            if row["tf"]
+            not in {self.settings.primary_timeframe, htf_tf}
+        ]
+
+        def _intel():
+            return self.futures_intel.snapshot(symbol)
+
+        def _kl(tf: str):
+            return tf, self.market_data.klines(
+                symbol, tf, MTF_LIMITS.get(tf, 120)
+            )
+
+        intel: dict[str, Any] = {}
+        htf_raw: list = []
+        raw_by_tf: dict[str, list] = {}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {
+                pool.submit(_intel): "intel",
+                pool.submit(_kl, htf_tf): "htf",
+            }
+            for tf in mtf_tfs:
+                futs[pool.submit(_kl, tf)] = f"mtf:{tf}"
+            for fut in as_completed(futs):
+                label = futs[fut]
+                try:
+                    val = fut.result()
+                except Exception:  # noqa: BLE001
+                    continue
+                if label == "intel":
+                    intel = val if isinstance(val, dict) else {}
+                elif label == "htf":
+                    _tf, htf_raw = val
+                elif label.startswith("mtf:"):
+                    tf_name, raw_tf = val
+                    raw_by_tf[tf_name] = raw_tf or []
+
+        htf_series = self.candles.parse(symbol, htf_tf, htf_raw or [])
+        mtf_series: dict[str, Any] = {
+            self.settings.primary_timeframe: series,
+            htf_tf: htf_series,
+        }
+        for tf_name, raw_tf in raw_by_tf.items():
             try:
-                raw_tf = self.market_data.klines(symbol, tf, MTF_LIMITS.get(tf, 120))
-                mtf_series[tf] = self.candles.parse(symbol, tf, raw_tf)
-            except Exception:
+                mtf_series[tf_name] = self.candles.parse(symbol, tf_name, raw_tf)
+            except Exception:  # noqa: BLE001
                 continue
         report = self.decision.evaluate(
             series,
@@ -1150,6 +1264,7 @@ class CoreOrchestrator:
             htf_series=htf_series,
             mtf_series=mtf_series,
         )
+        report["candle_source"] = candle_source
         atr = float(
             (report.get("layers") or {}).get("technical", {}).get("atr")
             or (report.get("volatility") or {}).get("atr")
@@ -1260,6 +1375,7 @@ class CoreOrchestrator:
             "trigger": trigger,
             "legacy": False,
             "layers_present": list((report.get("layers") or {}).keys()),
+            "refreshed_at": time.time(),
         }
         with self._lock:
             self.selected = symbol
@@ -1804,34 +1920,36 @@ class CoreOrchestrator:
             detail = self.detail
             klines = list(self.klines[-80:])
         target = sym or selected
-        if (
-            refresh
-            and target
-            and (not detail or (detail.get("report") or {}).get("symbol") != target)
+        stale = True
+        if detail and (detail.get("report") or {}).get("symbol") == target:
+            age = time.time() - float(detail.get("refreshed_at") or 0)
+            stale = age > 90.0
+        if refresh and target and (
+            not detail
+            or (detail.get("report") or {}).get("symbol") != target
+            or stale
         ):
-            # Refresh detail for requested coin when mismatched / empty
-            if target != selected or detail is None:
-                try:
-                    self._refresh_detail(target, trigger="analysis_page")
-                except Exception as exc:  # noqa: BLE001
-                    return {
-                        "ok": False,
-                        "step": "7.2",
-                        "engine": "ai_analysis_page_v1",
+            try:
+                self._refresh_detail(target, trigger="analysis_page")
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "step": "7.2",
+                    "engine": "ai_analysis_page_v1",
+                    "symbol": target,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "hidden_from_admin": False,
+                    "report": {
                         "symbol": target,
-                        "error": f"{type(exc).__name__}: {exc}",
-                        "hidden_from_admin": False,
-                        "report": {
-                            "symbol": target,
-                            "decision": "WAIT",
-                            "should_trade": False,
-                            "reasons": ["analysis_refresh_failed"],
-                        },
-                    }
-                with self._lock:
-                    detail = self.detail
-                    klines = list(self.klines[-80:])
-                    selected = self.selected
+                        "decision": "WAIT",
+                        "should_trade": False,
+                        "reasons": ["analysis_refresh_failed"],
+                    },
+                }
+            with self._lock:
+                detail = self.detail
+                klines = list(self.klines[-80:])
+                selected = self.selected
         page = build_ai_analysis_page(detail, symbol=target or selected, klines=klines)
         return page
 
@@ -2358,8 +2476,9 @@ class CoreOrchestrator:
                 ],
                 "last_scan": dict(self.last_scan),
                 "selected": self.selected,
-                "detail": self.detail,
-                "klines": self.klines[-80:],
+                # Slim detail — 100KB+ layers were making Signal/Analysis UI crawl
+                "detail": self._slim_detail_for_state(self.detail),
+                "klines": self.klines[-40:],
                 "broker": self.broker.snapshot(),
                 "positions": self.positions.snapshot(),
                 "position_recovery": self.recovery.snapshot(),
@@ -2369,7 +2488,14 @@ class CoreOrchestrator:
                 "live_trading": live_trading,
                 "strategy_management": strategy_mgmt,
                 "risk_control_center": risk_cc,
-                "trade_history": trade_hist,
+                "trade_history": (
+                    {
+                        **trade_hist,
+                        "trades": list((trade_hist.get("trades") or [])[:25]),
+                    }
+                    if isinstance(trade_hist, dict) and trade_hist.get("ok") is not False
+                    else trade_hist
+                ),
                 "signal_board": signals,
                 "live_status": live_st,
                 "live_account": live_acct,

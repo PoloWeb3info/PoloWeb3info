@@ -721,12 +721,13 @@ def control_center(
 @app.get("/api/analysis")
 def analysis_page(
     symbol: str | None = Query(default=None),
+    refresh: bool = Query(default=True),
     authorization: str | None = Header(default=None),
     x_session_token: str | None = Header(default=None),
 ) -> JSONResponse:
     """Step 7.2 — advanced AI Analysis Page for selected coin."""
     _require(authorization, x_session_token)
-    return JSONResponse(hub.ai_analysis_page(symbol))
+    return JSONResponse(hub.ai_analysis_page(symbol, refresh=refresh))
 
 
 @app.get("/api/live-trading")

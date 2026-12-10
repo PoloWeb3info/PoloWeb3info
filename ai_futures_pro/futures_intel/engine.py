@@ -95,40 +95,53 @@ class FuturesIntelligenceEngine:
                 )
                 return None
 
-        prem = _try("premium_index", lambda: self.client.premium_index(symbol)) or {}
-        oi_cur = _try("open_interest", lambda: self.client.open_interest(symbol)) or {}
-        oi_hist = _try(
-            "open_interest_hist",
-            lambda: self.client.open_interest_hist(symbol, self.period, 30),
-        ) or []
-        fund_hist = _try(
-            "funding_rate_hist",
-            lambda: self.client.funding_rate_hist(symbol, 20),
-        ) or []
-        gls = _try(
-            "global_ls",
-            lambda: self.client.global_long_short_ratio(symbol, self.period, 30),
-        ) or []
-        top_acct = _try(
-            "top_ls_account",
-            lambda: self.client.top_long_short_account_ratio(symbol, self.period, 30),
-        ) or []
-        top_pos = _try(
-            "top_ls_position",
-            lambda: self.client.top_long_short_position_ratio(symbol, self.period, 30),
-        ) or []
-        taker_rows = _try(
-            "taker_ls",
-            lambda: self.client.taker_long_short_ratio(symbol, self.period, 30),
-        ) or []
-        depth = _try("depth", lambda: self.client.depth(symbol, 20)) or {}
-        trades = _try("agg_trades", lambda: self.client.agg_trades(symbol, 500)) or []
-        spot = _try("spot_price", lambda: self.client.spot_price(symbol)) or {}
+        # Parallel public REST — serial round-trips made Analysis feel stuck
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        jobs = {
+            "premium_index": lambda: self.client.premium_index(symbol),
+            "open_interest": lambda: self.client.open_interest(symbol),
+            "open_interest_hist": lambda: self.client.open_interest_hist(
+                symbol, self.period, 30
+            ),
+            "funding_rate_hist": lambda: self.client.funding_rate_hist(symbol, 20),
+            "global_ls": lambda: self.client.global_long_short_ratio(
+                symbol, self.period, 30
+            ),
+            "top_ls_account": lambda: self.client.top_long_short_account_ratio(
+                symbol, self.period, 30
+            ),
+            "top_ls_position": lambda: self.client.top_long_short_position_ratio(
+                symbol, self.period, 30
+            ),
+            "taker_ls": lambda: self.client.taker_long_short_ratio(
+                symbol, self.period, 30
+            ),
+            "depth": lambda: self.client.depth(symbol, 20),
+            "agg_trades": lambda: self.client.agg_trades(symbol, 500),
+            "spot_price": lambda: self.client.spot_price(symbol),
+            "klines_price": lambda: self.client.klines(symbol, self.period, 12),
+        }
+        fetched: dict[str, Any] = {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {pool.submit(fn): name for name, fn in jobs.items()}
+            for fut in as_completed(futs):
+                name = futs[fut]
+                fetched[name] = _try(name, lambda f=fut: f.result())
+
+        prem = fetched.get("premium_index") or {}
+        oi_cur = fetched.get("open_interest") or {}
+        oi_hist = fetched.get("open_interest_hist") or []
+        fund_hist = fetched.get("funding_rate_hist") or []
+        gls = fetched.get("global_ls") or []
+        top_acct = fetched.get("top_ls_account") or []
+        top_pos = fetched.get("top_ls_position") or []
+        taker_rows = fetched.get("taker_ls") or []
+        depth = fetched.get("depth") or {}
+        trades = fetched.get("agg_trades") or []
+        spot = fetched.get("spot_price") or {}
         spot_px = float(spot.get("price") or 0) if spot else 0.0
-        klines = _try(
-            "klines_price",
-            lambda: self.client.klines(symbol, self.period, 12),
-        ) or []
+        klines = fetched.get("klines_price") or []
 
         # Fallbacks (real alternate endpoints — never invented numbers)
         oi_fb = apply_fallback_presence(
