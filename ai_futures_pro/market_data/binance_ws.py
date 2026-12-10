@@ -1,7 +1,11 @@
-"""Live Binance USDT-M combined WebSocket streams.
+"""Live Binance WebSocket streams (mark + kline) with endpoint failover.
 
-Keeps mark price + primary kline fresh so Analysis can reuse candle-close
-events without hammering REST. Auto-reconnect with backoff; never invents fills.
+Some regions/IPs can TCP-open ``fstream.binance.com`` but never receive frames.
+We probe fstream briefly, then fall back to working public streams:
+``stream.binance.com`` / ``data-stream.binance.vision`` (spot kline + miniTicker).
+
+Candle-close events still drive Analysis refresh; futures intel stays on REST.
+Never invents fills.
 """
 
 from __future__ import annotations
@@ -13,13 +17,18 @@ import time
 from typing import Any, Callable
 
 
-FSTREAM = "wss://fstream.binance.com/stream"
+# Prefer futures combined stream; fall back to spot/vision when fstream is mute.
+ENDPOINTS = (
+    "wss://fstream.binance.com/stream",
+    "wss://stream.binance.com:9443/stream",
+    "wss://data-stream.binance.vision/stream",
+)
 
 
 class BinanceFuturesWS:
     """Background combined-stream client for selected symbol(s)."""
 
-    name = "binance_futures_ws_v1"
+    name = "binance_market_ws_v1"
 
     def __init__(
         self,
@@ -27,10 +36,12 @@ class BinanceFuturesWS:
         on_event: Callable[[dict[str, Any]], None] | None = None,
         primary_tf: str = "15m",
         heartbeat_sec: float = 15.0,
+        fstream_probe_sec: float = 4.0,
     ):
         self.on_event = on_event
         self.primary_tf = primary_tf or "15m"
         self.heartbeat_sec = float(heartbeat_sec)
+        self.fstream_probe_sec = float(fstream_probe_sec)
         self._lock = threading.RLock()
         self._symbols: set[str] = set()
         self._thread: threading.Thread | None = None
@@ -39,6 +50,7 @@ class BinanceFuturesWS:
         self._wake: asyncio.Event | None = None
         self._state: dict[str, Any] = {
             "connected": False,
+            "endpoint": None,
             "stream_url": None,
             "symbols": [],
             "last_message_at": None,
@@ -46,6 +58,7 @@ class BinanceFuturesWS:
             "reconnect_count": 0,
             "messages": 0,
             "started_at": None,
+            "failover": None,
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -94,16 +107,17 @@ class BinanceFuturesWS:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _streams_for(self, symbols: set[str]) -> list[str]:
+    def _streams_for(self, symbols: set[str], *, futures: bool) -> list[str]:
         out: list[str] = []
         tf = self.primary_tf.lower()
-        for sym in sorted(symbols):
+        for sym in sorted(symbols) or ["BTCUSDT"]:
             s = sym.lower()
-            out.append(f"{s}@markPrice@1s")
             out.append(f"{s}@kline_{tf}")
-        # Always keep BTC mark as a heartbeat anchor when empty
-        if not out:
-            out.append("btcusdt@markPrice@1s")
+            if futures:
+                out.append(f"{s}@markPrice@1s")
+            else:
+                # Spot/vision: miniTicker ≈ mark proxy for UI freshness / WS health
+                out.append(f"{s}@miniTicker")
         return out
 
     def _run(self) -> None:
@@ -123,13 +137,18 @@ class BinanceFuturesWS:
         with self._lock:
             self._state["started_at"] = time.time()
         delay = 1.0
+        ep_idx = 0
         while not self._stop.is_set():
             with self._lock:
                 symbols = set(self._symbols)
-            streams = self._streams_for(symbols)
-            url = f"{FSTREAM}?streams={'/'.join(streams)}"
+            base = ENDPOINTS[ep_idx % len(ENDPOINTS)]
+            futures = "fstream.binance.com" in base
+            streams = self._streams_for(symbols, futures=futures)
+            url = f"{base}?streams={'/'.join(streams)}"
             with self._lock:
+                self._state["endpoint"] = base
                 self._state["stream_url"] = url
+                self._state["failover"] = None if futures else "spot_or_vision_kline_miniticker"
             try:
                 async with websockets.connect(
                     url,
@@ -137,6 +156,7 @@ class BinanceFuturesWS:
                     ping_timeout=self.heartbeat_sec * 2,
                     close_timeout=3,
                     max_queue=256,
+                    open_timeout=10,
                 ) as ws:
                     delay = 1.0
                     with self._lock:
@@ -146,22 +166,34 @@ class BinanceFuturesWS:
                         {
                             "type": "ws_connected",
                             "stream": url,
+                            "endpoint": base,
                             "symbols": sorted(symbols),
                             "ts": time.time(),
                         }
                     )
                     self._wake.clear()
+                    got_msg = False
+                    probe_deadline = time.time() + (
+                        self.fstream_probe_sec if futures else 30.0
+                    )
                     while not self._stop.is_set():
-                        # Rebuild stream when symbol set changes
                         if self._wake.is_set():
                             self._wake.clear()
                             with self._lock:
                                 if set(self._symbols) != symbols:
                                     break
+                        # fstream can open TCP yet never push frames — fail over
+                        if futures and (not got_msg) and time.time() > probe_deadline:
+                            with self._lock:
+                                self._state["last_error"] = "fstream_mute_failover"
+                                self._state["failover"] = "fstream_mute"
+                            ep_idx = (ep_idx + 1) % len(ENDPOINTS)
+                            break
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
                         except asyncio.TimeoutError:
                             continue
+                        got_msg = True
                         now = time.time()
                         with self._lock:
                             self._state["last_message_at"] = now
@@ -184,6 +216,7 @@ class BinanceFuturesWS:
                     self._state["reconnect_count"] = (
                         int(self._state["reconnect_count"] or 0) + 1
                     )
+                ep_idx = (ep_idx + 1) % len(ENDPOINTS)
             except Exception as exc:  # noqa: BLE001
                 with self._lock:
                     self._state["connected"] = False
@@ -191,6 +224,7 @@ class BinanceFuturesWS:
                     self._state["reconnect_count"] = (
                         int(self._state["reconnect_count"] or 0) + 1
                     )
+                ep_idx = (ep_idx + 1) % len(ENDPOINTS)
             if self._stop.is_set():
                 break
             await asyncio.sleep(delay)
@@ -208,6 +242,15 @@ class BinanceFuturesWS:
                 "ts": now,
                 "event_time": payload.get("E"),
             }
+        if et == "24hrMiniTicker":
+            return {
+                "type": "mark_price",
+                "symbol": payload.get("s"),
+                "mark": float(payload.get("c") or 0),
+                "ts": now,
+                "event_time": payload.get("E"),
+                "source": "miniTicker",
+            }
         if et == "kline":
             k = payload.get("k") or {}
             return {
@@ -224,11 +267,7 @@ class BinanceFuturesWS:
                 "end_ms": k.get("T"),
                 "ts": now,
             }
-        return {
-            "type": "raw",
-            "payload_keys": list(payload.keys())[:12],
-            "ts": now,
-        }
+        return None
 
     def _emit(self, event: dict[str, Any]) -> None:
         cb = self.on_event

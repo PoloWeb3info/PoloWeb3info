@@ -2621,10 +2621,31 @@ class CoreOrchestrator:
         # Sync live wallet before KPI assembly (never invent fills)
         live_acct = _safe("live_account", lambda: self.sync_live_account(force=False))
         cc = _safe("control_center", self.control_center)
-        # Never block admin poll on Binance klines — Analysis page refreshes on demand
+        # Never block admin poll on Binance klines — Analysis page refreshes on demand.
+        # Keep state light: drop deep_report (Step 3.x panels load via /api/analysis).
         analysis_page = _safe(
             "ai_analysis", lambda: self.ai_analysis_page(refresh=False)
         )
+        if isinstance(analysis_page, dict) and analysis_page.get("deep_report") is not None:
+            analysis_page = dict(analysis_page)
+            analysis_page.pop("deep_report", None)
+            rep = analysis_page.get("report")
+            if isinstance(rep, dict):
+                analysis_page["report"] = {
+                    k: rep.get(k)
+                    for k in (
+                        "symbol",
+                        "decision",
+                        "setup_score",
+                        "should_trade",
+                        "reasons",
+                        "candle_source",
+                        "last_close",
+                        "risk_class",
+                        "classification",
+                        "classification_label",
+                    )
+                }
         live_trading = _safe("live_trading", self.live_trading_page)
         strategy_mgmt = _safe("strategy_management", self.strategy_management)
         risk_cc = _safe("risk_control_center", self.risk_control_center)
