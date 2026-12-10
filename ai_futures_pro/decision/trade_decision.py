@@ -117,10 +117,18 @@ def _entry_confirmation(report: dict[str, Any], decision: str) -> bool:
     conf_ok = sum(1 for c in confs if c.get("ok"))
     if conf_ok < 3:
         return False
-    # counter_trend_elevated is allowed at reduced risk_size_mult — do not veto entry
+    ai = report.get("ai_score") or report.get("scoring") or {}
+    setup_score = _f(ai.get("total") if isinstance(ai, dict) else None)
+    if setup_score is None:
+        setup_score = _f(report.get("score"), 0.0) or 0.0
+    mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
+    aligned = mtf.get("alignment") in {"aligned_trend", "partial_align", "counter_trend"}
+    # Liquidity touch-alone is a soft warning — do not veto qualified (≥75) setups
+    # that already have multi-confirm + MTF context (user rule: score≥75 → signal).
     liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
-    # Prefer structure-confirmed liquidity when present; don't hard-require if absent
-    if liq.get("touch_only_blocked"):
+    if liq.get("touch_only_blocked") and setup_score < THRESHOLDS["qualified_setup_min"]:
+        return False
+    if liq.get("touch_only_blocked") and not aligned and conf_ok < 5:
         return False
     return True
 

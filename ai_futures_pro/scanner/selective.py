@@ -252,7 +252,7 @@ class SelectiveScanner:
                     "soft_passed": filters.get("soft_passed"),
                 }
                 item.pop("layers", None)
-                item.pop("market_filters", None)
+                # keep slim market_filters (hard_failed) for trade_pool gating
                 item.pop("ai_models", None)
                 item.pop("model_prediction", None)
                 item.pop("scoring", None)
@@ -292,8 +292,20 @@ class SelectiveScanner:
                 passed.append(r)
 
         watchlist = passed[: self.watchlist_size]
-        # Trade candidates only from true filter passes
-        trade_pool = [r for r in watchlist if r.get("filter_passed")]
+        # Trade candidates: hard filter pass, or ≥75 soft-only fail with should_trade
+        from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
+
+        trade_pool = [
+            r
+            for r in watchlist
+            if r.get("filter_passed")
+            or (
+                float(r.get("score") or 0) >= MIN_TRADE_SCORE
+                and r.get("decision") in {"LONG", "SHORT"}
+                and bool(r.get("should_trade"))
+                and not list((r.get("market_filters") or {}).get("hard_failed") or [])
+            )
+        ]
         selection = select_trade_candidates(
             trade_pool, max_candidates=self.max_trade_candidates
         )
@@ -340,23 +352,37 @@ class SelectiveScanner:
             futures_intel=item.get("futures_intel") or {},
             cfg=self.filter_cfg,
         )
-        item["market_filters"] = fr
+        item["market_filters"] = {
+            "passed": fr.get("passed"),
+            "hard_failed": list(fr.get("hard_failed") or []),
+            "soft_passed": fr.get("soft_passed"),
+            "soft_needed": fr.get("soft_needed"),
+            "score_boost": fr.get("score_boost"),
+        }
         item["filter_passed"] = bool(fr.get("passed"))
         # Blend filter boost into priority for ranking
         base_pri = float(item.get("priority") or item.get("score") or 0)
         item["priority"] = round(base_pri + float(fr.get("score_boost") or 0), 3)
+        hard = list(fr.get("hard_failed") or [])
+        score = float(item.get("score") or 0)
+        from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
+
         if not fr.get("passed"):
-            item["should_trade"] = False
-            item["trade_ready"] = False
             tw = dict(item.get("trade_worthiness") or {})
-            tw["should_trade"] = False
             reasons = list(tw.get("why_not") or [])
-            for name in fr.get("hard_failed") or []:
+            for name in hard:
                 reasons.append(f"filter_fail:{name}")
             if fr.get("soft_passed", 0) < fr.get("soft_needed", 0):
                 reasons.append(
                     f"soft_filters={fr.get('soft_passed')}<{fr.get('soft_needed')}"
                 )
+            # Hard filter miss always blocks. Soft-only miss keeps ≥75 tradeable.
+            if hard or score < MIN_TRADE_SCORE:
+                item["should_trade"] = False
+                item["trade_ready"] = False
+                tw["should_trade"] = False
+            else:
+                item["filter_soft_only_fail"] = True
             tw["why_not"] = reasons
             item["trade_worthiness"] = tw
         return item
