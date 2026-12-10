@@ -159,6 +159,17 @@ class StrategyToggleBody(BaseModel):
     enabled: bool
 
 
+class StrategyValidationBody(BaseModel):
+    strategy_id: str
+    stage: str | None = None
+    evidence_pack: dict | None = None
+    paper_metrics: dict | None = None
+    backtest_metrics: dict | None = None
+    oos_metrics: dict | None = None
+    walk_forward: dict | None = None
+    live_eligible: bool | None = None
+
+
 class RiskLimitsBody(BaseModel):
     maximum_risk_per_trade_pct: float | None = None
     maximum_daily_loss_pct: float | None = None
@@ -796,6 +807,26 @@ def strategies_toggle(
     return hub.set_strategy_enabled(body.strategy_id, body.enabled)
 
 
+@app.post("/api/strategies/validation")
+def strategies_validation(
+    body: StrategyValidationBody,
+    authorization: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    """Upgrade 7 — submit Historical/OOS/WF/Paper evidence (admin)."""
+    _require_admin(authorization, x_session_token)
+    return hub.set_strategy_validation(
+        body.strategy_id,
+        evidence_pack=body.evidence_pack,
+        stage=body.stage,
+        paper_metrics=body.paper_metrics,
+        backtest_metrics=body.backtest_metrics,
+        oos_metrics=body.oos_metrics,
+        walk_forward=body.walk_forward,
+        live_eligible=body.live_eligible,
+    )
+
+
 @app.get("/api/risk-controls")
 def risk_controls(
     authorization: str | None = Header(default=None),
@@ -1114,7 +1145,12 @@ def architecture(
             "step": "7.4",
             "engine": "strategy_management_v1",
             "endpoint": "/api/strategies",
-            "actions": ["POST /api/strategies/toggle"],
+            "actions": [
+                "POST /api/strategies/toggle",
+                "POST /api/strategies/validation",
+            ],
+            "validation_engine": "strategy_validation_engine_v1",
+            "live_rule": "live_only_if_full_proof_pack_beats_baseline",
             "strategies": [
                 "Trend Following",
                 "Liquidity Sweep",

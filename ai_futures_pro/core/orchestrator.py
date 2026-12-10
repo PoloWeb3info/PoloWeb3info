@@ -3392,8 +3392,41 @@ class CoreOrchestrator:
         )
 
     def strategy_management(self) -> dict[str, Any]:
-        """Step 7.4 — Strategy enable/disable + per-strategy backtest slots."""
+        """Step 7.4 — Strategy enable/disable + validation proof packs."""
         return self.strategies.snapshot()
+
+    def set_strategy_validation(
+        self,
+        strategy_id: str,
+        *,
+        evidence_pack: dict[str, Any] | None = None,
+        stage: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Upgrade 7 — submit validation evidence / stage (no invented fills)."""
+        result = self.strategies.set_validation(
+            strategy_id,
+            evidence_pack=evidence_pack,
+            stage=stage,
+            **kwargs,
+        )
+        if result.get("ok"):
+            self.audit.log_action(
+                "strategy_validation_update",
+                {
+                    "id": strategy_id,
+                    "stage": (result.get("validation") or {}).get("validation_stage"),
+                    "live_eligible": (result.get("validation") or {}).get("live_eligible"),
+                    "proof_pack_complete": (result.get("validation") or {}).get(
+                        "proof_pack_complete"
+                    ),
+                },
+            )
+        return {
+            **result,
+            "step": "7.4",
+            "strategies": self.strategy_management(),
+        }
 
     def set_strategy_enabled(self, strategy_id: str, enabled: bool) -> dict[str, Any]:
         result = self.strategies.set_enabled(strategy_id, enabled)

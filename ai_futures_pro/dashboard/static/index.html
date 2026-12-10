@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=20" />
+  <link rel="stylesheet" href="/static/app.css?v=21" />
 </head>
 <body>
   <div id="login" class="panel login">
@@ -284,13 +284,14 @@
 <section class="strategy-mgmt" id="strategyMgmt" aria-label="Strategy Management">
       <div class="sm-head">
         <div>
-          <p class="eyebrow">Strategies</p>
+          <p class="eyebrow">Step 7.4 — Strategy Validation Engine</p>
           <h2>Strategies</h2>
-          <p id="smMeta" class="muted">Enable/Disable · separate backtest performance per strategy</p>
+          <p id="smMeta" class="muted">Live requires Historical + OOS + Walk-forward + Paper + baseline win</p>
         </div>
         <div class="sm-summary">
           <div><span>Enabled</span><strong id="smEnabled">—</strong></div>
           <div><span>Disabled</span><strong id="smDisabled">—</strong></div>
+          <div><span>Live-eligible</span><strong id="smLive">—</strong></div>
         </div>
       </div>
       <table class="sm-table" id="smTable">
@@ -298,11 +299,11 @@
           <tr>
             <th>Strategy</th>
             <th>Status</th>
-            <th>Trades</th>
-            <th>Win %</th>
-            <th>Avg R:R</th>
-            <th>Max DD %</th>
-            <th>PF</th>
+            <th>Stage</th>
+            <th>Proof</th>
+            <th>Baseline</th>
+            <th>Live</th>
+            <th>Missing</th>
             <th>Toggle</th>
           </tr>
         </thead>
@@ -666,6 +667,6 @@
   </div>
 </div>
   <script src="https://s3.tradingview.com/tv.js"></script>
-  <script src="/static/app.js?v=51"></script>
+  <script src="/static/app.js?v=52"></script>
 </body>
 </html>

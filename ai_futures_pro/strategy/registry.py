@@ -466,6 +466,9 @@ class StrategyManager:
         stage: str | None = None,
         paper_metrics: dict[str, Any] | None = None,
         backtest_metrics: dict[str, Any] | None = None,
+        oos_metrics: dict[str, Any] | None = None,
+        walk_forward: dict[str, Any] | None = None,
+        evidence_pack: dict[str, Any] | None = None,
         live_eligible: bool | None = None,
     ) -> dict[str, Any]:
         with self._lock:
@@ -475,12 +478,30 @@ class StrategyManager:
             val = dict(row.get("validation") or default_validation(strategy_id))
             val["id"] = strategy_id
             val["family"] = row.get("family") or val.get("family")
-            if backtest_metrics or paper_metrics:
+
+            pack = dict(evidence_pack or {})
+            if pack:
+                from ai_futures_pro.strategy.validation_engine import apply_evidence_pack
+
+                val = apply_evidence_pack(
+                    val,
+                    historical_backtest=pack.get("historical_backtest") or backtest_metrics,
+                    historical_trades=pack.get("historical_trades"),
+                    out_of_sample=pack.get("out_of_sample") or oos_metrics,
+                    oos_trades=pack.get("oos_trades"),
+                    walk_forward=pack.get("walk_forward") or walk_forward,
+                    paper=pack.get("paper") or paper_metrics,
+                    paper_trades=pack.get("paper_trades"),
+                    baseline=BASELINE_OLD_LOGIC,
+                )
+            elif backtest_metrics or paper_metrics or oos_metrics or walk_forward:
                 val = promote_from_metrics(
                     val,
                     backtest_metrics=backtest_metrics,
                     paper_metrics=paper_metrics,
                     baseline=BASELINE_OLD_LOGIC,
+                    oos_metrics=oos_metrics,
+                    walk_forward=walk_forward,
                 )
             if stage:
                 if stage not in {
@@ -490,19 +511,35 @@ class StrategyManager:
                     "live_eligible",
                 }:
                     return {"ok": False, "error": "invalid_validation_stage", "stage": stage}
-                # Manual live_eligible still requires beats_baseline evidence
-                if stage == "live_eligible" and not val.get("beats_baseline"):
-                    return {
-                        "ok": False,
-                        "error": "cannot_mark_live_without_beating_baseline",
-                        "rule": "live_only_if_proven_better_than_old",
-                    }
+                # Manual live_eligible requires full proof pack + baseline
+                if stage == "live_eligible":
+                    from ai_futures_pro.strategy.validation import proof_pack_status
+                    from ai_futures_pro.strategy.validation_engine import (
+                        refuse_live_without_proof,
+                    )
+
+                    pack_status = proof_pack_status(val)
+                    if not (
+                        val.get("beats_baseline") and pack_status.get("complete")
+                    ):
+                        refused = refuse_live_without_proof(val, strategy_id=strategy_id)
+                        return {
+                            **refused,
+                            "error": "cannot_mark_live_without_proof_pack",
+                            "id": strategy_id,
+                        }
                 val["validation_stage"] = stage
                 val["live_eligible"] = stage == "live_eligible"
             if live_eligible is False:
                 val["live_eligible"] = False
                 if val.get("validation_stage") == "live_eligible":
                     val["validation_stage"] = "paper_proven"
+            # Enrich report for dashboard
+            from ai_futures_pro.strategy.validation_engine import (
+                evaluate_strategy_validation,
+            )
+
+            val["validation_report"] = evaluate_strategy_validation(val)
             row["validation"] = val
             row["updated_at"] = time.time()
             self._strategies[strategy_id] = row
@@ -597,9 +634,23 @@ class StrategyManager:
         }
 
     def snapshot(self) -> dict[str, Any]:
+        from ai_futures_pro.strategy.validation_engine import (
+            evaluate_strategy_validation,
+        )
+
         rows = self.list_strategies()
         for r in rows:
             r["status"] = "enabled" if r.get("enabled") else "disabled"
+            val = dict(r.get("validation") or default_validation(str(r.get("id") or "")))
+            val["id"] = r.get("id")
+            val["family"] = r.get("family") or val.get("family")
+            report = evaluate_strategy_validation(val)
+            r["validation"] = {**val, "validation_report": report}
+            r["validation_stage"] = val.get("validation_stage")
+            r["live_eligible"] = bool(report.get("live_eligible"))
+            r["beats_baseline"] = bool(report.get("beats_baseline"))
+            r["proof_pack_complete"] = bool(report.get("proof_pack_complete"))
+            r["validation_missing"] = list(report.get("missing") or [])
         return {
             "ok": True,
             "phase": 7,
@@ -607,8 +658,11 @@ class StrategyManager:
             "engine": self.name,
             "product": "AI Expert Futures Trading System",
             "strategies": rows,
+            "validation_engine": "strategy_validation_engine_v1",
             "enabled_count": sum(1 for r in rows if r.get("enabled")),
             "disabled_count": sum(1 for r in rows if not r.get("enabled")),
+            "live_eligible_count": sum(1 for r in rows if r.get("live_eligible")),
+
             "table": [
                 {"strategy": r.get("name"), "status": r["status"], "id": r.get("id")}
                 for r in rows
@@ -616,11 +670,12 @@ class StrategyManager:
             "validation_map": self.validation_map(),
             "baseline_old_logic": deepcopy(BASELINE_OLD_LOGIC),
             "note": (
-                "Entry Decision Engine strategies — enable/disable; "
-                "promotion: Historical Backtest → Paper → beat baseline → Live. "
+                "Strategy Validation Engine — Live requires Historical Backtest + "
+                "OOS + Walk-forward + Paper with fee/funding-aware Net Profit, PF, "
+                "Expectancy, Max DD, min sample, and baseline win. "
                 "Legacy trend-following entry is CLOSED."
             ),
             "profitability_promised": False,
             "hidden_from_admin": False,
-            "rule": "live_only_if_proven_better_than_old",
+            "rule": "live_only_if_full_proof_pack_beats_baseline",
         }

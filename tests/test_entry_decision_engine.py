@@ -213,5 +213,5 @@ def test_baseline_compare_and_registry_defaults(tmp_path: Path):
     assert ids["trend_following"]["enabled"] is False
     assert ids["momentum"]["enabled"] is False
     snap = mgr.snapshot()
-    assert snap["rule"] == "live_only_if_proven_better_than_old"
+    assert snap["rule"] == "live_only_if_full_proof_pack_beats_baseline"
     assert snap["baseline_old_logic"]["id"] == BASELINE_OLD_LOGIC["id"]

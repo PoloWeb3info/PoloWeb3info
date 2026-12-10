@@ -1856,30 +1856,37 @@ function renderStrategyManagement(state) {
   const rows = page.strategies || [];
   if ($("smEnabled")) $("smEnabled").textContent = String(page.enabled_count ?? "—");
   if ($("smDisabled")) $("smDisabled").textContent = String(page.disabled_count ?? "—");
+  if ($("smLive")) $("smLive").textContent = String(page.live_eligible_count ?? 0);
   if ($("smMeta")) {
     $("smMeta").textContent = page.note
-      || "Enable/Disable · separate backtest performance per strategy";
+      || "Live requires Historical + OOS + Walk-forward + Paper + baseline win";
   }
   if ($("smDisclaimer")) {
     $("smDisclaimer").textContent =
-      "Backtest metrics are illustrative seeds pending real OOS validation — not a profitability promise.";
+      "Strategy Validation Engine · no strategy is live-eligible without proof · strategy_not_proven_vs_baseline blocks Live · not a profitability promise.";
   }
   const tbody = $("smTable") && $("smTable").querySelector("tbody");
   if (tbody) {
     tbody.innerHTML = rows
       .map((s) => {
-        const bp = s.backtest_performance || {};
         const on = !!s.enabled;
         const status = on ? "Enabled" : "Disabled";
         const cls = on ? "status-on" : "status-off";
+        const stage = s.validation_stage || (s.validation || {}).validation_stage || "pending_backtest";
+        const proof = s.proof_pack_complete ? "COMPLETE" : "INCOMPLETE";
+        const proofCls = s.proof_pack_complete ? "status-on" : "status-off";
+        const base = s.beats_baseline ? "BEATS" : "NO";
+        const live = s.live_eligible ? "YES" : "NO";
+        const liveCls = s.live_eligible ? "status-on" : "status-off";
+        const missing = (s.validation_missing || []).slice(0, 3).join(", ") || "—";
         return `<tr data-id="${s.id}">
-          <td><b>${s.name || s.id}</b><div class="muted" style="font-size:.72rem">${s.description || ""}</div></td>
+          <td><b>${s.name || s.id}</b><div class="muted" style="font-size:.72rem">${s.family || s.description || ""}</div></td>
           <td class="${cls}">${status}</td>
-          <td>${bp.trades ?? "—"}</td>
-          <td>${bp.win_rate_pct != null ? bp.win_rate_pct : "—"}</td>
-          <td>${bp.avg_rr != null ? bp.avg_rr : "—"}</td>
-          <td>${bp.max_drawdown_pct != null ? bp.max_drawdown_pct : "—"}</td>
-          <td>${bp.profit_factor != null ? bp.profit_factor : "—"}</td>
+          <td>${stage}</td>
+          <td class="${proofCls}">${proof}</td>
+          <td>${base}</td>
+          <td class="${liveCls}">${live}</td>
+          <td class="muted" style="font-size:.72rem">${missing}</td>
           <td><button class="${on ? "" : "off"}" data-sm-id="${s.id}" data-sm-on="${on ? "0" : "1"}">${on ? "Disable" : "Enable"}</button></td>
         </tr>`;
       })
@@ -1898,13 +1905,14 @@ function renderStrategyManagement(state) {
     $("smBox").innerHTML = _cells([
       ["Enabled", page.enabled_count],
       ["Disabled", page.disabled_count],
-      ["Engine", page.engine],
+      ["Live-eligible", page.live_eligible_count ?? 0],
+      ["Validation", page.validation_engine || "strategy_validation_engine_v1"],
       ["Profit promised?", page.profitability_promised ? "YES" : "NO"],
     ]);
   }
   if ($("smPanelNote")) {
     $("smPanelNote").textContent = page.note
-      || "Step 7.4 · Strategy Management · disabled strategies do not authorize new trades";
+      || "Step 7.4 · Strategy Validation · Live blocked without full proof pack";
   }
 }
 

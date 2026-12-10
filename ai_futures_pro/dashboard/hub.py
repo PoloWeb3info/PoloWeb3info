@@ -64,6 +64,21 @@ class Hub:
     def strategy_management(self) -> dict[str, Any]:
         return self.core.strategy_management()
 
+    def set_strategy_validation(
+        self,
+        strategy_id: str,
+        *,
+        evidence_pack: dict[str, Any] | None = None,
+        stage: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return self.core.set_strategy_validation(
+            strategy_id,
+            evidence_pack=evidence_pack,
+            stage=stage,
+            **kwargs,
+        )
+
     def set_strategy_enabled(self, strategy_id: str, enabled: bool) -> dict[str, Any]:
         return self.core.set_strategy_enabled(strategy_id, enabled)
 

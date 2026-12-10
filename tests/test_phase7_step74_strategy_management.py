@@ -27,7 +27,7 @@ def test_manager_persist_toggle_and_backtest(tmp_path: Path):
     assert snap["engine"] == "strategy_management_v1"
     # trend_pullback + liquidity_reversal enabled by default
     assert snap["enabled_count"] == 2
-    assert snap["rule"] == "live_only_if_proven_better_than_old"
+    assert snap["rule"] == "live_only_if_full_proof_pack_beats_baseline"
     table = {r["strategy"]: r["status"] for r in snap["table"]}
     assert table["Trend Pullback"] == "enabled"
     assert table["Liquidity Reversal"] == "enabled"

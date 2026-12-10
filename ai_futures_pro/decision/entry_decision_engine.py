@@ -303,8 +303,10 @@ def run_entry_decision_engine(
             if not can_authorize_live(row):
                 block(
                     "strategy_not_proven_vs_baseline",
-                    "Live Trading blocked until new strategy proves better than old "
-                    "via Historical Backtest + Paper Trading",
+                    "Live Trading blocked until strategy completes Historical Backtest, "
+                    "Out-of-sample, Walk-forward, and Paper Trading — and beats baseline "
+                    "on Net Profit after fees/funding, Profit Factor, Expectancy, Max DD, "
+                    "and minimum trade sample",
                 )
         elif paper_mode:
             # Paper allowed for pullback_continuation even while pending_backtest
