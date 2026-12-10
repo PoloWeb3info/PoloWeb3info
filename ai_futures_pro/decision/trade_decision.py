@@ -106,16 +106,229 @@ def _market_trend(report: dict[str, Any]) -> str:
     return "UNKNOWN"
 
 
+def _ema_touch(
+    report: dict[str, Any], *, side: str
+) -> dict[str, Any]:
+    """True when price is reacting at EMA support (LONG) or resistance (SHORT)."""
+    last = _f(report.get("last_close"))
+    tech = report.get("technical") or (report.get("layers") or {}).get("technical") or {}
+    ind = tech.get("indicators") or tech
+    mom = (
+        report.get("momentum")
+        or ((report.get("layers") or {}).get("technical") or {}).get("momentum")
+        or {}
+    )
+    atr = _f(ind.get("atr14")) or _f((report.get("volatility") or {}).get("atr"))
+    if last is None:
+        return {"ok": False, "ema": None, "dist": None}
+    if atr is None or atr <= 0:
+        atr = abs(last) * 0.008
+    emas = []
+    for key in ("ema9", "ema20", "ema21", "ema50", "ema200"):
+        v = _f(ind.get(key))
+        if v is None:
+            v = _f(mom.get(key))
+        if v is not None:
+            emas.append((key, v))
+    if not emas:
+        return {"ok": False, "ema": None, "dist": None}
+    # Prefer nearest EMA within ~0.6 ATR
+    nearest = min(emas, key=lambda kv: abs(last - kv[1]))
+    name, ema_px = nearest
+    dist = last - ema_px
+    band = atr * 0.6
+    if side == "LONG":
+        # Pullback into / slightly through EMA support
+        ok = (-band * 0.35) <= dist <= band
+    else:
+        # Rally into / slightly through EMA resistance
+        ok = (-band) <= dist <= (band * 0.35)
+    return {
+        "ok": bool(ok),
+        "ema": name,
+        "ema_price": ema_px,
+        "dist": round(dist, 8),
+        "band": round(band, 8),
+    }
+
+
+def _pressure_fade(report: dict[str, Any], decision: str) -> dict[str, Any]:
+    """Opposing pressure must be fading before trend-side entry."""
+    beh = (
+        report.get("candle_behavior")
+        or ((report.get("layers") or {}).get("candle_behavior") or {})
+    )
+    psy = beh.get("psychology") or {}
+    anat = beh.get("anatomy") or report.get("anatomy") or {}
+    oflow = report.get("order_flow") or (report.get("layers") or {}).get("order_flow") or {}
+    vol = report.get("volume") or beh.get("volume") or {}
+    fi = report.get("futures_intel") or report.get("futures_intelligence") or {}
+    if not isinstance(fi, dict):
+        fi = {}
+    # Analysis payload sometimes nests under futures_data
+    fi = fi.get("futures_data") or fi
+    cvd = fi.get("cvd") or {}
+    taker = fi.get("taker") or fi.get("taker_buy_sell") or {}
+    stf = (
+        report.get("spot_trade_freq")
+        or ((report.get("layers") or {}).get("spot_trade_freq") or {})
+    )
+    liq = report.get("liquidity") or (report.get("layers") or {}).get("liquidity") or {}
+    sweeps = liq.get("sweeps") or []
+    evidence: list[str] = []
+
+    if decision == "LONG":
+        # Selling pressure fading
+        if psy.get("rejection_down") or anat.get("rejection_down"):
+            evidence.append("rejection_down")
+        if psy.get("absorption") or "absorb" in str(psy.get("mood") or "").lower():
+            evidence.append("absorption")
+        if oflow.get("buy_pressure") is True:
+            evidence.append("buy_pressure")
+        if oflow.get("buy_pressure") is False and oflow.get("cvd_slope") in {
+            "up",
+            "rising",
+            "buy",
+        }:
+            evidence.append("cvd_slope_up")
+        slope = oflow.get("cvd_slope")
+        if slope in {"up", "rising", "buy"}:
+            evidence.append("cvd_slope_up")
+        if cvd.get("bias") in {"buy", "buyers", "bullish"}:
+            evidence.append("cvd_buy")
+        if taker.get("aggressor") == "buyers":
+            evidence.append("taker_buyers")
+        if any(s.get("side") == "bullish_sweep" for s in sweeps):
+            evidence.append("bullish_sweep")
+        if stf.get("surge") and str(stf.get("aggressor") or "") in {
+            "buyers",
+            "mixed",
+            "",
+        }:
+            evidence.append("spot_buy_surge")
+        # Volume drying on the pullback (no sell climax) still counts soft
+        rel = _f(vol.get("rel_volume"))
+        if rel is not None and rel < 0.85 and (psy.get("rejection_down") or anat.get("rejection_down")):
+            evidence.append("pullback_volume_dry")
+        ok = len(evidence) >= 1
+        return {
+            "ok": ok,
+            "side": "sell_fade",
+            "evidence": evidence[:6],
+            "reason": None if ok else "selling_pressure_still_active",
+        }
+
+    # SHORT — buying pressure fading
+    if psy.get("rejection_up") or anat.get("rejection_up"):
+        evidence.append("rejection_up")
+    if psy.get("distribution") or "distribut" in str(psy.get("mood") or "").lower():
+        evidence.append("distribution")
+    if oflow.get("buy_pressure") is False:
+        evidence.append("sell_pressure")
+    slope = oflow.get("cvd_slope")
+    if slope in {"down", "falling", "sell"}:
+        evidence.append("cvd_slope_down")
+    if cvd.get("bias") in {"sell", "sellers", "bearish"}:
+        evidence.append("cvd_sell")
+    if taker.get("aggressor") == "sellers":
+        evidence.append("taker_sellers")
+    if any(s.get("side") == "bearish_sweep" for s in sweeps):
+        evidence.append("bearish_sweep")
+    if stf.get("surge") and str(stf.get("aggressor") or "") in {
+        "sellers",
+        "mixed",
+        "",
+    }:
+        evidence.append("spot_sell_surge")
+    rel = _f(vol.get("rel_volume"))
+    if rel is not None and rel < 0.85 and (psy.get("rejection_up") or anat.get("rejection_up")):
+        evidence.append("rally_volume_dry")
+    ok = len(evidence) >= 1
+    return {
+        "ok": ok,
+        "side": "buy_fade",
+        "evidence": evidence[:6],
+        "reason": None if ok else "buying_pressure_still_active",
+    }
+
+
+def _bullish_candle_confirm(
+    *,
+    pname: str,
+    event: str,
+    reject_buy: bool,
+    bull_sweep: bool,
+    pullback: bool,
+    recent_hl: bool,
+    zone: str,
+    pc: dict[str, Any],
+) -> dict[str, Any]:
+    bull_patterns = {
+        "Bullish Engulfing",
+        "Hammer",
+        "Pin Bar",
+        "Morning Star",
+    }
+    if reject_buy:
+        return {"ok": True, "confirm": "rejection_down"}
+    if pname in bull_patterns:
+        return {"ok": True, "confirm": pname}
+    if bull_sweep and (pullback or recent_hl or zone == "demand"):
+        return {"ok": True, "confirm": "bullish_sweep"}
+    if event in {"CHOCH_UP", "BOS_UP"} and (pullback or recent_hl) and zone != "supply":
+        return {"ok": True, "confirm": event}
+    if zone == "demand" and pc.get("usable") and str(pc.get("bias") or "").lower() in {
+        "bull",
+        "bullish",
+    }:
+        return {"ok": True, "confirm": pname or "demand_usable"}
+    return {"ok": False, "confirm": pname or event or None}
+
+
+def _bearish_candle_confirm(
+    *,
+    pname: str,
+    event: str,
+    reject_sell: bool,
+    bear_sweep: bool,
+    pullback: bool,
+    recent_lh: bool,
+    zone: str,
+    pc: dict[str, Any],
+) -> dict[str, Any]:
+    bear_patterns = {
+        "Bearish Engulfing",
+        "Shooting Star",
+        "Pin Bar",
+        "Evening Star",
+    }
+    if reject_sell:
+        return {"ok": True, "confirm": "rejection_up"}
+    if pname in bear_patterns:
+        return {"ok": True, "confirm": pname}
+    if bear_sweep and (pullback or recent_lh or zone == "supply"):
+        return {"ok": True, "confirm": "bearish_sweep"}
+    if event in {"CHOCH_DOWN", "BOS_DOWN"} and (pullback or recent_lh) and zone != "demand":
+        return {"ok": True, "confirm": event}
+    if zone == "supply" and pc.get("usable") and str(pc.get("bias") or "").lower() in {
+        "bear",
+        "bearish",
+    }:
+        return {"ok": True, "confirm": pname or "supply_usable"}
+    return {"ok": False, "confirm": pname or event or None}
+
+
 def candle_entry_quality(
     report: dict[str, Any], decision: str
 ) -> dict[str, Any]:
-    """Which 15m candle confirmation allows entry — blocks HH/supply chase.
+    """Trend ≠ entry. Require pullback zone + opposing-pressure fade + candle.
 
-    Accept LONG only with pullback / rejection / demand context — not Marubozu
-    continuation into a higher-high supply zone (common lose chase).
+    UPTREND LONG only after pullback to support/EMA/structure, selling-pressure
+    fade, then bullish candle. DOWNTREND SHORT only after rally to
+    resistance/EMA/supply, buying-pressure fade, then bearish candle.
     """
     if decision not in {"LONG", "SHORT"}:
-        return {"ok": False, "reason": "no_side", "confirm": None}
+        return {"ok": False, "reason": "no_side", "confirm": None, "rule": "trend_ne_entry"}
 
     beh = (
         report.get("candle_behavior")
@@ -133,15 +346,30 @@ def candle_entry_quality(
         or {}
     )
     labels = [str(x).upper() for x in (ms.get("labels") or [])[-6:]]
-    event = str(ms.get("event") or ms.get("structure_event") or "").upper()
+    raw_event = str(ms.get("event") or ms.get("structure_event") or "").upper().replace(
+        " ", "_"
+    )
+    if "CHOCH" in raw_event and "UP" in raw_event:
+        event = "CHOCH_UP"
+    elif "CHOCH" in raw_event and "DOWN" in raw_event:
+        event = "CHOCH_DOWN"
+    elif "BOS" in raw_event and "UP" in raw_event:
+        event = "BOS_UP"
+    elif "BOS" in raw_event and "DOWN" in raw_event:
+        event = "BOS_DOWN"
+    else:
+        event = raw_event
     trend_state = str(ms.get("trend_state") or "").lower()
     primary = (pc.get("primary") or {}) if isinstance(pc, dict) else {}
     pname = str(primary.get("name") or "")
     mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
-    gates = mtf.get("gates") or {}
-    h1_setup = str(gates.get("setup_1h") or "")
+    gates_mtf = mtf.get("gates") or {}
+    h1_setup = str(gates_mtf.get("setup_1h") or "")
     pullback = h1_setup == "pullback" or bool(
-        (mtf.get("narrative") and any("Pullback" in str(x) for x in (mtf.get("narrative") or [])))
+        (
+            mtf.get("narrative")
+            and any("Pullback" in str(x) for x in (mtf.get("narrative") or []))
+        )
     )
     recent_hl = "HL" in labels[-3:]
     recent_lh = "LH" in labels[-3:]
@@ -158,15 +386,6 @@ def candle_entry_quality(
     reject_buy = bool(psy.get("rejection_down") or anat.get("rejection_down"))
     reject_sell = bool(psy.get("rejection_up") or anat.get("rejection_up"))
     momentum_name = pname in {"Marubozu", "Three Soldiers", "Three Crows"}
-    reclaim_names = {
-        "Bullish Engulfing",
-        "Bearish Engulfing",
-        "Hammer",
-        "Shooting Star",
-        "Pin Bar",
-        "Morning Star",
-        "Evening Star",
-    }
 
     stf = (
         report.get("spot_trade_freq")
@@ -174,111 +393,235 @@ def candle_entry_quality(
     )
     spot_surge = bool(stf.get("surge"))
     spot_aggr = str(stf.get("aggressor") or "")
+    ema_touch = _ema_touch(report, side=decision)
+    pressure = _pressure_fade(report, decision)
+    market_trend = _market_trend(report)
+
+    base = {
+        "rule": "trend_ne_entry_pullback_pressure_candle",
+        "market_trend": market_trend,
+        "zone": zone,
+        "labels": labels,
+        "pattern": pname,
+        "pullback_flag": pullback,
+        "ema_touch": ema_touch,
+        "pressure": pressure,
+        "note": "Trend direction alone is never an entry signal",
+    }
 
     if decision == "LONG":
-        # HH/supply Marubozu is chase — unless Spot tape ≥3× baseline breakout
+        # Hard block: HH / supply chase (trend continuation ≠ entry)
         if zone == "supply" and (momentum_name or recent_hh):
             if spot_surge and spot_aggr in {"buyers", "mixed", ""}:
                 return {
+                    **base,
                     "ok": True,
                     "reason": "spot_freq_breakout_confirm",
                     "confirm": "spot_trade_freq_surge",
-                    "zone": zone,
-                    "labels": labels,
-                    "pattern": pname,
+                    "gates": {
+                        "pullback_zone": True,
+                        "pressure_fade": True,
+                        "candle_confirm": True,
+                    },
                     "spot_tps": stf.get("current_tps"),
                     "spot_ratio": stf.get("ratio"),
                 }
             return {
+                **base,
                 "ok": False,
                 "reason": "long_chase_hh_supply",
                 "confirm": pname or event or zone,
-                "zone": zone,
-                "labels": labels,
-                "pattern": pname,
+                "gates": {
+                    "pullback_zone": False,
+                    "pressure_fade": pressure.get("ok"),
+                    "candle_confirm": False,
+                },
             }
         if pc.get("zone_aligned") is False and momentum_name:
             return {
+                **base,
                 "ok": False,
                 "reason": "long_marubozu_zone_against",
                 "confirm": pname,
-                "zone": zone,
+                "gates": {
+                    "pullback_zone": False,
+                    "pressure_fade": pressure.get("ok"),
+                    "candle_confirm": False,
+                },
             }
-        # Accepted candle / structure confirms
-        if reject_buy and zone in {"demand", "compressed", "mid_range"}:
-            return {"ok": True, "reason": "rejection_down", "confirm": "rejection_down", "zone": zone}
-        if pname in reclaim_names and zone in {"demand", "compressed", "mid_range"}:
-            return {"ok": True, "reason": "reclaim_pattern", "confirm": pname, "zone": zone}
-        if bull_sweep and (liq.get("entry_eligible") or recent_hl or pullback):
-            return {"ok": True, "reason": "bullish_sweep", "confirm": "bullish_sweep", "zone": zone}
-        if event in {"CHOCH_UP", "BOS_UP"} and (pullback or recent_hl) and zone != "supply":
+
+        # Gate 1 — pullback to support / EMA / structure (not mid-trend chase)
+        near_demand = bool(loc.get("near_demand")) or zone == "demand"
+        structure_pullback = pullback or recent_hl
+        zone_ok = bool(
+            near_demand
+            or zone in {"demand", "compressed"}
+            or (zone == "mid_range" and structure_pullback)
+            or ema_touch.get("ok")
+            or structure_pullback
+        )
+        # Continuation BOS at highs without pullback location → fail zone
+        if recent_hh and zone in {"supply", "unknown", "mid_range"} and not (
+            near_demand or ema_touch.get("ok") or pullback
+        ):
+            zone_ok = False
+
+        # Gate 3 — bullish candle (evaluated even if earlier gates fail for diagnostics)
+        candle = _bullish_candle_confirm(
+            pname=pname,
+            event=event,
+            reject_buy=reject_buy,
+            bull_sweep=bull_sweep,
+            pullback=pullback,
+            recent_hl=recent_hl,
+            zone=zone,
+            pc=pc if isinstance(pc, dict) else {},
+        )
+
+        gates = {
+            "pullback_zone": zone_ok,
+            "pressure_fade": bool(pressure.get("ok")),
+            "candle_confirm": bool(candle.get("ok")),
+        }
+        if not zone_ok:
             return {
-                "ok": True,
-                "reason": "structure_after_pullback",
-                "confirm": event,
-                "zone": zone,
+                **base,
+                "ok": False,
+                "reason": "long_wait_pullback_to_support_ema_structure",
+                "confirm": candle.get("confirm"),
+                "gates": gates,
+                "need": "pullback_support_or_ema_or_hl",
             }
-        if zone == "demand" and (pc.get("usable") or reject_buy):
-            return {"ok": True, "reason": "demand_zone_entry", "confirm": pname or "demand", "zone": zone}
+        if not pressure.get("ok"):
+            return {
+                **base,
+                "ok": False,
+                "reason": "long_wait_selling_pressure_fade",
+                "confirm": candle.get("confirm"),
+                "gates": gates,
+                "need": "rejection_absorption_cvd_or_sweep",
+            }
+        if not candle.get("ok"):
+            return {
+                **base,
+                "ok": False,
+                "reason": "long_no_entry_candle_confirm",
+                "confirm": candle.get("confirm"),
+                "gates": gates,
+                "need": "bullish_rejection_reclaim_choch_or_sweep",
+            }
         return {
-            "ok": False,
-            "reason": "long_no_entry_candle_confirm",
-            "confirm": pname or event or None,
-            "zone": zone,
-            "labels": labels,
-            "need": "pullback_hl_or_rejection_or_demand_not_hh_marubozu",
+            **base,
+            "ok": True,
+            "reason": "long_pullback_entry",
+            "confirm": candle.get("confirm"),
+            "gates": gates,
+            "pressure_evidence": pressure.get("evidence"),
         }
 
     # SHORT
     if zone == "demand" and (momentum_name or recent_ll):
         if spot_surge and spot_aggr in {"sellers", "mixed", ""}:
             return {
+                **base,
                 "ok": True,
                 "reason": "spot_freq_breakout_confirm",
                 "confirm": "spot_trade_freq_surge",
-                "zone": zone,
-                "labels": labels,
-                "pattern": pname,
+                "gates": {
+                    "pullback_zone": True,
+                    "pressure_fade": True,
+                    "candle_confirm": True,
+                },
                 "spot_tps": stf.get("current_tps"),
                 "spot_ratio": stf.get("ratio"),
             }
         return {
+            **base,
             "ok": False,
             "reason": "short_chase_ll_demand",
             "confirm": pname or event or zone,
-            "zone": zone,
-            "labels": labels,
-            "pattern": pname,
+            "gates": {
+                "pullback_zone": False,
+                "pressure_fade": pressure.get("ok"),
+                "candle_confirm": False,
+            },
         }
     if pc.get("zone_aligned") is False and momentum_name:
         return {
+            **base,
             "ok": False,
             "reason": "short_marubozu_zone_against",
             "confirm": pname,
-            "zone": zone,
+            "gates": {
+                "pullback_zone": False,
+                "pressure_fade": pressure.get("ok"),
+                "candle_confirm": False,
+            },
         }
-    if reject_sell and zone in {"supply", "compressed", "mid_range"}:
-        return {"ok": True, "reason": "rejection_up", "confirm": "rejection_up", "zone": zone}
-    if pname in reclaim_names and zone in {"supply", "compressed", "mid_range"}:
-        return {"ok": True, "reason": "reclaim_pattern", "confirm": pname, "zone": zone}
-    if bear_sweep and (liq.get("entry_eligible") or recent_lh or pullback):
-        return {"ok": True, "reason": "bearish_sweep", "confirm": "bearish_sweep", "zone": zone}
-    if event in {"CHOCH_DOWN", "BOS_DOWN"} and (pullback or recent_lh) and zone != "demand":
+
+    near_supply = bool(loc.get("near_supply")) or zone == "supply"
+    structure_rally = pullback or recent_lh  # pullback-in-downtrend = rally to resistance
+    zone_ok = bool(
+        near_supply
+        or zone in {"supply", "compressed"}
+        or (zone == "mid_range" and structure_rally)
+        or ema_touch.get("ok")
+        or structure_rally
+    )
+    if recent_ll and zone in {"demand", "unknown", "mid_range"} and not (
+        near_supply or ema_touch.get("ok") or pullback
+    ):
+        zone_ok = False
+
+    candle = _bearish_candle_confirm(
+        pname=pname,
+        event=event,
+        reject_sell=reject_sell,
+        bear_sweep=bear_sweep,
+        pullback=pullback,
+        recent_lh=recent_lh,
+        zone=zone,
+        pc=pc if isinstance(pc, dict) else {},
+    )
+    gates = {
+        "pullback_zone": zone_ok,
+        "pressure_fade": bool(pressure.get("ok")),
+        "candle_confirm": bool(candle.get("ok")),
+    }
+    if not zone_ok:
         return {
-            "ok": True,
-            "reason": "structure_after_pullback",
-            "confirm": event,
-            "zone": zone,
+            **base,
+            "ok": False,
+            "reason": "short_wait_rally_to_resistance_ema_supply",
+            "confirm": candle.get("confirm"),
+            "gates": gates,
+            "need": "rally_resistance_or_ema_or_lh",
         }
-    if zone == "supply" and (pc.get("usable") or reject_sell):
-        return {"ok": True, "reason": "supply_zone_entry", "confirm": pname or "supply", "zone": zone}
+    if not pressure.get("ok"):
+        return {
+            **base,
+            "ok": False,
+            "reason": "short_wait_buying_pressure_fade",
+            "confirm": candle.get("confirm"),
+            "gates": gates,
+            "need": "rejection_distribution_cvd_or_sweep",
+        }
+    if not candle.get("ok"):
+        return {
+            **base,
+            "ok": False,
+            "reason": "short_no_entry_candle_confirm",
+            "confirm": candle.get("confirm"),
+            "gates": gates,
+            "need": "bearish_rejection_reclaim_choch_or_sweep",
+        }
     return {
-        "ok": False,
-        "reason": "short_no_entry_candle_confirm",
-        "confirm": pname or event or None,
-        "zone": zone,
-        "labels": labels,
-        "need": "pullback_lh_or_rejection_or_supply_not_ll_marubozu",
+        **base,
+        "ok": True,
+        "reason": "short_rally_entry",
+        "confirm": candle.get("confirm"),
+        "gates": gates,
+        "pressure_evidence": pressure.get("evidence"),
     }
 
 
@@ -359,10 +702,11 @@ def _estimate_rr_and_invalidation(
 
 def _build_reasons(report: dict[str, Any], decision: str, market_trend: str) -> list[str]:
     reasons: list[str] = []
+    # Trend is bias only — never an entry by itself
     if market_trend == "BULLISH":
-        reasons.append("Bullish market structure")
+        reasons.append("Uptrend bias (not an entry by itself)")
     elif market_trend == "BEARISH":
-        reasons.append("Bearish market structure")
+        reasons.append("Downtrend bias (not an entry by itself)")
     elif market_trend == "RANGE":
         reasons.append("Range market structure")
 

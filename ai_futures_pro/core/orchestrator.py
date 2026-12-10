@@ -4114,7 +4114,7 @@ class CoreOrchestrator:
                     "candle_entry": candle,
                     "side": side_u,
                     "assumed_success": False,
-                    "rule": "need_pullback_rejection_or_demand_not_hh_marubozu",
+                    "rule": "trend_ne_entry_need_pullback_zone_pressure_fade_candle",
                     "scan_score": scan_score or None,
                 }
             if not (

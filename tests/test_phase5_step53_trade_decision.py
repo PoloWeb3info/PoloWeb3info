@@ -157,6 +157,161 @@ def test_hh_supply_marubozu_not_entry_confirm():
     )
     assert good["ok"] is True
     assert good["confirm"] in {"rejection_down", "Bullish Engulfing", "bullish_sweep", "CHOCH_UP"}
+    assert good.get("gates", {}).get("pullback_zone") is True
+    assert good.get("gates", {}).get("pressure_fade") is True
+    assert good.get("gates", {}).get("candle_confirm") is True
+
+
+def test_trend_alone_not_entry_needs_pullback_pressure_candle():
+    """Uptrend/downtrend bias ≠ entry — need zone + pressure fade + candle."""
+    from ai_futures_pro.decision.trade_decision import candle_entry_quality
+
+    # Uptrend continuation mid-range, no pullback/pressure/candle
+    trend_only = candle_entry_quality(
+        {
+            "decision": "LONG",
+            "last_close": 100.0,
+            "structure": {
+                "bias": "bullish",
+                "event": "BOS_up",
+                "trend_state": "continuation_bullish",
+                "labels": ["HL", "HH", "HL", "HH"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bull",
+                "zone": "mid_range",
+                "zone_aligned": True,
+                "primary": {"name": "Marubozu", "side": "bull"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "mid_range"},
+                "psychology": {"momentum": True, "rejection_down": False},
+                "anatomy": {"side": "bull", "rejection_down": False},
+            },
+            "order_flow": {"buy_pressure": False},
+            "liquidity": {"sweeps": []},
+            "technical": {"indicators": {"ema21": 90.0, "atr14": 1.0}},
+        },
+        "LONG",
+    )
+    assert trend_only["ok"] is False
+    assert trend_only["reason"] in {
+        "long_wait_pullback_to_support_ema_structure",
+        "long_wait_selling_pressure_fade",
+        "long_no_entry_candle_confirm",
+        "long_chase_hh_supply",
+    }
+
+    # At demand after pullback but selling pressure still active, weak candle
+    no_fade = candle_entry_quality(
+        {
+            "decision": "LONG",
+            "last_close": 100.0,
+            "structure": {
+                "bias": "bullish",
+                "event": "BOS_up",
+                "labels": ["HH", "HL", "HL"],
+            },
+            "pattern_context": {
+                "usable": False,
+                "bias": "bull",
+                "zone": "demand",
+                "primary": {"name": "Doji", "side": "neutral"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_down": False},
+                "anatomy": {"rejection_down": False},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback"],
+                }
+            },
+            "order_flow": {"buy_pressure": False, "cvd_slope": "down"},
+            "liquidity": {"sweeps": []},
+            "technical": {"indicators": {"ema21": 100.2, "atr14": 1.0}},
+        },
+        "LONG",
+    )
+    assert no_fade["ok"] is False
+    assert no_fade["gates"]["pullback_zone"] is True
+    assert no_fade["reason"] in {
+        "long_wait_selling_pressure_fade",
+        "long_no_entry_candle_confirm",
+    }
+
+    # Full 3-gate LONG pullback entry
+    full = candle_entry_quality(
+        {
+            "decision": "LONG",
+            "last_close": 100.0,
+            "structure": {
+                "bias": "bullish",
+                "event": "CHoCH_up",
+                "labels": ["HH", "HL", "HL"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bull",
+                "zone": "demand",
+                "zone_aligned": True,
+                "primary": {"name": "Hammer", "side": "bull"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_down": True},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback"],
+                }
+            },
+            "order_flow": {"buy_pressure": True},
+            "liquidity": {"entry_eligible": True, "sweeps": []},
+            "technical": {"indicators": {"ema21": 100.1, "atr14": 1.0}},
+        },
+        "LONG",
+    )
+    assert full["ok"] is True
+    assert full["reason"] == "long_pullback_entry"
+    assert full["gates"] == {
+        "pullback_zone": True,
+        "pressure_fade": True,
+        "candle_confirm": True,
+    }
+
+    # Downtrend SHORT without rally to supply — blocked
+    short_chase = candle_entry_quality(
+        {
+            "decision": "SHORT",
+            "last_close": 50.0,
+            "structure": {
+                "bias": "bearish",
+                "event": "BOS_down",
+                "trend_state": "continuation_bearish",
+                "labels": ["LH", "LL", "LH", "LL"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bear",
+                "zone": "demand",
+                "primary": {"name": "Marubozu", "side": "bear"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "demand", "near_demand": True},
+                "psychology": {"rejection_up": False},
+            },
+            "order_flow": {"buy_pressure": False},
+            "liquidity": {"sweeps": []},
+        },
+        "SHORT",
+    )
+    assert short_chase["ok"] is False
+    assert short_chase["reason"] == "short_chase_ll_demand"
 
 
 def test_watch_and_no_trade_not_should_trade():
