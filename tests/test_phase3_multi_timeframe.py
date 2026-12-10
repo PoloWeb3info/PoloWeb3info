@@ -82,6 +82,56 @@ def test_ltf_against_unified_htf_is_wait_not_place():
     assert cls["risk_size_mult"] == 0.0
 
 
+def test_xpl_5m_bullish_never_aligned_short():
+    """XPL fault: 1D/4H bearish + 15M CHoCH_down + 5M bullish must NOT be SHORT.
+
+    Previously OR-logic let 15M CHoCH alone mark aligned_short while narrative
+    still showed '5M Bullish Entry'.
+    """
+    cls = classify_mtf(
+        {
+            "1d": {"bias": "bearish"},
+            "4h": {"bias": "bearish"},
+            "1h": {"bias": "bearish", "pullback": True},
+            "15m": {"bias": "bearish", "structure_event": "CHoCH_down"},
+            "5m": {"bias": "bullish"},
+        }
+    )
+    assert cls["opportunity"] == "WAIT"
+    assert cls["alignment"] == "ltf_against_htf"
+    assert cls["risk_class"] == "none"
+    assert cls["risk_size_mult"] == 0.0
+    assert "5M Bullish Entry" in cls["narrative"]
+    assert cls["gates"]["exec_5m"] == "bullish"
+
+
+def test_aligned_short_requires_5m_not_bullish():
+    """Bearish stack with neutral/bearish 5M still may align SHORT."""
+    ok = classify_mtf(
+        {
+            "1d": {"bias": "bearish"},
+            "4h": {"bias": "bearish"},
+            "1h": {"bias": "bearish", "pullback": True},
+            "15m": {"bias": "bearish", "structure_event": "CHoCH_down"},
+            "5m": {"bias": "bearish"},
+        }
+    )
+    assert ok["opportunity"] == "SHORT"
+    assert ok["alignment"] == "aligned_trend"
+
+    soft = classify_mtf(
+        {
+            "1d": {"bias": "bearish"},
+            "4h": {"bias": "bearish"},
+            "1h": {"bias": "bearish", "pullback": True},
+            "15m": {"bias": "bearish", "structure_event": "CHoCH_down"},
+            "5m": {"bias": "unknown"},
+        }
+    )
+    assert soft["opportunity"] == "SHORT"
+    assert soft["alignment"] == "aligned_trend"
+
+
 def test_analyze_multi_timeframe_stack():
     eng = CandleEngine()
     bull = eng.parse("BTCUSDT", "4h", _trend_rows(up=True))

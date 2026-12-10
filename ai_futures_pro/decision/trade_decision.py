@@ -467,19 +467,20 @@ def candle_entry_quality(
 
         # Gate 1 — pullback to support / EMA / structure (not mid-trend chase)
         near_demand = bool(loc.get("near_demand")) or zone == "demand"
-        structure_pullback = pullback or recent_hl
         zone_ok = bool(
             near_demand
             or zone in {"demand", "compressed"}
-            or (zone == "mid_range" and structure_pullback)
-            or (ema_touch.get("ok") and zone != "supply")
+            or (ema_touch.get("ok") and zone not in {"supply", "mid_range"})
         )
+        # HARD (XPL lesson): mid-range is never a LONG pullback zone unless
+        # location is explicitly near demand. Structure HL / 1H pullback alone
+        # must not promote mid_range → pullback_zone PASS.
+        if zone in {"mid_range", "mid-range", "middle", "range"}:
+            zone_ok = bool(near_demand)
         # HL / 1H pullback flag alone is not enough while still at supply/HH
         if zone in {"supply"} or (recent_hh and not near_demand and not ema_touch.get("ok")):
             zone_ok = False
-        if recent_hh and zone in {"supply", "unknown", "mid_range"} and not (
-            near_demand or ema_touch.get("ok") or pullback
-        ):
+        if recent_hh and zone in {"supply", "unknown", "mid_range"} and not near_demand:
             zone_ok = False
 
         # Gate 3 — bullish candle (evaluated even if earlier gates fail for diagnostics)
@@ -576,19 +577,20 @@ def candle_entry_quality(
         }
 
     near_supply = bool(loc.get("near_supply")) or zone == "supply"
-    structure_rally = pullback or recent_lh  # pullback-in-downtrend = rally to resistance
     zone_ok = bool(
         near_supply
         or zone in {"supply", "compressed"}
-        or (zone == "mid_range" and structure_rally)
-        or (ema_touch.get("ok") and zone != "demand")
+        or (ema_touch.get("ok") and zone not in {"demand", "mid_range"})
     )
+    # HARD (XPL lesson): mid-range is never a SHORT rally/pullback zone unless
+    # location is explicitly near supply. 1H Pullback / LH alone must not make
+    # mid_range PASS as short_rally_entry.
+    if zone in {"mid_range", "mid-range", "middle", "range"}:
+        zone_ok = bool(near_supply)
     # LH / pullback flag alone is not enough while still dumping in demand
     if zone in {"demand"} or (recent_ll and not near_supply and not ema_touch.get("ok")):
         zone_ok = False
-    if recent_ll and zone in {"demand", "unknown", "mid_range"} and not (
-        near_supply or ema_touch.get("ok") or pullback
-    ):
+    if recent_ll and zone in {"demand", "unknown", "mid_range"} and not near_supply:
         zone_ok = False
 
     candle = _bearish_candle_confirm(
@@ -1034,6 +1036,62 @@ def evaluate_trade_blocks(
             }
         )
         force_wait = True
+
+    # HARD (XPL lesson): 5M execution bias opposing place side → WAIT
+    m5_bias = str(
+        ((frames.get("5m") or frames.get("5M") or {}).get("bias") or "")
+        or ((mtf.get("gates") or {}).get("exec_5m") or "")
+    ).lower()
+    if decision_u == "SHORT" and m5_bias == "bullish":
+        blocks.append(
+            {
+                "id": "ltf_5m_against_short",
+                "action": "WAIT",
+                "detail": {
+                    "m5": m5_bias,
+                    "note": "5M bullish blocks SHORT place",
+                },
+            }
+        )
+        force_wait = True
+    if decision_u == "LONG" and m5_bias == "bearish":
+        blocks.append(
+            {
+                "id": "ltf_5m_against_long",
+                "action": "WAIT",
+                "detail": {
+                    "m5": m5_bias,
+                    "note": "5M bearish blocks LONG place",
+                },
+            }
+        )
+        force_wait = True
+
+    # HARD (XPL lesson): mid-range is not an entry zone unless near S/R
+    if decision_u in {"LONG", "SHORT"} and zone in {
+        "mid_range",
+        "mid-range",
+        "middle",
+        "range",
+    }:
+        near_ok = (
+            bool(loc.get("near_demand"))
+            if decision_u == "LONG"
+            else bool(loc.get("near_supply"))
+        )
+        if not near_ok:
+            blocks.append(
+                {
+                    "id": "mid_range_not_entry_zone",
+                    "action": "WAIT",
+                    "detail": {
+                        "zone": zone,
+                        "decision": decision_u,
+                        "note": "mid_range alone never qualifies as pullback/rally zone",
+                    },
+                }
+            )
+            force_wait = True
 
     # 7) Volume confirmation missing → WAIT
     vol = report.get("volume") or beh.get("volume") or {}

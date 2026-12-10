@@ -119,9 +119,19 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         and d1 != h4
     )
 
+    # HARD (XPL lesson): 5M execution bias opposing the side never counts as
+    # aligned — even when 15M CHoCH/BOS agrees with HTF. Narrative may still
+    # show "5M Bullish Entry" while opportunity is forced WAIT.
+    m5_bias = m5.get("bias")
+    m5_against_long = m5_bias == "bearish"
+    m5_against_short = m5_bias == "bullish"
+    m5_ok_long = m5_bias in {"bullish", "unknown", "range", None, ""}
+    m5_ok_short = m5_bias in {"bearish", "unknown", "range", None, ""}
+
     aligned_long = (
         d1 == "bullish"
         and h4 == "bullish"
+        and not m5_against_long
         and (
             h1.get("pullback")
             or h1.get("bias") in {"bullish", "range"}
@@ -131,12 +141,13 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         and (
             m15.get("structure_event") in {"CHoCH_up", "BOS_up"}
             or m15.get("bias") == "bullish"
-            or m5.get("bias") == "bullish"
+            or m5_bias == "bullish"
         )
     )
     aligned_short = (
         d1 == "bearish"
         and h4 == "bearish"
+        and not m5_against_short
         and (
             h1.get("pullback")
             or h1.get("bias") in {"bearish", "range"}
@@ -146,7 +157,7 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         and (
             m15.get("structure_event") in {"CHoCH_down", "BOS_down"}
             or m15.get("bias") == "bearish"
-            or m5.get("bias") == "bearish"
+            or m5_bias == "bearish"
         )
     )
 
@@ -155,13 +166,15 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         not counter_trend
         and h4 == "bullish"
         and (m15.get("bias") == "bullish" or m15.get("structure_event") in {"CHoCH_up", "BOS_up"})
-        and m5.get("bias") in {"bullish", "unknown", "range"}
+        and m5_ok_long
+        and not m5_against_long
     )
     soft_short = (
         not counter_trend
         and h4 == "bearish"
         and (m15.get("bias") == "bearish" or m15.get("structure_event") in {"CHoCH_down", "BOS_down"})
-        and m5.get("bias") in {"bearish", "unknown", "range"}
+        and m5_ok_short
+        and not m5_against_short
     )
 
     if aligned_long:
@@ -172,14 +185,24 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         opportunity = "SHORT"
         alignment = "aligned_trend"
         risk_class = "standard"
-    elif counter_trend and h4 == "bullish" and (
-        m15.get("bias") == "bullish" or m15.get("structure_event") in {"CHoCH_up", "BOS_up"}
+    elif (
+        counter_trend
+        and h4 == "bullish"
+        and not m5_against_long
+        and (
+            m15.get("bias") == "bullish" or m15.get("structure_event") in {"CHoCH_up", "BOS_up"}
+        )
     ):
         opportunity = "LONG"
         alignment = "counter_trend"
         risk_class = "counter_trend_elevated"
-    elif counter_trend and h4 == "bearish" and (
-        m15.get("bias") == "bearish" or m15.get("structure_event") in {"CHoCH_down", "BOS_down"}
+    elif (
+        counter_trend
+        and h4 == "bearish"
+        and not m5_against_short
+        and (
+            m15.get("bias") == "bearish" or m15.get("structure_event") in {"CHoCH_down", "BOS_down"}
+        )
     ):
         opportunity = "SHORT"
         alignment = "counter_trend"
@@ -196,7 +219,8 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
     # (Previously tagged counter_trend LONG/SHORT and got auto-placed against macro.)
     elif (d1 == "bearish" and h4 == "bearish") and (
         m15.get("structure_event") in {"CHoCH_up", "BOS_up"}
-        or (m15.get("bias") == "bullish" and m5.get("bias") == "bullish")
+        or (m15.get("bias") == "bullish" and m5_bias == "bullish")
+        or m5_against_short
     ):
         opportunity = "WAIT"
         alignment = "ltf_against_htf"
@@ -204,26 +228,27 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         narrative.append("LTF vs unified HTF bearish — no place")
     elif (d1 == "bullish" and h4 == "bullish") and (
         m15.get("structure_event") in {"CHoCH_down", "BOS_down"}
-        or (m15.get("bias") == "bearish" and m5.get("bias") == "bearish")
+        or (m15.get("bias") == "bearish" and m5_bias == "bearish")
+        or m5_against_long
     ):
         opportunity = "WAIT"
         alignment = "ltf_against_htf"
         risk_class = "none"
         narrative.append("LTF vs unified HTF bullish — no place")
     # Mixed HTF but clear LTF BOS/CHoCH entry — partial, reduced size
-    elif m15.get("structure_event") in {"CHoCH_up", "BOS_up"} and m5.get("bias") in {
-        "bullish",
-        "unknown",
-        "range",
-    }:
+    elif (
+        m15.get("structure_event") in {"CHoCH_up", "BOS_up"}
+        and m5_ok_long
+        and not m5_against_long
+    ):
         opportunity = "LONG"
         alignment = "partial_align"
         risk_class = "reduced_size"
-    elif m15.get("structure_event") in {"CHoCH_down", "BOS_down"} and m5.get("bias") in {
-        "bearish",
-        "unknown",
-        "range",
-    }:
+    elif (
+        m15.get("structure_event") in {"CHoCH_down", "BOS_down"}
+        and m5_ok_short
+        and not m5_against_short
+    ):
         opportunity = "SHORT"
         alignment = "partial_align"
         risk_class = "reduced_size"
@@ -231,6 +256,19 @@ def classify_mtf(stack: dict[str, dict[str, Any]]) -> dict[str, Any]:
         opportunity = "WAIT"
         alignment = "mixed" if counter_trend else "no_setup"
         risk_class = "counter_trend_elevated" if counter_trend else "none"
+
+    # Final HARD override — any path that still chose a side with opposing 5M
+    # execution bias is forced to WAIT (XPL: SHORT + "5M Bullish Entry").
+    if opportunity == "SHORT" and m5_against_short:
+        opportunity = "WAIT"
+        alignment = "ltf_against_htf"
+        risk_class = "none"
+        narrative.append("5M bullish blocks SHORT place")
+    elif opportunity == "LONG" and m5_against_long:
+        opportunity = "WAIT"
+        alignment = "ltf_against_htf"
+        risk_class = "none"
+        narrative.append("5M bearish blocks LONG place")
 
     # Risk multipliers for position sizing
     risk_mult = {

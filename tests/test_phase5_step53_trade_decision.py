@@ -318,6 +318,114 @@ def test_trend_alone_not_entry_needs_pullback_pressure_candle():
     assert short_chase["reason"] == "short_chase_ll_demand"
 
 
+def test_xpl_mid_range_never_pullback_zone_pass():
+    """XPL fault: mid_range + 1H Pullback / LH must not PASS pullback_zone."""
+    from ai_futures_pro.decision.trade_decision import candle_entry_quality
+
+    short_mid = candle_entry_quality(
+        {
+            "decision": "SHORT",
+            "last_close": 0.42,
+            "structure": {
+                "bias": "bearish",
+                "event": "CHoCH_down",
+                "labels": ["LH", "LL", "LH"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bear",
+                "zone": "mid_range",
+                "zone_aligned": True,
+                "primary": {"name": "Bearish Engulfing", "side": "bear"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "mid_range"},
+                "psychology": {"rejection_up": True},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback", "15M CHoCH_down"],
+                }
+            },
+            "order_flow": {"buy_pressure": False},
+            "liquidity": {"entry_eligible": True, "sweeps": []},
+            "technical": {"indicators": {"ema21": 0.41, "atr14": 0.01}},
+        },
+        "SHORT",
+    )
+    assert short_mid["ok"] is False
+    assert short_mid["gates"]["pullback_zone"] is False
+    assert short_mid["reason"] == "short_wait_rally_to_resistance_ema_supply"
+
+    # Explicit near_supply still allows mid_range label
+    short_near = candle_entry_quality(
+        {
+            "decision": "SHORT",
+            "last_close": 0.42,
+            "structure": {
+                "bias": "bearish",
+                "event": "CHoCH_down",
+                "labels": ["LH", "LL", "LH"],
+            },
+            "pattern_context": {
+                "usable": True,
+                "bias": "bear",
+                "zone": "mid_range",
+                "zone_aligned": True,
+                "primary": {"name": "Bearish Engulfing", "side": "bear"},
+            },
+            "candle_behavior": {
+                "location": {"zone": "mid_range", "near_supply": True},
+                "psychology": {"rejection_up": True},
+            },
+            "multi_timeframe": {
+                "classification": {
+                    "gates": {"setup_1h": "pullback"},
+                    "narrative": ["1H Pullback"],
+                }
+            },
+            "order_flow": {"buy_pressure": False},
+            "liquidity": {"entry_eligible": True, "sweeps": []},
+            "technical": {"indicators": {"ema21": 0.42, "atr14": 0.01}},
+        },
+        "SHORT",
+    )
+    assert short_near["gates"]["pullback_zone"] is True
+
+
+def test_xpl_5m_bullish_blocks_short_place():
+    """XPL fault: 5M bullish must hard-block SHORT even if MTF said aligned."""
+    from ai_futures_pro.decision.trade_decision import evaluate_trade_blocks
+
+    blocked = evaluate_trade_blocks(
+        {
+            "decision": "SHORT",
+            "last_close": 0.42,
+            "technical": {"indicators": {"rsi14": 48.0, "ema21": 0.43, "atr14": 0.01}},
+            "volume": {"rel_volume": 1.5},
+            "order_flow": {"buy_pressure": False},
+            "candle_behavior": {"location": {"zone": "supply", "near_supply": True}},
+            "multi_timeframe": {
+                "classification": {
+                    "alignment": "aligned_trend",
+                    "opportunity": "SHORT",
+                    "gates": {"exec_5m": "bullish"},
+                },
+                "frames": {
+                    "1d": {"bias": "bearish"},
+                    "4h": {"bias": "bearish"},
+                    "5m": {"bias": "bullish"},
+                },
+            },
+        },
+        "SHORT",
+        rr=2.5,
+    )
+    assert blocked["force_wait"] is True
+    assert any(b["id"] == "ltf_5m_against_short" for b in blocked["blocks"])
+
+
 def test_trade_block_filters_entry_only_never_reverse():
     from ai_futures_pro.decision.trade_decision import (
         evaluate_trade_blocks,
