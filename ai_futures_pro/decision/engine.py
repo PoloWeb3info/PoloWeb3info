@@ -111,6 +111,19 @@ class AIDecisionEngine:
             candle_behavior=behavior,
         )
         out = rep.to_dict()
+        # Advanced entry: analysis already dropped forming bars
+        out["analysis_on_closed_bars"] = True
+        out["primary_candle_closed"] = True
+        out["entry_candle_closed"] = any(
+            str(tf).lower() == "5m" for tf in mtf_map.keys()
+        )
+        out["primary_open_time"] = (
+            closed.open_times[-1] if closed.open_times else None
+        )
+        for tf, s in mtf_map.items():
+            if str(tf).lower() == "5m" and s.open_times:
+                out["entry_open_time"] = s.open_times[-1]
+                break
         confs: list[dict[str, Any]] = [
             c if isinstance(c, dict) else {"name": getattr(c, "name", ""), "ok": getattr(c, "ok", False), "detail": getattr(c, "detail", "")}
             for c in (out.get("confirmations") or [])

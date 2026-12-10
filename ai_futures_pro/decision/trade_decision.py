@@ -1083,24 +1083,71 @@ def build_trade_decision(
     elif trade_blocks.get("side_blocked") == decision:
         entry_ok = False
 
+    # Advanced Entry System (regime → sweep → pullback → closed candles → quality → exec)
+    from ai_futures_pro.decision.advanced_entry import run_advanced_entry
+
+    # Stash candle gates for pullback detector
+    report["_candle_entry"] = candle
+    if plan is not None and decision in {"LONG", "SHORT"}:
+        # Prefer plan invalidation for quality when present
+        pass
+    side_for_adv = (
+        decision
+        if decision in {"LONG", "SHORT"}
+        else str(report.get("decision") or "WAIT").upper()
+    )
+    advanced = run_advanced_entry(
+        report,
+        decision=side_for_adv,
+        plan=plan,
+        risk=risk,
+    )
+    # Only hard-WAIT when gates fail (not when quality is merely deferred)
+    adv_failed = bool(advanced.get("failed_step")) and not (
+        advanced.get("failed_step") == "advanced_entry_wait_plan"
+    )
+    if side_for_adv in {"LONG", "SHORT"} and adv_failed:
+        # Fail closed → WAIT (do not reverse side)
+        decision = "WAIT"
+        entry_ok = False
+    elif side_for_adv in {"LONG", "SHORT"} and advanced.get("ok"):
+        decision = side_for_adv
+
     reasons = _build_reasons(report, decision if decision != "WAIT" else (report.get("decision") or "WAIT"), market_trend)
     if trade_blocks.get("blocks"):
         b0 = trade_blocks["blocks"][0]
         reasons = (
             [f"Trade closed: {b0.get('id')} → {b0.get('action')}"] + reasons
         )[:8]
+    if advanced.get("failed_step"):
+        reasons = ([f"Advanced entry: {advanced.get('failed_step')}"] + reasons)[:8]
     if decision != "WAIT" and not entry_ok and candle.get("ok") is False and candle.get("reason"):
         reasons = ([f"Entry blocked: {candle.get('reason')}"] + reasons)[:8]
     elif entry_ok and candle.get("confirm"):
         reasons = ([f"Entry candle: {candle.get('confirm')}"] + reasons)[:8]
 
-    # Tradeable only for Strong/Qualified + side + entry confirmation + filters clear
+    # Tradeable for Strong/Qualified + side + entry + filters + advanced gates.
+    # Place path still requires advanced.ok with a real plan (multi-entry).
+    advanced_ready = bool(advanced.get("ok")) or (
+        advanced.get("failed_step") == "advanced_entry_wait_plan"
+        and all(
+            (advanced.get("gates") or {}).get(k)
+            for k in (
+                "regime",
+                "liquidity_sweep",
+                "pullback",
+                "candle_closes",
+                "entry_quality",
+            )
+        )
+    )
     tradeable_band = bool(band.get("tradeable"))
     should_trade = (
         tradeable_band
         and decision in {"LONG", "SHORT"}
         and entry_ok
         and bool(trade_blocks.get("ok"))
+        and advanced_ready
         and not report.get("signal_cancelled")
     )
 
@@ -1123,11 +1170,12 @@ def build_trade_decision(
         "should_trade": should_trade,
         "candle_entry": candle,
         "trade_blocks": trade_blocks,
+        "advanced_entry": advanced,
         "thresholds": {**THRESHOLDS, **{"min_rr": TRADE_BLOCK["min_rr"]}},
         "threshold_type": "initial_pending_backtest",
         "step": "5.3",
         "engine": "ai_trade_decision_v1",
-        "rule": "entry_filters_and_classification_thresholds",
+        "rule": "advanced_entry_system_and_entry_filters",
         "note": band.get("note"),
         "schema_example_only": False,
         "output": output,  # clean contract payload

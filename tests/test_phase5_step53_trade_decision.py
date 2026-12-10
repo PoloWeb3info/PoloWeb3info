@@ -39,6 +39,9 @@ def test_output_schema_shape_example_contract():
             },
             "volume": {"rel_volume": 1.5},
             "order_flow": {"buy_pressure": True},
+            "analysis_on_closed_bars": True,
+            "primary_candle_closed": True,
+            "entry_candle_closed": True,
             "candle_behavior": {
                 "location": {"zone": "demand", "near_demand": True},
                 "psychology": {"rejection_down": True},
@@ -65,7 +68,7 @@ def test_output_schema_shape_example_contract():
                     "narrative": ["1H Pullback", "15M CHoCH_up"],
                 }
             },
-            "technical": {"indicators": {"atr14": 35.0}},
+            "technical": {"indicators": {"atr14": 35.0, "rsi14": 48.0, "ema21": 3490.0}},
             "risk_class": "standard",
             "signal_cancelled": False,
             "data_quality": {"cancel_signal": False},

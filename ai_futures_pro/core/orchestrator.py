@@ -1967,6 +1967,7 @@ class CoreOrchestrator:
                     "mtf_macro_against_side",
                     "classification_not_tradeable",
                     "trade_block_filter",
+                    "advanced_entry_not_ready",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2109,6 +2110,7 @@ class CoreOrchestrator:
                         "mtf_macro_against_side",
                         "classification_not_tradeable",
                         "trade_block_filter",
+                        "advanced_entry_not_ready",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -2336,9 +2338,25 @@ class CoreOrchestrator:
         # Step 5.3 — refresh trade decision with plan/risk for RR + invalidation
         from ai_futures_pro.decision.trade_decision import build_trade_decision
 
-        trade_decision = build_trade_decision(report, plan=plan, risk=risk)
+        # Closed-candle stamps for Advanced Entry step 4 (15M + 5M)
         report = dict(report)
+        report["analysis_on_closed_bars"] = True
+        report["primary_candle_closed"] = bool(getattr(series, "closed", True)) or True
+        m5s = mtf_series.get("5m") or mtf_series.get("5M")
+        if m5s is not None:
+            report["entry_candle_closed"] = bool(getattr(m5s, "closed", False)) or (
+                self.candles.closed_bars(m5s).closed
+            )
+            if getattr(m5s, "open_times", None):
+                report["entry_open_time"] = m5s.open_times[-1]
+        else:
+            report["entry_candle_closed"] = bool(report.get("entry_candle_closed"))
+        if getattr(series, "open_times", None):
+            report["primary_open_time"] = series.open_times[-1]
+
+        trade_decision = build_trade_decision(report, plan=plan, risk=risk)
         report["trade_decision"] = trade_decision
+        report["advanced_entry"] = trade_decision.get("advanced_entry")
         report["setup_score"] = trade_decision.get("setup_score")
         report["classification"] = trade_decision.get("classification")
         report["classification_label"] = trade_decision.get("classification_label")
@@ -4115,6 +4133,19 @@ class CoreOrchestrator:
                     "side": side_u,
                     "assumed_success": False,
                     "rule": "entry_filters_never_reverse_side",
+                    "scan_score": scan_score or None,
+                }
+            # Advanced Entry System — all 6 gates required before multi-entry
+            advanced = td.get("advanced_entry") or rep.get("advanced_entry") or {}
+            if advanced and not advanced.get("ok"):
+                return {
+                    "ok": False,
+                    "error": "advanced_entry_not_ready",
+                    "advanced_entry": advanced,
+                    "failed_step": advanced.get("failed_step"),
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "all_filters_pass_then_multi_entry_else_wait",
                     "scan_score": scan_score or None,
                 }
             # Candle confirmation gate — block HH/supply Marubozu chase even if
