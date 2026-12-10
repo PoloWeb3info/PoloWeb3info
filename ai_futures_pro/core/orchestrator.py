@@ -1681,147 +1681,30 @@ class CoreOrchestrator:
     def maybe_score_exit_open_positions(
         self, *, trigger: str = "scan"
     ) -> dict[str, Any]:
-        """Close live when the *scan board* setup score drops below 75 (or flips).
+        """Score/signal-end exits are DISABLED.
 
-        Entry authority is the completed scan (≥75 → candidate → place).
-        Exit uses the same board score — never a mid-candle detail flap.
-        Fresh entries get one primary-TF candle of grace before score-exit.
+        Entry still requires setup score ≥75 + pullback gates.
+        Once a live position is open, hold until exchange SL/TP / protective
+        stop / admin close — do NOT flatten when the board score fades or the
+        signal flips. User rule: signal-time trade on ≠ signal-end trade off.
         """
-        from ai_futures_pro.scanner.rank import MIN_HOLD_SCORE
-
-        if not self._live_orders_active() or self.private is None:
-            return {"ok": True, "skipped": True, "reason": "live_not_active"}
-        try:
-            open_rows = [
-                p
-                for p in self.private.position_risk()
-                if abs(float(p.get("positionAmt") or 0)) > 0
-            ]
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"position_risk_failed:{exc}"}
-        # One primary candle grace so a just-placed ≥75 fill is not flattened
-        # by the next detail tick before the following scan board updates.
-        tf = str(self.settings.primary_timeframe or "15m")
-        grace_sec = 900.0
-        if tf.endswith("m") and tf[:-1].isdigit():
-            grace_sec = float(tf[:-1]) * 60.0
-        elif tf.endswith("h") and tf[:-1].isdigit():
-            grace_sec = float(tf[:-1]) * 3600.0
-        now = time.time()
-        exits: list[dict[str, Any]] = []
-        for row in open_rows:
-            sym = str(row.get("symbol") or "").upper()
-            if not sym:
-                continue
-            amt = float(row.get("positionAmt") or 0)
-            pos_side = "LONG" if amt > 0 else "SHORT"
-            opened_at = float(self._entry_opened_at.get(sym) or 0)
-            in_grace = opened_at > 0 and (now - opened_at) < grace_sec
-
-            # Scan-board setup score is the permanent signal/exit authority
-            board_row = next(
-                (
-                    c
-                    for c in (self.trade_candidates or [])
-                    if str(c.get("symbol") or "").upper() == sym
-                ),
-                None,
-            )
-            if board_row is None:
-                board_row = next(
-                    (
-                        w
-                        for w in (self.watchlist or [])
-                        if str(w.get("symbol") or "").upper() == sym
-                    ),
-                    None,
-                )
-            if board_row is not None:
-                score = float(
-                    board_row.get("setup_score")
-                    or board_row.get("score")
-                    or 0
-                )
-                decision = str(board_row.get("decision") or "WAIT").upper()
-                score_source = "scan_board"
-            else:
-                # No board row this scan — do not invent an exit from detail flap
-                exits.append(
-                    {
-                        "symbol": sym,
-                        "ok": True,
-                        "skipped": True,
-                        "reason": "no_board_row_hold",
-                        "pos_side": pos_side,
-                    }
-                )
-                continue
-
-            against = decision in {"LONG", "SHORT"} and decision != pos_side
-            weak = score < MIN_HOLD_SCORE
-            if in_grace and weak and not against:
-                exits.append(
-                    {
-                        "symbol": sym,
-                        "ok": True,
-                        "skipped": True,
-                        "score": score,
-                        "score_source": score_source,
-                        "decision": decision,
-                        "pos_side": pos_side,
-                        "reason": "entry_grace_hold",
-                        "grace_sec": grace_sec,
-                    }
-                )
-                continue
-            if not (weak or against):
-                exits.append(
-                    {
-                        "symbol": sym,
-                        "ok": True,
-                        "skipped": True,
-                        "score": score,
-                        "score_source": score_source,
-                        "decision": decision,
-                        "pos_side": pos_side,
-                        "reason": "score_still_holds",
-                    }
-                )
-                continue
-            why = "score_below_hold" if weak else "signal_flipped_against"
-            closed = self.live_close_symbol(
-                sym, reason=f"{why}:score={score}:decision={decision}"
-            )
-            if closed.get("ok") or closed.get("confirmed"):
-                self._entry_opened_at.pop(sym, None)
-            exits.append(
-                {
-                    "symbol": sym,
-                    "score": score,
-                    "score_source": score_source,
-                    "decision": decision,
-                    "pos_side": pos_side,
-                    "reason": why,
-                    "close": closed,
-                }
-            )
         out = {
             "ok": True,
             "trigger": trigger,
-            "min_hold_score": MIN_HOLD_SCORE,
-            "exits": exits,
-            "closed_n": sum(
-                1
-                for e in exits
-                if isinstance(e.get("close"), dict) and e["close"].get("ok")
-            ),
+            "skipped": True,
+            "disabled": True,
+            "reason": "score_signal_exit_disabled_hold_sl_tp",
+            "rule": "entry_on_signal_exit_only_sl_tp_not_score_fade",
+            "exits": [],
+            "closed_n": 0,
+            "min_hold_score": None,
         }
         self.audit.log_action("score_exit_scan", out)
         return out
 
     def maybe_auto_place_after_scan(self, *, trigger: str = "scan") -> dict[str, Any]:
         """Place every ≥75 trade-candidate (not only #1), up to RCC max open positions."""
-        # First: negative / weak score → close open live trades
+        # Score-fade / signal-flip auto-flat is disabled (hold SL/TP only).
         try:
             self.maybe_score_exit_open_positions(trigger=trigger)
         except Exception as exc:  # noqa: BLE001

@@ -984,7 +984,7 @@ def architecture(
                 "strong_setup": "85-100",
                 "qualified_setup": "75-84.9",
                 "entry_rule": "score_gte_75_place",
-                "exit_rule": "score_lt_75_or_flip_close",
+                "exit_rule": "sl_tp_protective_only_no_score_fade_close",
                 "watch_wait": "60-74",
                 "no_trade": "<60",
             },
