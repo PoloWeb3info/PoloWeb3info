@@ -238,6 +238,16 @@ class StrategyManager:
                                 val["live_eligible"] = False
                                 if val.get("validation_stage") == "live_eligible":
                                     val["validation_stage"] = "pending_backtest"
+                            # Reversal / ranging stay disabled until separately validated
+                            fam = str(val.get("family") or merged.get("family") or "")
+                            stage = str(val.get("validation_stage") or "pending_backtest")
+                            if fam in {"reversal", "ranging"} and stage in {
+                                "pending_backtest",
+                                "",
+                                "none",
+                            }:
+                                merged["enabled"] = False
+                                merged["family"] = fam
                             merged["validation"] = val
                             self._strategies[sid] = merged
                         # Ensure new catalog entries appear
