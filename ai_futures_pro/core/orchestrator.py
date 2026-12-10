@@ -1978,6 +1978,7 @@ class CoreOrchestrator:
                     "sweep_less_strategy_needs_validation_before_live",
                     "late_entry_blocked",
                     "dynamic_rr_not_met",
+                    "market_regime_wait",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2126,6 +2127,7 @@ class CoreOrchestrator:
                         "sweep_less_strategy_needs_validation_before_live",
                         "late_entry_blocked",
                         "dynamic_rr_not_met",
+                        "market_regime_wait",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -2394,8 +2396,21 @@ class CoreOrchestrator:
         report["advanced_entry"] = trade_decision.get("advanced_entry")
         report["adaptive_entry"] = trade_decision.get("adaptive_entry")
         report["late_entry"] = trade_decision.get("late_entry")
+        report["market_regime"] = trade_decision.get("market_regime")
+        report["regime"] = trade_decision.get("regime")
+        report["regime_action"] = trade_decision.get("regime_action")
         report["strategy_family"] = trade_decision.get("strategy_family")
         report["sl_tp_profile"] = trade_decision.get("sl_tp_profile")
+        # Upgrade 4 — per-coin regime risk multiplier (High Vol → reduce)
+        regime_mult = trade_decision.get("risk_size_mult")
+        if regime_mult is None and isinstance(trade_decision.get("market_regime"), dict):
+            regime_mult = (trade_decision.get("market_regime") or {}).get(
+                "risk_size_mult"
+            )
+        if regime_mult is not None:
+            base_mult = float(report.get("risk_size_mult") or 1.0)
+            report["risk_size_mult"] = min(base_mult, float(regime_mult))
+            report["regime_risk_size_mult"] = float(regime_mult)
         report["setup_score"] = trade_decision.get("setup_score")
         report["classification"] = trade_decision.get("classification")
         report["classification_label"] = trade_decision.get("classification_label")
@@ -4278,12 +4293,48 @@ class CoreOrchestrator:
                     "rule": "entry_filters_never_reverse_side",
                     "scan_score": scan_score or None,
                 }
-            # Upgrade 2 — Late Entry Protection (ATR extension / S-R room / no FOMO)
+            # Upgrade 4 — Market Regime Detection (per-coin strategy route)
+            from ai_futures_pro.decision.market_regime import run_market_regime_engine
             from ai_futures_pro.decision.late_entry import run_late_entry_protection
             from ai_futures_pro.decision.adaptive_entry import run_adaptive_entry
             from ai_futures_pro.decision.trade_decision import candle_entry_quality
 
             candle = td.get("candle_entry") or candle_entry_quality(rep, side_u)
+            live_mode_flag = bool(
+                self.settings.live_armed
+                and not self.settings.paper_mode
+                and self.settings.trading_enabled
+            )
+            mreg = td.get("market_regime") or rep.get("market_regime")
+            if not isinstance(mreg, dict) or mreg.get("engine") != "market_regime_engine_v1":
+                mreg = run_market_regime_engine(
+                    rep,
+                    strategy_validation=self.strategies.validation_map(),
+                    live_mode=live_mode_flag,
+                    paper_mode=bool(self.settings.paper_mode) or not live_mode_flag,
+                )
+            if mreg and mreg.get("allow_entry") is False:
+                return {
+                    "ok": False,
+                    "error": "market_regime_wait",
+                    "market_regime": mreg,
+                    "regime": mreg.get("regime"),
+                    "action": mreg.get("action"),
+                    "primary": mreg.get("wait_reason"),
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "per_coin_regime_routes_strategy_not_one_logic_for_all",
+                    "scan_score": scan_score or None,
+                }
+            # Apply regime risk shrink on place path
+            if mreg.get("risk_size_mult") is not None:
+                rep = dict(rep)
+                rep["risk_size_mult"] = min(
+                    float(rep.get("risk_size_mult") or 1.0),
+                    float(mreg.get("risk_size_mult") or 1.0),
+                )
+                rep["market_regime"] = mreg
+            # Upgrade 2 — Late Entry Protection (ATR extension / S-R room / no FOMO)
             late = td.get("late_entry") or rep.get("late_entry")
             if not isinstance(late, dict) or late.get("engine") != "late_entry_protection_v1":
                 late = run_late_entry_protection(

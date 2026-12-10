@@ -1301,8 +1301,14 @@ def build_trade_decision(
         "dynamic_rr": report.get("dynamic_rr")
         or (risk or {}).get("dynamic_rr")
         or (plan or {}).get("dynamic_rr"),
+        "market_regime": adaptive.get("market_regime")
+        or report.get("market_regime"),
+        "regime": adaptive.get("regime")
+        or (adaptive.get("market_regime") or {}).get("regime"),
+        "regime_action": adaptive.get("regime_action"),
         "strategy_family": adaptive.get("family"),
         "sl_tp_profile": adaptive.get("sl_tp_profile"),
+        "risk_size_mult": adaptive.get("risk_size_mult"),
         "thresholds": {
             **THRESHOLDS,
             **{"min_rr": TRADE_BLOCK["min_rr"]},

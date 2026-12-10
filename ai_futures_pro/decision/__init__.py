@@ -7,6 +7,7 @@ from ai_futures_pro.decision.late_entry import (
     MissedEntryTracker,
     run_late_entry_protection,
 )
+from ai_futures_pro.decision.market_regime import run_market_regime_engine
 from ai_futures_pro.decision.scoring import ENGINEERING_WEIGHTS, compute_ai_score
 from ai_futures_pro.decision.trade_decision import (
     THRESHOLDS,
@@ -25,4 +26,5 @@ __all__ = [
     "run_adaptive_entry",
     "run_entry_decision_engine",
     "run_late_entry_protection",
+    "run_market_regime_engine",
 ]

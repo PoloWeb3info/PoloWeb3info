@@ -136,54 +136,89 @@ def select_family(
     regime: dict[str, Any] | None = None,
     sweep: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Pick the best strategy family for this setup."""
+    """Pick family from Market Regime Engine route (Upgrade 4) + sweep context."""
     decision_u = (decision or "").upper()
     regime = regime or detect_market_regime(report)
     sweep = sweep or detect_liquidity_sweep(report, decision_u)
     rname = str(regime.get("regime") or "").lower()
-    # Honour explicit structure/regime tags (detector may map bias→trending)
-    ms = report.get("market_structure") or report.get("structure") or {}
-    explicit = str(ms.get("regime") or ms.get("trend_state") or "").lower()
-    if explicit in {"reversal", "ranging", "trending", "high_volatility"}:
-        rname = explicit
 
-    # Explicit priority: sweep+reversal regime → liquidity reversal
-    if rname == "reversal" or (sweep.get("ok") and rname != "trending"):
-        if sweep.get("ok") or rname == "reversal":
-            fam = FAMILY_LIQUIDITY_REVERSAL
-            why = "regime_reversal_or_sweep" if rname == "reversal" else "sweep_context"
-            return {"family": fam, "why": why, "regime": rname, "sweep_ok": bool(sweep.get("ok"))}
+    # Prefer Upgrade 4 route when present
+    route = regime.get("route") if isinstance(regime.get("route"), dict) else {}
+    routed_family = route.get("strategy_family") or regime.get("strategy_family")
+    risk_mult = _f(route.get("risk_size_mult") or regime.get("risk_size_mult"), 1.0)
 
-    if rname == "ranging":
-        return {
-            "family": FAMILY_RANGE_TRADING,
-            "why": "regime_ranging",
-            "regime": rname,
-            "sweep_ok": bool(sweep.get("ok")),
-        }
-
-    if rname == "high_volatility":
-        # Prefer reversal-with-sweep; else no family (WAIT)
+    if rname == "high_volatility" and not routed_family:
         if sweep.get("ok"):
             return {
                 "family": FAMILY_LIQUIDITY_REVERSAL,
                 "why": "high_vol_with_sweep",
                 "regime": rname,
                 "sweep_ok": True,
+                "risk_size_mult": 0.35,
+                "action": "reduce_risk_or_wait",
             }
         return {
             "family": None,
-            "why": "high_volatility_without_sweep",
+            "why": "high_volatility_reduce_risk_wait",
             "regime": rname,
             "sweep_ok": False,
+            "risk_size_mult": 0.35,
+            "action": "reduce_risk_or_wait",
         }
 
-    # Default trending → trend pullback (sweep NOT required)
+    if routed_family in FAMILY_PROFILES:
+        why = str(route.get("action") or f"regime_{rname}")
+        # Sweep without trend still can upgrade to liquidity reversal
+        if (
+            sweep.get("ok")
+            and rname not in {"trending", "ranging"}
+            and routed_family != FAMILY_LIQUIDITY_REVERSAL
+        ):
+            return {
+                "family": FAMILY_LIQUIDITY_REVERSAL,
+                "why": "sweep_context_overrides_route",
+                "regime": rname,
+                "sweep_ok": True,
+                "risk_size_mult": risk_mult,
+                "action": route.get("action"),
+            }
+        return {
+            "family": routed_family,
+            "why": why,
+            "regime": rname or "trending",
+            "sweep_ok": bool(sweep.get("ok")),
+            "risk_size_mult": risk_mult,
+            "action": route.get("action"),
+            "allow_entry": route.get("allow_entry"),
+        }
+
+    # Fallback legacy path
+    if rname == "reversal" or (sweep.get("ok") and rname != "trending"):
+        if sweep.get("ok") or rname == "reversal":
+            return {
+                "family": FAMILY_LIQUIDITY_REVERSAL,
+                "why": "regime_reversal_or_sweep",
+                "regime": rname,
+                "sweep_ok": bool(sweep.get("ok")),
+                "risk_size_mult": 0.85,
+                "action": "reversal_confirmation",
+            }
+    if rname == "ranging":
+        return {
+            "family": FAMILY_RANGE_TRADING,
+            "why": "regime_ranging",
+            "regime": rname,
+            "sweep_ok": bool(sweep.get("ok")),
+            "risk_size_mult": 0.75,
+            "action": "validated_range_strategy",
+        }
     return {
         "family": FAMILY_TREND_PULLBACK,
         "why": "regime_trending_pullback",
         "regime": rname or "trending",
         "sweep_ok": bool(sweep.get("ok")),
+        "risk_size_mult": 1.0,
+        "action": "pullback_strategy",
     }
 
 
@@ -315,11 +350,29 @@ def run_adaptive_entry(
 ) -> dict[str, Any]:
     """Adaptive Entry Engine — family-specific gates + live sweep-less rule."""
     rep = dict(report or {})
+    if strategy_validation is not None:
+        rep["strategy_validation"] = strategy_validation
+    rep["_live_mode"] = bool(live_mode)
+    rep["_paper_mode"] = bool(paper_mode) or not live_mode
     decision_u = (decision or rep.get("decision") or "WAIT").upper()
     if decision_u not in {"LONG", "SHORT", "WAIT"}:
         decision_u = "WAIT"
 
-    regime = detect_market_regime(rep)
+    # Upgrade 4 — per-coin Market Regime Engine drives family routing
+    from ai_futures_pro.decision.market_regime import run_market_regime_engine
+
+    market_regime = run_market_regime_engine(
+        rep,
+        strategy_validation=strategy_validation or rep.get("strategy_validation"),
+        live_mode=live_mode,
+        paper_mode=paper_mode,
+    )
+    regime = detect_market_regime(rep)  # compat wrapper (also embeds route)
+    # Prefer full engine payload on regime for select_family
+    regime = {**regime, **{k: market_regime.get(k) for k in (
+        "route", "strategy_family", "risk_size_mult", "allow_entry", "wait_reason", "action"
+    ) if market_regime.get(k) is not None}}
+
     sweep = detect_liquidity_sweep(rep, decision_u if decision_u != "WAIT" else "LONG")
     pullback = (
         detect_pullback(rep, decision_u)
@@ -343,6 +396,32 @@ def run_adaptive_entry(
 
     selected = select_family(rep, decision_u, regime=regime, sweep=sweep)
     family = selected.get("family")
+    regime_risk_mult = _f(
+        selected.get("risk_size_mult") or market_regime.get("risk_size_mult"), 1.0
+    )
+
+    # High-vol / unvalidated range → WAIT (no one-size entry)
+    if decision_u in {"LONG", "SHORT"} and market_regime.get("allow_entry") is False:
+        return {
+            "ok": False,
+            "engine": ENGINE_NAME,
+            "decision": "WAIT",
+            "family": family,
+            "family_selection": selected,
+            "market_regime": market_regime,
+            "uses_sweep": False,
+            "sweep_present": bool(sweep.get("ok")),
+            "failed_step": market_regime.get("wait_reason") or "regime_blocks_entry",
+            "gates": {},
+            "sl_tp_profile": None,
+            "risk_size_mult": regime_risk_mult,
+            "live_blocked_sweep_less_unvalidated": False,
+            "promotion_rule": (
+                "sweep_less_strategies_need_backtest_and_paper_before_live"
+            ),
+            "note": "Market Regime Engine blocked entry for this coin condition",
+            "fills_invented": False,
+        }
 
     if decision_u == "WAIT" or not family:
         return {
@@ -351,11 +430,13 @@ def run_adaptive_entry(
             "decision": "WAIT",
             "family": family,
             "family_selection": selected,
+            "market_regime": market_regime,
             "uses_sweep": False,
             "sweep_present": bool(sweep.get("ok")),
             "failed_step": selected.get("why") or "decision_wait",
             "gates": {},
             "sl_tp_profile": None,
+            "risk_size_mult": regime_risk_mult,
             "live_blocked_sweep_less_unvalidated": False,
             "promotion_rule": (
                 "sweep_less_strategies_need_backtest_and_paper_before_live"
@@ -433,8 +514,13 @@ def run_adaptive_entry(
         "sweep_present": sweep_present,
         "sweep_required_for_family": bool(profile["sweep_required"]),
         "sl_tp_profile": sl_tp_profile,
+        "market_regime": market_regime,
+        "regime": market_regime.get("regime"),
+        "regime_action": market_regime.get("action") or selected.get("action"),
+        "risk_size_mult": regime_risk_mult,
         "shared_components": {
             "regime": regime,
+            "market_regime": market_regime,
             "liquidity_sweep": sweep,
             "pullback": pullback,
             "candle_closes": candles,
@@ -444,15 +530,16 @@ def run_adaptive_entry(
             **(family_eval.get("gates") or {}),
             "entry_quality": quality_ok if decision_u in {"LONG", "SHORT"} else False,
             "execution": bool(exec_ok),
+            "regime_allows_entry": bool(market_regime.get("allow_entry")),
         },
         "live_mode": bool(live_mode),
         "paper_mode": bool(paper_mode),
         "live_blocked_sweep_less_unvalidated": live_block,
         "promotion_rule": "sweep_less_strategies_need_backtest_and_paper_before_live",
-        "rule": "adaptive_family_gates_not_one_size_fits_all",
+        "rule": "per_coin_regime_routes_strategy_not_one_logic_for_all",
         "note": (
-            "Adaptive Entry Engine — each strategy family has own entry/SL/TP; "
-            "sweep not mandatory for all; sweep-less live needs own validation"
+            "Adaptive Entry + Market Regime — Trending→Pullback, Ranging→Validated Range, "
+            "Reversal→Confirmation, High Vol→Reduce Risk/WAIT"
         ),
         "fills_invented": False,
         "profitability_promised": False,

@@ -38,70 +38,36 @@ def _layers(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def detect_market_regime(report: dict[str, Any]) -> dict[str, Any]:
-    """Classify market as trending, ranging, reversal, or high_volatility."""
-    ms = (
-        report.get("market_structure")
-        or report.get("structure")
-        or (_layers(report).get("price_action") or {}).get("structure")
-        or {}
+    """Classify market — delegates to Upgrade 4 Market Regime Engine."""
+    from ai_futures_pro.decision.market_regime import run_market_regime_engine
+
+    eng = run_market_regime_engine(
+        report,
+        strategy_validation=report.get("strategy_validation")
+        if isinstance(report.get("strategy_validation"), dict)
+        else None,
+        live_mode=bool(report.get("_live_mode")),
+        paper_mode=bool(report.get("_paper_mode", True)),
     )
-    tech = report.get("technical") or _layers(report).get("technical") or {}
-    vola = report.get("volatility") or {}
-    ind = tech.get("indicators") or tech
-    atr = _f(ind.get("atr14")) or _f(vola.get("atr"))
-    last = _f(report.get("last_close"))
-    atr_pct = (atr / last * 100.0) if atr and last else None
-    regime_raw = str(
-        ms.get("regime")
-        or ms.get("trend_state")
-        or tech.get("volatility_regime")
-        or vola.get("regime")
-        or ""
-    ).lower()
-    bias = str(ms.get("bias") or "").lower()
-    event = str(ms.get("event") or ms.get("structure_event") or "").upper()
-    labels = [str(x).upper() for x in (ms.get("labels") or [])[-6:]]
-
-    # High volatility first
-    vola_regime = str(vola.get("regime") or "").lower()
-    if (
-        regime_raw in {"high", "extreme", "shock", "high_volatility", "expansion"}
-        or (atr_pct is not None and atr_pct >= 3.5)
-        or (vola_regime == "expansion" and atr_pct is not None and atr_pct >= 2.5)
-    ):
-        regime = "high_volatility"
-    elif regime_raw.startswith("continuation") or "trend" in regime_raw:
-        regime = "trending"
-    elif "CHOCH" in event and bias not in {"bullish", "bearish", "bull", "bear"}:
-        regime = "reversal"
-    elif "CHOCH" in event and ("HH" in labels[-3:] and "LL" in labels[-3:]):
-        regime = "reversal"
-    elif bias in {"bullish", "bearish", "bull", "bear"}:
-        regime = "trending"
-    elif (
-        regime_raw in {"range", "ranging", "sideways", "compression"}
-        or bias in {"range", "ranging", "sideways"}
-        or (atr_pct is not None and atr_pct < 0.6)
-    ):
-        regime = "ranging"
-    elif any(x in labels[-3:] for x in ("HH", "HL", "LH", "LL")):
-        regime = "trending"
-    else:
-        regime = "ranging"
-
-    # Trades allowed in trending (+ pullback) or reversal after sweep;
-    # ranging / high_vol are wait-heavy unless quality is exceptional later.
-    tradeable_regimes = {"trending", "reversal"}
+    # Keep Advanced Entry step-1 shape
     return {
         "ok": True,
-        "regime": regime,
-        "tradeable_regime": regime in tradeable_regimes,
-        "bias": bias or None,
-        "event": event or None,
-        "atr_pct": round(atr_pct, 4) if atr_pct is not None else None,
-        "raw": regime_raw or None,
+        "regime": eng.get("regime"),
+        "tradeable_regime": bool(eng.get("allow_entry") or eng.get("tradeable_regime")),
+        "bias": eng.get("bias"),
+        "event": eng.get("event"),
+        "atr_pct": eng.get("atr_pct"),
+        "raw": eng.get("raw"),
         "step": 1,
         "name": "market_regime",
+        "engine": eng.get("engine"),
+        "route": eng.get("route"),
+        "strategy_family": eng.get("strategy_family"),
+        "risk_size_mult": eng.get("risk_size_mult"),
+        "allow_entry": eng.get("allow_entry"),
+        "wait_reason": eng.get("wait_reason"),
+        "classification": eng.get("classification"),
+        "full": eng,
     }
 
 
