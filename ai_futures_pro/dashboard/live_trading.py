@@ -113,14 +113,18 @@ def enrich_position(
     *,
     leverage: float,
     mark_fn: Callable[[str], float | None] | None = None,
+    paper_mode: bool = True,
 ) -> dict[str, Any]:
     symbol = str(pos.get("symbol") or "")
     side = str(pos.get("side") or "LONG").upper()
     entry = float(_f(pos.get("entry"), 0.0) or 0.0)
     qty = float(_f(pos.get("qty"), 0.0) or 0.0)
-    lev = max(1.0, float(_f(leverage, 5.0) or 5.0))
-    mark = None
-    if mark_fn is not None and symbol:
+    lev = max(
+        1.0,
+        float(_f(pos.get("leverage"), leverage) or leverage or 5.0),
+    )
+    mark = _f(pos.get("mark_price"))
+    if mark is None and mark_fn is not None and symbol:
         try:
             mark = mark_fn(symbol)
         except Exception:  # noqa: BLE001
@@ -133,7 +137,10 @@ def enrich_position(
     if sm.get("effective_stop") is not None:
         stop = _f(sm.get("effective_stop"), stop)
     margin = abs(qty * entry) / lev if lev else 0.0
-    pnl = unrealized_pnl(side=side, entry=entry, mark=mark, qty=qty)
+    if pos.get("unRealizedProfit") is not None:
+        pnl = round(float(pos.get("unRealizedProfit") or 0), 6)
+    else:
+        pnl = unrealized_pnl(side=side, entry=entry, mark=mark, qty=qty)
     liq = estimate_liquidation_price(side=side, entry=entry, leverage=lev)
     tp = active_tp_summary(pos)
     return {
@@ -159,7 +166,7 @@ def enrich_position(
             "partial_close": True,
             "modify_sl_tp": True,
         },
-        "paper_mode": True,
+        "paper_mode": bool(paper_mode),
         "fills_invented": False,
     }
 
@@ -170,9 +177,12 @@ def build_live_trading_page(
     leverage: float,
     mark_fn: Callable[[str], float | None] | None,
     paper_mode: bool = True,
+    live_armed: bool = False,
 ) -> dict[str, Any]:
     rows = [
-        enrich_position(p, leverage=leverage, mark_fn=mark_fn)
+        enrich_position(
+            p, leverage=leverage, mark_fn=mark_fn, paper_mode=paper_mode
+        )
         for p in open_positions
         if str(p.get("status") or "open") == "open"
     ]
@@ -185,8 +195,12 @@ def build_live_trading_page(
         "engine": "live_trading_page_v1",
         "product": "AI Expert Futures Trading System",
         "paper_mode": paper_mode,
-        "live_armed": False,
-        "note": "Paper Live Trading Page — open positions control; liq price is modelled proxy",
+        "live_armed": bool(live_armed),
+        "note": (
+            "Live Trading Page — exchange positions"
+            if not paper_mode
+            else "Paper Live Trading Page — open positions control; liq price is modelled proxy"
+        ),
         "fields": list(LIVE_TRADING_FIELDS),
         "actions": list(LIVE_TRADING_ACTIONS),
         "open_positions": rows,

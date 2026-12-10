@@ -550,9 +550,18 @@ class CoreOrchestrator:
 
     def stop(self) -> None:
         self._stop.set()
-        self.client.close()
-        self.store.close()
-        self.audit.log_action("orchestrator_stop", {"version": self.VERSION})
+        try:
+            self.audit.log_action("orchestrator_stop", {"version": self.VERSION})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.store.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _loop(self) -> None:
         # Immediate first scan, then resource-aware cadence
@@ -937,9 +946,11 @@ class CoreOrchestrator:
         self.audit.log_action("live_close", result, symbol=sym)
         self.bus.publish("live_close", result)
         if result.get("confirmed"):
+            pnl = float(rows[0].get("unRealizedProfit") or 0)
             self.risk_controls.record_trade_result(
-                win=float(rows[0].get("unRealizedProfit") or 0) >= 0,
+                win=pnl >= 0,
                 trade_key=f"live_close:{sym}:{result.get('order_id')}",
+                realized_pnl=pnl,
             )
         return result
 
@@ -1954,18 +1965,50 @@ class CoreOrchestrator:
         return page
 
     def live_trading_page(self) -> dict[str, Any]:
-        """Step 7.3 — Live Trading Page (paper open-position control)."""
+        """Step 7.3 — Live Trading Page (exchange positions when live)."""
         from ai_futures_pro.dashboard.live_trading import build_live_trading_page
 
-        with self._lock:
-            positions = self.broker.open_positions_dicts()
-            lev = float(self.broker.leverage or self.settings.position_leverage or 5.0)
-            paper = bool(self.settings.paper_mode)
+        paper = bool(self.settings.paper_mode)
+        live = self._live_orders_active()
+        lev = float(self.broker.leverage or self.settings.position_leverage or 5.0)
+        positions: list[dict[str, Any]] = []
+        if live and self.private is not None:
+            try:
+                risk = self.private.position_risk()
+                for p in risk:
+                    amt = float(p.get("positionAmt") or 0)
+                    if abs(amt) <= 0:
+                        continue
+                    positions.append(
+                        {
+                            "id": f"exch-{p.get('symbol')}",
+                            "symbol": p.get("symbol"),
+                            "side": "LONG" if amt > 0 else "SHORT",
+                            "status": "open",
+                            "entry": float(p.get("entryPrice") or 0),
+                            "qty": abs(amt),
+                            "leverage": float(p.get("leverage") or lev),
+                            "mark_price": float(p.get("markPrice") or 0) or None,
+                            "unRealizedProfit": float(
+                                p.get("unRealizedProfit") or 0
+                            ),
+                            "stop": 0.0,
+                        }
+                    )
+                # Heal paper/ghost locals so correlate/gates match exchange
+                self.broker.replace_open_positions(positions)
+            except Exception:  # noqa: BLE001
+                with self._lock:
+                    positions = self.broker.open_positions_dicts()
+        else:
+            with self._lock:
+                positions = self.broker.open_positions_dicts()
         return build_live_trading_page(
             open_positions=positions,
             leverage=lev,
             mark_fn=self.market_data.mark_price,
             paper_mode=paper,
+            live_armed=live,
         )
 
     def strategy_management(self) -> dict[str, Any]:
@@ -2120,8 +2163,11 @@ class CoreOrchestrator:
             reason=str(ev.get("rule") or ev.get("event") or "exit"),
         )
         if closed:
+            pnl = float(closed.get("realized_pnl") or 0)
             self.risk_controls.record_trade_result(
-                win=float(closed.get("realized_pnl") or 0) >= 0
+                win=pnl >= 0,
+                trade_key=f"pos_event_close:{pid}",
+                realized_pnl=pnl,
             )
 
     def manual_close_position(self, position_id: str) -> dict[str, Any]:
@@ -2180,7 +2226,11 @@ class CoreOrchestrator:
                     reason="manual_close",
                 )
                 net = float((hist or {}).get("realized_pnl") or pnl)
-                self.risk_controls.record_trade_result(win=net >= 0)
+                self.risk_controls.record_trade_result(
+                    win=net >= 0,
+                    trade_key=f"manual_close:{position_id}",
+                    realized_pnl=net,
+                )
                 self.audit.log_action(
                     "manual_close",
                     {**applied, "mark": mark, "fills_invented": False},
@@ -2292,7 +2342,11 @@ class CoreOrchestrator:
                         reason="partial_close_final",
                     )
                     net = float((hist or {}).get("realized_pnl") or pnl)
-                    self.risk_controls.record_trade_result(win=net >= 0)
+                    self.risk_controls.record_trade_result(
+                        win=net >= 0,
+                        trade_key=f"partial_close_final:{position_id}",
+                        realized_pnl=net,
+                    )
                 else:
                     self.trade_history.record_partial(
                         position_id=position_id,

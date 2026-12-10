@@ -244,20 +244,36 @@ class RiskControlCenter:
             }
 
     def record_trade_result(
-        self, *, win: bool, trade_key: str | None = None
+        self,
+        *,
+        win: bool,
+        trade_key: str | None = None,
+        realized_pnl: float | None = None,
+        min_meaningful_pnl: float = 0.25,
     ) -> None:
-        """Count a real closed trade once. Optional trade_key dedupes repeats."""
+        """Count a real closed trade once.
+
+        Near-zero PnL score-exits / ghost closes must NOT inflate the
+        consecutive-loss gate (that was permanently blocking live place).
+        """
         with self._lock:
             self._roll_day()
             if self.daily_trades_day:
                 day_prefix = self.daily_trades_day
             else:
                 day_prefix = self._today()
-            if trade_key:
-                key = f"{day_prefix}:{trade_key}"
-                if key in self._recorded_trade_keys:
-                    return
-                self._recorded_trade_keys.add(key)
+            key = f"{day_prefix}:{trade_key or f'anon:{time.time_ns()}'}"
+            if key in self._recorded_trade_keys:
+                return
+            self._recorded_trade_keys.add(key)
+            # Always track attempts that look like real fills toward daily count
+            # only when PnL is meaningful OR explicitly a win/loss with size.
+            pnl = None if realized_pnl is None else float(realized_pnl)
+            meaningful = pnl is None or abs(pnl) >= float(min_meaningful_pnl)
+            if not meaningful:
+                # Dust / flap close — ignore for streak + daily limit
+                self._persist()
+                return
             self.daily_trades += 1
             if win:
                 self.consecutive_losses = 0

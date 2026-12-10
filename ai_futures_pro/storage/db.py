@@ -178,7 +178,12 @@ class SqliteStore:
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            try:
+                if getattr(self, "_conn", None) is not None:
+                    self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._conn = None
 
 
 class PostgresStore:
@@ -342,7 +347,12 @@ class PostgresStore:
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            try:
+                if getattr(self, "_conn", None) is not None:
+                    self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._conn = None
 
 
 def build_store(data_dir: Path, database_url: str = "") -> SqliteStore | PostgresStore:
