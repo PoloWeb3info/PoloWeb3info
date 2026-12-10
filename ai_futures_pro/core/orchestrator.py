@@ -140,6 +140,9 @@ class CoreOrchestrator:
             self.cache,
             coinglass_api_key=settings.coinglass_api_key,
             ttl_sec=float(settings.futures_intel_interval_sec),
+            force_orders_fn=lambda sym: self.binance_ws.recent_force_orders(
+                sym, limit=80
+            ),
         )
         from ai_futures_pro.models.engine import AIModelEngine
 
@@ -471,11 +474,134 @@ class CoreOrchestrator:
                 if isinstance(rep.get("trade_decision"), dict)
                 else None,
             }
-        return {
-            "report": slim_rep,
-            "plan": detail.get("plan"),
-            "risk": {
-                k: (detail.get("risk") or {}).get(k)
+        risk_full = detail.get("risk") if isinstance(detail.get("risk"), dict) else {}
+        sizing = (
+            detail.get("position_sizing")
+            if isinstance(detail.get("position_sizing"), dict)
+            else (risk_full.get("sizing") if isinstance(risk_full.get("sizing"), dict) else None)
+        )
+        # Compact sizing for Step 6.1 — keep Analysis panels filled on /api/state polls
+        slim_sizing = None
+        if sizing:
+            slim_sizing = {
+                k: sizing.get(k)
+                for k in (
+                    "risk_per_trade_pct",
+                    "risk_usdt",
+                    "risk_budget_usdt",
+                    "stop_distance",
+                    "qty",
+                    "notional",
+                    "margin_usdt",
+                    "leverage",
+                    "leverage_increases_risk",
+                    "capital",
+                    "entry",
+                    "stop",
+                    "ok",
+                    "note",
+                    "step",
+                    "engine",
+                )
+                if sizing.get(k) is not None or k in {"ok", "leverage_increases_risk", "note"}
+            }
+        stop_full = (
+            detail.get("stop_mgmt") if isinstance(detail.get("stop_mgmt"), dict) else {}
+        )
+        atr_v = (
+            stop_full.get("atr_validation")
+            if isinstance(stop_full.get("atr_validation"), dict)
+            else {}
+        )
+        prot = (
+            stop_full.get("protective_order")
+            if isinstance(stop_full.get("protective_order"), dict)
+            else {}
+        )
+        me = detail.get("multi_entry") if isinstance(detail.get("multi_entry"), dict) else None
+        next_e = detail.get("next_entry") if isinstance(detail.get("next_entry"), dict) else None
+        safe = (
+            detail.get("execution_safety")
+            if isinstance(detail.get("execution_safety"), dict)
+            else None
+        )
+        slim_me = None
+        if me:
+            slim_me = {
+                "total_risk_budget_usdt": me.get("total_risk_budget_usdt"),
+                "committed_risk_usdt": me.get("committed_risk_usdt"),
+                "remaining_risk_usdt": me.get("remaining_risk_usdt"),
+                "fills_guaranteed": bool(me.get("fills_guaranteed")),
+                "entries": list(me.get("entries") or [])[:3],
+                "note": me.get("note"),
+                "step": me.get("step") or "6.2",
+            }
+        slim_next = None
+        if next_e:
+            slim_next = {
+                "ok": next_e.get("ok"),
+                "label": next_e.get("label")
+                or (next_e.get("entry") or {}).get("label"),
+                "risk_usdt": next_e.get("risk_usdt")
+                or (next_e.get("entry") or {}).get("risk_usdt"),
+                "qty": next_e.get("qty"),
+                "price": next_e.get("price") or (next_e.get("entry") or {}).get("price"),
+                "error": next_e.get("error"),
+            }
+        slim_stop = None
+        if stop_full:
+            slim_stop = {
+                "effective_stop": stop_full.get("effective_stop"),
+                "initial_structural_sl": stop_full.get("initial_structural_sl")
+                or stop_full.get("structural_stop")
+                or stop_full.get("initial_stop"),
+                "atr_validation": {
+                    "validated_stop": atr_v.get("validated_stop") or atr_v.get("stop"),
+                    "atr": atr_v.get("atr"),
+                    "ok": atr_v.get("ok"),
+                }
+                if atr_v
+                else {},
+                "break_even_armed": bool(
+                    stop_full.get("break_even_armed") or stop_full.get("breakeven")
+                ),
+                "breakeven": stop_full.get("breakeven"),
+                "trailing_active": bool(stop_full.get("trailing_active")),
+                "trailing_stop": stop_full.get("trailing_stop"),
+                "emergency_stop": stop_full.get("emergency_stop"),
+                "protective_order": {
+                    "order_id": prot.get("order_id")
+                    or prot.get("algoId")
+                    or prot.get("id"),
+                    "quantity": prot.get("quantity") or prot.get("qty"),
+                    "status": prot.get("status"),
+                }
+                if prot
+                else {},
+                "order_sync_required": stop_full.get("order_sync_required", True),
+                "status": stop_full.get("status"),
+                "note": stop_full.get("note"),
+                "step": stop_full.get("step") or "6.4",
+            }
+        slim_safe = None
+        if safe:
+            slim_safe = {
+                "step": safe.get("step") or "6.5",
+                "engine": safe.get("engine"),
+                "confirmation_required": safe.get("confirmation_required", True),
+                "assumed_success": bool(safe.get("assumed_success")),
+                "confirmed": safe.get("confirmed"),
+                "preflight_ok": safe.get("preflight_ok") or safe.get("ok"),
+                "checks": list(safe.get("checks") or [])[:12]
+                if isinstance(safe.get("checks"), list)
+                else safe.get("checks"),
+                "note": safe.get("note"),
+                "rule": safe.get("rule"),
+            }
+        slim_risk = None
+        if risk_full:
+            slim_risk = {
+                k: risk_full.get(k)
                 for k in (
                     "allowed",
                     "notional",
@@ -486,8 +612,15 @@ class CoreOrchestrator:
                     "reason",
                 )
             }
-            if isinstance(detail.get("risk"), dict)
-            else detail.get("risk"),
+            if slim_sizing:
+                slim_risk["sizing"] = slim_sizing
+        return {
+            "report": slim_rep,
+            "plan": detail.get("plan"),
+            "risk": slim_risk if slim_risk is not None else detail.get("risk"),
+            "position_sizing": slim_sizing,
+            "multi_entry": slim_me,
+            "next_entry": slim_next,
             "layers_present": detail.get("layers_present"),
             "trade_decision": detail.get("trade_decision")
             if not isinstance(detail.get("trade_decision"), dict)
@@ -502,12 +635,10 @@ class CoreOrchestrator:
                 )
             },
             "multi_tp": detail.get("multi_tp"),
-            "stop_mgmt": {
-                k: (detail.get("stop_mgmt") or {}).get(k)
-                for k in ("effective_stop", "breakeven", "status")
-            }
-            if isinstance(detail.get("stop_mgmt"), dict)
+            "stop_mgmt": slim_stop
+            if slim_stop is not None
             else detail.get("stop_mgmt"),
+            "execution_safety": slim_safe,
         }
 
     def seed_watchlist_from_ticker(self, *, trigger: str = "seed") -> dict[str, Any]:
@@ -682,6 +813,24 @@ class CoreOrchestrator:
                                 "ws_kline_close_refresh_error",
                                 {"error": str(exc), "symbol": sym},
                             )
+            elif et == "force_order":
+                # Buffered inside BinanceFuturesWS; mark reliability stream alive
+                self.ingest_ws_event(
+                    event_id=(
+                        f"force:{sym}:{event.get('event_time') or event.get('ts')}:"
+                        f"{event.get('side')}:{event.get('qty')}"
+                    ),
+                    seq=None,
+                    stream="public:forceOrder",
+                    payload={
+                        "symbol": sym,
+                        "side": event.get("side"),
+                        "qty": event.get("qty"),
+                        "price": event.get("price"),
+                        "ts": event.get("ts") or time.time(),
+                        "source": "binance_forceOrder_ws",
+                    },
+                )
             elif et == "ws_connected":
                 self.ws_reliability.connect(
                     stream=str(event.get("stream") or "binance:fstream"),
@@ -1498,6 +1647,38 @@ class CoreOrchestrator:
                 report["trade_decision"]["should_trade"] = False
                 report["trade_decision"]["strategy_blocked"] = True
                 report["trade_decision"]["strategy_match"] = strategy_match
+        # Prefer live open-position Step 6.x state when signal refresh is WAIT/empty
+        open_pos = None
+        try:
+            for p in self.broker.positions:
+                if getattr(p, "status", None) != "open":
+                    continue
+                if str(getattr(p, "symbol", "") or "").upper() == symbol.upper():
+                    open_pos = p
+                    break
+        except Exception:  # noqa: BLE001
+            open_pos = None
+        if open_pos is not None:
+            if multi_tp is None and getattr(open_pos, "multi_tp", None):
+                multi_tp = dict(open_pos.multi_tp)
+            if stop_mgmt is None and getattr(open_pos, "stop_mgmt", None):
+                stop_mgmt = dict(open_pos.stop_mgmt)
+            # Keep prior sizing/multi-entry for Analysis while managing open trade
+            with self._lock:
+                prior = (
+                    self.detail
+                    if str(self.selected or "").upper() == symbol.upper()
+                    else None
+                )
+            if prior and isinstance(prior, dict):
+                if multi_entry is None and prior.get("multi_entry"):
+                    multi_entry = prior.get("multi_entry")
+                if next_entry is None and prior.get("next_entry"):
+                    next_entry = prior.get("next_entry")
+                if risk is None and prior.get("risk"):
+                    risk = prior.get("risk")
+                if plan is None and prior.get("plan"):
+                    plan = prior.get("plan")
         detail = {
             "report": report,
             "plan": plan,
@@ -1513,7 +1694,10 @@ class CoreOrchestrator:
                 "checks": list(SAFETY_CHECKS),
                 "confirmation_required": True,
                 "assumed_success": False,
+                "confirmed": None,
+                "preflight_ok": None,
                 "rule": "preflight_all_checks_then_await_exchange_confirmation",
+                "note": "Step 6.5 · Preflight gated until place · free Binance confirm only",
             },
             "trade_decision": trade_decision.get("output") or trade_decision,
             "strategy_match": strategy_match,

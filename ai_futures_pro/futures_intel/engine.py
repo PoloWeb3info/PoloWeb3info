@@ -46,17 +46,45 @@ class FuturesIntelligenceEngine:
         coinglass_api_key: str = "",
         ttl_sec: float = 90.0,
         period: str = "15m",
+        force_orders_fn=None,
     ):
         self.client = client
         self.cache = cache
         self.coinglass_api_key = coinglass_api_key
         self.ttl_sec = ttl_sec
         self.period = period
+        # Optional free @forceOrder buffer from BinanceFuturesWS
+        self.force_orders_fn = force_orders_fn
 
     def snapshot(self, symbol: str) -> dict[str, Any]:
         key = f"fi:{symbol}:4.4"
         hit = self.cache.get(key)
         if hit is not None:
+            # Refresh liquidations from live WS buffer even on cache hit
+            force_rows: list[dict[str, Any]] = []
+            if callable(self.force_orders_fn):
+                try:
+                    force_rows = list(self.force_orders_fn(symbol) or [])
+                except Exception:  # noqa: BLE001
+                    force_rows = []
+            if force_rows:
+                hit = dict(hit)
+                liq = summarize_liquidations(force_orders=force_rows)
+                fields = dict(hit.get("fields") or {})
+                fields["liquidations"] = liq
+                hit["fields"] = fields
+                hit["liquidations"] = liq
+                collected = list(hit.get("collected") or [])
+                if "liquidations" not in collected:
+                    collected.append("liquidations")
+                hit["collected"] = collected
+                src = dict(hit.get("sources") or hit.get("source_rows") or {})
+                src["force_order_ws"] = record_source_fetch(
+                    name="force_order_ws",
+                    ok=True,
+                    fetched_at_ms=int(time.time() * 1000),
+                )
+                hit["sources"] = src
             return hit
 
         errors: dict[str, str] = {}
@@ -199,45 +227,45 @@ class FuturesIntelligenceEngine:
                 used_fallback=ls_fb,
             )
 
-        # Step 8.6 — CoinGlass is optional free/alternative only; never require a paid plan.
-        # Own liquidation intelligence (Binance free data) is primary.
-        if self.coinglass_api_key:
-            coinglass = {
-                "status": "key_present_not_wired",
-                "paid_plan_required": False,
-                "note": (
-                    "Optional free/alternative enrichment only — "
-                    "paid CoinGlass plan is forbidden by free-only policy. "
-                    "Own liquidation intelligence remains primary."
-                ),
-            }
-            source_rows["coinglass"] = record_source_fetch(
-                name="coinglass",
-                ok=False,
-                error="key_present_not_wired",
-                missing_fields=["liquidations", "liquidation_heatmap"],
-            )
-        else:
-            coinglass = {
-                "status": "unused_free_policy",
-                "paid_plan_required": False,
-                "note": (
-                    "No CoinGlass key — using Binance free market data + "
-                    "own liquidation intelligence (not CoinGlass paid heatmap parity)."
-                ),
-            }
-            source_rows["coinglass"] = record_source_fetch(
-                name="coinglass",
-                ok=False,
-                error="unused_free_policy",
-                missing_fields=["liquidations", "liquidation_heatmap"],
-            )
-        source_rows["force_order_ws"] = record_source_fetch(
-            name="force_order_ws",
+        # Step 8.6 — CoinGlass paid forbidden; Binance @forceOrder WS is primary free liq feed
+        coinglass = {
+            "status": "unused_free_policy",
+            "paid_plan_required": False,
+            "note": (
+                "Free-only: Binance public REST + @forceOrder WS + data-api.binance.vision; "
+                "no paid CoinGlass heatmap."
+            ),
+        }
+        source_rows["coinglass"] = record_source_fetch(
+            name="coinglass",
             ok=False,
-            error="ws_not_wired",
-            missing_fields=["liquidations"],
+            error="unused_free_policy",
+            missing_fields=["liquidation_heatmap"],
         )
+        force_rows: list[dict[str, Any]] = []
+        if callable(self.force_orders_fn):
+            try:
+                force_rows = list(self.force_orders_fn(symbol) or [])
+            except Exception as exc:  # noqa: BLE001
+                source_rows["force_order_ws"] = record_source_fetch(
+                    name="force_order_ws",
+                    ok=False,
+                    error=f"{type(exc).__name__}: {exc}"[:160],
+                    missing_fields=["liquidations"],
+                )
+        if force_rows:
+            source_rows["force_order_ws"] = record_source_fetch(
+                name="force_order_ws",
+                ok=True,
+                fetched_at_ms=int(time.time() * 1000),
+            )
+        elif "force_order_ws" not in source_rows:
+            source_rows["force_order_ws"] = record_source_fetch(
+                name="force_order_ws",
+                ok=False,
+                error="buffer_empty_waiting_prints",
+                missing_fields=["liquidations"],
+            )
 
         oi = summarize_oi(oi_cur, oi_hist)
         funding = summarize_funding(prem, fund_hist)
@@ -250,7 +278,10 @@ class FuturesIntelligenceEngine:
             funding.get("index_price"),
             spot_px,
         )
-        liquidations = summarize_liquidations(coinglass=coinglass)
+        liquidations = summarize_liquidations(
+            coinglass=coinglass,
+            force_orders=force_rows,
+        )
 
         # Refine missing flags from summarized payloads
         if source_rows.get("open_interest") and not oi.get("open_interest"):
@@ -291,7 +322,12 @@ class FuturesIntelligenceEngine:
             collected.append("funding_rate")
         if long_short.get("global") or long_short.get("top_accounts") or long_short.get("top_positions"):
             collected.append("long_short_ratio")
-        if liquidations.get("status") not in {None, "deferred_ws_or_coinglass", "empty"}:
+        if liquidations.get("status") not in {
+            None,
+            "deferred_ws_or_coinglass",
+            "waiting_force_order_prints",
+            "empty",
+        }:
             collected.append("liquidations")
         if taker.get("status") != "empty" and taker.get("buy_sell_ratio") is not None:
             collected.append("taker_buy_sell")

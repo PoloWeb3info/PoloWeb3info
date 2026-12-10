@@ -20,6 +20,7 @@ ANALYSIS_PAGE_SECTIONS = (
     "futures_intelligence",
     "ai_explanation",
     "deep_report",
+    "execution_plan",
 )
 
 MTF_ORDER = ("1d", "4h", "1h", "15m", "5m")
@@ -357,7 +358,12 @@ def _futures_intelligence(report: dict[str, Any]) -> dict[str, Any]:
     ls = fi.get("long_short") or fields.get("long_short_ratio") or {}
     cvd = fi.get("cvd") or fields.get("cvd") or {}
     book = fi.get("order_book") or fields.get("order_book") or {}
-    liq_data = fi.get("liquidations") or fields.get("liquidation_data") or {}
+    liq_data = (
+        fi.get("liquidations")
+        or fields.get("liquidations")
+        or fields.get("liquidation_data")
+        or {}
+    )
     heat = report.get("liquidation_heatmap") or {}
 
     oi_points = oi.get("history") or oi.get("series") or oi.get("chart") or []
@@ -643,6 +649,116 @@ def _deep_report(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _execution_plan(detail: dict[str, Any]) -> dict[str, Any]:
+    """Step 6.1–6.5 payload for Analysis deep panels (compact, always present)."""
+    risk = detail.get("risk") if isinstance(detail.get("risk"), dict) else {}
+    sizing = (
+        detail.get("position_sizing")
+        or risk.get("sizing")
+        or risk.get("position_sizing")
+        or {}
+    )
+    stop = detail.get("stop_mgmt") if isinstance(detail.get("stop_mgmt"), dict) else {}
+    atr_v = stop.get("atr_validation") if isinstance(stop.get("atr_validation"), dict) else {}
+    prot = stop.get("protective_order") if isinstance(stop.get("protective_order"), dict) else {}
+    safe = (
+        detail.get("execution_safety")
+        if isinstance(detail.get("execution_safety"), dict)
+        else {}
+    )
+    me = detail.get("multi_entry") if isinstance(detail.get("multi_entry"), dict) else {}
+    next_e = detail.get("next_entry") if isinstance(detail.get("next_entry"), dict) else {}
+    mtp = detail.get("multi_tp") if isinstance(detail.get("multi_tp"), dict) else {}
+    return {
+        "position_sizing": {
+            "risk_per_trade_pct": sizing.get("risk_per_trade_pct"),
+            "risk_usdt": sizing.get("risk_usdt") or sizing.get("risk_budget_usdt"),
+            "stop_distance": sizing.get("stop_distance"),
+            "qty": sizing.get("qty"),
+            "notional": sizing.get("notional"),
+            "margin_usdt": sizing.get("margin_usdt"),
+            "leverage": sizing.get("leverage"),
+            "leverage_increases_risk": bool(sizing.get("leverage_increases_risk")),
+            "capital": sizing.get("capital"),
+            "entry": sizing.get("entry"),
+            "stop": sizing.get("stop"),
+            "ok": sizing.get("ok"),
+            "note": sizing.get("note"),
+            "step": sizing.get("step") or "6.1",
+        }
+        if sizing
+        else {},
+        "multi_entry": {
+            "total_risk_budget_usdt": me.get("total_risk_budget_usdt"),
+            "committed_risk_usdt": me.get("committed_risk_usdt"),
+            "remaining_risk_usdt": me.get("remaining_risk_usdt"),
+            "fills_guaranteed": bool(me.get("fills_guaranteed")),
+            "entries": list(me.get("entries") or [])[:3],
+            "note": me.get("note"),
+            "step": me.get("step") or "6.2",
+        }
+        if me
+        else {},
+        "next_entry": {
+            "ok": next_e.get("ok"),
+            "label": next_e.get("label") or (next_e.get("entry") or {}).get("label"),
+            "risk_usdt": next_e.get("risk_usdt")
+            or (next_e.get("entry") or {}).get("risk_usdt"),
+            "qty": next_e.get("qty"),
+            "price": next_e.get("price") or (next_e.get("entry") or {}).get("price"),
+            "error": next_e.get("error"),
+        }
+        if next_e
+        else {},
+        "multi_tp": mtp if mtp else {},
+        "stop_mgmt": {
+            "effective_stop": stop.get("effective_stop"),
+            "initial_structural_sl": stop.get("initial_structural_sl")
+            or stop.get("structural_stop")
+            or stop.get("initial_stop"),
+            "atr_validation": {
+                "validated_stop": atr_v.get("validated_stop") or atr_v.get("stop"),
+                "atr": atr_v.get("atr"),
+                "ok": atr_v.get("ok"),
+            }
+            if atr_v
+            else {},
+            "break_even_armed": bool(stop.get("break_even_armed") or stop.get("breakeven")),
+            "trailing_active": bool(stop.get("trailing_active")),
+            "trailing_stop": stop.get("trailing_stop"),
+            "emergency_stop": stop.get("emergency_stop"),
+            "protective_order": {
+                "order_id": prot.get("order_id") or prot.get("algoId") or prot.get("id"),
+                "quantity": prot.get("quantity") or prot.get("qty"),
+                "status": prot.get("status"),
+            }
+            if prot
+            else {},
+            "order_sync_required": stop.get("order_sync_required", True),
+            "status": stop.get("status"),
+            "note": stop.get("note"),
+            "step": stop.get("step") or "6.4",
+        }
+        if stop
+        else {},
+        "execution_safety": {
+            "step": safe.get("step") or "6.5",
+            "engine": safe.get("engine"),
+            "confirmation_required": safe.get("confirmation_required", True),
+            "assumed_success": bool(safe.get("assumed_success")),
+            "confirmed": safe.get("confirmed"),
+            "preflight_ok": safe.get("preflight_ok") or safe.get("ok"),
+            "checks": safe.get("checks") or [],
+            "note": safe.get("note"),
+            "rule": safe.get("rule"),
+        },
+        "free_sources": {
+            "rule": "binance_public_spot_vision_fapi_fallback",
+            "note": "Candles/intel from free Binance public + data-api.binance.vision; no paid feeds",
+        },
+    }
+
+
 def build_ai_analysis_page(
     detail: dict[str, Any] | None,
     *,
@@ -735,6 +851,7 @@ def build_ai_analysis_page(
         "futures_intelligence": _futures_intelligence(report),
         "ai_explanation": _ai_explanation(report, detail),
         "deep_report": deep,
+        "execution_plan": _execution_plan(detail),
         "plan": detail.get("plan"),
         "risk": detail.get("risk"),
         "cache_age_sec": round(age, 2) if age is not None else None,

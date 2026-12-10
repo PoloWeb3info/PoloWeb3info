@@ -286,9 +286,13 @@ def summarize_liquidations(
             "meaning": FIELD_MEANINGS["liquidations"],
         }
     return {
-        "status": "deferred_ws_or_coinglass",
+        "status": "waiting_force_order_prints",
         "count": 0,
         "activity": "unknown",
-        "note": "Binance @forceOrder WS or CoinGlass for live liquidation prints; schema ready",
+        "note": (
+            "Free Binance @forceOrder WS connected — waiting for live liquidation prints "
+            "(no paid CoinGlass)"
+        ),
+        "source": "binance_forceOrder_ws",
         "meaning": FIELD_MEANINGS["liquidations"],
     }

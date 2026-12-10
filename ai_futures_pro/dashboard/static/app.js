@@ -39,13 +39,24 @@ function showPage(page) {
 function _analysisStateFromPage(page, sym) {
   const selected = sym || (page.header || {}).symbol || window.__afpSelected || "";
   const deep = page.deep_report || page.report || {};
+  const ep = page.execution_plan || {};
+  const risk = page.risk || null;
   return {
     selected,
     ai_analysis: page,
     detail: {
       report: deep,
       plan: page.plan || null,
-      risk: page.risk || null,
+      risk: risk,
+      position_sizing:
+        ep.position_sizing ||
+        (risk && risk.sizing) ||
+        null,
+      multi_entry: ep.multi_entry || null,
+      next_entry: ep.next_entry || null,
+      multi_tp: ep.multi_tp || null,
+      stop_mgmt: ep.stop_mgmt || null,
+      execution_safety: ep.execution_safety || null,
       layers_present: true,
     },
   };
@@ -648,7 +659,12 @@ function renderDetail(state) {
     $("modelNote").textContent = models.note
       || "Step 5.4 · Rule + ML + Ensemble · calibrated P = historical bucket hit-rate · score ≠ win probability";
   }
-  const sizing = d.position_sizing || (d.risk || {}).sizing || {};
+  const ep = page.execution_plan || {};
+  const sizing =
+    d.position_sizing ||
+    (d.risk || {}).sizing ||
+    ep.position_sizing ||
+    {};
   if ($("sizeBox")) {
     $("sizeBox").innerHTML = [
       ["Risk %", sizing.risk_per_trade_pct != null ? `${sizing.risk_per_trade_pct}%` : "—"],
@@ -667,8 +683,8 @@ function renderDetail(state) {
     $("sizeNote").textContent = sizing.note
       || "Step 6.1 · Paper default 0.5% risk/trade · size from stop-loss dollar risk · leverage does not raise risk";
   }
-  const me = d.multi_entry || {};
-  const nextE = d.next_entry || {};
+  const me = d.multi_entry || ep.multi_entry || {};
+  const nextE = d.next_entry || ep.next_entry || {};
   if ($("meBox")) {
     const rows = [
       ["Budget $", me.total_risk_budget_usdt != null ? `$${Number(me.total_risk_budget_usdt).toFixed(2)}` : "—"],
@@ -692,7 +708,7 @@ function renderDetail(state) {
     $("meNote").textContent = me.note
       || "Step 6.2 · E1 40% / E2 35% / E3 25% · remaining risk recalculated before each entry · fills not guaranteed";
   }
-  const mtp = d.multi_tp || {};
+  const mtp = d.multi_tp || ep.multi_tp || {};
   if ($("mtpBox")) {
     const rows = [
       ["Entry", mtp.entry != null ? mtp.entry : "—"],
@@ -716,7 +732,7 @@ function renderDetail(state) {
     $("mtpNote").textContent = mtp.note
       || "Step 6.3 · TP hit → partial close · realized PnL · remaining risk recalc · SL adjust (BE after TP1, trail after)";
   }
-  const slm = d.stop_mgmt || {};
+  const slm = d.stop_mgmt || ep.stop_mgmt || {};
   const prot = slm.protective_order || {};
   if ($("slBox")) {
     const rows = [
@@ -738,7 +754,7 @@ function renderDetail(state) {
     $("slNote").textContent = slm.note
       || "Step 6.4 · Multi-SL = management rules · single synced protective stop · no double-close";
   }
-  const safe = d.execution_safety || {};
+  const safe = d.execution_safety || ep.execution_safety || {};
   const safeChecks = safe.checks || safe.checks_passed || [];
   if ($("safeBox")) {
     const rows = [

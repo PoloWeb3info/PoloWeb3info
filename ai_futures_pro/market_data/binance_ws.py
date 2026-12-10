@@ -59,11 +59,28 @@ class BinanceFuturesWS:
             "messages": 0,
             "started_at": None,
             "failover": None,
+            "force_orders": 0,
         }
+        # Recent free @forceOrder prints (ring buffer) for liquidation intel
+        self._force_orders: list[dict[str, Any]] = []
+        self._force_order_max = 200
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return dict(self._state)
+            out = dict(self._state)
+            out["force_order_buffered"] = len(self._force_orders)
+            return out
+
+    def recent_force_orders(
+        self, symbol: str | None = None, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Free Binance force-liquidation prints buffered from @forceOrder WS."""
+        with self._lock:
+            rows = list(self._force_orders)
+        sym = (symbol or "").upper()
+        if sym:
+            rows = [r for r in rows if str(r.get("symbol") or "").upper() == sym]
+        return rows[-max(1, int(limit)) :]
 
     def start(self, symbols: list[str] | None = None) -> None:
         if symbols:
@@ -115,6 +132,8 @@ class BinanceFuturesWS:
             out.append(f"{s}@kline_{tf}")
             if futures:
                 out.append(f"{s}@markPrice@1s")
+                # Free liquidation prints — no CoinGlass / paid heatmap
+                out.append(f"{s}@forceOrder")
             else:
                 # Spot/vision: miniTicker ≈ mark proxy for UI freshness / WS health
                 out.append(f"{s}@miniTicker")
@@ -267,6 +286,35 @@ class BinanceFuturesWS:
                 "end_ms": k.get("T"),
                 "ts": now,
             }
+        if et == "forceOrder":
+            o = payload.get("o") if isinstance(payload.get("o"), dict) else payload
+            try:
+                qty = float(o.get("q") or o.get("l") or 0)
+            except (TypeError, ValueError):
+                qty = 0.0
+            try:
+                price = float(o.get("p") or o.get("ap") or 0)
+            except (TypeError, ValueError):
+                price = 0.0
+            row = {
+                "type": "force_order",
+                "symbol": o.get("s") or payload.get("s"),
+                "side": o.get("S"),
+                "qty": qty,
+                "price": price,
+                "avg_price": float(o.get("ap") or price or 0) if o.get("ap") is not None else price,
+                "status": o.get("X"),
+                "order_type": o.get("o"),
+                "ts": now,
+                "event_time": payload.get("E") or o.get("T"),
+                "source": "binance_forceOrder_ws",
+            }
+            with self._lock:
+                self._force_orders.append(row)
+                if len(self._force_orders) > self._force_order_max:
+                    self._force_orders = self._force_orders[-self._force_order_max :]
+                self._state["force_orders"] = int(self._state.get("force_orders") or 0) + 1
+            return row
         return None
 
     def _emit(self, event: dict[str, Any]) -> None:
