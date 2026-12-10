@@ -66,26 +66,18 @@ class PositionManager:
                         "remaining_qty": 0.0,
                         "order_id": exit_hit.get("order_id"),
                         "order_sync": exit_hit.get("order_sync"),
-                        "double_close_prevented": True,
                         "ts": time.time(),
                     }
                     self.events.append(ev)
                     fired.append(ev)
                 else:
-                    ev = {
-                        "event": "stop_close_rejected_sync",
-                        "step": "6.4",
-                        "rule": exit_hit.get("rule"),
-                        "position_id": pos.id,
-                        "symbol": pos.symbol,
-                        "mark": mark,
-                        "error": exit_hit.get("error"),
-                        "order_sync": exit_hit.get("sync") or exit_hit.get("order_sync"),
-                        "double_close_prevented": True,
-                        "ts": time.time(),
-                    }
-                    self.events.append(ev)
-                    fired.append(ev)
+                    # Already closed in sync registry — heal ghost paper rows quietly
+                    if exit_hit.get("error") == "already_fully_closed":
+                        pos.status = "closed"
+                        pos.qty = 0.0
+                        continue
+                    # Do not emit rejected sync as an exit event (was inflating RCC counters)
+                    continue
                 continue
 
             # 2) Multi-TP partials (may move SL to BE / prior TP)

@@ -9,12 +9,11 @@ from __future__ import annotations
 from typing import Any
 
 
-# Pilot thresholds — still pending full backtest; lowered so selective auto can fire
-# when LONG/SHORT signals are strong-but-not-perfect (typical top scan ~68–72).
+# Live thresholds — entry only at ≥75; below that is watch / no-trade.
 THRESHOLDS = {
     "strong_setup_min": 85.0,
-    "qualified_setup_min": 64.0,
-    "watch_wait_min": 52.0,
+    "qualified_setup_min": 75.0,
+    "watch_wait_min": 60.0,
 }
 
 CLASSIFICATION = {
@@ -28,22 +27,22 @@ CLASSIFICATION = {
     "qualified_setup": {
         "id": "qualified_setup",
         "label": "Qualified Setup",
-        "min": 64.0,
+        "min": 75.0,
         "max": 84.999,
         "tradeable": True,
     },
     "watch_wait": {
         "id": "watch_wait",
         "label": "Watch / Wait",
-        "min": 52.0,
-        "max": 63.999,
+        "min": 60.0,
+        "max": 74.999,
         "tradeable": False,
     },
     "no_trade": {
         "id": "no_trade",
         "label": "No Trade",
         "min": 0.0,
-        "max": 51.999,
+        "max": 59.999,
         "tradeable": False,
     },
 }

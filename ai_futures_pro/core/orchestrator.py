@@ -733,8 +733,208 @@ class CoreOrchestrator:
             self._live_account_cache = dict(out)
             return out
 
+    def _live_orders_active(self) -> bool:
+        return (
+            (not self.settings.paper_mode)
+            and bool(self.settings.live_orders_enabled)
+            and bool(self.launch.user_live_yes)
+            and bool(getattr(self.private, "configured", False))
+        )
+
+    def _pretrade_exposure(self) -> tuple[int, float, float]:
+        """Open count / used margin / leverage — prefer live exchange when armed."""
+        leverage = float(self.broker.leverage)
+        if self._live_orders_active():
+            try:
+                risk = self.private.position_risk() if self.private else []
+                open_rows = [
+                    p for p in risk if abs(float(p.get("positionAmt") or 0)) > 0
+                ]
+                used = 0.0
+                for p in open_rows:
+                    notional = abs(float(p.get("notional") or 0))
+                    lev = float(p.get("leverage") or leverage or 1)
+                    used += notional / max(lev, 1.0)
+                    leverage = max(leverage, lev)
+                return len(open_rows), used, leverage
+            except Exception:  # noqa: BLE001
+                pass
+        used_margin = max(
+            0.0,
+            float(self.broker.capital) - float(self.broker.available_margin()),
+        )
+        return len(self.broker.open_positions_dicts()), used_margin, leverage
+
+    def live_close_symbol(self, symbol: str, *, reason: str = "manual") -> dict[str, Any]:
+        """Flatten a live USDT-M position: cancel algo brackets, then reduce-only MARKET."""
+        sym = symbol.upper()
+        if not self._live_orders_active() or self.private is None:
+            return {
+                "ok": False,
+                "error": "live_orders_not_active",
+                "symbol": sym,
+                "assumed_success": False,
+            }
+        from ai_futures_pro.execution.safety import format_to_step
+
+        try:
+            rows = [
+                p
+                for p in self.private.position_risk()
+                if str(p.get("symbol") or "").upper() == sym
+                and abs(float(p.get("positionAmt") or 0)) > 0
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "error": f"position_risk_failed:{exc}",
+                "symbol": sym,
+                "assumed_success": False,
+            }
+        if not rows:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "no_open_position",
+                "symbol": sym,
+            }
+        amt = float(rows[0].get("positionAmt") or 0)
+        qty = abs(amt)
+        side = "SELL" if amt > 0 else "BUY"
+        filt = self.execution.filters_for(sym, require_exchange=True)
+        step = float(filt.get("market_step_size") or filt.get("step_size") or 1)
+        qp = filt.get("quantity_precision")
+        qty_str = format_to_step(
+            qty, step, precision=int(qp) if qp is not None else None
+        )
+        cancel = self.private.cancel_all_algo_orders(sym)
+        try:
+            order = self.private.place_order(
+                symbol=sym,
+                side=side,
+                type="MARKET",
+                quantity=qty_str,
+                reduceOnly="true",
+                newOrderRespType="RESULT",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "error": f"live_close_rejected:{exc}",
+                "symbol": sym,
+                "cancel_algo": cancel,
+                "assumed_success": False,
+            }
+        result = {
+            "ok": True,
+            "symbol": sym,
+            "reason": reason,
+            "side": side,
+            "qty": qty_str,
+            "order_id": order.get("orderId"),
+            "status": order.get("status"),
+            "avg_price": order.get("avgPrice"),
+            "executed_qty": order.get("executedQty"),
+            "cancel_algo": cancel,
+            "assumed_success": False,
+            "confirmed": str(order.get("status") or "").upper()
+            in {"FILLED", "PARTIALLY_FILLED"},
+        }
+        self.audit.log_action("live_close", result, symbol=sym)
+        self.bus.publish("live_close", result)
+        self.risk_controls.record_trade_result(
+            win=float(rows[0].get("unRealizedProfit") or 0) >= 0
+        )
+        return result
+
+    def maybe_score_exit_open_positions(
+        self, *, trigger: str = "scan"
+    ) -> dict[str, Any]:
+        """If an open live position's rescored signal drops below 75, flatten it."""
+        from ai_futures_pro.scanner.rank import MIN_HOLD_SCORE
+
+        if not self._live_orders_active() or self.private is None:
+            return {"ok": True, "skipped": True, "reason": "live_not_active"}
+        try:
+            open_rows = [
+                p
+                for p in self.private.position_risk()
+                if abs(float(p.get("positionAmt") or 0)) > 0
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"position_risk_failed:{exc}"}
+        exits: list[dict[str, Any]] = []
+        for row in open_rows:
+            sym = str(row.get("symbol") or "").upper()
+            if not sym:
+                continue
+            amt = float(row.get("positionAmt") or 0)
+            pos_side = "LONG" if amt > 0 else "SHORT"
+            try:
+                self._refresh_detail(sym, trigger=f"score_exit:{trigger}")
+            except Exception as exc:  # noqa: BLE001
+                exits.append({"symbol": sym, "ok": False, "error": f"detail:{exc}"})
+                continue
+            with self._lock:
+                rep = ((self.detail or {}).get("report") or {})
+            score = float(
+                ((rep.get("ai_score") or {}).get("total"))
+                if isinstance(rep.get("ai_score"), dict)
+                else (rep.get("score") or 0)
+            )
+            decision = str(rep.get("decision") or "WAIT").upper()
+            against = decision in {"LONG", "SHORT"} and decision != pos_side
+            weak = score < MIN_HOLD_SCORE
+            if not (weak or against):
+                exits.append(
+                    {
+                        "symbol": sym,
+                        "ok": True,
+                        "skipped": True,
+                        "score": score,
+                        "decision": decision,
+                        "pos_side": pos_side,
+                        "reason": "score_still_holds",
+                    }
+                )
+                continue
+            why = "score_below_hold" if weak else "signal_flipped_against"
+            closed = self.live_close_symbol(
+                sym, reason=f"{why}:score={score}:decision={decision}"
+            )
+            exits.append(
+                {
+                    "symbol": sym,
+                    "score": score,
+                    "decision": decision,
+                    "pos_side": pos_side,
+                    "reason": why,
+                    "close": closed,
+                }
+            )
+        out = {
+            "ok": True,
+            "trigger": trigger,
+            "min_hold_score": MIN_HOLD_SCORE,
+            "exits": exits,
+            "closed_n": sum(
+                1
+                for e in exits
+                if isinstance(e.get("close"), dict) and e["close"].get("ok")
+            ),
+        }
+        self.audit.log_action("score_exit_scan", out)
+        return out
+
     def maybe_auto_place_after_scan(self, *, trigger: str = "scan") -> dict[str, Any]:
         """Place best trade-candidate when BOT_AUTO_TRADE is on (still gated)."""
+        # First: negative / weak score → close open live trades
+        try:
+            self.maybe_score_exit_open_positions(trigger=trigger)
+        except Exception as exc:  # noqa: BLE001
+            self.audit.log_action(
+                "score_exit_error", {"error": str(exc), "trigger": trigger}
+            )
         if not bool(getattr(self.settings, "auto_trade", False)):
             result = {"ok": False, "skipped": True, "reason": "auto_trade_off"}
             self._last_auto_place = result
@@ -767,6 +967,21 @@ class CoreOrchestrator:
         sym = str(best.get("symbol") or "")
         if not sym:
             result = {"ok": False, "error": "candidate_missing_symbol"}
+            self._last_auto_place = result
+            return result
+        # Hard entry floor: never place below 75 even if stale candidate slipped in
+        from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
+
+        best_score = float(best.get("score") or best.get("setup_score") or 0)
+        if best_score < MIN_TRADE_SCORE:
+            result = {
+                "ok": True,
+                "skipped": True,
+                "reason": f"score_below_{MIN_TRADE_SCORE}",
+                "symbol": sym,
+                "score": best_score,
+                "trigger": trigger,
+            }
             self._last_auto_place = result
             return result
         try:
@@ -1650,6 +1865,24 @@ class CoreOrchestrator:
         pid = str(ev.get("position_id") or "")
         if not pid:
             return
+        event = str(ev.get("event") or "")
+        # Rejected / duplicate sync attempts must never inflate daily loss counters
+        if (
+            ev.get("error")
+            or event == "stop_close_rejected_sync"
+            or event.endswith("_rejected_sync")
+            or (
+                ev.get("double_close_prevented")
+                and event not in {
+                    "exchange_side_protective_stop",
+                    "emergency_exit",
+                    "stop_loss",
+                    "partial_take_profit",
+                }
+                and float(ev.get("closed_qty") or 0) <= 0
+            )
+        ):
+            return
         mark = ev.get("mark") or ev.get("fill_price") or ev.get("exit_price")
         if mark is None:
             return
@@ -1658,12 +1891,18 @@ class CoreOrchestrator:
             pnl_delta = ev.get("pnl") or 0.0
         closed_qty = ev.get("closed_qty")
         remaining = ev.get("remaining_qty")
+        real_stop = event in {
+            "exchange_side_protective_stop",
+            "emergency_exit",
+            "stop_loss",
+        } or str(ev.get("rule") or "") in {
+            "exchange_side_protective_stop",
+            "emergency_exit",
+        }
         fully = (
             bool(ev.get("close_all"))
-            or remaining is not None
-            and float(remaining) <= 1e-12
-            or str(ev.get("event") or "").startswith("stop")
-            or str(ev.get("rule") or "") in {"exchange_side_protective_stop", "emergency_exit"}
+            or (remaining is not None and float(remaining) <= 1e-12)
+            or (real_stop and float(closed_qty or 0) > 0)
         )
         # Multi-TP may partially close
         if not fully and remaining is not None and float(remaining) > 1e-12:
@@ -1675,6 +1914,8 @@ class CoreOrchestrator:
                 remaining_qty=float(remaining),
                 reason=str(ev.get("label") or ev.get("event") or "partial"),
             )
+            return
+        if not fully:
             return
         closed = self.trade_history.close_trade(
             position_id=pid,
@@ -2146,14 +2387,12 @@ class CoreOrchestrator:
                     "assumed_success": False,
                 }
             # Step 7.5 — Risk / Emergency Control Center gate (pause ≠ cancel protective)
+            open_n, used_margin, leverage = self._pretrade_exposure()
             rcc_gate = self.risk_controls.pretrade_gate(
-                open_positions=len(self.broker.open_positions_dicts()),
-                used_margin=max(
-                    0.0,
-                    float(self.broker.capital) - float(self.broker.available_margin()),
-                ),
+                open_positions=open_n,
+                used_margin=used_margin,
                 capital=float(self.broker.capital),
-                leverage=float(self.broker.leverage),
+                leverage=leverage,
                 equity=float(self.broker.capital),
                 start_equity=float(self.risk.start_equity),
             )

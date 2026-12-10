@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 
-MIN_TRADE_SCORE = 64.0  # Pilot floor (was 75) — matches qualified_setup_min
+MIN_TRADE_SCORE = 75.0  # Entry floor — place only when score ≥ 75
+MIN_HOLD_SCORE = 75.0  # Exit floor — close when rescored signal drops below 75
 MAX_TRADE_CANDIDATES = 3  # $300 paper capital — few concurrent ideas
 
 

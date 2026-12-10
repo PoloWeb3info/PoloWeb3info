@@ -151,6 +151,40 @@ class BinancePrivateClient:
         data = self._request("GET", "/fapi/v1/openAlgoOrders", params)
         return data if isinstance(data, list) else []
 
+    def cancel_algo_order(
+        self,
+        *,
+        symbol: str,
+        algo_id: int | str | None = None,
+        client_algo_id: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"symbol": symbol.upper()}
+        if algo_id is not None:
+            params["algoId"] = int(algo_id)
+        if client_algo_id:
+            params["clientAlgoId"] = client_algo_id
+        data = self._request("DELETE", "/fapi/v1/algoOrder", params)
+        return data if isinstance(data, dict) else {"raw": data}
+
+    def cancel_all_algo_orders(self, symbol: str) -> dict[str, Any]:
+        """Best-effort cancel of every open conditional order on the symbol."""
+        cancelled: list[Any] = []
+        errors: list[str] = []
+        for row in self.open_algo_orders(symbol):
+            algo_id = row.get("algoId")
+            try:
+                cancelled.append(
+                    self.cancel_algo_order(symbol=symbol, algo_id=algo_id)
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{algo_id}:{exc}")
+        return {
+            "ok": not errors,
+            "cancelled_n": len(cancelled),
+            "errors": errors,
+            "cancelled": cancelled[:20],
+        }
+
     def connectivity_test(self) -> dict[str, Any]:
         """Signed smoke test — no orders placed."""
         out: dict[str, Any] = {
