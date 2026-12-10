@@ -1186,6 +1186,79 @@ pre {
   border-top: 1px solid var(--line);
   font-size: .78rem;
 }
+.aa-live-chart-section {
+  margin-top: .35rem;
+}
+.aa-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .35rem .75rem;
+  margin-bottom: .45rem;
+}
+.aa-chart-head h3 {
+  margin: 0;
+}
+.aa-live-chart {
+  width: 100%;
+  height: 420px;
+  border: 1px solid var(--line);
+  background: #0f1419;
+  overflow: hidden;
+}
+.aa-chart-legend {
+  margin: .4rem 0 0;
+  font-size: .78rem;
+  line-height: 1.45;
+}
+.signal-ready-summary {
+  margin: .2rem 0 .55rem;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+.signal-ready-summary.ready {
+  color: #0f7a45;
+}
+.signal-ready-summary.wait {
+  color: #8a5a00;
+}
+.signal-ready-steps {
+  margin: 0 0 .55rem;
+  padding-left: 1.15rem;
+  display: grid;
+  gap: .28rem;
+}
+.signal-ready-steps li {
+  font-size: .88rem;
+  line-height: 1.35;
+}
+.signal-ready-steps li.ok::marker {
+  content: "✓ ";
+  color: #0f7a45;
+}
+.signal-ready-steps li.fail::marker {
+  content: "○ ";
+  color: #888;
+}
+.signal-ready-steps .sr-detail {
+  color: var(--muted, #666);
+  font-size: .8rem;
+}
+.signal-ready-rule {
+  font-size: .78rem;
+}
+.signal-ready-card {
+  margin: 0 0 .85rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  font-size: .85rem;
+  line-height: 1.45;
+}
+.signal-ready-card strong {
+  font-weight: 650;
+}
 .page .grid {
   padding-left: 0;
   padding-right: 0;

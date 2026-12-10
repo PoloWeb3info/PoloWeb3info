@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Expert Futures Trading System</title>
   <meta name="color-scheme" content="light" />
-  <link rel="stylesheet" href="/static/app.css?v=21" />
+  <link rel="stylesheet" href="/static/app.css?v=22" />
 </head>
 <body>
   <div id="login" class="panel login">
@@ -120,8 +120,9 @@
         </div>
         <div class="tv-wrap">
           <div id="tvChart" class="tv-chart"></div>
-          <p class="muted tv-note">TradingView chart · Binance USDT-M perpetual</p>
+          <p class="muted tv-note">TradingView chart · Binance USDT-M perpetual · open Analysis for AI overlay chart</p>
         </div>
+        <div id="marketSignalReady" class="signal-ready-card muted" aria-label="How signal becomes ready"></div>
         <div id="decision" class="decision"></div>
         <div id="confirms" class="confirms"></div>
 
@@ -147,6 +148,22 @@
             </div>
           </div>
           <p id="aaDisclaimer" class="aa-disclaimer muted"></p>
+
+          <div class="aa-section aa-live-chart-section">
+            <div class="aa-chart-head">
+              <h3>Live Analysis Chart</h3>
+              <p id="aaChartMeta" class="muted">Candles + entry / SL / TP / EMA from engine</p>
+            </div>
+            <div id="aaLiveChart" class="aa-live-chart" role="img" aria-label="Live analysis candlestick chart"></div>
+            <div id="aaChartLegend" class="aa-chart-legend muted"></div>
+          </div>
+
+          <div class="aa-section">
+            <h3>How signal becomes ready</h3>
+            <p id="aaSignalReadySummary" class="signal-ready-summary"></p>
+            <ol id="aaSignalReadySteps" class="signal-ready-steps"></ol>
+            <p id="aaSignalReadyRule" class="muted signal-ready-rule"></p>
+          </div>
 
           <div class="aa-section">
             <div class="aa-columns">
@@ -667,6 +684,7 @@
   </div>
 </div>
   <script src="https://s3.tradingview.com/tv.js"></script>
-  <script src="/static/app.js?v=56"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/app.js?v=57"></script>
 </body>
 </html>

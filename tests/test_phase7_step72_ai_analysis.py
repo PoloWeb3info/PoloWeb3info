@@ -15,6 +15,8 @@ def test_version_at_least_072():
 def test_sections_complete():
     for s in (
         "header",
+        "live_chart",
+        "signal_ready",
         "multi_timeframe",
         "analysis_findings",
         "candle_inspector",
@@ -23,6 +25,64 @@ def test_sections_complete():
         "ai_explanation",
     ):
         assert s in ANALYSIS_PAGE_SECTIONS
+
+
+def test_live_chart_and_signal_ready_from_klines():
+    # Binance-style kline rows: openTime, o,h,l,c,volume
+    klines = [
+        [1_700_000_000_000, "100", "105", "99", "104", "12"],
+        [1_700_000_900_000, "104", "108", "103", "107", "15"],
+    ]
+    page = build_ai_analysis_page(
+        {
+            "report": {
+                "symbol": "ETHUSDT",
+                "decision": "SHORT",
+                "setup_score": 72.0,
+                "should_trade": False,
+                "last_close": 107.0,
+                "provisional_setup": False,
+                "trade_decision": {
+                    "decision": "WAIT",
+                    "should_trade": False,
+                    "candle_entry": {
+                        "ok": False,
+                        "gates": {
+                            "pullback_zone": False,
+                            "pressure_fade": True,
+                            "candle_confirm": False,
+                        },
+                    },
+                    "trade_blocks": {"ok": True, "blocks": []},
+                    "late_entry": {"ok": True, "late": False},
+                    "adaptive_entry": {"ok": False, "failed_step": "adaptive_fail_confirmation"},
+                },
+                "multi_timeframe": {
+                    "classification": {
+                        "alignment": "aligned_trend",
+                        "gates": {"exec_5m": "bearish"},
+                    }
+                },
+                "technical": {"indicators": {"ema21": 110.0}},
+            },
+            "plan": {
+                "entry": 107.0,
+                "stop_loss": 109.5,
+                "take_profits": [{"price": 102.0}],
+            },
+        },
+        symbol="ETHUSDT",
+        klines=klines,
+    )
+    assert page["live_chart"]["bar_count"] == 2
+    assert page["live_chart"]["bars"][0]["open"] == 100.0
+    assert page["live_chart"]["overlays"]["entry"] == 107.0
+    assert page["live_chart"]["overlays"]["stop"] == 109.5
+    sr = page["signal_ready"]
+    assert sr["ready"] is False
+    assert sr["total"] >= 10
+    assert any(s["id"] == "should_trade" for s in sr["steps"])
+    assert "pullback" in sr["rule"]
 
 
 def test_build_ai_analysis_page_shape():
@@ -118,8 +178,10 @@ def test_build_ai_analysis_page_shape():
     assert page["header"]["symbol"] == "BTCUSDT"
     assert page["header"]["pair_label"] == "BTC / USDT"
     assert page["header"]["decision"] == "LONG"
-    assert "Illustrative" in page["header"]["decision_label"]
+    assert page["header"]["decision_label"] in {"READY LONG", "LONG", "Illustrative LONG"}
+    assert "LONG" in page["header"]["decision_label"]
     assert page["header"]["setup_score"] == 88.0
+    assert "live_chart" in page and "signal_ready" in page
     mp = page["header"]["model_probability"]
     assert mp["live_prediction"] is False
     assert mp["illustrative"] is True

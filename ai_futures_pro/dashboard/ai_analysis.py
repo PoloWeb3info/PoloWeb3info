@@ -13,6 +13,8 @@ from typing import Any
 
 ANALYSIS_PAGE_SECTIONS = (
     "header",
+    "live_chart",
+    "signal_ready",
     "multi_timeframe",
     "analysis_findings",
     "candle_inspector",
@@ -793,6 +795,253 @@ def _execution_plan(detail: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _chart_bars(klines: list[list[Any]] | None) -> list[dict[str, Any]]:
+    """Normalize Binance-style klines for lightweight-charts."""
+    out: list[dict[str, Any]] = []
+    for row in klines or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            continue
+        try:
+            t_raw = int(float(row[0]))
+        except (TypeError, ValueError):
+            continue
+        # Binance open time is ms
+        t_sec = t_raw // 1000 if t_raw > 10_000_000_000 else t_raw
+        o = _f(row[1])
+        h = _f(row[2])
+        l = _f(row[3])
+        c = _f(row[4])
+        if None in (o, h, l, c):
+            continue
+        bar: dict[str, Any] = {
+            "time": t_sec,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+        }
+        if len(row) > 5:
+            v = _f(row[5])
+            if v is not None:
+                bar["volume"] = v
+        out.append(bar)
+    return out
+
+
+def _chart_overlays(
+    report: dict[str, Any],
+    detail: dict[str, Any],
+) -> dict[str, Any]:
+    """Price levels the live chart draws on top of candles."""
+    plan = detail.get("plan") if isinstance(detail.get("plan"), dict) else {}
+    td = report.get("trade_decision") if isinstance(report.get("trade_decision"), dict) else {}
+    tech = report.get("technical") or {}
+    ind = tech.get("indicators") if isinstance(tech.get("indicators"), dict) else tech
+    mom = report.get("momentum") if isinstance(report.get("momentum"), dict) else {}
+    beh = report.get("candle_behavior") if isinstance(report.get("candle_behavior"), dict) else {}
+    loc = beh.get("location") if isinstance(beh.get("location"), dict) else {}
+    pc = report.get("pattern_context") if isinstance(report.get("pattern_context"), dict) else {}
+    ms = report.get("market_structure") or report.get("structure") or {}
+
+    entry = _f(plan.get("entry") or report.get("last_close"))
+    stop = _f(
+        plan.get("stop_loss")
+        or plan.get("stop")
+        or report.get("invalidation")
+        or td.get("invalidation")
+    )
+    tps: list[dict[str, Any]] = []
+    raw_tps = plan.get("take_profits") or []
+    if isinstance(raw_tps, list):
+        for i, tp in enumerate(raw_tps[:4]):
+            if isinstance(tp, dict):
+                px = _f(tp.get("price") or tp.get("tp"))
+            else:
+                px = _f(tp)
+            if px is not None:
+                tps.append({"label": f"TP{i + 1}", "price": px})
+
+    emas: list[dict[str, Any]] = []
+    for key in ("ema9", "ema21", "ema20", "ema50"):
+        px = _f((ind or {}).get(key)) or _f(mom.get(key))
+        if px is not None:
+            emas.append({"label": key.upper(), "price": px})
+
+    return {
+        "entry": entry,
+        "stop": stop,
+        "take_profits": tps,
+        "emas": emas[:3],
+        "zone": str(loc.get("zone") or pc.get("zone") or "unknown"),
+        "near_supply": bool(loc.get("near_supply")),
+        "near_demand": bool(loc.get("near_demand")),
+        "structure_event": str(ms.get("event") or ms.get("last_event") or "") or None,
+        "structure_bias": str(ms.get("bias") or "") or None,
+        "last_close": _f(report.get("last_close")),
+    }
+
+
+def _signal_ready_pipeline(report: dict[str, Any]) -> dict[str, Any]:
+    """How a signal becomes trade-ready — step checklist for live chart UI."""
+    td = report.get("trade_decision") if isinstance(report.get("trade_decision"), dict) else {}
+    candle = (
+        td.get("candle_entry")
+        or report.get("candle_entry")
+        or report.get("_candle_entry")
+        or {}
+    )
+    gates = candle.get("gates") if isinstance(candle.get("gates"), dict) else {}
+    blocks = td.get("trade_blocks") if isinstance(td.get("trade_blocks"), dict) else {}
+    if not blocks:
+        blocks = report.get("trade_blocks") if isinstance(report.get("trade_blocks"), dict) else {}
+    late = td.get("late_entry") or report.get("late_entry") or {}
+    adaptive = td.get("adaptive_entry") or report.get("adaptive_entry") or {}
+    ede = td.get("entry_decision_engine") or report.get("entry_decision_engine") or {}
+    mtf = (report.get("multi_timeframe") or {}).get("classification") or {}
+    gi = report.get("gate_intelligence") or td.get("gate_intelligence") or {}
+    final_gi = None
+    for g in gi.get("gates") or []:
+        if isinstance(g, dict) and g.get("id") == "final_decision":
+            final_gi = g
+            break
+
+    decision = str(
+        td.get("decision") or report.get("signal_side") or report.get("decision") or "WAIT"
+    ).upper()
+    setup = _f(report.get("setup_score"))
+    if setup is None:
+        ai = report.get("ai_score") or {}
+        setup = _f(ai.get("total") if isinstance(ai, dict) else None, 0.0) or 0.0
+    should = bool(
+        td.get("should_trade")
+        if td.get("should_trade") is not None
+        else report.get("should_trade")
+    )
+    provisional = bool(report.get("provisional_setup"))
+    align = str(mtf.get("alignment") or "")
+    m5 = str((mtf.get("gates") or {}).get("exec_5m") or "").lower()
+    m5_ok = not (
+        (decision == "SHORT" and m5 == "bullish")
+        or (decision == "LONG" and m5 == "bearish")
+        or align in {"ltf_against_htf", "conflict"}
+    )
+    pullback_ok = bool(gates.get("pullback_zone"))
+    pressure_ok = bool(gates.get("pressure_fade"))
+    candle_ok = bool(gates.get("candle_confirm") or candle.get("ok"))
+    blocks_ok = bool(blocks.get("ok", True)) if blocks else True
+    late_ok = bool(late.get("ok", True)) and not (
+        bool(late.get("late")) and not bool(late.get("eligible"))
+    )
+    adaptive_ok = bool(
+        adaptive.get("ok")
+        or adaptive.get("controlled_live_pilot_authorized")
+        or (
+            adaptive.get("failed_step") == "adaptive_wait_plan"
+            and not adaptive.get("failed_gates")
+        )
+    )
+    ede_ok = bool(ede.get("ok")) if ede else adaptive_ok
+    score_ok = float(setup) >= 70.0
+    side_ok = decision in {"LONG", "SHORT"}
+
+    steps = [
+        {
+            "id": "deep_analysis",
+            "label": "Deep analysis (not light bias)",
+            "ok": not provisional,
+            "detail": "provisional" if provisional else "deep",
+        },
+        {
+            "id": "score_floor",
+            "label": "Setup score ≥ 70",
+            "ok": score_ok,
+            "detail": f"{round(float(setup), 1)}/100",
+        },
+        {
+            "id": "side",
+            "label": "Directional side (LONG/SHORT)",
+            "ok": side_ok,
+            "detail": decision,
+        },
+        {
+            "id": "pullback_zone",
+            "label": "Pullback / rally zone",
+            "ok": pullback_ok if side_ok else False,
+            "detail": "PASS" if pullback_ok else "WAIT for supply/demand",
+        },
+        {
+            "id": "pressure_fade",
+            "label": "Pressure fade",
+            "ok": pressure_ok if side_ok else False,
+            "detail": "PASS" if pressure_ok else "waiting",
+        },
+        {
+            "id": "candle_confirm",
+            "label": "Candle confirmation",
+            "ok": candle_ok if side_ok else False,
+            "detail": str(candle.get("confirm") or ("PASS" if candle_ok else "waiting")),
+        },
+        {
+            "id": "mtf_5m",
+            "label": "MTF / 5M not against side",
+            "ok": m5_ok if side_ok else False,
+            "detail": f"{align or '—'} · 5M {m5 or '—'}",
+        },
+        {
+            "id": "trade_blocks",
+            "label": "No dump/pump chase / RR / HTF block",
+            "ok": blocks_ok if side_ok else False,
+            "detail": (
+                (blocks.get("blocks") or [{}])[0].get("id")
+                if not blocks_ok and (blocks.get("blocks") or [])
+                else "clear"
+            ),
+        },
+        {
+            "id": "late_entry",
+            "label": "Late-entry clear",
+            "ok": late_ok if side_ok else False,
+            "detail": str(late.get("primary") or late.get("status") or ("ok" if late_ok else "late")),
+        },
+        {
+            "id": "adaptive_ede",
+            "label": "Adaptive + Entry Decision authorize",
+            "ok": (adaptive_ok and ede_ok) if side_ok else False,
+            "detail": str(
+                adaptive.get("family")
+                or ede.get("setup_family")
+                or adaptive.get("failed_step")
+                or "—"
+            ),
+        },
+        {
+            "id": "should_trade",
+            "label": "Signal ready → should_trade",
+            "ok": should,
+            "detail": "READY" if should else "not ready",
+        },
+    ]
+    passed = sum(1 for s in steps if s.get("ok"))
+    return {
+        "ready": should,
+        "decision": decision,
+        "setup_score": round(float(setup), 1),
+        "passed": passed,
+        "total": len(steps),
+        "summary": (
+            f"Signal READY ({decision})"
+            if should
+            else f"Not ready · {passed}/{len(steps)} gates"
+        ),
+        "final_gate": (final_gi or {}).get("status"),
+        "steps": steps,
+        "rule": (
+            "deep + score≥70 + pullback zone + pressure + candle + MTF/5M "
+            "+ no extended chase + late clear + adaptive/EDE → should_trade"
+        ),
+    }
+
+
 def build_ai_analysis_page(
     detail: dict[str, Any] | None,
     *,
@@ -851,6 +1100,19 @@ def build_ai_analysis_page(
     cls_label = report.get("classification_label") or report.get("classification") or "—"
     deep = _deep_report(report)
     age = float(cache_age_sec) if cache_age_sec is not None else None
+    chart_bars = _chart_bars(klines)
+    chart_overlays = _chart_overlays(report, detail)
+    signal_ready = _signal_ready_pipeline(report)
+    # Prefer trade_decision should_trade / decision for header truth
+    td = report.get("trade_decision") if isinstance(report.get("trade_decision"), dict) else {}
+    header_decision = str(td.get("decision") or decision).upper()
+    if header_decision not in {"LONG", "SHORT", "WAIT"}:
+        header_decision = decision
+    header_should = (
+        td.get("should_trade")
+        if td.get("should_trade") is not None
+        else report.get("should_trade")
+    )
 
     return {
         "ok": True,
@@ -865,15 +1127,29 @@ def build_ai_analysis_page(
             "base": base,
             "quote": quote,
             "pair_label": f"{base} / {quote}",
-            "decision": decision,
-            "decision_label": f"Illustrative {decision}",
+            "decision": header_decision,
+            "decision_label": (
+                f"READY {header_decision}"
+                if header_should and header_decision in {"LONG", "SHORT"}
+                else f"{header_decision}"
+            ),
             "classification": cls_label,
             "setup_score": round(float(setup), 1),
             "setup_score_label": f"{round(float(setup)):.0f}/100",
             "model_probability": model_p,
-            "should_trade": report.get("should_trade"),
+            "should_trade": header_should,
             "signal_cancelled": bool(report.get("signal_cancelled")),
+            "signal_ready_summary": signal_ready.get("summary"),
         },
+        "live_chart": {
+            "symbol": sym,
+            "timeframe": "15m",
+            "bars": chart_bars,
+            "overlays": chart_overlays,
+            "bar_count": len(chart_bars),
+            "source": report.get("candle_source") or "engine_klines",
+        },
+        "signal_ready": signal_ready,
         "multi_timeframe": {
             "rows": rows,
             "classification": (mtf.get("classification") or {}),

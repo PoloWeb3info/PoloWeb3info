@@ -3,6 +3,10 @@ let token = localStorage.getItem("afp_token") || "";
 let pending2fa = "";
 let tvWidget = null;
 let tvSymbol = "";
+let aaChart = null;
+let aaCandleSeries = null;
+let aaPriceLines = [];
+let aaChartSymbol = "";
 const PAGE_LABELS = {
   dashboard: "Dashboard",
   market: "Market",
@@ -33,6 +37,9 @@ function showPage(page) {
   if (id === "analysis") {
     // Force live analysis refresh (state poll skips heavy refresh)
     refreshAnalysisPage().catch(() => {});
+    setTimeout(() => {
+      if (aaChart) try { aaChart.timeScale().fitContent(); } catch (_) {}
+    }, 60);
   }
 }
 
@@ -208,6 +215,172 @@ function drawChart(_klines, detail) {
   mountTradingView(sym);
 }
 
+function _clearAaPriceLines() {
+  if (!aaCandleSeries) return;
+  (aaPriceLines || []).forEach((ln) => {
+    try { aaCandleSeries.removePriceLine(ln); } catch (_) {}
+  });
+  aaPriceLines = [];
+}
+
+function _ensureAaChart() {
+  const host = $("aaLiveChart");
+  if (!host) return null;
+  if (typeof LightweightCharts === "undefined") {
+    host.innerHTML = "<p class='muted' style='padding:1rem'>Chart library failed to load</p>";
+    return null;
+  }
+  if (aaChart) return aaChart;
+  host.innerHTML = "";
+  aaChart = LightweightCharts.createChart(host, {
+    width: host.clientWidth || host.offsetWidth || 640,
+    height: 420,
+    layout: {
+      background: { color: "#0f1419" },
+      textColor: "#c7d0da",
+    },
+    grid: {
+      vertLines: { color: "rgba(255,255,255,0.05)" },
+      horzLines: { color: "rgba(255,255,255,0.05)" },
+    },
+    rightPriceScale: { borderColor: "rgba(255,255,255,0.12)" },
+    timeScale: { borderColor: "rgba(255,255,255,0.12)", timeVisible: true, secondsVisible: false },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  });
+  aaCandleSeries = aaChart.addCandlestickSeries({
+    upColor: "#26a69a",
+    downColor: "#ef5350",
+    borderVisible: false,
+    wickUpColor: "#26a69a",
+    wickDownColor: "#ef5350",
+  });
+  window.addEventListener("resize", () => {
+    if (!aaChart || !$("aaLiveChart")) return;
+    const el = $("aaLiveChart");
+    aaChart.applyOptions({ width: el.clientWidth || el.offsetWidth || 640 });
+  });
+  return aaChart;
+}
+
+function _addAaPriceLine(price, color, title) {
+  if (!aaCandleSeries || price == null || !Number.isFinite(Number(price))) return;
+  const ln = aaCandleSeries.createPriceLine({
+    price: Number(price),
+    color,
+    lineWidth: 2,
+    lineStyle: LightweightCharts.LineStyle.Solid,
+    axisLabelVisible: true,
+    title,
+  });
+  aaPriceLines.push(ln);
+}
+
+function renderLiveAnalysisChart(page) {
+  const live = page.live_chart || {};
+  const bars = live.bars || [];
+  const ov = live.overlays || {};
+  const host = $("aaLiveChart");
+  if (!host) return;
+  if (!_ensureAaChart() || !aaCandleSeries) return;
+
+  const sym = live.symbol || (page.header || {}).symbol || "";
+  if (sym !== aaChartSymbol) aaChartSymbol = sym;
+
+  _clearAaPriceLines();
+  if (!bars.length) {
+    aaCandleSeries.setData([]);
+    if ($("aaChartMeta")) {
+      $("aaChartMeta").textContent = "No candle bars yet — select a coin / refresh analysis";
+    }
+    if ($("aaChartLegend")) $("aaChartLegend").textContent = "";
+    return;
+  }
+
+  const data = bars.map((b) => ({
+    time: b.time,
+    open: Number(b.open),
+    high: Number(b.high),
+    low: Number(b.low),
+    close: Number(b.close),
+  }));
+  aaCandleSeries.setData(data);
+
+  const decision = String((page.signal_ready || {}).decision || (page.header || {}).decision || "WAIT").toUpperCase();
+  const entryColor = decision === "SHORT" ? "#ef5350" : "#26a69a";
+  if (ov.entry != null) _addAaPriceLine(ov.entry, entryColor, "Entry");
+  if (ov.stop != null) _addAaPriceLine(ov.stop, "#f0b429", "SL");
+  (ov.take_profits || []).forEach((tp) => {
+    if (tp && tp.price != null) _addAaPriceLine(tp.price, "#4c8bf5", tp.label || "TP");
+  });
+  (ov.emas || []).slice(0, 2).forEach((e) => {
+    if (e && e.price != null) {
+      _addAaPriceLine(e.price, "#9aa5b1", e.label || "EMA");
+    }
+  });
+
+  try { aaChart.timeScale().fitContent(); } catch (_) {}
+
+  const ready = (page.signal_ready || {}).ready;
+  if ($("aaChartMeta")) {
+    $("aaChartMeta").textContent =
+      `${sym || "—"} · ${live.timeframe || "15m"} · ${bars.length} bars · ${live.source || "klines"}` +
+      (ready ? " · SIGNAL READY" : " · watching");
+  }
+  if ($("aaChartLegend")) {
+    const bits = [];
+    if (ov.entry != null) bits.push(`Entry ${ov.entry}`);
+    if (ov.stop != null) bits.push(`SL ${ov.stop}`);
+    (ov.take_profits || []).forEach((tp) => bits.push(`${tp.label} ${tp.price}`));
+    if (ov.zone) bits.push(`zone ${ov.zone}`);
+    if (ov.structure_event) bits.push(String(ov.structure_event).replace(/_/g, " "));
+    if (ov.near_supply) bits.push("near supply");
+    if (ov.near_demand) bits.push("near demand");
+    $("aaChartLegend").textContent = bits.join(" · ") || "No plan levels yet";
+  }
+}
+
+function renderSignalReady(page) {
+  const sr = page.signal_ready || {};
+  const steps = sr.steps || [];
+  const summary = $("aaSignalReadySummary");
+  const list = $("aaSignalReadySteps");
+  const rule = $("aaSignalReadyRule");
+  if (summary) {
+    summary.textContent = sr.summary || "—";
+    summary.className = `signal-ready-summary ${sr.ready ? "ready" : "wait"}`;
+  }
+  if (list) {
+    list.innerHTML = steps.length
+      ? steps
+          .map(
+            (s) =>
+              `<li class="${s.ok ? "ok" : "fail"}"><span>${s.label}</span>` +
+              (s.detail ? ` <span class="sr-detail">· ${s.detail}</span>` : "") +
+              `</li>`
+          )
+          .join("")
+      : "<li class='fail'>No pipeline data</li>";
+  }
+  if (rule) rule.textContent = sr.rule || "";
+
+  const marketCard = $("marketSignalReady");
+  if (marketCard) {
+    const h = page.header || {};
+    const sym = h.symbol || page.live_chart?.symbol || window.__afpSelected || "—";
+    if (sr.ready) {
+      marketCard.innerHTML =
+        `<strong>${sym} signal READY · ${sr.decision}</strong><br/>` +
+        `${sr.passed}/${sr.total} gates · score ${sr.setup_score ?? "—"} · open Analysis for live overlay chart`;
+    } else {
+      const missing = steps.filter((s) => !s.ok).slice(0, 4).map((s) => s.label);
+      marketCard.innerHTML =
+        `<strong>${sym} not ready</strong> · ${sr.passed || 0}/${sr.total || 0} gates<br/>` +
+        (missing.length ? `Waiting: ${missing.join(" · ")}` : (sr.summary || "Select a coin")) +
+        ` · <em>Analysis page = live chart + full checklist</em>`;
+    }
+  }
+}
+
 function renderWatch(list, selected) {
   const ul = $("watch");
   ul.innerHTML = "";
@@ -233,8 +406,11 @@ function renderWatch(list, selected) {
     const setup = Number(w.setup_score ?? w.score ?? 0);
     li.innerHTML = `<span>${w.symbol}${tradeTag}${filt}${soft}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${setup.toFixed(0)}</span>`;
     li.onclick = async () => {
+      window.__afpSelected = w.symbol;
       await api("/api/select", { method: "POST", body: JSON.stringify({ symbol: w.symbol }) });
       await refresh();
+      // Load live chart + signal-ready checklist for this coin
+      refreshAnalysisPage().catch(() => {});
     };
     ul.appendChild(li);
   });
@@ -261,8 +437,10 @@ function renderTradeCandidates(list, selected) {
     const setup = Number(w.setup_score ?? w.score ?? 0);
     li.innerHTML = `<span>${w.symbol}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${setup.toFixed(0)}</span>`;
     li.onclick = async () => {
+      window.__afpSelected = w.symbol;
       await api("/api/select", { method: "POST", body: JSON.stringify({ symbol: w.symbol }) });
       await refresh();
+      refreshAnalysisPage().catch(() => {});
     };
     ul.appendChild(li);
   });
@@ -2033,6 +2211,14 @@ function renderAiAnalysis(state) {
       ((h.model_probability && h.model_probability.disclaimer) ||
         page.disclaimer ||
         "Model Probability উদাহরণটি Live Prediction নয়") + srcNote;
+  }
+
+  // Live candle chart + signal-ready checklist (Analysis + Market card)
+  try {
+    renderLiveAnalysisChart(page);
+    renderSignalReady(page);
+  } catch (err) {
+    console.warn("live analysis chart", err);
   }
 
   const tbody = $("aaMtf") && $("aaMtf").querySelector("tbody");
