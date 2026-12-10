@@ -164,5 +164,9 @@ def test_scanner_two_pass_returns_selection():
     assert result.scanned == 2
     assert result.eligible_pairs == 2
     assert result.selection["engine"] == "ai_scanner_decision_v1"
-    assert any(c["symbol"] == "AAAUSDT" for c in result.trade_candidates)
-    assert "market_wide_ten_filters" in result.selection["rule"]
+    # No fake live trade signals from light/scanner score alone
+    assert result.trade_candidates == []
+    aaa = next(w for w in result.watchlist if w["symbol"] == "AAAUSDT")
+    assert aaa.get("should_trade") is False
+    assert aaa.get("provisional_setup") is True
+    assert "market_wide_ten_filters" in result.selection["rule"] or "no_fake" in result.selection["rule"]

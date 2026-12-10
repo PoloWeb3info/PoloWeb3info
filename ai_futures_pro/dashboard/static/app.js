@@ -224,9 +224,11 @@ function renderWatch(list, selected) {
   ordered.forEach((w) => {
     const li = document.createElement("li");
     if (w.symbol === selected) li.classList.add("active");
-    const tradeTag = w.selected_for_trade || w.should_trade ? " ★" : "";
+    // ★ only for deep-confirmed trade signals — never provisional light bias
+    const realTrade = (w.selected_for_trade || w.should_trade) && !w.provisional_setup;
+    const tradeTag = realTrade ? " ★" : "";
     const filt = w.filter_passed === false ? " · filt✗" : w.filter_passed ? " · filt✓" : "";
-    const soft = w.watchlist_soft_fill ? " · soft" : "";
+    const soft = w.watchlist_soft_fill ? " · soft" : w.provisional_setup ? " · bias" : "";
     // Show setup score (entry floor 70) — never priority, which was misread as "high score"
     const setup = Number(w.setup_score ?? w.score ?? 0);
     li.innerHTML = `<span>${w.symbol}${tradeTag}${filt}${soft}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${setup.toFixed(0)}</span>`;
@@ -242,11 +244,14 @@ function renderTradeCandidates(list, selected) {
   const ul = $("tradeList");
   if (!ul) return;
   ul.innerHTML = "";
-  const rows = list || [];
+  // Drop provisional light-scan fakes (score bias without pullback+confirm)
+  const rows = (list || []).filter(
+    (w) => w && !w.provisional_setup && (w.should_trade || w.selected_for_trade)
+  );
   if (!rows.length) {
     const li = document.createElement("li");
     li.className = "muted";
-    li.textContent = "Idle — no trade coin now (valid)";
+    li.textContent = "Idle — no confirmed trade signal (pullback+confirm required)";
     ul.appendChild(li);
     return;
   }

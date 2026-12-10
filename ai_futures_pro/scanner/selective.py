@@ -299,28 +299,50 @@ class SelectiveScanner:
                 passed.append(r)
 
         watchlist = passed[: self.watchlist_size]
-        # Trade candidates: hard filter pass, or ≥70 soft-only fail with should_trade
+        # Light/deep scanner scores are NOT live trade signals.
+        # Promoting score≥70 → should_trade here caused 2–3s fake Signals
+        # until Adaptive/EDE deep refresh demoted them. Mark provisional only;
+        # CoreOrchestrator deep path is the sole should_trade authority.
         from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
 
-        trade_pool = []
-        for r in watchlist:
+        provisional: list[dict[str, Any]] = []
+        for i, r in enumerate(watchlist):
+            r = dict(r)
             hard_failed = list((r.get("market_filters") or {}).get("hard_failed") or [])
             score = float(r.get("score") or r.get("setup_score") or 0)
             sided = r.get("decision") in {"LONG", "SHORT"}
-            score_ok = score >= MIN_TRADE_SCORE and sided
-            # Passed filters, or ≥70 with no hard fails (soft-only miss is OK)
-            if r.get("filter_passed") or (score_ok and not hard_failed):
-                if score_ok and not r.get("should_trade") and not hard_failed:
-                    r = dict(r)
-                    r["should_trade"] = True
-                    r["trade_ready"] = True
-                trade_pool.append(r)
-        selection = select_trade_candidates(
-            trade_pool, max_candidates=self.max_trade_candidates
-        )
-        trade_set = {c["symbol"] for c in selection.get("trade_candidates") or []}
-        for w in watchlist:
-            w["selected_for_trade"] = w.get("symbol") in trade_set
+            score_ok = score >= MIN_TRADE_SCORE and sided and not hard_failed
+            pass_name = str(r.get("pass") or "")
+            deep_enough = pass_name == "deep" and bool(
+                ((r.get("candle_entry") or {}).get("gates") or {}).get("pullback_zone")
+            ) and bool(
+                ((r.get("candle_entry") or {}).get("gates") or {}).get("candle_confirm")
+            )
+            if score_ok and not deep_enough:
+                r["provisional_setup"] = True
+                r["should_trade"] = False
+                r["selected_for_trade"] = False
+                r["trade_ready"] = False
+                provisional.append(r)
+            elif not deep_enough:
+                r["provisional_setup"] = False
+                r["should_trade"] = False
+                r["selected_for_trade"] = False
+                r["trade_ready"] = False
+            watchlist[i] = r
+
+        # Scanner does not emit trade_candidates — empty until deep confirm.
+        selection = select_trade_candidates([], max_candidates=self.max_trade_candidates)
+        selection["provisional_setups"] = [
+            {
+                "symbol": p.get("symbol"),
+                "decision": p.get("decision"),
+                "score": p.get("score") or p.get("setup_score"),
+                "pass": p.get("pass"),
+                "note": "score_bias_only_awaiting_pullback_confirm",
+            }
+            for p in provisional[: self.max_trade_candidates * 4]
+        ]
 
         board = summarize_filter_board(deep_rows)
         selection = {
@@ -333,7 +355,7 @@ class SelectiveScanner:
             "filtered_out": len(failed),
             "light_analyzed": analyzed_n,
             "universe_source": getattr(self.client, "last_universe_source", None),
-            "rule": "crypto_top_n_full_light_scan",
+            "rule": "crypto_top_n_full_light_scan_no_fake_trade_signals",
             "scoring": "ai_scoring_model_v1_engineering_weights",
         }
 
@@ -341,7 +363,7 @@ class SelectiveScanner:
             watchlist=watchlist,
             universe_size=len(universe),
             scanned=analyzed_n or len(light_rows),
-            trade_candidates=list(selection.get("trade_candidates") or []),
+            trade_candidates=[],
             selection=selection,
             deep_scanned=deep_scanned,
             eligible_pairs=eligible_pairs,
@@ -434,9 +456,11 @@ class SelectiveScanner:
         }
         tw = score_trade_worthiness(d)
         d["trade_worthiness"] = tw
-        d["should_trade"] = tw["should_trade"]
+        # Ranking hint only — never a live trade signal from scanner pass
+        d["should_trade"] = False
         d["priority"] = tw["priority"]
-        d["trade_ready"] = tw["should_trade"]
+        d["trade_ready"] = False
+        d["provisional_setup"] = bool(tw.get("should_trade"))
         return d
 
     def _from_dict(self, r: dict[str, Any], *, pass_name: str) -> dict[str, Any]:
@@ -500,9 +524,11 @@ class SelectiveScanner:
         }
         tw = score_trade_worthiness(d)
         d["trade_worthiness"] = tw
-        d["should_trade"] = tw["should_trade"]
+        # Light/deep scanner evaluate ≠ Adaptive/EDE place authority
+        d["should_trade"] = False
         d["priority"] = tw["priority"]
-        d["trade_ready"] = tw["should_trade"]
+        d["trade_ready"] = False
+        d["provisional_setup"] = bool(tw.get("should_trade"))
         return d
 
 

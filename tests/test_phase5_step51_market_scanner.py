@@ -232,12 +232,15 @@ def test_scanner_applies_filters_and_caps_watchlist():
     assert len(result.watchlist) >= 1
     assert all("market_filters" in w for w in result.watchlist)
     assert result.selection["step"] == "5.1"
-    assert result.selection["rule"] == "crypto_top_n_full_light_scan"
+    assert result.selection["rule"] == "crypto_top_n_full_light_scan_no_fake_trade_signals"
     assert result.filter_board["pairs_evaluated"] == 3
-    # AAA should be trade candidate when filters pass
-    assert any(c["symbol"] == "AAAUSDT" for c in result.trade_candidates) or result.selection.get(
-        "idle"
-    )
+    # Scanner must NOT emit live trade_candidates from light score alone
+    assert result.trade_candidates == []
+    # High-score AAA may be provisional bias only until Adaptive/EDE confirm
+    aaa = next((w for w in result.watchlist if w.get("symbol") == "AAAUSDT"), None)
+    if aaa and float(aaa.get("score") or 0) >= 70:
+        assert aaa.get("should_trade") is False
+        assert aaa.get("provisional_setup") is True
 
 
 def test_existing_two_pass_still_works_without_intel():

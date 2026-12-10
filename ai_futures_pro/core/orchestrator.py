@@ -471,6 +471,7 @@ class CoreOrchestrator:
             "classification": w.get("classification_label") or w.get("classification"),
             "pass": w.get("pass"),
             "watchlist_soft_fill": bool(w.get("watchlist_soft_fill")),
+            "provisional_setup": bool(w.get("provisional_setup")),
             "reasons": list(w.get("reasons") or [])[:3],
         }
 
@@ -1277,8 +1278,49 @@ class CoreOrchestrator:
                 )
                 have.add(sym)
         with self._lock:
-            self.watchlist = self._sort_watchlist_by_score(watch)
-            self.trade_candidates = list(result.trade_candidates or [])
+            # Keep prior Adaptive/EDE-confirmed candidates across light rescan so
+            # UI does not flash score-only fakes for 2–3s then clear them.
+            prior_confirmed = {
+                str(c.get("symbol") or "").upper(): dict(c)
+                for c in (self.trade_candidates or [])
+                if c.get("should_trade")
+                and not c.get("provisional_setup")
+                and str(c.get("decision") or "").upper() in {"LONG", "SHORT"}
+            }
+            cleaned: list[dict[str, Any]] = []
+            for row in watch:
+                w = dict(row)
+                sym_u = str(w.get("symbol") or "").upper()
+                # Never trust scanner light should_trade as a live signal
+                if w.get("provisional_setup") or str(w.get("pass") or "") != "deep_confirmed":
+                    if not (
+                        prior_confirmed.get(sym_u)
+                        and prior_confirmed[sym_u].get("should_trade")
+                    ):
+                        w["should_trade"] = False
+                        w["selected_for_trade"] = False
+                        w["trade_ready"] = False
+                # Re-attach prior deep confirmation onto matching symbols
+                if sym_u in prior_confirmed:
+                    prev = prior_confirmed[sym_u]
+                    w["should_trade"] = True
+                    w["selected_for_trade"] = True
+                    w["provisional_setup"] = False
+                    w["setup_score"] = prev.get("setup_score") or prev.get("score") or w.get(
+                        "setup_score"
+                    )
+                    w["score"] = w.get("setup_score") or w.get("score")
+                    w["decision"] = prev.get("decision") or w.get("decision")
+                    w["pass"] = "deep_confirmed"
+                cleaned.append(w)
+            self.watchlist = self._sort_watchlist_by_score(cleaned)
+            kept_cands = [
+                prior_confirmed[str(w.get("symbol") or "").upper()]
+                for w in self.watchlist
+                if str(w.get("symbol") or "").upper() in prior_confirmed
+            ]
+            # Fresh scanner candidates are empty by design; keep confirmed only
+            self.trade_candidates = kept_cands or []
             self.trade_candidates.sort(
                 key=lambda r: -float(r.get("setup_score") or r.get("score") or 0)
             )
@@ -1298,11 +1340,14 @@ class CoreOrchestrator:
                 "filter_board": dict(result.filter_board or {}),
                 "universe_source": sel.get("universe_source")
                 or getattr(self.client, "last_universe_source", None),
-                "watchlist_size": len(watch),
+                "watchlist_size": len(cleaned),
                 "actionable": sum(
-                    1 for w in watch if w.get("decision") in {"LONG", "SHORT"}
+                    1 for w in cleaned if w.get("decision") in {"LONG", "SHORT"}
                 ),
-                "trade_candidates": list(result.trade_candidates or []),
+                "trade_candidates": [
+                    c.get("symbol") for c in self.trade_candidates if c.get("symbol")
+                ],
+                "provisional_n": sum(1 for w in cleaned if w.get("provisional_setup")),
                 "selection": sel,
                 "idle": bool(sel.get("idle")),
                 "refreshing": False,
@@ -1311,14 +1356,14 @@ class CoreOrchestrator:
                     "scan_interval_sec": self.policy.scan_interval_sec,
                     "mode": "candle_close_event_interval",
                 },
-                "rule": "crypto_top_n_full_light_scan",
+                "rule": "crypto_top_n_no_fake_light_trade_signals",
             }
             self.error = None
-            # Prefer best trade candidate for detail focus; else top watchlist
-            if result.trade_candidates:
-                self.selected = result.trade_candidates[0]["symbol"]
-            elif not self.selected and watch:
-                self.selected = watch[0]["symbol"]
+            # Prefer best confirmed trade candidate; else top watchlist
+            if self.trade_candidates:
+                self.selected = self.trade_candidates[0]["symbol"]
+            elif not self.selected and cleaned:
+                self.selected = cleaned[0]["symbol"]
             selected = self.selected
             last = dict(self.last_scan)
         self.bus.publish("scan_complete", last)
@@ -2735,6 +2780,13 @@ class CoreOrchestrator:
                 w["decision"] = decision
                 w["should_trade"] = tradeable
                 w["selected_for_trade"] = tradeable
+                w["provisional_setup"] = bool(
+                    score >= MIN_TRADE_SCORE
+                    and decision in {"LONG", "SHORT"}
+                    and not tradeable
+                )
+                if tradeable:
+                    w["pass"] = "deep_confirmed"
                 if class_label:
                     w["classification"] = class_label
                 if entry_reason:
@@ -2754,13 +2806,16 @@ class CoreOrchestrator:
                         "score": score,
                         "should_trade": True,
                         "selected_for_trade": True,
+                        "provisional_setup": False,
+                        "pass": "deep_confirmed",
                     }
                 ]
-            # Rebuild candidates from board truth
+            # Rebuild candidates from board truth — never provisional light rows
             self.trade_candidates = [
                 dict(w)
                 for w in (self.watchlist or [])
                 if w.get("should_trade")
+                and not w.get("provisional_setup")
                 and str(w.get("decision") or "").upper() in {"LONG", "SHORT"}
                 and float(w.get("setup_score") or w.get("score") or 0) >= MIN_TRADE_SCORE
             ]
