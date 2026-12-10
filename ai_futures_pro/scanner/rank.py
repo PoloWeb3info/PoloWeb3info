@@ -9,10 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 
-MIN_TRADE_SCORE = 75.0  # Entry floor — place only when score ≥ 75
+MIN_TRADE_SCORE = 70.0  # Entry floor — place only when score ≥ 70
 # Legacy hold floor kept for metrics/UI only — score-fade exit is DISABLED.
 # Open positions hold to SL/TP; signal-end does not auto-close.
-MIN_HOLD_SCORE = 75.0
+MIN_HOLD_SCORE = 70.0
 MAX_TRADE_CANDIDATES = 3  # $300 paper capital — few concurrent ideas
 
 

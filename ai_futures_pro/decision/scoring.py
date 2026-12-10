@@ -246,7 +246,7 @@ def _score_liquidity(report: dict[str, Any], decision: str) -> dict[str, Any]:
         notes.append("entry_eligible")
     if liq.get("touch_only_blocked"):
         # Soft penalty — touch without sweep is common; do not keep every
-        # otherwise-aligned setup permanently under the 75 place floor.
+        # otherwise-aligned setup permanently under the 70 place floor.
         mtf = report.get("multi_timeframe") or (report.get("layers") or {}).get(
             "multi_timeframe"
         ) or {}

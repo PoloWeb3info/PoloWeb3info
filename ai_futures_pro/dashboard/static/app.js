@@ -217,7 +217,7 @@ function renderWatch(list, selected) {
     const tradeTag = w.selected_for_trade || w.should_trade ? " ★" : "";
     const filt = w.filter_passed === false ? " · filt✗" : w.filter_passed ? " · filt✓" : "";
     const soft = w.watchlist_soft_fill ? " · soft" : "";
-    // Show setup score (entry floor 75) — never priority, which was misread as "high score"
+    // Show setup score (entry floor 70) — never priority, which was misread as "high score"
     const setup = Number(w.setup_score ?? w.score ?? 0);
     li.innerHTML = `<span>${w.symbol}${tradeTag}${filt}${soft}</span><span><span class="tag ${w.decision}">${w.decision}</span> ${setup.toFixed(0)}</span>`;
     li.onclick = async () => {

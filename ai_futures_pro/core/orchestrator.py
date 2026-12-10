@@ -1683,7 +1683,7 @@ class CoreOrchestrator:
     ) -> dict[str, Any]:
         """Score/signal-end exits are DISABLED.
 
-        Entry still requires setup score ≥75 + pullback gates.
+        Entry still requires setup score ≥70 + pullback gates.
         Once a live position is open, hold until exchange SL/TP / protective
         stop / admin close — do NOT flatten when the board score fades or the
         signal flips. User rule: signal-time trade on ≠ signal-end trade off.
@@ -1703,7 +1703,7 @@ class CoreOrchestrator:
         return out
 
     def maybe_auto_place_after_scan(self, *, trigger: str = "scan") -> dict[str, Any]:
-        """Place every ≥75 trade-candidate (not only #1), up to RCC max open positions."""
+        """Place every ≥70 trade-candidate (not only #1), up to RCC max open positions."""
         # Score-fade / signal-flip auto-flat is disabled (hold SL/TP only).
         try:
             self.maybe_score_exit_open_positions(trigger=trigger)
@@ -1731,7 +1731,7 @@ class CoreOrchestrator:
                 ]
         # IMPORTANT: do NOT return early when candidates is empty.
         # Light scan often leaves the board at 70–74 with should_trade=False
-        # while deep analysis is already ≥75 + tradeable (FIGHT case). The
+        # while deep analysis is already ≥70 + tradeable (FIGHT case). The
         # near-miss deep probe below must still run.
 
         from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
@@ -1866,7 +1866,7 @@ class CoreOrchestrator:
                     "dynamic_rr_not_met",
                     "market_regime_wait",
                 }:
-                    # Light board ≥75 without real candle confirm — demote and continue
+                    # Light board ≥70 without real candle confirm — demote and continue
                     try:
                         self._demote_candidate(sym, err)
                     except Exception:  # noqa: BLE001
@@ -1882,7 +1882,7 @@ class CoreOrchestrator:
                     break
 
         # If nothing placed, deep-probe near-miss board rows (≥70) — light scores
-        # often sit 73 while deep is already ≥75 + entry ok (FIGHT case).
+        # often sit 73 while deep is already ≥70 + entry ok (FIGHT case).
         if placed_ok == 0 and open_n < max_pos:
             from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE as _MIN
 
@@ -2046,7 +2046,7 @@ class CoreOrchestrator:
             "ok": placed_ok > 0 or all(a.get("skipped") for a in attempts),
             "trigger": trigger,
             "auto_trade": True,
-            "rule": "place_all_ge75_candidates_up_to_max_open_positions",
+            "rule": "place_all_ge70_candidates_up_to_max_open_positions",
             "candidate_count": len(candidates),
             "placed_ok": placed_ok,
             "open_before": len(open_syms) - placed_ok,
@@ -2492,7 +2492,7 @@ class CoreOrchestrator:
             self.detail = detail
             self._last_detail_candle_open = open_t
         # Deep score / entry must update the scan board (light scores alone
-        # were leaving FIGHT-like ≥75 setups off trade_candidates).
+        # were leaving FIGHT-like ≥70 setups off trade_candidates).
         try:
             self._sync_board_from_report(symbol, report)
         except Exception:  # noqa: BLE001
@@ -4054,7 +4054,7 @@ class CoreOrchestrator:
 
             # Resolve scan-board authority before WAIT/plan vetoes.
             # Detail may briefly show WAIT (old counter-trend demote / race) while
-            # the completed board already has LONG/SHORT ≥75 — rebuild plan from board.
+            # the completed board already has LONG/SHORT ≥70 — rebuild plan from board.
             sym_u = str(rep.get("symbol") or sym or "").upper()
             cand_snap = next(
                 (
@@ -4205,11 +4205,11 @@ class CoreOrchestrator:
                 }
 
             # Detail builds SL/TP plan; completed scan board is entry authority.
-            # Re-scoring detail must not veto a ≥75 scan candidate on the same cycle.
+            # Re-scoring detail must not veto a ≥70 scan candidate on the same cycle.
             td = build_trade_decision(rep, plan=plan, risk=risk)
             rep["trade_decision"] = td
             worth = score_trade_worthiness(rep)
-            # Permanent rule: completed scan board (≥75 + side) authorizes entry.
+            # Permanent rule: completed scan board (≥70 + side) authorizes entry.
             # Detail is for plan/brackets only — it must not veto the same-cycle signal.
             scan_entry_ok = bool(
                 scan_board_ready and detail_side == scan_side and plan

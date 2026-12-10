@@ -982,10 +982,10 @@ def architecture(
             "engine": "ai_trade_decision_v1",
             "thresholds": {
                 "strong_setup": "85-100",
-                "qualified_setup": "75-84.9",
-                "entry_rule": "score_gte_75_place",
+                "qualified_setup": "70-84.9",
+                "entry_rule": "score_gte_70_place",
                 "exit_rule": "sl_tp_protective_only_no_score_fade_close",
-                "watch_wait": "60-74",
+                "watch_wait": "60-69.9",
                 "no_trade": "<60",
             },
             "threshold_type": "initial_pending_backtest",

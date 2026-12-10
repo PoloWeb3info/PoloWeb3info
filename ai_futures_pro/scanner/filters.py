@@ -275,7 +275,7 @@ def evaluate_pair_filters(
             "detail": "mtf_deferred",
         }
     else:
-        # aligned/partial = ok; counter_trend stays soft-fail so ≥75 can place at cut size
+        # aligned/partial = ok; counter_trend stays soft-fail so ≥70 can place at cut size
         mtf_ok = alignment in {"aligned_trend", "partial_align"}
         results["multi_timeframe_agreement"] = {
             "ok": mtf_ok,

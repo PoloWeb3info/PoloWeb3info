@@ -224,7 +224,7 @@ class SelectiveScanner:
                 -float(r.get("priority") or r.get("score") or 0),
             )
         )
-        # Deep enough of the actionable lights so ≥75 setups are not missed
+        # Deep enough of the actionable lights so ≥70 setups are not missed
         deep_syms = {r["symbol"] for r in ranked_for_deep[:12]}
 
         # --- Pass 2: deep futures intel on shortlist ---
@@ -294,7 +294,7 @@ class SelectiveScanner:
                 passed.append(r)
 
         watchlist = passed[: self.watchlist_size]
-        # Trade candidates: hard filter pass, or ≥75 soft-only fail with should_trade
+        # Trade candidates: hard filter pass, or ≥70 soft-only fail with should_trade
         from ai_futures_pro.scanner.rank import MIN_TRADE_SCORE
 
         trade_pool = []
@@ -303,7 +303,7 @@ class SelectiveScanner:
             score = float(r.get("score") or r.get("setup_score") or 0)
             sided = r.get("decision") in {"LONG", "SHORT"}
             score_ok = score >= MIN_TRADE_SCORE and sided
-            # Passed filters, or ≥75 with no hard fails (soft-only miss is OK)
+            # Passed filters, or ≥70 with no hard fails (soft-only miss is OK)
             if r.get("filter_passed") or (score_ok and not hard_failed):
                 if score_ok and not r.get("should_trade") and not hard_failed:
                     r = dict(r)
@@ -380,14 +380,14 @@ class SelectiveScanner:
                 reasons.append(
                     f"soft_filters={fr.get('soft_passed')}<{fr.get('soft_needed')}"
                 )
-            # Hard filter miss always blocks. Soft-only miss keeps ≥75 tradeable.
+            # Hard filter miss always blocks. Soft-only miss keeps ≥70 tradeable.
             if hard or score < MIN_TRADE_SCORE:
                 item["should_trade"] = False
                 item["trade_ready"] = False
                 tw["should_trade"] = False
             else:
                 item["filter_soft_only_fail"] = True
-                # Soft miss alone must not veto a Qualified ≥75 LONG/SHORT
+                # Soft miss alone must not veto a Qualified ≥70 LONG/SHORT
                 if item.get("decision") in {"LONG", "SHORT"}:
                     item["should_trade"] = True
                     item["trade_ready"] = True

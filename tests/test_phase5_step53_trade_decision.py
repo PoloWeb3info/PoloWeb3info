@@ -12,10 +12,11 @@ from ai_futures_pro.candles.engine import CandleEngine
 def test_classification_bands():
     assert classify_setup_score(88)["id"] == "strong_setup_candidate"
     assert classify_setup_score(80)["id"] == "qualified_setup"
+    assert classify_setup_score(70)["id"] == "qualified_setup"
     assert classify_setup_score(65)["id"] == "watch_wait"
     assert classify_setup_score(40)["id"] == "no_trade"
     assert THRESHOLDS["strong_setup_min"] == 85
-    assert THRESHOLDS["qualified_setup_min"] == 75
+    assert THRESHOLDS["qualified_setup_min"] == 70
     assert THRESHOLDS["watch_wait_min"] == 60
 
 

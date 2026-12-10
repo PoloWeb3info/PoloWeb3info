@@ -9,10 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 
-# Live thresholds — entry only at ≥75; below that is watch / no-trade.
+# Live thresholds — entry only at ≥70; below that is watch / no-trade.
 THRESHOLDS = {
     "strong_setup_min": 85.0,
-    "qualified_setup_min": 75.0,
+    "qualified_setup_min": 70.0,
     "watch_wait_min": 60.0,
 }
 
@@ -38,7 +38,7 @@ CLASSIFICATION = {
     "qualified_setup": {
         "id": "qualified_setup",
         "label": "Qualified Setup",
-        "min": 75.0,
+        "min": 70.0,
         "max": 84.999,
         "tradeable": True,
     },
@@ -46,7 +46,7 @@ CLASSIFICATION = {
         "id": "watch_wait",
         "label": "Watch / Wait",
         "min": 60.0,
-        "max": 74.999,
+        "max": 69.999,
         "tradeable": False,
     },
     "no_trade": {
