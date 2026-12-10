@@ -14,50 +14,79 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from ai_futures_pro.strategy.validation import (
+    BASELINE_OLD_LOGIC,
+    default_validation,
+    promote_from_metrics,
+)
 
-# Catalog matches Admin example table (default enable flags).
+
+# Catalog — Entry Decision Engine families (not indicator-threshold tweaks).
 DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
     {
-        "id": "trend_following",
-        "name": "Trend Following",
+        "id": "pullback_continuation",
+        "name": "Pullback Continuation",
         "enabled": True,
-        "description": "Aligned MTF trend continuation (HH/HL or LH/LL + BOS)",
-        "tags": ["trend", "mtf", "bos"],
+        "description": (
+            "Primary Entry Decision strategy — trend bias only after "
+            "pullback + confirmation (trend≠entry)"
+        ),
+        "tags": ["pullback", "confirmation", "entry_decision"],
+        "family": "pullback",
+    },
+    {
+        "id": "trend_following",
+        "name": "Trend Following (legacy)",
+        "enabled": False,
+        "description": "LEGACY — naked trend-following market entry CLOSED",
+        "tags": ["trend", "legacy", "closed"],
+        "family": "legacy_trend",
     },
     {
         "id": "liquidity_sweep",
         "name": "Liquidity Sweep",
         "enabled": True,
-        "description": "Sweep of BSL/SSL with structure confirmation",
-        "tags": ["liquidity", "sweep", "smc"],
+        "description": "Sweep of BSL/SSL with reclaim + pullback confirmation",
+        "tags": ["liquidity", "sweep", "smc", "pullback"],
+        "family": "pullback",
     },
     {
         "id": "breakout",
-        "name": "Breakout",
-        "enabled": True,
-        "description": "Range/level breakout with volume expansion",
-        "tags": ["breakout", "bos", "volume"],
+        "name": "Breakout (legacy)",
+        "enabled": False,
+        "description": "LEGACY — alone does not authorize Entry Decision",
+        "tags": ["breakout", "legacy"],
+        "family": "legacy_trend",
     },
     {
         "id": "mean_reversion",
         "name": "Mean Reversion",
         "enabled": False,
-        "description": "Fade extremes back to mean in ranging markets",
-        "tags": ["mean_reversion", "range"],
+        "description": (
+            "Ranging-market strategy — requires separate Historical Backtest "
+            "+ Paper proof before any trade"
+        ),
+        "tags": ["mean_reversion", "range", "validated_required"],
+        "family": "ranging",
     },
     {
         "id": "momentum",
-        "name": "Momentum",
-        "enabled": True,
-        "description": "Impulse continuation with relative volume / CVD",
-        "tags": ["momentum", "volume", "cvd"],
+        "name": "Momentum (legacy)",
+        "enabled": False,
+        "description": "LEGACY — momentum chase without pullback CLOSED",
+        "tags": ["momentum", "legacy", "closed"],
+        "family": "legacy_trend",
     },
     {
         "id": "counter_trend",
-        "name": "Counter-Trend",
-        "enabled": True,
-        "description": "Counter-trend setups with elevated risk class (reduced size)",
-        "tags": ["counter_trend", "reversal"],
+        "name": "Counter-Trend / Reversal",
+        "enabled": False,
+        "description": (
+            "Reversal setups as a SEPARATE strategy — must be validated "
+            "(backtest → paper → beat baseline) before live"
+        ),
+        "tags": ["counter_trend", "reversal", "validated_required"],
+        "family": "reversal",
     },
 )
 
@@ -65,7 +94,16 @@ DEFAULT_STRATEGIES: tuple[dict[str, Any], ...] = (
 def _default_backtest(strategy_id: str) -> dict[str, Any]:
     """Separate performance slot per strategy — not live-validated."""
     # Deterministic illustrative seeds so UI is populated; clearly marked.
+    # These seeds NEVER grant live_eligible.
     seeds = {
+        "pullback_continuation": {
+            "trades": 0,
+            "win_rate_pct": None,
+            "avg_rr": None,
+            "max_drawdown_pct": None,
+            "profit_factor": None,
+            "expectancy_r": None,
+        },
         "trend_following": {
             "trades": 42,
             "win_rate_pct": 54.8,
@@ -176,6 +214,31 @@ class StrategyManager:
                                 merged["enabled"] = bool(
                                     (catalog or {}).get("enabled", True)
                                 )
+                            # Entry Decision Engine migration: close legacy trend entry
+                            family = str(
+                                merged.get("family")
+                                or (catalog or {}).get("family")
+                                or ""
+                            )
+                            if family == "legacy_trend" or sid in {
+                                "trend_following",
+                                "momentum",
+                                "breakout",
+                            }:
+                                merged["family"] = "legacy_trend"
+                                merged["enabled"] = False
+                                merged["legacy_trend_entry_closed"] = True
+                            val = dict(default_validation(sid))
+                            val.update(merged.get("validation") or {})
+                            val["id"] = sid
+                            val["family"] = merged.get("family") or val.get("family")
+                            # Never inherit live_eligible from illustrative seeds
+                            bp = merged.get("backtest_performance") or {}
+                            if bp.get("status") == "pending_real_backtest":
+                                val["live_eligible"] = False
+                                if val.get("validation_stage") == "live_eligible":
+                                    val["validation_stage"] = "pending_backtest"
+                            merged["validation"] = val
                             self._strategies[sid] = merged
                         # Ensure new catalog entries appear
                         for c in DEFAULT_STRATEGIES:
@@ -183,8 +246,13 @@ class StrategyManager:
                                 self._strategies[c["id"]] = {
                                     **deepcopy(c),
                                     "backtest_performance": _default_backtest(c["id"]),
+                                    "validation": {
+                                        **default_validation(c["id"]),
+                                        "id": c["id"],
+                                    },
                                     "updated_at": None,
                                 }
+                        self._persist()
                         return
                 except (OSError, json.JSONDecodeError, TypeError):
                     pass
@@ -192,6 +260,7 @@ class StrategyManager:
                 self._strategies[c["id"]] = {
                     **deepcopy(c),
                     "backtest_performance": _default_backtest(c["id"]),
+                    "validation": {**default_validation(c["id"]), "id": c["id"]},
                     "updated_at": None,
                 }
             self._persist()
@@ -278,6 +347,68 @@ class StrategyManager:
             self._persist()
             return {"ok": True, "id": strategy_id, "backtest_performance": deepcopy(bp)}
 
+    def validation_map(self) -> dict[str, dict[str, Any]]:
+        """id → validation row for Entry Decision Engine."""
+        out: dict[str, dict[str, Any]] = {}
+        for row in self.list_strategies():
+            sid = str(row.get("id") or "")
+            val = dict(row.get("validation") or default_validation(sid))
+            val["id"] = sid
+            val["family"] = row.get("family") or val.get("family")
+            val["enabled"] = bool(row.get("enabled"))
+            out[sid] = val
+        return out
+
+    def set_validation(
+        self,
+        strategy_id: str,
+        *,
+        stage: str | None = None,
+        paper_metrics: dict[str, Any] | None = None,
+        backtest_metrics: dict[str, Any] | None = None,
+        live_eligible: bool | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            row = self._strategies.get(strategy_id)
+            if row is None:
+                return {"ok": False, "error": "strategy_not_found", "id": strategy_id}
+            val = dict(row.get("validation") or default_validation(strategy_id))
+            val["id"] = strategy_id
+            val["family"] = row.get("family") or val.get("family")
+            if backtest_metrics or paper_metrics:
+                val = promote_from_metrics(
+                    val,
+                    backtest_metrics=backtest_metrics,
+                    paper_metrics=paper_metrics,
+                    baseline=BASELINE_OLD_LOGIC,
+                )
+            if stage:
+                if stage not in {
+                    "pending_backtest",
+                    "backtested",
+                    "paper_proven",
+                    "live_eligible",
+                }:
+                    return {"ok": False, "error": "invalid_validation_stage", "stage": stage}
+                # Manual live_eligible still requires beats_baseline evidence
+                if stage == "live_eligible" and not val.get("beats_baseline"):
+                    return {
+                        "ok": False,
+                        "error": "cannot_mark_live_without_beating_baseline",
+                        "rule": "live_only_if_proven_better_than_old",
+                    }
+                val["validation_stage"] = stage
+                val["live_eligible"] = stage == "live_eligible"
+            if live_eligible is False:
+                val["live_eligible"] = False
+                if val.get("validation_stage") == "live_eligible":
+                    val["validation_stage"] = "paper_proven"
+            row["validation"] = val
+            row["updated_at"] = time.time()
+            self._strategies[strategy_id] = row
+            self._persist()
+            return {"ok": True, "id": strategy_id, "validation": deepcopy(val)}
+
     def match_report(self, report: dict[str, Any] | None) -> dict[str, Any]:
         """Tag which strategies a report aligns with; gate on enabled set."""
         report = report or {}
@@ -301,45 +432,68 @@ class StrategyManager:
         vol = report.get("volume") or {}
         oflow = report.get("order_flow") or {}
         decision = str(report.get("decision") or "WAIT").upper()
+        candle = report.get("candle_entry") or report.get("_candle_entry") or {}
+        cg = candle.get("gates") if isinstance(candle.get("gates"), dict) else {}
+        adv = report.get("advanced_entry") or {}
+        ag = adv.get("gates") if isinstance(adv.get("gates"), dict) else {}
+        pullback_ok = bool(cg.get("pullback_zone") or ag.get("pullback"))
+        confirm_ok = bool(
+            cg.get("candle_confirm") or candle.get("ok") or ag.get("candle_closes")
+        )
 
-        if mtf.get("alignment") in {"aligned_trend", "partial_align"} or (
-            bias in {"bullish", "bearish"} and event == "BOS"
-        ):
-            add("trend_following", "mtf_or_bos_trend")
+        # Primary Entry Decision strategy
+        if pullback_ok and confirm_ok and decision in {"LONG", "SHORT"}:
+            add("pullback_continuation", "pullback_plus_confirmation")
         if sc.get("confirmed") or any(
             isinstance(s, dict) and (s.get("confirmed") or s.get("side")) for s in sweeps
         ):
             add("liquidity_sweep", "liquidity_sweep_context")
+        # Legacy matches kept for diagnostics only (strategies disabled)
+        if mtf.get("alignment") in {"aligned_trend", "partial_align"} or (
+            bias in {"bullish", "bearish"} and event == "BOS"
+        ):
+            add("trend_following", "mtf_or_bos_trend_legacy")
         if event == "BOS" or flags.get("bos") or (
             (vol.get("rel_volume") or 0) >= 1.4 and bias in {"bullish", "bearish"}
         ):
-            add("breakout", "bos_or_volume_break")
+            add("breakout", "bos_or_volume_break_legacy")
         if bias in {"range", "ranging"} or mtf.get("opportunity") == "RANGE":
             add("mean_reversion", "range_context")
         if (vol.get("rel_volume") or 0) >= 1.2 or oflow.get("cvd_slope") or oflow.get(
             "buy_pressure"
         ) is not None:
-            add("momentum", "volume_or_cvd_momentum")
+            add("momentum", "volume_or_cvd_momentum_legacy")
         if risk_class == "counter_trend_elevated" or mtf.get("alignment") == "counter_trend":
             add("counter_trend", "counter_trend_risk_class")
 
         enabled = set(self.enabled_ids())
         matched_enabled = [s for s in matched if s in enabled]
         matched_disabled = [s for s in matched if s not in enabled]
-        tradeable_by_strategy = bool(matched_enabled) or (
-            decision == "WAIT" and not matched
-        )
         # If we have matches but all disabled → block
         blocked = bool(matched) and not matched_enabled and decision in {"LONG", "SHORT"}
+        # Legacy-only enabled matches do not authorize (engine enforces)
+        authorizing = [
+            s
+            for s in matched_enabled
+            if (self._strategies.get(s) or {}).get("family") != "legacy_trend"
+        ]
 
         return {
             "matched": matched,
             "matched_enabled": matched_enabled,
             "matched_disabled": matched_disabled,
+            "authorizing": authorizing,
             "reasons": reasons,
             "blocked_by_disabled_strategies": blocked,
-            "tradeable_by_strategy": not blocked,
+            "tradeable_by_strategy": bool(authorizing) or (
+                decision == "WAIT" and not matched
+            ),
             "enabled_ids": sorted(enabled),
+            "entry_decision_rule": "legacy_trend_not_entry_authority",
+            "baseline": {
+                "id": BASELINE_OLD_LOGIC["id"],
+                "note": BASELINE_OLD_LOGIC["note"],
+            },
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -359,11 +513,14 @@ class StrategyManager:
                 {"strategy": r.get("name"), "status": r["status"], "id": r.get("id")}
                 for r in rows
             ],
+            "validation_map": self.validation_map(),
+            "baseline_old_logic": deepcopy(BASELINE_OLD_LOGIC),
             "note": (
-                "Admin Strategy Management — enable/disable; "
-                "each strategy has separate backtest performance (pending real OOS)"
+                "Entry Decision Engine strategies — enable/disable; "
+                "promotion: Historical Backtest → Paper → beat baseline → Live. "
+                "Legacy trend-following entry is CLOSED."
             ),
             "profitability_promised": False,
             "hidden_from_admin": False,
-            "rule": "disabled_strategies_do_not_authorize_new_trades",
+            "rule": "live_only_if_proven_better_than_old",
         }

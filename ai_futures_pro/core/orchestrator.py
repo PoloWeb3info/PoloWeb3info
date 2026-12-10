@@ -1968,6 +1968,7 @@ class CoreOrchestrator:
                     "classification_not_tradeable",
                     "trade_block_filter",
                     "advanced_entry_not_ready",
+                    "entry_decision_engine_blocked",
                 }:
                     # Light board ≥75 without real candle confirm — demote and continue
                     try:
@@ -2111,6 +2112,7 @@ class CoreOrchestrator:
                         "classification_not_tradeable",
                         "trade_block_filter",
                         "advanced_entry_not_ready",
+                        "entry_decision_engine_blocked",
                     }:
                         try:
                             self._demote_candidate(sym_n, err)
@@ -2387,6 +2389,50 @@ class CoreOrchestrator:
                 report["trade_decision"]["should_trade"] = False
                 report["trade_decision"]["strategy_blocked"] = True
                 report["trade_decision"]["strategy_match"] = strategy_match
+        # Entry Decision Engine — new authority (not indicator-threshold tweaks)
+        from ai_futures_pro.decision.entry_decision_engine import run_entry_decision_engine
+
+        live_mode = bool(
+            self.settings.live_armed
+            and not self.settings.paper_mode
+            and self.settings.trading_enabled
+        )
+        ede = run_entry_decision_engine(
+            report,
+            decision=str(
+                (report.get("trade_decision") or {}).get("decision")
+                or report.get("decision")
+                or "WAIT"
+            ),
+            candle=(report.get("trade_decision") or {}).get("candle_entry"),
+            advanced=report.get("advanced_entry")
+            or (report.get("trade_decision") or {}).get("advanced_entry"),
+            strategy_match=strategy_match,
+            strategy_validation=self.strategies.validation_map(),
+            paper_mode=bool(self.settings.paper_mode) or not live_mode,
+            live_mode=live_mode,
+        )
+        report["entry_decision_engine"] = ede
+        if isinstance(report.get("trade_decision"), dict):
+            report["trade_decision"] = dict(report["trade_decision"])
+            report["trade_decision"]["entry_decision_engine"] = ede
+        if not ede.get("ok"):
+            report["should_trade"] = False
+            if isinstance(report.get("trade_decision"), dict):
+                report["trade_decision"]["should_trade"] = False
+                report["trade_decision"]["decision"] = "WAIT"
+                # Keep reasons visible for Analysis UI
+                reasons = list(report["trade_decision"].get("reasons") or [])
+                reasons = (
+                    [f"Entry Decision Engine: {ede.get('primary')}"] + reasons
+                )[:8]
+                report["trade_decision"]["reasons"] = reasons
+                out = report["trade_decision"].get("output")
+                if isinstance(out, dict):
+                    out = dict(out)
+                    out["decision"] = "WAIT"
+                    out["reasons"] = reasons
+                    report["trade_decision"]["output"] = out
         # Prefer live open-position Step 6.x state when signal refresh is WAIT/empty
         open_pos = None
         try:
@@ -4161,6 +4207,40 @@ class CoreOrchestrator:
                     "side": side_u,
                     "assumed_success": False,
                     "rule": "trend_ne_entry_need_pullback_zone_pressure_fade_candle",
+                    "scan_score": scan_score or None,
+                }
+            # Entry Decision Engine — authoritative (closes trend-chase; promotion gate)
+            from ai_futures_pro.decision.entry_decision_engine import (
+                run_entry_decision_engine,
+            )
+
+            live_mode = bool(
+                self.settings.live_armed
+                and not self.settings.paper_mode
+                and self.settings.trading_enabled
+            )
+            ede = td.get("entry_decision_engine") or rep.get("entry_decision_engine")
+            if not isinstance(ede, dict) or ede.get("engine") != "entry_decision_engine_v1":
+                ede = run_entry_decision_engine(
+                    rep,
+                    decision=side_u,
+                    candle=candle,
+                    advanced=advanced,
+                    strategy_match=smatch or rep.get("strategy_match"),
+                    strategy_validation=self.strategies.validation_map(),
+                    paper_mode=bool(self.settings.paper_mode) or not live_mode,
+                    live_mode=live_mode,
+                )
+            if not ede.get("ok"):
+                return {
+                    "ok": False,
+                    "error": "entry_decision_engine_blocked",
+                    "entry_decision_engine": ede,
+                    "primary": ede.get("primary"),
+                    "setup_family": ede.get("setup_family"),
+                    "side": side_u,
+                    "assumed_success": False,
+                    "rule": "new_entry_decision_engine_not_threshold_tweaks",
                     "scan_score": scan_score or None,
                 }
             if not (

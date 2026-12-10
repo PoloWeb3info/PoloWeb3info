@@ -1,4 +1,7 @@
 from ai_futures_pro.decision.engine import AIDecisionEngine
+from ai_futures_pro.decision.entry_decision_engine import (
+    run_entry_decision_engine,
+)
 from ai_futures_pro.decision.scoring import ENGINEERING_WEIGHTS, compute_ai_score
 from ai_futures_pro.decision.trade_decision import (
     THRESHOLDS,
@@ -13,4 +16,5 @@ __all__ = [
     "build_trade_decision",
     "classify_setup_score",
     "compute_ai_score",
+    "run_entry_decision_engine",
 ]

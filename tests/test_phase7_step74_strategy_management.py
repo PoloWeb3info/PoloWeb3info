@@ -1,4 +1,4 @@
-"""Step 7.4 — Strategy Management (enable/disable + backtest slots)."""
+"""Step 7.4 — Strategy Management (Entry Decision families + validation)."""
 
 from pathlib import Path
 
@@ -11,15 +11,17 @@ def test_version_at_least_073():
     assert parts >= [0, 7, 3]
 
 
-def test_default_catalog_matches_admin_example():
+def test_default_catalog_entry_decision_engine():
     names = {c["name"]: c["enabled"] for c in DEFAULT_STRATEGIES}
-    assert names["Trend Following"] is True
+    assert names["Pullback Continuation"] is True
     assert names["Liquidity Sweep"] is True
-    assert names["Breakout"] is True
+    # Legacy trend-following / momentum / breakout CLOSED
+    assert names["Trend Following (legacy)"] is False
+    assert names["Breakout (legacy)"] is False
+    assert names["Momentum (legacy)"] is False
+    # Reversal + ranging require separate validation — disabled until proven
     assert names["Mean Reversion"] is False
-    assert names["Momentum"] is True
-    # Counter-trend places at reduced size — enabled by default (admin can disable)
-    assert names["Counter-Trend"] is True
+    assert names["Counter-Trend / Reversal"] is False
 
 
 def test_manager_persist_toggle_and_backtest(tmp_path: Path):
@@ -27,12 +29,13 @@ def test_manager_persist_toggle_and_backtest(tmp_path: Path):
     snap = mgr.snapshot()
     assert snap["step"] == "7.4"
     assert snap["engine"] == "strategy_management_v1"
-    assert snap["enabled_count"] == 5
-    assert snap["disabled_count"] == 1
+    assert snap["enabled_count"] == 2  # pullback_continuation + liquidity_sweep
+    assert snap["disabled_count"] == 5
+    assert snap["rule"] == "live_only_if_proven_better_than_old"
     table = {r["strategy"]: r["status"] for r in snap["table"]}
-    assert table["Trend Following"] == "enabled"
+    assert table["Pullback Continuation"] == "enabled"
+    assert table["Trend Following (legacy)"] == "disabled"
     assert table["Mean Reversion"] == "disabled"
-    assert table["Counter-Trend"] == "enabled"
 
     for s in snap["strategies"]:
         bp = s["backtest_performance"]
@@ -40,6 +43,7 @@ def test_manager_persist_toggle_and_backtest(tmp_path: Path):
         assert bp["live_validated"] is False
         assert bp["profitability_promised"] is False
         assert bp["status"] == "pending_real_backtest"
+        assert s.get("validation", {}).get("live_eligible") is False
 
     r = mgr.set_enabled("mean_reversion", True)
     assert r["ok"] is True
@@ -61,8 +65,7 @@ def test_manager_persist_toggle_and_backtest(tmp_path: Path):
 
 def test_match_report_blocks_disabled_only(tmp_path: Path):
     mgr = StrategyManager(data_dir=tmp_path)
-    # Force counter_trend disabled (default), and strip other match paths
-    mgr.set_enabled("counter_trend", False)
+    # counter_trend disabled by default
     report = {
         "decision": "LONG",
         "risk_class": "counter_trend_elevated",
@@ -77,7 +80,8 @@ def test_match_report_blocks_disabled_only(tmp_path: Path):
     assert m["blocked_by_disabled_strategies"] is True
     assert m["tradeable_by_strategy"] is False
 
-    # Enable counter-trend → unblocked
+    # Enable counter-trend → match unblocked at registry level
+    # (Entry Decision Engine still requires separate validation for live/paper)
     mgr.set_enabled("counter_trend", True)
     m2 = mgr.match_report(report)
     assert m2["blocked_by_disabled_strategies"] is False
