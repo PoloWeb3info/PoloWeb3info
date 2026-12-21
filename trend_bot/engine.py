@@ -130,7 +130,7 @@ class Engine:
         self._sync_at = now
 
     def chart(self, symbol: str) -> dict:
-        bars = self.api.klines(symbol, "15m", 180, max_age=0.8)
+        bars = self.api.klines(symbol, "15m", 250, max_age=0.8)
         b1h = self.api.klines(symbol, "1h", 120)
         ov = chart_overlays(bars)
         live = analyze(symbol, bars, b1h).as_dict()

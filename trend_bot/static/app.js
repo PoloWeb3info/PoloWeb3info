@@ -127,18 +127,31 @@ function render(state) {
   if (state.error && (state.keys || {}).configured) $("keysErr").textContent = state.error;
 
   const rows = $("rows");
-  rows.innerHTML = "";
-  (state.signals || []).forEach((s) => {
-    const tr = document.createElement("tr");
+  const signals = state.signals || [];
+  const symbols = signals.map((s) => s.symbol).join(",");
+  if (rows.dataset.symbols !== symbols) {
+    rows.innerHTML = "";
+    rows.dataset.symbols = symbols;
+    signals.forEach((s) => {
+      const tr = document.createElement("tr");
+      tr.dataset.symbol = s.symbol;
+      tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td></td><td></td><td></td><td></td>`;
+      rows.appendChild(tr);
+    });
+  }
+  signals.forEach((s, i) => {
+    const tr = rows.children[i];
+    if (!tr) return;
     const pct = Number(s.change_pct || 0);
-    if (s.bucket === "GAINER" || pct > 0) tr.classList.add("gainer");
-    if (s.bucket === "LOSER" || pct < 0) tr.classList.add("loser");
+    tr.classList.toggle("gainer", s.bucket === "GAINER" || pct > 0);
+    tr.classList.toggle("loser", s.bucket === "LOSER" || pct < 0);
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
-    tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td class="${changeClass(pct)}">${arrow}${pct.toFixed(2)}%</td>
-      <td class="${sideClass(s.side)}">${s.side}</td><td>${s.side === "WAIT" ? "—" : "1:" + s.rr}</td>
-      <td>${s.reason || ""}</td>`;
-    tr.onclick = () => loadChart(s.symbol, true);
-    rows.appendChild(tr);
+    tr.children[1].className = changeClass(pct);
+    tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
+    tr.children[2].className = sideClass(s.side);
+    tr.children[2].textContent = s.side;
+    tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
+    tr.children[4].textContent = s.reason || "";
   });
 
   const box = $("posBox");
@@ -174,11 +187,18 @@ function render(state) {
   });
 }
 
+function pickChartSymbol(state) {
+  const symbols = (state.signals || []).map((s) => s.symbol);
+  if (selected && symbols.includes(selected)) return selected;
+  if (state.selected && symbols.includes(state.selected)) return state.selected;
+  return symbols[0] || selected || "BTCUSDT";
+}
+
 async function refresh() {
   const state = await api("/api/state");
   render(state);
   if (!$("tab-market").classList.contains("hidden")) {
-    await loadChart(selected || state.selected || "BTCUSDT");
+    await loadChart(pickChartSymbol(state), true);
   }
 }
 
@@ -221,6 +241,11 @@ $("scanBtn").onclick = async () => {
   } finally {
     $("scanBtn").disabled = false;
   }
+};
+
+$("rows").onclick = (ev) => {
+  const tr = ev.target.closest("tr");
+  if (tr && tr.dataset.symbol) loadChart(tr.dataset.symbol, true);
 };
 
 document.querySelectorAll(".tab").forEach((btn) => {
