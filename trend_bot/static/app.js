@@ -98,27 +98,30 @@ function ensureChart() {
 
 async function loadChart(symbol, fit) {
   selected = symbol;
-  const req = ++chartReq;
   if (chartBusy) {
     chartQueued = { symbol, fit: !!fit };
     $("chartSym").innerHTML = pairHtml(symbol);
+    $("chartSig").textContent = "Loading · " + timeframe;
     return;
   }
   chartBusy = true;
-  $("chartSym").innerHTML = pairHtml(symbol);
+  const viewSymbol = symbol;
+  const viewTf = timeframe;
+  $("chartSym").innerHTML = pairHtml(viewSymbol);
+  $("chartSig").textContent = "Loading · " + viewTf;
   ensureChart();
   sizeChart();
-  const viewKey = symbol + ":" + timeframe;
+  const viewKey = viewSymbol + ":" + viewTf;
   const switched = chartFitted !== viewKey;
   if (switched) {
     candleSeries.setData([]);
     stSeries.setData([]);
     emaSeries.setData([]);
-    $("levels").textContent = "Loading " + symbol + " · " + timeframe;
+    $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
   try {
-    const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol) + "&interval=" + encodeURIComponent(timeframe));
-    if (req !== chartReq || selected !== symbol) return;
+    const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
+    if (selected !== viewSymbol || timeframe !== viewTf) return;
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));
@@ -131,7 +134,7 @@ async function loadChart(symbol, fit) {
     emaSeries.setData((data.overlays && data.overlays.ema21) || []);
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
-    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || timeframe) + " · " + timeframe + " · live 1s";
+    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
     const pos = data.position;
     if (pos) {
       $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
