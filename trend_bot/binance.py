@@ -73,8 +73,8 @@ class BinancePublic:
         out.sort(key=lambda x: x["quote_volume"], reverse=True)
         return out[:n]
 
-    def top_movers(self, n: int = 10, min_quote_volume: float = 1_000_000, hot: int = 10) -> list[dict]:
-        """Top n gainers, top n losers, then hot volume pairs not already listed."""
+    def top_movers(self, n: int = 10, min_quote_volume: float = 1_000_000) -> list[dict]:
+        """Top n gainers and top n losers on USDT-M crypto perpetuals."""
         allowed = self.crypto_perps()
         rows = self._get("/fapi/v1/ticker/24hr")
         pool = []
@@ -99,17 +99,7 @@ class BinancePublic:
             row["bucket"] = "GAINER"
         for row in losers:
             row["bucket"] = "LOSER"
-        chosen = {row["symbol"] for row in gainers + losers}
-        hot_rows = []
-        for row in sorted(pool, key=lambda x: x["quote_volume"], reverse=True):
-            if row["symbol"] in chosen:
-                continue
-            item = dict(row)
-            item["bucket"] = "HOT"
-            hot_rows.append(item)
-            if len(hot_rows) >= hot:
-                break
-        return gainers + losers + hot_rows
+        return gainers + losers
 
     def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None) -> list[dict]:
         ttl = 0.8 if interval == "15m" else 15.0

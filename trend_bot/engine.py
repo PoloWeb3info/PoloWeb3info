@@ -10,7 +10,6 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.live import HOT_SL_USD, HOT_TP_USD, dollar_exits
 from trend_bot.strategy import analyze, chart_overlays
 
 
@@ -84,17 +83,8 @@ class Engine:
         sym = row["symbol"]
         b15 = self.api.klines(sym, "15m", 250)
         b1h = self.api.klines(sym, "1h", 120)
-        hot = row.get("bucket") == "HOT"
-        sig = analyze(sym, b15, b1h, fixed_exit=hot)
-        out = {**row, **sig.as_dict()}
-        if hot and out.get("side") in {"LONG", "SHORT"} and float(out.get("entry") or 0) > 0:
-            qty = (self.book.margin_usdt * self.book.leverage) / float(out["entry"])
-            stop, take = dollar_exits(float(out["entry"]), qty, out["side"])
-            out["stop"] = round(stop, 8)
-            out["take"] = round(take, 8)
-            out["rr"] = round(HOT_TP_USD / HOT_SL_USD, 2)
-            out["reason"] = f"{out.get('reason') or ''} · hot SL ${HOT_SL_USD:.2f} / TP ${HOT_TP_USD:.2f}"
-        return out
+        sig = analyze(sym, b15, b1h)
+        return {**row, **sig.as_dict()}
 
     def scan(self) -> None:
         uni = self.api.top_movers(10)
@@ -113,11 +103,6 @@ class Engine:
         if self.book.ready():
             try:
                 self._sync_book(force=True)
-            except Exception as exc:
-                self.last_error = str(exc)
-            hot_symbols = {row["symbol"] for row in uni if row.get("bucket") == "HOT"}
-            try:
-                self.book.apply_hot_exits(hot_symbols)
             except Exception as exc:
                 self.last_error = str(exc)
             if self.auto_trade:
@@ -152,17 +137,8 @@ class Engine:
         b1h = self.api.klines(symbol, "1h", 120)
         ov = chart_overlays(bars)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        hot = cached.get("bucket") == "HOT" or any(
-            row.get("symbol") == symbol and row.get("bucket") == "HOT" for row in self.universe
-        )
-        live = analyze(symbol, b15, b1h, fixed_exit=hot).as_dict()
+        live = analyze(symbol, b15, b1h).as_dict()
         sig = {**cached, **live, "symbol": symbol}
-        if hot and sig.get("side") in {"LONG", "SHORT"} and float(sig.get("entry") or 0) > 0:
-            qty = (self.book.margin_usdt * self.book.leverage) / float(sig["entry"])
-            stop, take = dollar_exits(float(sig["entry"]), qty, sig["side"])
-            sig["stop"] = round(stop, 8)
-            sig["take"] = round(take, 8)
-            sig["rr"] = round(HOT_TP_USD / HOT_SL_USD, 2)
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         return {
             "symbol": symbol,
@@ -197,7 +173,7 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
-            "universe": "Futures top 10 gainers + top 10 losers + 10 hot",
+            "universe": "Futures top 10 gainers + top 10 losers",
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 2.0,
@@ -205,8 +181,6 @@ class Engine:
             "margin_usdt": self.book.margin_usdt,
             "leverage": self.book.leverage,
             "max_open": self.book.max_open,
-            "hot_sl_usd": HOT_SL_USD,
-            "hot_tp_usd": HOT_TP_USD,
             "selected": selected,
             "last_scan_at": last_scan,
             "scan_age_sec": int(time.time() - last_scan) if last_scan else None,

@@ -166,7 +166,7 @@ function render(state) {
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 5);
   const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
   $("scanMeta").textContent = "Last scan " + age;
-  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · 10 gain + 10 loss + 10 hot`;
+  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 10 gain + 10 loss`;
   const keys = state.keys || {};
   $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
   $("keysStatus").textContent = keys.configured
@@ -183,8 +183,7 @@ function render(state) {
     signals.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
-      const hot = s.bucket === "HOT" ? ' <span class="hot-tag">HOT</span>' : "";
-      tr.innerHTML = `<td>${pairHtml(s.symbol)}${hot}</td><td></td><td></td><td></td><td></td>`;
+      tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
@@ -192,7 +191,6 @@ function render(state) {
     const tr = rows.children[i];
     if (!tr) return;
     const pct = Number(s.change_pct || 0);
-    tr.classList.toggle("hot", s.bucket === "HOT");
     tr.classList.toggle("gainer", s.bucket === "GAINER");
     tr.classList.toggle("loser", s.bucket === "LOSER");
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
@@ -200,7 +198,7 @@ function render(state) {
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
     tr.children[2].className = sideClass(s.side);
     tr.children[2].textContent = s.side;
-    tr.children[3].textContent = s.side === "WAIT" ? "—" : (s.bucket === "HOT" ? "$0.05/$0.12" : "1:" + s.rr);
+    tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
     tr.children[4].textContent = s.reason || "";
   });
 

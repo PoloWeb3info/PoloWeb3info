@@ -90,7 +90,7 @@ def _clamp_stop(entry: float, raw_stop: float, side: str) -> tuple[float, float]
     return raw_stop, sl_pct
 
 
-def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict], fixed_exit: bool = False) -> Signal:
+def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict]) -> Signal:
     """Use the last *closed* 15m/1h candle so the signal does not repaint mid-bar."""
     if len(bars_15m) < 220 or len(bars_1h) < 60:
         return _wait(symbol, "Not enough candles yet")
@@ -160,8 +160,6 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict], fixed_exit: 
             return Signal(side="WAIT", reason="Uptrend aligned — wait EMA21 pullback close", stop=0, take=0, sl_pct=0, **base)
         raw_stop = min(st_v, price - 1.5 * atr_v)
         clamped = _clamp_stop(price, raw_stop, "LONG")
-        if not clamped and fixed_exit:
-            clamped = (raw_stop, abs(price - raw_stop) / price if price else 0)
         if not clamped:
             return Signal(side="WAIT", reason="Stop too wide — skip", stop=0, take=0, sl_pct=0, **base)
         stop, sl_pct = clamped
@@ -174,8 +172,6 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict], fixed_exit: 
         return Signal(side="WAIT", reason="Downtrend aligned — wait EMA21 bounce close", stop=0, take=0, sl_pct=0, **base)
     raw_stop = max(st_v, price + 1.5 * atr_v)
     clamped = _clamp_stop(price, raw_stop, "SHORT")
-    if not clamped and fixed_exit:
-        clamped = (raw_stop, abs(price - raw_stop) / price if price else 0)
     if not clamped:
         return Signal(side="WAIT", reason="Stop too wide — skip", stop=0, take=0, sl_pct=0, **base)
     stop, sl_pct = clamped
