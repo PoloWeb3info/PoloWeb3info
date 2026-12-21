@@ -79,10 +79,9 @@ def test_top_movers_picks_gainers_and_losers():
         {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "100"},
         {"symbol": "NVDAUSDT", "lastPrice": "1", "priceChangePercent": "50", "quoteVolume": "9000000"},
     ]
-    rows = api.top_movers(1)
-    assert [r["symbol"] for r in rows] == ["AAAUSDT", "DDDUSDT"]
-    assert rows[0]["bucket"] == "GAINER"
-    assert rows[1]["bucket"] == "LOSER"
+    rows = api.top_movers(1, hot=1)
+    assert [r["symbol"] for r in rows] == ["AAAUSDT", "DDDUSDT", "BBBUSDT"]
+    assert [r["bucket"] for r in rows] == ["GAINER", "LOSER", "HOT"]
 
 
 def test_logo_asset_names_and_fallback(tmp_path):

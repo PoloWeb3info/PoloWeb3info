@@ -169,7 +169,7 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
-            "universe": "Futures top 10 gainers + top 10 losers",
+            "universe": "Futures top 10 gainers + top 10 losers + 10 hot",
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 2.0,

@@ -129,7 +129,7 @@ function render(state) {
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 5);
   const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
   $("scanMeta").textContent = "Last scan " + age;
-  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 10 gain + 10 loss`;
+  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · 10 gain + 10 loss + 10 hot`;
   const keys = state.keys || {};
   $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
   $("keysStatus").textContent = keys.configured
@@ -146,7 +146,8 @@ function render(state) {
     signals.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
-      tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td></td><td></td><td></td><td></td>`;
+      const hot = s.bucket === "HOT" ? ' <span class="hot-tag">HOT</span>' : "";
+      tr.innerHTML = `<td>${pairHtml(s.symbol)}${hot}</td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
@@ -154,8 +155,9 @@ function render(state) {
     const tr = rows.children[i];
     if (!tr) return;
     const pct = Number(s.change_pct || 0);
-    tr.classList.toggle("gainer", s.bucket === "GAINER" || pct > 0);
-    tr.classList.toggle("loser", s.bucket === "LOSER" || pct < 0);
+    tr.classList.toggle("hot", s.bucket === "HOT");
+    tr.classList.toggle("gainer", s.bucket === "GAINER");
+    tr.classList.toggle("loser", s.bucket === "LOSER");
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
