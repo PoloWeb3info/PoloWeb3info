@@ -345,6 +345,13 @@ class LiveBook:
         close_side = "SELL" if pos["side"] == "LONG" else "BUY"
         self.client.cancel_all(symbol)
         self.client.market_order(symbol, close_side, _floor_step(float(pos["qty"]), filters["step"]), reduce_only=True)
+        leftover = [r for r in self.client.positions() if r.get("symbol") == symbol and abs(float(r.get("positionAmt") or 0)) > 0]
+        if leftover:
+            time.sleep(0.4)
+            leftover = [r for r in self.client.positions() if r.get("symbol") == symbol and abs(float(r.get("positionAmt") or 0)) > 0]
+        if leftover:
+            self.last_error = f"{symbol}: close did not flatten the position"
+            return None
         px = float(pos.get("mark") or pos["entry"])
         with self.lock:
             rec = self._close_locked(pos, px, why)
@@ -352,6 +359,27 @@ class LiveBook:
             self.state["closed"].append(rec)
             self.save()
         return rec
+
+    def reverse_trade(self, signal: dict) -> dict | None:
+        symbol = str(signal.get("symbol") or "")
+        side = str(signal.get("side") or "")
+        if side not in {"LONG", "SHORT"}:
+            return None
+        if float(signal.get("stop") or 0) <= 0 or float(signal.get("take") or 0) <= 0:
+            self.last_error = f"{symbol}: reverse skipped, signal has no stop or target"
+            return None
+        with self.lock:
+            pos = next((p for p in self.state["open"] if p["symbol"] == symbol), None)
+        if not pos or pos.get("side") == side:
+            return None
+        closed = self.close_symbol(symbol, "REVERSE")
+        if not closed:
+            self.last_error = f"{symbol}: reverse stopped because the open trade did not close"
+            return None
+        opened = self.open_trade(signal)
+        if not opened:
+            self.last_error = f"{symbol}: closed the old trade, but the reverse entry failed ({self.last_error})"
+        return opened
 
     def _close_locked(self, pos: dict, px: float, why: str) -> dict:
         qty = float(pos["qty"])

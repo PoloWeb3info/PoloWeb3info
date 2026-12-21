@@ -135,6 +135,16 @@ class BinancePublic:
         row = self._get("/fapi/v1/ticker/price", {"symbol": symbol})
         return float(row["price"])
 
+    def ticker_row(self, symbol: str) -> dict:
+        row = self._get("/fapi/v1/ticker/24hr", {"symbol": symbol})
+        return {
+            "symbol": symbol,
+            "price": float(row.get("lastPrice") or 0),
+            "change_pct": float(row.get("priceChangePercent") or 0),
+            "quote_volume": float(row.get("quoteVolume") or 0),
+            "bucket": "OPEN",
+        }
+
     def ping(self) -> bool:
         try:
             self._get("/fapi/v1/ping")

@@ -183,7 +183,8 @@ function render(state) {
     signals.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
-      tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td></td><td></td><td></td><td></td>`;
+      const held = s.bucket === "OPEN" ? ' <span class="open-tag">OPEN</span>' : "";
+      tr.innerHTML = `<td>${pairHtml(s.symbol)}${held}</td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
@@ -193,6 +194,7 @@ function render(state) {
     const pct = Number(s.change_pct || 0);
     tr.classList.toggle("gainer", s.bucket === "GAINER");
     tr.classList.toggle("loser", s.bucket === "LOSER");
+    tr.classList.toggle("open-pair", s.bucket === "OPEN");
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";

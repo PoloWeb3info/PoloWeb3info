@@ -90,6 +90,8 @@ tr:hover { background: #18233a; }
 }
 tr.gainer td:first-child { box-shadow: inset 3px 0 0 var(--green); }
 tr.loser td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
+.open-tag { color: var(--blue); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
 .chart-head { align-items: center; }
 .chart-head .pair { font-size: 15px; }
 #chart { height: 420px; }

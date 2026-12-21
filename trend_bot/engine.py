@@ -13,6 +13,10 @@ from trend_bot.live import LiveBook
 from trend_bot.strategy import analyze, chart_overlays
 
 
+def should_reverse(held: str | None, signal_side: str | None) -> bool:
+    return held in {"LONG", "SHORT"} and signal_side in {"LONG", "SHORT"} and signal_side != held
+
+
 class Engine:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -86,8 +90,28 @@ class Engine:
         sig = analyze(sym, b15, b1h)
         return {**row, **sig.as_dict()}
 
+    def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
+        seen = {row["symbol"] for row in uni}
+        extra = []
+        for pos in self.book.snapshot().get("open") or []:
+            sym = str(pos.get("symbol") or "")
+            if not sym or sym in seen:
+                continue
+            try:
+                extra.append(self.api.ticker_row(sym))
+            except Exception as exc:
+                self.last_error = f"{sym}: {exc}"
+                extra.append({"symbol": sym, "price": 0, "change_pct": 0, "quote_volume": 0, "bucket": "OPEN"})
+            seen.add(sym)
+        return uni + extra
+
     def scan(self) -> None:
-        uni = self.api.top_movers(20)
+        if self.book.ready():
+            try:
+                self._sync_book(force=True)
+            except Exception as exc:
+                self.last_error = str(exc)
+        uni = self._with_open_pairs(self.api.top_movers(20))
         self.api_ok = True
         signals: list[dict] = []
         with ThreadPoolExecutor(max_workers=10) as pool:
@@ -100,24 +124,29 @@ class Engine:
                     self.last_error = f"{sym}: {exc}"
         order = {row["symbol"]: i for i, row in enumerate(uni)}
         signals.sort(key=lambda s: order.get(s["symbol"], 99))
-        if self.book.ready():
-            try:
-                self._sync_book(force=True)
-            except Exception as exc:
-                self.last_error = str(exc)
-            if self.auto_trade:
-                ready = [s for s in signals if s["side"] in {"LONG", "SHORT"}]
-                ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
-                for s in ready:
+        if self.book.ready() and self.auto_trade:
+            open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
+            for s in signals:
+                held = open_side.get(s["symbol"])
+                if should_reverse(held, s["side"]):
                     try:
-                        self.book.open_trade(s)
+                        self.book.reverse_trade(s)
                     except Exception as exc:
                         self.last_error = str(exc)
+            open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
+            ready = [s for s in signals if s["side"] in {"LONG", "SHORT"} and s["symbol"] not in open_side]
+            ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
+            for s in ready:
+                try:
+                    self.book.open_trade(s)
+                except Exception as exc:
+                    self.last_error = str(exc)
         with self.lock:
             self.universe = uni
             self.signals = signals
             self.last_scan_at = int(time.time())
-            if signals and self.selected not in {s["symbol"] for s in signals}:
+            open_syms = {p["symbol"] for p in self.book.snapshot().get("open") or []}
+            if signals and self.selected not in {s["symbol"] for s in signals} and self.selected not in open_syms:
                 self.selected = signals[0]["symbol"]
 
     def _sync_book(self, force: bool = False) -> None:
@@ -173,7 +202,7 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
-            "universe": "Futures top 20 gainers + top 20 losers",
+            "universe": "Futures top 20 gainers + top 20 losers, plus open trades",
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 2.0,

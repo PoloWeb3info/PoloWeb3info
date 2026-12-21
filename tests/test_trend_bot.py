@@ -96,6 +96,16 @@ def test_logo_asset_names_and_fallback(tmp_path):
     assert b"NOLO" in data
 
 
+def test_reverse_only_when_signal_is_opposite():
+    from trend_bot.engine import should_reverse
+
+    assert should_reverse("LONG", "SHORT") is True
+    assert should_reverse("SHORT", "LONG") is True
+    assert should_reverse("LONG", "LONG") is False
+    assert should_reverse("SHORT", "WAIT") is False
+    assert should_reverse(None, "SHORT") is False
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")
