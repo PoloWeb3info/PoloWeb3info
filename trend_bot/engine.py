@@ -87,10 +87,10 @@ class Engine:
         return {**row, **sig.as_dict()}
 
     def scan(self) -> None:
-        uni = self.api.top_movers(10)
+        uni = self.api.top_movers(20)
         self.api_ok = True
         signals: list[dict] = []
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=10) as pool:
             futs = {pool.submit(self._analyze_row, row): row["symbol"] for row in uni}
             for fut in as_completed(futs):
                 sym = futs[fut]
@@ -173,7 +173,7 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
-            "universe": "Futures top 10 gainers + top 10 losers",
+            "universe": "Futures top 20 gainers + top 20 losers",
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 2.0,
