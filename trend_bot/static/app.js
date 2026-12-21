@@ -4,6 +4,7 @@ let selected = "BTCUSDT";
 let chart, candleSeries, stSeries, emaSeries;
 let chartBusy = false;
 let chartFitted = "";
+let chartQueued = null;
 
 function headers() {
   return { "Content-Type": "application/json", "X-Session-Token": token };
@@ -76,13 +77,18 @@ function ensureChart() {
 }
 
 async function loadChart(symbol, fit) {
-  if (chartBusy) return;
-  chartBusy = true;
   selected = symbol;
+  if (chartBusy) {
+    chartQueued = { symbol, fit: !!fit };
+    $("chartSym").innerHTML = pairHtml(symbol);
+    return;
+  }
+  chartBusy = true;
   $("chartSym").innerHTML = pairHtml(symbol);
   ensureChart();
   try {
     const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol));
+    if (selected !== symbol) return;
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));
@@ -105,6 +111,11 @@ async function loadChart(symbol, fit) {
     }
   } finally {
     chartBusy = false;
+    if (chartQueued) {
+      const next = chartQueued;
+      chartQueued = null;
+      loadChart(next.symbol, next.fit);
+    }
   }
 }
 
