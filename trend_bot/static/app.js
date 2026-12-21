@@ -101,14 +101,12 @@ async function loadChart(symbol, fit) {
   if (chartBusy) {
     chartQueued = { symbol, fit: !!fit };
     $("chartSym").innerHTML = pairHtml(symbol);
-    $("chartSig").textContent = "Loading · " + timeframe;
     return;
   }
   chartBusy = true;
   const viewSymbol = symbol;
   const viewTf = timeframe;
   $("chartSym").innerHTML = pairHtml(viewSymbol);
-  $("chartSig").textContent = "Loading · " + viewTf;
   ensureChart();
   sizeChart();
   const viewKey = viewSymbol + ":" + viewTf;
@@ -117,6 +115,7 @@ async function loadChart(symbol, fit) {
     candleSeries.setData([]);
     stSeries.setData([]);
     emaSeries.setData([]);
+    $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
   try {
