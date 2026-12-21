@@ -100,7 +100,7 @@ function render(state) {
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
     : "No API keys saved. Live orders stay off until keys work.";
-  if (state.error) $("keysErr").textContent = state.error;
+  if (state.error && (state.keys || {}).configured) $("keysErr").textContent = state.error;
 
   const rows = $("rows");
   rows.innerHTML = "";

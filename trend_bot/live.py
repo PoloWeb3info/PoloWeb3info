@@ -173,12 +173,17 @@ class LiveBook:
         tmp.replace(self.path)
 
     def connect(self, api_key: str, api_secret: str) -> dict:
+        probe = BinanceSigned(api_key, api_secret)
+        try:
+            acct = probe.account()
+            if probe.dual_side():
+                raise RuntimeError("Hedge mode is on. Switch Binance Futures to One-way mode.")
+        except Exception:
+            probe.close()
+            raise
         if self.client:
             self.client.close()
-        self.client = BinanceSigned(api_key, api_secret)
-        acct = self.client.account()
-        if self.client.dual_side():
-            raise RuntimeError("Hedge mode is on. Switch Binance Futures to One-way mode.")
+        self.client = probe
         self.wallet = float(acct.get("totalWalletBalance") or 0)
         self.available = float(acct.get("availableBalance") or 0)
         self.last_error = ""

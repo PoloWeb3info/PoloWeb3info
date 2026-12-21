@@ -121,7 +121,10 @@ def chart(symbol: str = "BTCUSDT") -> dict:
 
 @app.post("/api/scan")
 def scan_now() -> dict:
-    engine.scan()
+    try:
+        engine.scan()
+    except Exception as exc:
+        engine.last_error = str(exc)
     return engine.state()
 
 

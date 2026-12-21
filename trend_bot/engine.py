@@ -100,7 +100,10 @@ class Engine:
                 ready = [s for s in signals if s["side"] in {"LONG", "SHORT"}]
                 ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
                 for s in ready:
-                    self.book.open_trade(s)
+                    try:
+                        self.book.open_trade(s)
+                    except Exception as exc:
+                        self.last_error = str(exc)
         with self.lock:
             self.universe = uni
             self.signals = signals
