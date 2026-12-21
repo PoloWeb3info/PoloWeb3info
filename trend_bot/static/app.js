@@ -2,6 +2,8 @@ const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
 let chart, candleSeries, stSeries, emaSeries;
+let chartBusy = false;
+let chartFitted = "";
 
 function headers() {
   return { "Content-Type": "application/json", "X-Session-Token": token };
@@ -73,28 +75,37 @@ function ensureChart() {
   emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1 });
 }
 
-async function loadChart(symbol) {
+async function loadChart(symbol, fit) {
+  if (chartBusy) return;
+  chartBusy = true;
   selected = symbol;
   $("chartSym").innerHTML = pairHtml(symbol);
   ensureChart();
-  const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol));
-  const bars = (data.bars || []).map((b) => ({
-    time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
-  }));
-  candleSeries.setData(bars);
-  stSeries.setData((data.overlays && data.overlays.supertrend) || []);
-  emaSeries.setData((data.overlays && data.overlays.ema21) || []);
-  const sig = data.signal || {};
-  $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || "15m");
-  const pos = data.position;
-  if (pos) {
-    $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
-  } else if (sig.side === "LONG" || sig.side === "SHORT") {
-    $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
-  } else {
-    $("levels").textContent = sig.reason || "No setup";
+  try {
+    const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol));
+    const bars = (data.bars || []).map((b) => ({
+      time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
+    }));
+    candleSeries.setData(bars);
+    stSeries.setData((data.overlays && data.overlays.supertrend) || []);
+    emaSeries.setData((data.overlays && data.overlays.ema21) || []);
+    const sig = data.signal || {};
+    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || "15m") + " · live 1s";
+    const pos = data.position;
+    if (pos) {
+      $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
+    } else if (sig.side === "LONG" || sig.side === "SHORT") {
+      $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
+    } else {
+      $("levels").textContent = sig.reason || "No setup";
+    }
+    if (fit || chartFitted !== symbol) {
+      chart.timeScale().fitContent();
+      chartFitted = symbol;
+    }
+  } finally {
+    chartBusy = false;
   }
-  chart.timeScale().fitContent();
 }
 
 function render(state) {
@@ -126,7 +137,7 @@ function render(state) {
     tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td class="${changeClass(pct)}">${arrow}${pct.toFixed(2)}%</td>
       <td class="${sideClass(s.side)}">${s.side}</td><td>${s.side === "WAIT" ? "—" : "1:" + s.rr}</td>
       <td>${s.reason || ""}</td>`;
-    tr.onclick = () => loadChart(s.symbol);
+    tr.onclick = () => loadChart(s.symbol, true);
     rows.appendChild(tr);
   });
 
@@ -171,6 +182,11 @@ async function refresh() {
   }
 }
 
+async function refreshState() {
+  const state = await api("/api/state");
+  render(state);
+}
+
 $("loginBtn").onclick = async () => {
   $("loginErr").textContent = "";
   const res = await fetch("/api/login", {
@@ -201,7 +217,7 @@ $("scanBtn").onclick = async () => {
   try {
     const state = await api("/api/scan", { method: "POST" });
     render(state);
-    await loadChart(selected);
+    await loadChart(selected, true);
   } finally {
     $("scanBtn").disabled = false;
   }
@@ -253,5 +269,11 @@ if (token) {
 }
 
 setInterval(() => {
-  if (token && !$("app").classList.contains("hidden")) refresh().catch(() => {});
-}, 15000);
+  if (token && !$("app").classList.contains("hidden") && !$("tab-market").classList.contains("hidden")) {
+    loadChart(selected, false).catch(() => {});
+  }
+}, 1000);
+
+setInterval(() => {
+  if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});
+}, 2000);

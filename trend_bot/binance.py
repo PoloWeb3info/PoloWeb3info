@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 
 import httpx
@@ -22,6 +24,8 @@ class BinancePublic:
     def __init__(self, timeout: float = 12.0) -> None:
         self._client = httpx.Client(timeout=timeout, headers={"User-Agent": "trend-bot/1.0"})
         self._crypto: set[str] | None = None
+        self._kline_cache: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
+        self._cache_lock = threading.Lock()
 
     def close(self) -> None:
         self._client.close()
@@ -97,7 +101,16 @@ class BinancePublic:
             row["bucket"] = "LOSER"
         return gainers + losers
 
-    def klines(self, symbol: str, interval: str, limit: int = 250) -> list[dict]:
+    def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None) -> list[dict]:
+        ttl = 0.8 if interval == "15m" else 15.0
+        if max_age is not None:
+            ttl = max_age
+        key = (symbol, interval, limit)
+        now = time.time()
+        with self._cache_lock:
+            hit = self._kline_cache.get(key)
+            if hit and now - hit[0] <= ttl:
+                return hit[1]
         raw = self._get(
             "/fapi/v1/klines",
             {"symbol": symbol, "interval": interval, "limit": limit},
@@ -114,6 +127,8 @@ class BinancePublic:
                     "volume": float(k[5]),
                 }
             )
+        with self._cache_lock:
+            self._kline_cache[key] = (time.time(), bars)
         return bars
 
     def last_price(self, symbol: str) -> float:

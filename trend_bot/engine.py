@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from trend_bot.binance import BinancePublic
@@ -27,8 +28,9 @@ class Engine:
         self.universe: list[dict] = []
         self.signals: list[dict] = []
         self.selected = "BTCUSDT"
-        self.scan_sec = 45
+        self.scan_sec = 4
         self.auto_trade = True
+        self._sync_at = 0.0
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -77,23 +79,30 @@ class Engine:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
 
+    def _analyze_row(self, row: dict) -> dict:
+        sym = row["symbol"]
+        b15 = self.api.klines(sym, "15m", 250)
+        b1h = self.api.klines(sym, "1h", 120)
+        sig = analyze(sym, b15, b1h)
+        return {**row, **sig.as_dict()}
+
     def scan(self) -> None:
         uni = self.api.top_movers(10)
         self.api_ok = True
-        signals = []
-        for row in uni:
-            sym = row["symbol"]
-            try:
-                b15 = self.api.klines(sym, "15m", 250)
-                b1h = self.api.klines(sym, "1h", 120)
-                sig = analyze(sym, b15, b1h)
-                signals.append({**row, **sig.as_dict()})
-            except Exception as exc:
-                self.last_error = f"{sym}: {exc}"
-            time.sleep(0.04)
+        signals: list[dict] = []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {pool.submit(self._analyze_row, row): row["symbol"] for row in uni}
+            for fut in as_completed(futs):
+                sym = futs[fut]
+                try:
+                    signals.append(fut.result())
+                except Exception as exc:
+                    self.last_error = f"{sym}: {exc}"
+        order = {row["symbol"]: i for i, row in enumerate(uni)}
+        signals.sort(key=lambda s: order.get(s["symbol"], 99))
         if self.book.ready():
             try:
-                self.book.sync()
+                self._sync_book(force=True)
             except Exception as exc:
                 self.last_error = str(exc)
             if self.auto_trade:
@@ -111,10 +120,22 @@ class Engine:
             if signals and self.selected not in {s["symbol"] for s in signals}:
                 self.selected = signals[0]["symbol"]
 
+    def _sync_book(self, force: bool = False) -> None:
+        if not self.book.ready():
+            return
+        now = time.time()
+        if not force and now - self._sync_at < 2:
+            return
+        self.book.sync()
+        self._sync_at = now
+
     def chart(self, symbol: str) -> dict:
-        bars = self.api.klines(symbol, "15m", 180)
+        bars = self.api.klines(symbol, "15m", 180, max_age=0.8)
+        b1h = self.api.klines(symbol, "1h", 120)
         ov = chart_overlays(bars)
-        sig = next((s for s in self.signals if s["symbol"] == symbol), None)
+        live = analyze(symbol, bars, b1h).as_dict()
+        cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
+        sig = {**cached, **live, "symbol": symbol}
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         return {
             "symbol": symbol,
@@ -122,12 +143,14 @@ class Engine:
             "overlays": ov,
             "signal": sig,
             "position": pos,
+            "analyzed_at": int(time.time()),
+            "live": True,
         }
 
     def state(self) -> dict:
         if self.book.ready():
             try:
-                self.book.sync()
+                self._sync_book()
             except Exception as exc:
                 self.last_error = str(exc)
         snap = self.book.snapshot()
@@ -147,6 +170,8 @@ class Engine:
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
             "universe": "Futures top 10 gainers + top 10 losers",
+            "chart_refresh_sec": 1,
+            "scan_sec": self.scan_sec,
             "rr_target": 2.0,
             "risk_per_trade_pct": 0.5,
             "margin_usdt": self.book.margin_usdt,
