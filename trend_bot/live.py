@@ -124,15 +124,16 @@ class BinanceSigned:
         return self._request("POST", "/fapi/v1/order", params)
 
     def close_protect(self, symbol: str, side: str, stop: str, kind: str) -> dict:
-        # side is the closing side: SELL closes LONG, BUY closes SHORT
+        # Binance USD-M conditional SL/TP now live on the Algo Order API.
         return self._request(
             "POST",
-            "/fapi/v1/order",
+            "/fapi/v1/algoOrder",
             {
+                "algoType": "CONDITIONAL",
                 "symbol": symbol,
                 "side": side,
                 "type": kind,
-                "stopPrice": stop,
+                "triggerPrice": stop,
                 "closePosition": "true",
                 "workingType": "MARK_PRICE",
             },
@@ -143,6 +144,10 @@ class BinanceSigned:
             self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
         except RuntimeError:
             pass
+        try:
+            self._request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+        except RuntimeError:
+            pass
 
     def dual_side(self) -> bool:
         data = self._request("GET", "/fapi/v1/positionSide/dual")
@@ -150,10 +155,19 @@ class BinanceSigned:
 
 
 class LiveBook:
-    def __init__(self, path: Path, risk_pct: float = 0.5, leverage: float = 3.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        risk_pct: float = 0.5,
+        leverage: float = 10.0,
+        margin_usdt: float = 3.0,
+        max_open: int = 5,
+    ) -> None:
         self.path = path
         self.risk_pct = risk_pct
         self.leverage = leverage
+        self.margin_usdt = margin_usdt
+        self.max_open = max_open
         self.lock = threading.Lock()
         self.client: BinanceSigned | None = None
         self.last_error = ""
@@ -229,7 +243,8 @@ class LiveBook:
             self.state["closed"] = self.state["closed"][-400:]
             self.save()
 
-    def open_trade(self, signal: dict, max_open: int = 3, daily_loss_pct: float = 2.0) -> dict | None:
+    def open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0) -> dict | None:
+        max_open = self.max_open if max_open is None else max_open
         if not self.client:
             self.last_error = "Add Binance API key and secret first"
             return None
@@ -251,16 +266,23 @@ class LiveBook:
         sl_dist = abs(entry - stop)
         if sl_dist <= 0 or entry <= 0 or self.wallet <= 0:
             return None
-        risk_usdt = self.wallet * (self.risk_pct / 100.0)
-        qty = risk_usdt / sl_dist
-        filters = self.client.filters(symbol)
-        max_notional = max(self.available, 0) * self.leverage * 0.9
-        if qty * entry > max_notional > 0:
-            qty = max_notional / entry
-        qty_s = _floor_step(qty, filters["step"])
-        if float(qty_s) < float(filters["min_qty"]) or float(qty_s) * entry < float(filters["min_notional"]):
-            self.last_error = f"{symbol}: size below Binance minimum"
+        if self.available < self.margin_usdt:
+            self.last_error = "Available balance below $3 margin"
             return None
+        notional = self.margin_usdt * self.leverage
+        qty = notional / entry
+        filters = self.client.filters(symbol)
+        qty_s = _floor_step(qty, filters["step"])
+        if float(qty_s) < float(filters["min_qty"]):
+            qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
+        if float(qty_s) * entry < float(filters["min_notional"]):
+            need = float(filters["min_notional"]) / entry
+            qty_s = _floor_step(need + float(filters["step"]), filters["step"])
+        # Keep the ticket near $3 margin. Skip coins whose Binance minimum is larger.
+        if float(qty_s) * entry > notional * 1.35:
+            self.last_error = f"{symbol}: Binance minimum size is above $3 x {int(self.leverage)}"
+            return None
+        risk_usdt = abs(entry - stop) * float(qty_s)
         stop_s = _floor_step(stop, filters["tick"])
         take_s = _floor_step(take, filters["tick"])
         order_side = "BUY" if side == "LONG" else "SELL"
@@ -269,7 +291,7 @@ class LiveBook:
             self.client.set_isolated(symbol)
             self.client.set_leverage(symbol, int(self.leverage))
             filled = self.client.market_order(symbol, order_side, qty_s)
-            fill_px = float(filled.get("avgPrice") or entry)
+            fill_px = float(filled.get("avgPrice") or 0) or entry
             try:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
@@ -288,6 +310,8 @@ class LiveBook:
             "stop": float(stop_s),
             "take": float(take_s),
             "qty": float(qty_s),
+            "margin": self.margin_usdt,
+            "leverage": self.leverage,
             "risk_usdt": risk_usdt,
             "rr": float(signal.get("rr") or 2),
             "opened_at": int(time.time()),
@@ -381,5 +405,7 @@ class LiveBook:
             "stats": self.stats(),
             "risk_pct": self.risk_pct,
             "leverage": self.leverage,
+            "margin_usdt": self.margin_usdt,
+            "max_open": self.max_open,
             "rr_target": 2.0,
         }
