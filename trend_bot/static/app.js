@@ -45,6 +45,18 @@ function sideClass(side) {
   return "wait";
 }
 
+function changeClass(pct) {
+  const v = Number(pct || 0);
+  if (v > 0) return "gain";
+  if (v < 0) return "loss";
+  return "wait";
+}
+
+function pairHtml(symbol) {
+  const sym = String(symbol || "");
+  return `<span class="pair"><img alt="" src="/api/logo/${encodeURIComponent(sym)}" /><span>${sym}</span></span>`;
+}
+
 function ensureChart() {
   if (chart || !window.LightweightCharts) return;
   chart = LightweightCharts.createChart($("chart"), {
@@ -63,7 +75,7 @@ function ensureChart() {
 
 async function loadChart(symbol) {
   selected = symbol;
-  $("chartSym").textContent = symbol;
+  $("chartSym").innerHTML = pairHtml(symbol);
   ensureChart();
   const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol));
   const bars = (data.bars || []).map((b) => ({
@@ -107,8 +119,11 @@ function render(state) {
   rows.innerHTML = "";
   (state.signals || []).forEach((s) => {
     const tr = document.createElement("tr");
-    const tag = s.bucket === "GAINER" ? " ▲" : s.bucket === "LOSER" ? " ▼" : "";
-    tr.innerHTML = `<td>${s.symbol}${tag}</td><td>${Number(s.change_pct || 0).toFixed(2)}%</td>
+    const pct = Number(s.change_pct || 0);
+    if (s.bucket === "GAINER" || pct > 0) tr.classList.add("gainer");
+    if (s.bucket === "LOSER" || pct < 0) tr.classList.add("loser");
+    const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
+    tr.innerHTML = `<td>${pairHtml(s.symbol)}</td><td class="${changeClass(pct)}">${arrow}${pct.toFixed(2)}%</td>
       <td class="${sideClass(s.side)}">${s.side}</td><td>${s.side === "WAIT" ? "—" : "1:" + s.rr}</td>
       <td>${s.reason || ""}</td>`;
     tr.onclick = () => loadChart(s.symbol);
@@ -123,7 +138,7 @@ function render(state) {
     state.open.forEach((p) => {
       const el = document.createElement("div");
       el.className = "card";
-      el.innerHTML = `<div><strong>${p.symbol}</strong> <span class="${sideClass(p.side)}">${p.side}</span>
+      el.innerHTML = `<div>${pairHtml(p.symbol)} <span class="${sideClass(p.side)}">${p.side}</span>
         <div class="muted">entry ${px(p.entry)} · SL ${px(p.stop)} · TP ${px(p.take)}</div></div>
         <button data-close="${p.symbol}">Close</button>`;
       box.appendChild(el);
@@ -141,7 +156,7 @@ function render(state) {
   (state.closed || []).slice().reverse().forEach((t) => {
     const tr = document.createElement("tr");
     const pnl = Number(t.pnl || 0);
-    tr.innerHTML = `<td>${t.symbol}</td><td class="${sideClass(t.side)}">${t.side}</td>
+    tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>
       <td>${t.why || ""}</td><td class="${pnl >= 0 ? "long" : "short"}">${pnl.toFixed(2)}</td>
       <td>${t.r_multiple}</td>`;
     hist.appendChild(tr);

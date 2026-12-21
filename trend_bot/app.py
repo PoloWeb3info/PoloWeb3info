@@ -9,11 +9,12 @@ import secrets
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from trend_bot import __version__
 from trend_bot.engine import Engine
+from trend_bot.logos import LogoStore
 
 ROOT = Path(os.getenv("TREND_BOT_ROOT") or Path.cwd())
 DATA = Path(os.getenv("TREND_BOT_DATA") or (ROOT / "data" / "trend_bot"))
@@ -26,6 +27,7 @@ HOST = (os.getenv("DASHBOARD_HOST") or "127.0.0.1").strip()
 PORT = int(os.getenv("DASHBOARD_PORT") or "8080")
 
 engine = Engine(DATA)
+logos = LogoStore(DATA / "logos")
 SESSION_FILE = DATA / "sessions.json"
 sessions: dict[str, str] = {}
 if SESSION_FILE.exists():
@@ -71,7 +73,11 @@ def _shutdown() -> None:
 @app.middleware("http")
 async def _auth_gate(request: Request, call_next):
     path = request.url.path
-    open_paths = path.startswith("/static") or path in {"/", "/api/health", "/api/login"}
+    open_paths = (
+        path.startswith("/static")
+        or path.startswith("/api/logo/")
+        or path in {"/", "/api/health", "/api/login"}
+    )
     if open_paths or _authed(request):
         return await call_next(request)
     return JSONResponse({"ok": False, "error": "login required"}, status_code=401)
@@ -126,6 +132,12 @@ def logout(request: Request) -> JSONResponse:
 @app.get("/api/state")
 def state() -> dict:
     return engine.state()
+
+
+@app.get("/api/logo/{asset}")
+def logo(asset: str) -> Response:
+    data, mime = logos.get(asset)
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/api/chart")

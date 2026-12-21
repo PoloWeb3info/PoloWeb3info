@@ -85,6 +85,18 @@ def test_top_movers_picks_gainers_and_losers():
     assert rows[1]["bucket"] == "LOSER"
 
 
+def test_logo_asset_names_and_fallback(tmp_path):
+    from trend_bot.logos import LogoStore, base_asset
+
+    assert base_asset("HOMEUSDT") == "HOME"
+    assert base_asset("1000PEPEUSDT") == "1000PEPE"
+    store = LogoStore(tmp_path / "logos")
+    store._download = lambda asset: (None, "", "")
+    data, mime = store.get("NOLOGOCOINUSDT")
+    assert mime == "image/svg+xml"
+    assert b"NOLO" in data
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

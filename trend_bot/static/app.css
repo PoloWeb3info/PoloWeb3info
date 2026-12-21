@@ -71,9 +71,27 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 tr { cursor: pointer; }
 tr:hover { background: #18233a; }
-.long { color: var(--green); font-weight: 700; }
-.short { color: var(--red); font-weight: 700; }
+.long, .gain { color: var(--green); font-weight: 700; }
+.short, .loss { color: var(--red); font-weight: 700; }
 .wait { color: var(--muted); }
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.pair img {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #0d1526;
+  object-fit: cover;
+  flex: 0 0 auto;
+}
+tr.gainer td:first-child { box-shadow: inset 3px 0 0 var(--green); }
+tr.loser td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+.chart-head { align-items: center; }
+.chart-head .pair { font-size: 15px; }
 #chart { height: 420px; }
 .chart-head, .levels { padding: 10px 12px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .levels { color: var(--muted); font-size: 13px; }
