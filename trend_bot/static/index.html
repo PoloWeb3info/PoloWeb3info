@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Trend Bot · Binance Futures</title>
-  <link rel="stylesheet" href="/static/app.css?v=5" />
+  <link rel="stylesheet" href="/static/app.css?v=6" />
 </head>
 <body>
   <div id="login" class="login">
@@ -69,6 +69,13 @@
         <div class="chart-card">
           <div class="chart-head">
             <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
+            <div class="tf" id="tfBox">
+              <button type="button" data-tf="1m">1m</button>
+              <button type="button" data-tf="5m">5m</button>
+              <button type="button" data-tf="15m" class="active">15m</button>
+              <button type="button" data-tf="1h">1h</button>
+              <button type="button" data-tf="4h">4h</button>
+            </div>
             <span id="chartSig" class="muted">15m · live 1s</span>
           </div>
           <div id="chart"></div>
@@ -110,6 +117,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

@@ -5,6 +5,8 @@ let chart, candleSeries, stSeries, emaSeries;
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
+let chartReq = 0;
+let timeframe = "15m";
 
 function headers() {
   return { "Content-Type": "application/json", "X-Session-Token": token };
@@ -60,12 +62,30 @@ function pairHtml(symbol) {
   return `<span class="pair"><img alt="" src="/api/logo/${encodeURIComponent(sym)}" /><span>${sym}</span></span>`;
 }
 
+function priceFormat(bars) {
+  const px = Number((bars[bars.length - 1] || {}).close || 0);
+  let precision = 2;
+  if (px > 0 && px < 0.01) precision = 6;
+  else if (px > 0 && px < 1) precision = 5;
+  else if (px > 0 && px < 100) precision = 4;
+  return { type: "price", precision, minMove: Number((10 ** -precision).toFixed(precision)) };
+}
+
+function sizeChart() {
+  if (!chart) return;
+  const box = $("chart");
+  chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
+}
+
 function ensureChart() {
   if (chart || !window.LightweightCharts) return;
-  chart = LightweightCharts.createChart($("chart"), {
+  const box = $("chart");
+  chart = LightweightCharts.createChart(box, {
+    width: box.clientWidth || 320,
+    height: box.clientHeight || 420,
     layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
     grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
-    rightPriceScale: { borderColor: "#243049" },
+    rightPriceScale: { borderColor: "#243049", autoScale: true },
     timeScale: { borderColor: "#243049" },
   });
   candleSeries = chart.addCandlestickSeries({
@@ -78,6 +98,7 @@ function ensureChart() {
 
 async function loadChart(symbol, fit) {
   selected = symbol;
+  const req = ++chartReq;
   if (chartBusy) {
     chartQueued = { symbol, fit: !!fit };
     $("chartSym").innerHTML = pairHtml(symbol);
@@ -86,17 +107,31 @@ async function loadChart(symbol, fit) {
   chartBusy = true;
   $("chartSym").innerHTML = pairHtml(symbol);
   ensureChart();
+  sizeChart();
+  const viewKey = symbol + ":" + timeframe;
+  const switched = chartFitted !== viewKey;
+  if (switched) {
+    candleSeries.setData([]);
+    stSeries.setData([]);
+    emaSeries.setData([]);
+    $("levels").textContent = "Loading " + symbol + " · " + timeframe;
+  }
   try {
-    const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol));
-    if (selected !== symbol) return;
+    const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol) + "&interval=" + encodeURIComponent(timeframe));
+    if (req !== chartReq || selected !== symbol) return;
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));
+    const fmt = priceFormat(bars);
+    candleSeries.applyOptions({ priceFormat: fmt });
+    stSeries.applyOptions({ priceFormat: fmt });
+    emaSeries.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
     stSeries.setData((data.overlays && data.overlays.supertrend) || []);
     emaSeries.setData((data.overlays && data.overlays.ema21) || []);
+    chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
-    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || "15m") + " · live 1s";
+    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || timeframe) + " · " + timeframe + " · live 1s";
     const pos = data.position;
     if (pos) {
       $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
@@ -105,9 +140,9 @@ async function loadChart(symbol, fit) {
     } else {
       $("levels").textContent = sig.reason || "No setup";
     }
-    if (fit || chartFitted !== symbol) {
+    if (fit || switched) {
       chart.timeScale().fitContent();
-      chartFitted = symbol;
+      chartFitted = viewKey;
     }
   } finally {
     chartBusy = false;
@@ -260,6 +295,17 @@ $("rows").onclick = (ev) => {
   const tr = ev.target.closest("tr");
   if (tr && tr.dataset.symbol) loadChart(tr.dataset.symbol, true);
 };
+
+$("tfBox").onclick = (ev) => {
+  const btn = ev.target.closest("button[data-tf]");
+  if (!btn) return;
+  timeframe = btn.dataset.tf;
+  document.querySelectorAll("#tfBox button").forEach((b) => b.classList.toggle("active", b === btn));
+  chartFitted = "";
+  loadChart(selected, true);
+};
+
+window.addEventListener("resize", sizeChart);
 
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.onclick = () => {

@@ -101,6 +101,15 @@ tr.hot td:first-child { box-shadow: inset 3px 0 0 var(--amber); }
 .chart-head .pair { font-size: 15px; }
 #chart { height: 420px; }
 .chart-head, .levels { padding: 10px 12px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.tf { display: flex; gap: 4px; }
+.tf button {
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.tf button.active { background: #1b2740; color: var(--text); }
 .levels { color: var(--muted); font-size: 13px; }
 .cards { display: grid; gap: 10px; }
 .card { padding: 14px; display: flex; justify-content: space-between; gap: 12px; align-items: center; }

@@ -144,15 +144,18 @@ class Engine:
         self.book.sync()
         self._sync_at = now
 
-    def chart(self, symbol: str) -> dict:
-        bars = self.api.klines(symbol, "15m", 250, max_age=0.8)
+    def chart(self, symbol: str, interval: str = "15m") -> dict:
+        allowed = {"1m", "5m", "15m", "1h", "4h"}
+        interval = interval if interval in allowed else "15m"
+        bars = self.api.klines(symbol, interval, 250, max_age=0.8)
+        b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
         b1h = self.api.klines(symbol, "1h", 120)
         ov = chart_overlays(bars)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
         hot = cached.get("bucket") == "HOT" or any(
             row.get("symbol") == symbol and row.get("bucket") == "HOT" for row in self.universe
         )
-        live = analyze(symbol, bars, b1h, fixed_exit=hot).as_dict()
+        live = analyze(symbol, b15, b1h, fixed_exit=hot).as_dict()
         sig = {**cached, **live, "symbol": symbol}
         if hot and sig.get("side") in {"LONG", "SHORT"} and float(sig.get("entry") or 0) > 0:
             qty = (self.book.margin_usdt * self.book.leverage) / float(sig["entry"])
@@ -163,6 +166,7 @@ class Engine:
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         return {
             "symbol": symbol,
+            "interval": interval,
             "bars": bars,
             "overlays": ov,
             "signal": sig,

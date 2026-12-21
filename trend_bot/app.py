@@ -141,10 +141,10 @@ def logo(asset: str) -> Response:
 
 
 @app.get("/api/chart")
-def chart(symbol: str = "BTCUSDT") -> dict:
+def chart(symbol: str = "BTCUSDT", interval: str = "15m") -> dict:
     symbol = (symbol or "BTCUSDT").upper()
     engine.selected = symbol
-    return engine.chart(symbol)
+    return engine.chart(symbol, interval)
 
 
 @app.post("/api/scan")
