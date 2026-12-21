@@ -69,6 +69,34 @@ class BinancePublic:
         out.sort(key=lambda x: x["quote_volume"], reverse=True)
         return out[:n]
 
+    def top_movers(self, n: int = 10, min_quote_volume: float = 1_000_000) -> list[dict]:
+        """Top n gainers and top n losers on USDT-M crypto perpetuals."""
+        allowed = self.crypto_perps()
+        rows = self._get("/fapi/v1/ticker/24hr")
+        pool = []
+        for row in rows:
+            sym = str(row.get("symbol") or "")
+            if sym not in allowed or not sym.endswith("USDT") or sym in SKIP:
+                continue
+            qv = float(row.get("quoteVolume") or 0)
+            if qv < min_quote_volume:
+                continue
+            pool.append(
+                {
+                    "symbol": sym,
+                    "price": float(row.get("lastPrice") or 0),
+                    "change_pct": float(row.get("priceChangePercent") or 0),
+                    "quote_volume": qv,
+                }
+            )
+        gainers = sorted((r for r in pool if r["change_pct"] > 0), key=lambda x: x["change_pct"], reverse=True)[:n]
+        losers = sorted((r for r in pool if r["change_pct"] < 0), key=lambda x: x["change_pct"])[:n]
+        for row in gainers:
+            row["bucket"] = "GAINER"
+        for row in losers:
+            row["bucket"] = "LOSER"
+        return gainers + losers
+
     def klines(self, symbol: str, interval: str, limit: int = 250) -> list[dict]:
         raw = self._get(
             "/fapi/v1/klines",

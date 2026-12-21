@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import secrets
 from pathlib import Path
@@ -25,7 +26,20 @@ HOST = (os.getenv("DASHBOARD_HOST") or "127.0.0.1").strip()
 PORT = int(os.getenv("DASHBOARD_PORT") or "8080")
 
 engine = Engine(DATA)
+SESSION_FILE = DATA / "sessions.json"
 sessions: dict[str, str] = {}
+if SESSION_FILE.exists():
+    try:
+        sessions.update(json.loads(SESSION_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        sessions = {}
+
+
+def _save_sessions() -> None:
+    tmp = SESSION_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(sessions), encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(SESSION_FILE)
 
 app = FastAPI(title="Trend Bot", version=__version__)
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
@@ -93,6 +107,7 @@ async def login(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Invalid login"}, status_code=401)
     tok = secrets.token_hex(24)
     sessions[tok] = user
+    _save_sessions()
     resp = JSONResponse({"ok": True, "token": tok})
     resp.set_cookie("tb_session", tok, httponly=True, samesite="lax", max_age=28800)
     return resp
@@ -102,6 +117,7 @@ async def login(request: Request) -> JSONResponse:
 def logout(request: Request) -> JSONResponse:
     tok = _token(request)
     sessions.pop(tok, None)
+    _save_sessions()
     resp = JSONResponse({"ok": True})
     resp.delete_cookie("tb_session")
     return resp

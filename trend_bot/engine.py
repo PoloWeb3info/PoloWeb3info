@@ -78,7 +78,7 @@ class Engine:
             time.sleep(self.scan_sec)
 
     def scan(self) -> None:
-        uni = self.api.top_symbols(30)
+        uni = self.api.top_movers(10)
         self.api_ok = True
         signals = []
         for row in uni:
@@ -146,6 +146,7 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
+            "universe": "Futures top 10 gainers + top 10 losers",
             "rr_target": 2.0,
             "risk_per_trade_pct": 0.5,
             "margin_usdt": self.book.margin_usdt,

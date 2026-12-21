@@ -66,6 +66,25 @@ def test_paper_book_hits_take_profit_near_two_r(tmp_path):
     assert stats["profit_factor"] > 0
 
 
+def test_top_movers_picks_gainers_and_losers():
+    from trend_bot.binance import BinancePublic
+
+    api = BinancePublic.__new__(BinancePublic)
+    api.crypto_perps = lambda: {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT", "EEEUSDT"}
+    api._get = lambda path: [
+        {"symbol": "AAAUSDT", "lastPrice": "1", "priceChangePercent": "12", "quoteVolume": "5000000"},
+        {"symbol": "BBBUSDT", "lastPrice": "1", "priceChangePercent": "8", "quoteVolume": "5000000"},
+        {"symbol": "CCCUSDT", "lastPrice": "1", "priceChangePercent": "-3", "quoteVolume": "5000000"},
+        {"symbol": "DDDUSDT", "lastPrice": "1", "priceChangePercent": "-9", "quoteVolume": "5000000"},
+        {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "100"},
+        {"symbol": "NVDAUSDT", "lastPrice": "1", "priceChangePercent": "50", "quoteVolume": "9000000"},
+    ]
+    rows = api.top_movers(1)
+    assert [r["symbol"] for r in rows] == ["AAAUSDT", "DDDUSDT"]
+    assert rows[0]["bucket"] == "GAINER"
+    assert rows[1]["bucket"] == "LOSER"
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

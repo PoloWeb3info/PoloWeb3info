@@ -95,7 +95,7 @@ function render(state) {
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 5);
   const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
   $("scanMeta").textContent = "Last scan " + age;
-  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · 30 pairs`;
+  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 10 gain + 10 loss`;
   const keys = state.keys || {};
   $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
   $("keysStatus").textContent = keys.configured
@@ -107,7 +107,8 @@ function render(state) {
   rows.innerHTML = "";
   (state.signals || []).forEach((s) => {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${s.symbol}</td><td>${Number(s.change_pct || 0).toFixed(2)}%</td>
+    const tag = s.bucket === "GAINER" ? " ▲" : s.bucket === "LOSER" ? " ▼" : "";
+    tr.innerHTML = `<td>${s.symbol}${tag}</td><td>${Number(s.change_pct || 0).toFixed(2)}%</td>
       <td class="${sideClass(s.side)}">${s.side}</td><td>${s.side === "WAIT" ? "—" : "1:" + s.rr}</td>
       <td>${s.reason || ""}</td>`;
     tr.onclick = () => loadChart(s.symbol);
