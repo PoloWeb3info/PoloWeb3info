@@ -41,6 +41,8 @@ input { background: #0d1526; color: var(--text); }
 button { background: var(--blue); color: #06101f; font-weight: 700; cursor: pointer; }
 button.ghost { background: transparent; color: var(--text); }
 .err { color: var(--red); min-height: 1.2em; }
+.settings { max-width: 520px; display: grid; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.settings label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
 .top {
   display: flex;
   gap: 16px;

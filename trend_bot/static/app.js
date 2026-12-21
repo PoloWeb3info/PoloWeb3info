@@ -95,6 +95,12 @@ function render(state) {
   const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
   $("scanMeta").textContent = "Last scan " + age;
   $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · 30 pairs`;
+  const keys = state.keys || {};
+  $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
+  $("keysStatus").textContent = keys.configured
+    ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
+    : "No API keys saved. Live orders stay off until keys work.";
+  if (state.error) $("keysErr").textContent = state.error;
 
   const rows = $("rows");
   rows.innerHTML = "";
@@ -110,7 +116,7 @@ function render(state) {
   const box = $("posBox");
   box.innerHTML = "";
   if (!(state.open || []).length) {
-    box.innerHTML = '<div class="card">No open paper positions. Bot waits for a 2R pullback setup.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Bot waits for a 2R pullback setup.</div>';
   } else {
     state.open.forEach((p) => {
       const el = document.createElement("div");
@@ -188,11 +194,39 @@ document.querySelectorAll(".tab").forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
-    ["market", "positions", "history"].forEach((name) => {
+    ["market", "positions", "history", "settings"].forEach((name) => {
       $("tab-" + name).classList.toggle("hidden", name !== btn.dataset.tab);
     });
   };
 });
+
+$("saveKeysBtn").onclick = async () => {
+  $("keysErr").textContent = "";
+  $("saveKeysBtn").disabled = true;
+  try {
+    const res = await fetch("/api/keys", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ api_key: $("apiKey").value, api_secret: $("apiSecret").value }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      $("keysErr").textContent = data.error || "Could not save keys";
+      return;
+    }
+    $("apiKey").value = "";
+    $("apiSecret").value = "";
+    await refresh();
+  } finally {
+    $("saveKeysBtn").disabled = false;
+  }
+};
+
+$("clearKeysBtn").onclick = async () => {
+  await api("/api/keys/clear", { method: "POST" });
+  $("keysErr").textContent = "";
+  await refresh();
+};
 
 if (token) {
   showApp();

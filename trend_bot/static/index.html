@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Trend Bot · Binance Futures</title>
-  <link rel="stylesheet" href="/static/app.css?v=1" />
+  <link rel="stylesheet" href="/static/app.css?v=3" />
 </head>
 <body>
   <div id="login" class="login">
-    <p class="eyebrow">Paper mode</p>
+    <p class="eyebrow">Live mode</p>
     <h1>Trend Bot</h1>
     <p class="sub">Supertrend + EMA · target 2R · Binance Futures</p>
     <input id="user" placeholder="admin" autocomplete="username" />
@@ -20,7 +20,7 @@
   <div id="app" class="hidden">
     <header class="top">
       <div>
-        <p class="eyebrow">Binance USDT-M · paper</p>
+        <p class="eyebrow" id="modeLine">Binance USDT-M · live</p>
         <h1>Trend Bot</h1>
       </div>
       <div class="kpis">
@@ -33,12 +33,13 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note">Simple rules: trade only with Supertrend + 1h trend, enter on EMA21 pullback, stop beyond Supertrend, take-profit at 2× risk. Paper results are not a profit promise.</p>
+    <p class="note" id="liveNote">Live mode uses real Binance Futures orders. Add API key and secret in Settings. Enable Futures trading only, keep Withdraw off. This site is HTTP, so use a key restricted to this server IP.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
       <button class="tab" data-tab="positions">Positions</button>
       <button class="tab" data-tab="history">History</button>
+      <button class="tab" data-tab="settings">Settings</button>
     </nav>
 
     <section id="tab-market" class="panel">
@@ -91,8 +92,23 @@
         </table>
       </div>
     </section>
+
+    <section id="tab-settings" class="panel hidden">
+      <h2>Binance API</h2>
+      <p class="muted">Keys stay on this server. The secret is never shown again after save.</p>
+      <div class="settings">
+        <label>API Key <input id="apiKey" autocomplete="off" placeholder="Binance API key" /></label>
+        <label>API Secret <input id="apiSecret" type="password" autocomplete="off" placeholder="Binance API secret" /></label>
+        <div class="toolbar">
+          <button id="saveKeysBtn">Save and test</button>
+          <button id="clearKeysBtn" class="ghost">Remove keys</button>
+        </div>
+        <p id="keysStatus" class="muted">No API keys saved. Live orders stay off until keys work.</p>
+        <p id="keysErr" class="err"></p>
+      </div>
+    </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

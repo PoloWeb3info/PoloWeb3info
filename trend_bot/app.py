@@ -75,8 +75,8 @@ def health() -> dict:
         "service": "trend-bot",
         "product": "Trend Bot",
         "version": __version__,
-        "paper_mode": True,
-        "live_orders_enabled": False,
+        "paper_mode": False,
+        "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
         "strategy": "Supertrend + EMA pullback",
         "rr_target": 2.0,
     }
@@ -129,9 +129,28 @@ def scan_now() -> dict:
 async def close_pos(request: Request) -> dict:
     body = await request.json()
     symbol = str(body.get("symbol") or "").upper()
-    px = engine.api.last_price(symbol)
-    rec = engine.book.close_symbol(symbol, px, "MANUAL")
+    rec = engine.book.close_symbol(symbol, "MANUAL")
     return {"ok": bool(rec), "trade": rec, "state": engine.state()}
+
+
+@app.get("/api/keys")
+def keys_status() -> dict:
+    return {"ok": True, **engine.keys.public(), "live_orders": engine.book.ready()}
+
+
+@app.post("/api/keys")
+async def keys_save(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        result = engine.save_keys(str(body.get("api_key") or ""), str(body.get("api_secret") or ""))
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse(result)
+
+
+@app.post("/api/keys/clear")
+def keys_clear() -> dict:
+    return engine.clear_keys()
 
 
 def main() -> None:

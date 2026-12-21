@@ -1,4 +1,6 @@
 from trend_bot.indicators import ema, supertrend
+from trend_bot.keys import KeyStore
+from trend_bot.live import _floor_step
 from trend_bot.paper import PaperBook
 from trend_bot.strategy import RR, analyze
 
@@ -62,3 +64,13 @@ def test_paper_book_hits_take_profit_near_two_r(tmp_path):
     stats = book.stats()
     assert stats["wins"] == 1
     assert stats["profit_factor"] > 0
+
+
+def test_floor_step_and_key_mask(tmp_path):
+    assert _floor_step(1.239, "0.01") == "1.23"
+    store = KeyStore(tmp_path / "keys.json")
+    store.save("ABCD1234KEY", "SECRETVALUE")
+    pub = store.public()
+    assert pub["configured"] is True
+    assert "SECRET" not in str(pub)
+    assert pub["api_key_masked"].startswith("ABCD")

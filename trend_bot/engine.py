@@ -1,4 +1,4 @@
-"""Scan liquid futures, mark paper positions, open only 2R trend setups."""
+"""Scan liquid futures and place live 2R trend setups when API keys are saved."""
 
 from __future__ import annotations
 
@@ -7,14 +7,16 @@ import time
 from pathlib import Path
 
 from trend_bot.binance import BinancePublic
-from trend_bot.paper import PaperBook
+from trend_bot.keys import KeyStore
+from trend_bot.live import LiveBook
 from trend_bot.strategy import analyze, chart_overlays
 
 
 class Engine:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
-        self.book = PaperBook(data_dir / "paper.json")
+        self.keys = KeyStore(data_dir / "binance_keys.json")
+        self.book = LiveBook(data_dir / "live.json")
         self.api = BinancePublic()
         self.lock = threading.Lock()
         self.running = False
@@ -27,6 +29,30 @@ class Engine:
         self.selected = "BTCUSDT"
         self.scan_sec = 45
         self.auto_trade = True
+        self._connect_saved_keys()
+
+    def _connect_saved_keys(self) -> None:
+        key, secret = self.keys.load()
+        if not key or not secret:
+            return
+        try:
+            self.book.connect(key, secret)
+        except Exception as exc:
+            self.last_error = str(exc)
+
+    def save_keys(self, api_key: str, api_secret: str) -> dict:
+        api_key = (api_key or "").strip()
+        api_secret = (api_secret or "").strip()
+        if len(api_key) < 8 or len(api_secret) < 8:
+            raise RuntimeError("API key and secret are required")
+        self.book.connect(api_key, api_secret)
+        self.keys.save(api_key, api_secret)
+        return {"ok": True, **self.keys.public(), "wallet": self.book.wallet}
+
+    def clear_keys(self) -> dict:
+        self.book.disconnect()
+        self.keys.clear()
+        return {"ok": True, **self.keys.public()}
 
     def start(self) -> None:
         if self.running:
@@ -41,6 +67,7 @@ class Engine:
             self.api.close()
         except Exception:
             pass
+        self.book.disconnect()
 
     def _loop(self) -> None:
         while self.running:
@@ -53,26 +80,27 @@ class Engine:
     def scan(self) -> None:
         uni = self.api.top_symbols(30)
         self.api_ok = True
-        prices: dict[str, float] = {}
         signals = []
         for row in uni:
             sym = row["symbol"]
-            prices[sym] = float(row["price"])
             try:
                 b15 = self.api.klines(sym, "15m", 250)
                 b1h = self.api.klines(sym, "1h", 120)
                 sig = analyze(sym, b15, b1h)
-                item = {**row, **sig.as_dict()}
-                signals.append(item)
+                signals.append({**row, **sig.as_dict()})
             except Exception as exc:
                 self.last_error = f"{sym}: {exc}"
             time.sleep(0.04)
-        self.book.mark(prices)
-        if self.auto_trade:
-            ready = [s for s in signals if s["side"] in {"LONG", "SHORT"}]
-            ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
-            for s in ready:
-                self.book.open_trade(s)
+        if self.book.ready():
+            try:
+                self.book.sync()
+            except Exception as exc:
+                self.last_error = str(exc)
+            if self.auto_trade:
+                ready = [s for s in signals if s["side"] in {"LONG", "SHORT"}]
+                ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
+                for s in ready:
+                    self.book.open_trade(s)
         with self.lock:
             self.universe = uni
             self.signals = signals
@@ -94,19 +122,26 @@ class Engine:
         }
 
     def state(self) -> dict:
+        if self.book.ready():
+            try:
+                self.book.sync()
+            except Exception as exc:
+                self.last_error = str(exc)
         snap = self.book.snapshot()
         with self.lock:
             signals = list(self.signals)
             selected = self.selected
             last_scan = self.last_scan_at
-            err = self.last_error
+            err = self.last_error or self.book.last_error
         longs = sum(1 for s in signals if s.get("side") == "LONG")
         shorts = sum(1 for s in signals if s.get("side") == "SHORT")
+        keys = self.keys.public()
         return {
             "ok": True,
             "product": "Trend Bot",
-            "mode": "PAPER",
-            "live_orders": False,
+            "mode": "LIVE",
+            "live_orders": bool(keys["configured"] and self.book.ready()),
+            "keys": keys,
             "strategy": "Supertrend + EMA pullback",
             "rr_target": 2.0,
             "risk_per_trade_pct": 0.5,
