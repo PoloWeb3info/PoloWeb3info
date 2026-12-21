@@ -7,7 +7,7 @@ import hmac
 import json
 import threading
 import time
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -17,10 +17,33 @@ import httpx
 from trend_bot.binance import REST
 
 FEE_RATE = 0.0004
+HOT_SL_USD = 0.05
+HOT_TP_USD = 0.12
 
 
 def _dec(value: float | str) -> Decimal:
     return Decimal(str(value))
+
+
+def _round_tick(value: float, tick: str) -> str:
+    tick_d = _dec(tick)
+    if tick_d <= 0:
+        return str(value)
+    quant = (_dec(value) / tick_d).to_integral_value(rounding=ROUND_HALF_UP) * tick_d
+    text = format(quant, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def dollar_exits(entry: float, qty: float, side: str, sl_usd: float = HOT_SL_USD, tp_usd: float = HOT_TP_USD) -> tuple[float, float]:
+    if entry <= 0 or qty <= 0:
+        raise RuntimeError("entry and qty are required for fixed exits")
+    sl_dist = sl_usd / qty
+    tp_dist = tp_usd / qty
+    if side == "LONG":
+        return entry - sl_dist, entry + tp_dist
+    return entry + sl_dist, entry - tp_dist
 
 
 def _floor_step(value: float, step: str) -> str:
@@ -263,8 +286,11 @@ class LiveBook:
         entry = float(signal["entry"])
         stop = float(signal["stop"])
         take = float(signal["take"])
+        hot = signal.get("bucket") == "HOT"
         sl_dist = abs(entry - stop)
-        if sl_dist <= 0 or entry <= 0 or self.wallet <= 0:
+        if entry <= 0 or self.wallet <= 0:
+            return None
+        if not hot and (sl_dist <= 0 or take <= 0):
             return None
         if self.available < self.margin_usdt:
             self.last_error = "Available balance below $3 margin"
@@ -282,9 +308,11 @@ class LiveBook:
         if float(qty_s) * entry > notional * 1.35:
             self.last_error = f"{symbol}: Binance minimum size is above $3 x {int(self.leverage)}"
             return None
-        risk_usdt = abs(entry - stop) * float(qty_s)
-        stop_s = _floor_step(stop, filters["tick"])
-        take_s = _floor_step(take, filters["tick"])
+        if hot:
+            stop, take = dollar_exits(entry, float(qty_s), side)
+        risk_usdt = HOT_SL_USD if hot else abs(entry - stop) * float(qty_s)
+        stop_s = _round_tick(stop, filters["tick"]) if hot else _floor_step(stop, filters["tick"])
+        take_s = _round_tick(take, filters["tick"]) if hot else _floor_step(take, filters["tick"])
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"
         try:
@@ -292,6 +320,10 @@ class LiveBook:
             self.client.set_leverage(symbol, int(self.leverage))
             filled = self.client.market_order(symbol, order_side, qty_s)
             fill_px = float(filled.get("avgPrice") or 0) or entry
+            if hot:
+                stop, take = dollar_exits(fill_px, float(qty_s), side)
+                stop_s = _round_tick(stop, filters["tick"])
+                take_s = _round_tick(take, filters["tick"])
             try:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
@@ -318,11 +350,62 @@ class LiveBook:
             "mark": fill_px,
             "reason": signal.get("reason") or "",
             "live": True,
+            "bucket": signal.get("bucket") or "",
+            "exit_mode": "HOT_FIXED" if hot else "STRATEGY",
         }
         with self.lock:
             self.state["open"].append(pos)
             self.save()
         return pos
+
+    def apply_hot_exits(self, symbols: set[str]) -> None:
+        if not self.client:
+            return
+        with self.lock:
+            opens = [dict(p) for p in self.state["open"]]
+        for pos in opens:
+            if pos.get("exit_mode") == "HOT_FIXED":
+                continue
+            if pos["symbol"] not in symbols and pos.get("bucket") != "HOT":
+                continue
+            try:
+                self._replace_hot_exits(pos)
+            except Exception as exc:
+                self.last_error = f"{pos['symbol']}: hot SL/TP update failed ({exc})"
+
+    def _replace_hot_exits(self, pos: dict) -> None:
+        symbol = pos["symbol"]
+        side = pos["side"]
+        filters = self.client.filters(symbol)
+        stop, take = dollar_exits(float(pos["entry"]), float(pos["qty"]), side)
+        stop_s = _round_tick(stop, filters["tick"])
+        take_s = _round_tick(take, filters["tick"])
+        close_side = "SELL" if side == "LONG" else "BUY"
+        mark = float(pos.get("mark") or pos["entry"])
+        if side == "LONG" and (mark <= float(stop_s) or mark >= float(take_s)):
+            return
+        if side == "SHORT" and (mark >= float(stop_s) or mark <= float(take_s)):
+            return
+        self.client.cancel_all(symbol)
+        try:
+            self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
+            self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
+        except Exception:
+            old_stop = _floor_step(float(pos["stop"]), filters["tick"])
+            old_take = _floor_step(float(pos["take"]), filters["tick"])
+            self.client.close_protect(symbol, close_side, old_stop, "STOP_MARKET")
+            self.client.close_protect(symbol, close_side, old_take, "TAKE_PROFIT_MARKET")
+            raise
+        with self.lock:
+            for row in self.state["open"]:
+                if row["symbol"] == symbol:
+                    row["stop"] = float(stop_s)
+                    row["take"] = float(take_s)
+                    row["risk_usdt"] = HOT_SL_USD
+                    row["rr"] = round(HOT_TP_USD / HOT_SL_USD, 2)
+                    row["exit_mode"] = "HOT_FIXED"
+                    row["bucket"] = "HOT"
+            self.save()
 
     def close_symbol(self, symbol: str, why: str = "MANUAL") -> dict | None:
         if not self.client:

@@ -96,6 +96,17 @@ def test_logo_asset_names_and_fallback(tmp_path):
     assert b"NOLO" in data
 
 
+def test_hot_dollar_exits_are_fixed_pnl():
+    from trend_bot.live import dollar_exits
+
+    stop, take = dollar_exits(438.88, 0.06, "SHORT")
+    assert round(stop, 4) == round(438.88 + 0.05 / 0.06, 4)
+    assert round(take, 4) == round(438.88 - 0.12 / 0.06, 4)
+    stop, take = dollar_exits(100.0, 0.3, "LONG")
+    assert round((100.0 - stop) * 0.3, 4) == 0.05
+    assert round((take - 100.0) * 0.3, 4) == 0.12
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

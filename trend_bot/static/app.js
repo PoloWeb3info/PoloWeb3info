@@ -163,7 +163,7 @@ function render(state) {
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
     tr.children[2].className = sideClass(s.side);
     tr.children[2].textContent = s.side;
-    tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
+    tr.children[3].textContent = s.side === "WAIT" ? "—" : (s.bucket === "HOT" ? "$0.05/$0.12" : "1:" + s.rr);
     tr.children[4].textContent = s.reason || "";
   });
 
