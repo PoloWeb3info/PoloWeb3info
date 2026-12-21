@@ -31,6 +31,14 @@ function money(n) {
   return "$" + v.toFixed(2);
 }
 
+function px(n) {
+  const v = Number(n || 0);
+  if (!v) return "—";
+  if (v >= 100) return v.toFixed(2);
+  if (v >= 1) return v.toFixed(4);
+  return v.toFixed(6);
+}
+
 function sideClass(side) {
   if (side === "LONG") return "long";
   if (side === "SHORT") return "short";
@@ -68,9 +76,9 @@ async function loadChart(symbol) {
   $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || "15m");
   const pos = data.position;
   if (pos) {
-    $("levels").textContent = `Open ${pos.side}  entry ${pos.entry}  SL ${pos.stop}  TP ${pos.take}`;
+    $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
   } else if (sig.side === "LONG" || sig.side === "SHORT") {
-    $("levels").textContent = `Setup ${sig.side}  entry ${sig.entry}  SL ${sig.stop}  TP ${sig.take}  R:R ${sig.rr}`;
+    $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
   } else {
     $("levels").textContent = sig.reason || "No setup";
   }
@@ -108,7 +116,7 @@ function render(state) {
       const el = document.createElement("div");
       el.className = "card";
       el.innerHTML = `<div><strong>${p.symbol}</strong> <span class="${sideClass(p.side)}">${p.side}</span>
-        <div class="muted">entry ${p.entry} · SL ${p.stop} · TP ${p.take}</div></div>
+        <div class="muted">entry ${px(p.entry)} · SL ${px(p.stop)} · TP ${px(p.take)}</div></div>
         <button data-close="${p.symbol}">Close</button>`;
       box.appendChild(el);
     });
