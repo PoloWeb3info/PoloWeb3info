@@ -145,16 +145,18 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict]) -> Signal:
     if not long_ok and not short_ok:
         return Signal(side="WAIT", reason="Trend not aligned (15m Supertrend + 1h EMA50)", stop=0, take=0, sl_pct=0, **base)
 
-    # Pullback to EMA21, then close back with the trend. Skip chase entries.
-    touched_long = l[i] <= ema21_v * 1.0015 or abs(price - st_v) <= 0.9 * atr_v
-    touched_short = h[i] >= ema21_v * 0.9985 or abs(price - st_v) <= 0.9 * atr_v
-    chase_long = (price - st_v) > 1.8 * atr_v
-    chase_short = (st_v - price) > 1.8 * atr_v
+    # Pullback anywhere in the last 3 closed bars, then close back with the trend.
+    # Do not treat a normal Supertrend gap as a chase — that blocked almost every setup.
+    window = range(max(0, i - 2), i + 1)
+    touched_long = any(l[k] <= ema21_v * 1.002 for k in window)
+    touched_short = any(h[k] >= ema21_v * 0.998 for k in window)
+    chase_long = (price - ema21_v) > 1.35 * atr_v
+    chase_short = (ema21_v - price) > 1.35 * atr_v
 
     if long_ok:
-        if chase_long:
+        if chase_long and not touched_long:
             return Signal(side="WAIT", reason="Uptrend, but price already extended — wait pullback", stop=0, take=0, sl_pct=0, **base)
-        if not (touched_long and price >= ema21_v and c[i] >= ohlc_open(b15, i)):
+        if not (touched_long and price >= ema21_v):
             return Signal(side="WAIT", reason="Uptrend aligned — wait EMA21 pullback close", stop=0, take=0, sl_pct=0, **base)
         raw_stop = min(st_v, price - 1.5 * atr_v)
         clamped = _clamp_stop(price, raw_stop, "LONG")
@@ -164,9 +166,9 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict]) -> Signal:
         take = price + RR * (price - stop)
         return Signal(side="LONG", reason="Supertrend UP + 1h trend + EMA21 pullback · target 2R", stop=stop, take=take, sl_pct=sl_pct, **base)
 
-    if chase_short:
+    if chase_short and not touched_short:
         return Signal(side="WAIT", reason="Downtrend, but price already extended — wait bounce", stop=0, take=0, sl_pct=0, **base)
-    if not (touched_short and price <= ema21_v and c[i] <= ohlc_open(b15, i)):
+    if not (touched_short and price <= ema21_v):
         return Signal(side="WAIT", reason="Downtrend aligned — wait EMA21 bounce close", stop=0, take=0, sl_pct=0, **base)
     raw_stop = max(st_v, price + 1.5 * atr_v)
     clamped = _clamp_stop(price, raw_stop, "SHORT")

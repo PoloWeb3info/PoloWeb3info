@@ -21,6 +21,7 @@ SKIP = {
 class BinancePublic:
     def __init__(self, timeout: float = 12.0) -> None:
         self._client = httpx.Client(timeout=timeout, headers={"User-Agent": "trend-bot/1.0"})
+        self._crypto: set[str] | None = None
 
     def close(self) -> None:
         self._client.close()
@@ -30,12 +31,29 @@ class BinancePublic:
         r.raise_for_status()
         return r.json()
 
+    def crypto_perps(self) -> set[str]:
+        if self._crypto is not None:
+            return self._crypto
+        info = self._get("/fapi/v1/exchangeInfo")
+        allowed = set()
+        for row in info.get("symbols") or []:
+            if (
+                row.get("status") == "TRADING"
+                and row.get("contractType") == "PERPETUAL"
+                and row.get("underlyingType") == "COIN"
+                and row.get("quoteAsset") == "USDT"
+            ):
+                allowed.add(str(row.get("symbol") or ""))
+        self._crypto = allowed
+        return allowed
+
     def top_symbols(self, n: int = 30, min_quote_volume: float = 20_000_000) -> list[dict]:
+        allowed = self.crypto_perps()
         rows = self._get("/fapi/v1/ticker/24hr")
         out = []
         for row in rows:
             sym = str(row.get("symbol") or "")
-            if not sym.endswith("USDT") or sym in SKIP:
+            if sym not in allowed or not sym.endswith("USDT") or sym in SKIP:
                 continue
             qv = float(row.get("quoteVolume") or 0)
             if qv < min_quote_volume:
