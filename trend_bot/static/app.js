@@ -1,0 +1,198 @@
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("tb_token") || "";
+let selected = "BTCUSDT";
+let chart, candleSeries, stSeries, emaSeries;
+
+function headers() {
+  return { "Content-Type": "application/json", "X-Session-Token": token };
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+  if (res.status === 401) {
+    showLogin();
+    throw new Error("login required");
+  }
+  return res.json();
+}
+
+function showLogin() {
+  $("login").classList.remove("hidden");
+  $("app").classList.add("hidden");
+}
+
+function showApp() {
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+}
+
+function money(n) {
+  const v = Number(n || 0);
+  return "$" + v.toFixed(2);
+}
+
+function sideClass(side) {
+  if (side === "LONG") return "long";
+  if (side === "SHORT") return "short";
+  return "wait";
+}
+
+function ensureChart() {
+  if (chart || !window.LightweightCharts) return;
+  chart = LightweightCharts.createChart($("chart"), {
+    layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
+    grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
+    rightPriceScale: { borderColor: "#243049" },
+    timeScale: { borderColor: "#243049" },
+  });
+  candleSeries = chart.addCandlestickSeries({
+    upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
+    wickUpColor: "#3dd68c", wickDownColor: "#ff6b7a",
+  });
+  stSeries = chart.addLineSeries({ color: "#f0c14b", lineWidth: 2 });
+  emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1 });
+}
+
+async function loadChart(symbol) {
+  selected = symbol;
+  $("chartSym").textContent = symbol;
+  ensureChart();
+  const data = await api("/api/chart?symbol=" + encodeURIComponent(symbol));
+  const bars = (data.bars || []).map((b) => ({
+    time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
+  }));
+  candleSeries.setData(bars);
+  stSeries.setData((data.overlays && data.overlays.supertrend) || []);
+  emaSeries.setData((data.overlays && data.overlays.ema21) || []);
+  const sig = data.signal || {};
+  $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || "15m");
+  const pos = data.position;
+  if (pos) {
+    $("levels").textContent = `Open ${pos.side}  entry ${pos.entry}  SL ${pos.stop}  TP ${pos.take}`;
+  } else if (sig.side === "LONG" || sig.side === "SHORT") {
+    $("levels").textContent = `Setup ${sig.side}  entry ${sig.entry}  SL ${sig.stop}  TP ${sig.take}  R:R ${sig.rr}`;
+  } else {
+    $("levels").textContent = sig.reason || "No setup";
+  }
+  chart.timeScale().fitContent();
+}
+
+function render(state) {
+  $("eq").textContent = money(state.equity);
+  $("openN").textContent = String((state.open || []).length);
+  const st = state.stats || {};
+  $("wr").textContent = (st.win_rate || 0) + "%";
+  $("pf").textContent = String(st.profit_factor || 0);
+  $("avgR").textContent = String(st.avg_r || 0);
+  const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
+  $("scanMeta").textContent = "Last scan " + age;
+  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · 30 pairs`;
+
+  const rows = $("rows");
+  rows.innerHTML = "";
+  (state.signals || []).forEach((s) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${s.symbol}</td><td>${Number(s.change_pct || 0).toFixed(2)}%</td>
+      <td class="${sideClass(s.side)}">${s.side}</td><td>${s.side === "WAIT" ? "—" : "1:" + s.rr}</td>
+      <td>${s.reason || ""}</td>`;
+    tr.onclick = () => loadChart(s.symbol);
+    rows.appendChild(tr);
+  });
+
+  const box = $("posBox");
+  box.innerHTML = "";
+  if (!(state.open || []).length) {
+    box.innerHTML = '<div class="card">No open paper positions. Bot waits for a 2R pullback setup.</div>';
+  } else {
+    state.open.forEach((p) => {
+      const el = document.createElement("div");
+      el.className = "card";
+      el.innerHTML = `<div><strong>${p.symbol}</strong> <span class="${sideClass(p.side)}">${p.side}</span>
+        <div class="muted">entry ${p.entry} · SL ${p.stop} · TP ${p.take}</div></div>
+        <button data-close="${p.symbol}">Close</button>`;
+      box.appendChild(el);
+    });
+    box.querySelectorAll("button[data-close]").forEach((btn) => {
+      btn.onclick = async () => {
+        await api("/api/close", { method: "POST", body: JSON.stringify({ symbol: btn.dataset.close }) });
+        refresh();
+      };
+    });
+  }
+
+  const hist = $("histRows");
+  hist.innerHTML = "";
+  (state.closed || []).slice().reverse().forEach((t) => {
+    const tr = document.createElement("tr");
+    const pnl = Number(t.pnl || 0);
+    tr.innerHTML = `<td>${t.symbol}</td><td class="${sideClass(t.side)}">${t.side}</td>
+      <td>${t.why || ""}</td><td class="${pnl >= 0 ? "long" : "short"}">${pnl.toFixed(2)}</td>
+      <td>${t.r_multiple}</td>`;
+    hist.appendChild(tr);
+  });
+}
+
+async function refresh() {
+  const state = await api("/api/state");
+  render(state);
+  if (!$("tab-market").classList.contains("hidden")) {
+    await loadChart(selected || state.selected || "BTCUSDT");
+  }
+}
+
+$("loginBtn").onclick = async () => {
+  $("loginErr").textContent = "";
+  const res = await fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: $("user").value || "admin", password: $("pass").value }),
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    $("loginErr").textContent = data.error || "Login failed";
+    return;
+  }
+  token = data.token;
+  localStorage.setItem("tb_token", token);
+  showApp();
+  await refresh();
+};
+
+$("logoutBtn").onclick = async () => {
+  await api("/api/logout", { method: "POST" }).catch(() => {});
+  token = "";
+  localStorage.removeItem("tb_token");
+  showLogin();
+};
+
+$("scanBtn").onclick = async () => {
+  $("scanBtn").disabled = true;
+  try {
+    const state = await api("/api/scan", { method: "POST" });
+    render(state);
+    await loadChart(selected);
+  } finally {
+    $("scanBtn").disabled = false;
+  }
+};
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["market", "positions", "history"].forEach((name) => {
+      $("tab-" + name).classList.toggle("hidden", name !== btn.dataset.tab);
+    });
+  };
+});
+
+if (token) {
+  showApp();
+  refresh().catch(showLogin);
+} else {
+  showLogin();
+}
+
+setInterval(() => {
+  if (token && !$("app").classList.contains("hidden")) refresh().catch(() => {});
+}, 15000);

@@ -1,0 +1,82 @@
+"""Public Binance USDT-M market data. No API keys required for paper mode."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+REST = "https://fapi.binance.com"
+SKIP = {
+    "USDCUSDT",
+    "FDUSDUSDT",
+    "TUSDUSDT",
+    "USDPUSDT",
+    "BUSDUSDT",
+    "EURUSDT",
+    "BTCDOMUSDT",
+}
+
+
+class BinancePublic:
+    def __init__(self, timeout: float = 12.0) -> None:
+        self._client = httpx.Client(timeout=timeout, headers={"User-Agent": "trend-bot/1.0"})
+
+    def close(self) -> None:
+        self._client.close()
+
+    def _get(self, path: str, params: dict | None = None) -> Any:
+        r = self._client.get(REST + path, params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def top_symbols(self, n: int = 30, min_quote_volume: float = 20_000_000) -> list[dict]:
+        rows = self._get("/fapi/v1/ticker/24hr")
+        out = []
+        for row in rows:
+            sym = str(row.get("symbol") or "")
+            if not sym.endswith("USDT") or sym in SKIP:
+                continue
+            qv = float(row.get("quoteVolume") or 0)
+            if qv < min_quote_volume:
+                continue
+            out.append(
+                {
+                    "symbol": sym,
+                    "price": float(row.get("lastPrice") or 0),
+                    "change_pct": float(row.get("priceChangePercent") or 0),
+                    "quote_volume": qv,
+                }
+            )
+        out.sort(key=lambda x: x["quote_volume"], reverse=True)
+        return out[:n]
+
+    def klines(self, symbol: str, interval: str, limit: int = 250) -> list[dict]:
+        raw = self._get(
+            "/fapi/v1/klines",
+            {"symbol": symbol, "interval": interval, "limit": limit},
+        )
+        bars = []
+        for k in raw:
+            bars.append(
+                {
+                    "time": int(k[0] // 1000),
+                    "open": float(k[1]),
+                    "high": float(k[2]),
+                    "low": float(k[3]),
+                    "close": float(k[4]),
+                    "volume": float(k[5]),
+                }
+            )
+        return bars
+
+    def last_price(self, symbol: str) -> float:
+        row = self._get("/fapi/v1/ticker/price", {"symbol": symbol})
+        return float(row["price"])
+
+    def ping(self) -> bool:
+        try:
+            self._get("/fapi/v1/ping")
+            return True
+        except Exception:
+            return False

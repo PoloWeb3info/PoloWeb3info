@@ -1,0 +1,144 @@
+"""FastAPI dashboard for the simple trend bot."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import secrets
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from trend_bot import __version__
+from trend_bot.engine import Engine
+
+ROOT = Path(os.getenv("TREND_BOT_ROOT") or Path.cwd())
+DATA = Path(os.getenv("TREND_BOT_DATA") or (ROOT / "data" / "trend_bot"))
+STATIC = Path(__file__).resolve().parent / "static"
+DATA.mkdir(parents=True, exist_ok=True)
+
+ADMIN_USER = (os.getenv("BOT_ADMIN_USERNAME") or "admin").strip()
+ADMIN_PASS = (os.getenv("BOT_ADMIN_PASSWORD") or "changeme").strip()
+HOST = (os.getenv("DASHBOARD_HOST") or "127.0.0.1").strip()
+PORT = int(os.getenv("DASHBOARD_PORT") or "8080")
+
+engine = Engine(DATA)
+sessions: dict[str, str] = {}
+
+app = FastAPI(title="Trend Bot", version=__version__)
+app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+
+def _token(request: Request) -> str:
+    return (
+        request.headers.get("X-Session-Token")
+        or request.cookies.get("tb_session")
+        or ""
+    )
+
+
+def _authed(request: Request) -> bool:
+    tok = _token(request)
+    return bool(tok) and tok in sessions
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    engine.start()
+
+
+@app.on_event("shutdown")
+def _shutdown() -> None:
+    engine.stop()
+
+
+@app.middleware("http")
+async def _auth_gate(request: Request, call_next):
+    path = request.url.path
+    open_paths = path.startswith("/static") or path in {"/", "/api/health", "/api/login"}
+    if open_paths or _authed(request):
+        return await call_next(request)
+    return JSONResponse({"ok": False, "error": "login required"}, status_code=401)
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {
+        "ok": True,
+        "service": "trend-bot",
+        "product": "Trend Bot",
+        "version": __version__,
+        "paper_mode": True,
+        "live_orders_enabled": False,
+        "strategy": "Supertrend + EMA pullback",
+        "rr_target": 2.0,
+    }
+
+
+@app.post("/api/login")
+async def login(request: Request) -> JSONResponse:
+    body = await request.json()
+    user = str(body.get("username") or "")
+    password = str(body.get("password") or "")
+    user_ok = len(user) == len(ADMIN_USER) and hmac.compare_digest(user, ADMIN_USER)
+    pass_ok = len(password) == len(ADMIN_PASS) and hmac.compare_digest(password, ADMIN_PASS)
+    if not (user_ok and pass_ok):
+        return JSONResponse({"ok": False, "error": "Invalid login"}, status_code=401)
+    tok = secrets.token_hex(24)
+    sessions[tok] = user
+    resp = JSONResponse({"ok": True, "token": tok})
+    resp.set_cookie("tb_session", tok, httponly=True, samesite="lax", max_age=28800)
+    return resp
+
+
+@app.post("/api/logout")
+def logout(request: Request) -> JSONResponse:
+    tok = _token(request)
+    sessions.pop(tok, None)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("tb_session")
+    return resp
+
+
+@app.get("/api/state")
+def state() -> dict:
+    return engine.state()
+
+
+@app.get("/api/chart")
+def chart(symbol: str = "BTCUSDT") -> dict:
+    symbol = (symbol or "BTCUSDT").upper()
+    engine.selected = symbol
+    return engine.chart(symbol)
+
+
+@app.post("/api/scan")
+def scan_now() -> dict:
+    engine.scan()
+    return engine.state()
+
+
+@app.post("/api/close")
+async def close_pos(request: Request) -> dict:
+    body = await request.json()
+    symbol = str(body.get("symbol") or "").upper()
+    px = engine.api.last_price(symbol)
+    rec = engine.book.close_symbol(symbol, px, "MANUAL")
+    return {"ok": bool(rec), "trade": rec, "state": engine.state()}
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run("trend_bot.app:app", host=HOST, port=PORT, reload=False)
+
+
+if __name__ == "__main__":
+    main()

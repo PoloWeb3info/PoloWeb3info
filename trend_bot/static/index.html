@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Trend Bot · Binance Futures</title>
+  <link rel="stylesheet" href="/static/app.css?v=1" />
+</head>
+<body>
+  <div id="login" class="login">
+    <p class="eyebrow">Paper mode</p>
+    <h1>Trend Bot</h1>
+    <p class="sub">Supertrend + EMA · target 2R · Binance Futures</p>
+    <input id="user" placeholder="admin" autocomplete="username" />
+    <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
+    <button id="loginBtn">Log in</button>
+    <p id="loginErr" class="err"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="top">
+      <div>
+        <p class="eyebrow">Binance USDT-M · paper</p>
+        <h1>Trend Bot</h1>
+      </div>
+      <div class="kpis">
+        <div><span>Equity</span><strong id="eq">—</strong></div>
+        <div><span>Open</span><strong id="openN">—</strong></div>
+        <div><span>Win rate</span><strong id="wr">—</strong></div>
+        <div><span>Profit factor</span><strong id="pf">—</strong></div>
+        <div><span>Avg R</span><strong id="avgR">—</strong></div>
+      </div>
+      <button id="logoutBtn" class="ghost">Log out</button>
+    </header>
+
+    <p class="note">Simple rules: trade only with Supertrend + 1h trend, enter on EMA21 pullback, stop beyond Supertrend, take-profit at 2× risk. Paper results are not a profit promise.</p>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="market">Market</button>
+      <button class="tab" data-tab="positions">Positions</button>
+      <button class="tab" data-tab="history">History</button>
+    </nav>
+
+    <section id="tab-market" class="panel">
+      <div class="toolbar">
+        <div>
+          <strong id="scanMeta">Scanner idle</strong>
+          <span class="muted" id="scanCounts"></span>
+        </div>
+        <button id="scanBtn">Scan now</button>
+      </div>
+      <div class="split">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Pair</th>
+                <th>24h</th>
+                <th>Signal</th>
+                <th>R:R</th>
+                <th>Why</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <strong id="chartSym">BTCUSDT</strong>
+            <span id="chartSig" class="muted">15m</span>
+          </div>
+          <div id="chart"></div>
+          <div id="levels" class="levels"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-positions" class="panel hidden">
+      <h2>Open positions</h2>
+      <div id="posBox" class="cards"></div>
+    </section>
+
+    <section id="tab-history" class="panel hidden">
+      <h2>Closed trades</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Pair</th><th>Side</th><th>Why</th><th>PnL</th><th>R</th></tr>
+          </thead>
+          <tbody id="histRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <script src="/static/lightweight-charts.standalone.js?v=1"></script>
+  <script src="/static/app.js?v=1"></script>
+</body>
+</html>
