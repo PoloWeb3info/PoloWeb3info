@@ -85,7 +85,7 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
-        b15 = self.api.klines(sym, "15m", 250)
+        b15 = self.api.klines(sym, "15m", 250, max_age=4)
         b1h = self.api.klines(sym, "1h", 120)
         sig = analyze(sym, b15, b1h)
         return {**row, **sig.as_dict()}
@@ -111,10 +111,10 @@ class Engine:
                 self._sync_book(force=True)
             except Exception as exc:
                 self.last_error = str(exc)
-        uni = self._with_open_pairs(self.api.top_movers(20))
+        uni = self._with_open_pairs(self.api.top_movers(50, min_quote_volume=10_000_000))
         self.api_ok = True
         signals: list[dict] = []
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        with ThreadPoolExecutor(max_workers=12) as pool:
             futs = {pool.submit(self._analyze_row, row): row["symbol"] for row in uni}
             for fut in as_completed(futs):
                 sym = futs[fut]
@@ -202,7 +202,8 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Supertrend + EMA pullback",
-            "universe": "Futures top 20 gainers + top 20 losers, plus open trades",
+            "universe": "Futures top 50 gainers + top 50 losers, 10M+ volume, plus open trades",
+            "min_quote_volume": 10_000_000,
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 2.0,

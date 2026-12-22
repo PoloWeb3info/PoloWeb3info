@@ -17,6 +17,7 @@ import httpx
 from trend_bot.binance import REST
 
 FEE_RATE = 0.0004
+MIN_TRADE_QUOTE_VOLUME = 10_000_000
 
 
 def _dec(value: float | str) -> Decimal:
@@ -269,6 +270,10 @@ class LiveBook:
         if self.available < self.margin_usdt:
             self.last_error = "Available balance below $3 margin"
             return None
+        quote_volume = float(signal.get("quote_volume") or 0)
+        if quote_volume < MIN_TRADE_QUOTE_VOLUME:
+            self.last_error = f"{symbol}: 24h volume below 10M, trade skipped"
+            return None
         notional = self.margin_usdt * self.leverage
         qty = notional / entry
         filters = self.client.filters(symbol)
@@ -367,6 +372,9 @@ class LiveBook:
             return None
         if float(signal.get("stop") or 0) <= 0 or float(signal.get("take") or 0) <= 0:
             self.last_error = f"{symbol}: reverse skipped, signal has no stop or target"
+            return None
+        if float(signal.get("quote_volume") or 0) < MIN_TRADE_QUOTE_VOLUME:
+            self.last_error = f"{symbol}: reverse skipped, 24h volume below 10M"
             return None
         with self.lock:
             pos = next((p for p in self.state["open"] if p["symbol"] == symbol), None)
