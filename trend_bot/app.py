@@ -76,7 +76,7 @@ async def _auth_gate(request: Request, call_next):
     open_paths = (
         path.startswith("/static")
         or path.startswith("/api/logo/")
-        or path in {"/", "/api/health", "/api/login"}
+        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/api/health", "/api/login"}
     )
     if open_paths or _authed(request):
         return await call_next(request)
@@ -86,6 +86,17 @@ async def _auth_gate(request: Request, call_next):
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/widget")
+@app.get("/widget.html")
+def widget() -> FileResponse:
+    return FileResponse(STATIC / "widget.html")
+
+
+@app.get("/manifest.webmanifest")
+def manifest() -> FileResponse:
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
 
 
 @app.get("/api/health")
