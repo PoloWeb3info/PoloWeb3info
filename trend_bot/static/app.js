@@ -150,7 +150,7 @@ function showSignalArrow(bars, sig, pos) {
     position: side === "LONG" ? "belowBar" : "aboveBar",
     color: old ? "#f0b429" : side === "LONG" ? "#3dd68c" : "#ff6b7a",
     shape: side === "LONG" ? "arrowUp" : "arrowDown",
-    text: side,
+    size: 2,
   }]);
 }
 
