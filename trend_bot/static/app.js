@@ -147,6 +147,7 @@ async function loadChart(symbol, fit) {
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
+    $("chartSig").className = sig.old_signal ? "old-why" : "muted";
     const pos = data.position;
     if (pos) {
       $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
@@ -232,9 +233,17 @@ function render(state) {
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
-    tr.children[2].className = sideClass(s.side);
-    tr.children[2].textContent = s.side;
+    const oldSignal = Boolean(s.old_signal) || String(s.reason || "").indexOf("Old signal") === 0;
+    tr.children[2].className = oldSignal ? "old-signal" : sideClass(s.side);
+    tr.children[2].textContent = s.side || "";
+    if (oldSignal) {
+      const tag = document.createElement("span");
+      tag.className = "old-tag";
+      tag.textContent = "OLD";
+      tr.children[2].appendChild(tag);
+    }
     tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
+    tr.children[4].className = oldSignal ? "old-why" : "";
     tr.children[4].textContent = s.reason || "";
   });
 

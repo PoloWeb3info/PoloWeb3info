@@ -83,6 +83,19 @@ tr:hover { background: #18233a; }
 .long, .gain { color: var(--green); font-weight: 700; }
 .short, .loss { color: var(--red); font-weight: 700; }
 .wait { color: var(--muted); }
+.old-signal { color: #f0b429; font-weight: 700; }
+.old-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(240, 180, 41, .16);
+  color: #f0b429;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+}
+.old-why { color: #f0b429; }
 .pair {
   display: flex;
   align-items: center;
