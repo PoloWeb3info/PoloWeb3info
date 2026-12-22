@@ -55,7 +55,7 @@ button.ghost { background: transparent; color: var(--text); }
 .kpis { display: flex; gap: 14px; flex-wrap: wrap; }
 .kpis div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; min-width: 92px; }
 .kpis span { display: block; color: var(--muted); font-size: 11px; }
-.tabs { display: flex; gap: 8px; padding: 12px 20px 0; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px 0; }
 .tab { background: transparent; color: var(--muted); }
 .tab.active { background: var(--card); color: var(--text); }
 .panel { padding: 16px 20px 28px; }
