@@ -85,8 +85,8 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
-        b15 = self.api.klines(sym, "15m", 250, max_age=4)
-        b1h = self.api.klines(sym, "1h", 120)
+        b15 = self.api.klines(sym, "15m", 250, max_age=120)
+        b1h = self.api.klines(sym, "1h", 120, max_age=180)
         sig = analyze(sym, b15, b1h)
         return {**row, **sig.as_dict()}
 
@@ -113,15 +113,20 @@ class Engine:
                 self.last_error = str(exc)
         uni = self._with_open_pairs(self.api.top_movers(50, min_quote_volume=10_000_000))
         self.api_ok = True
+        previous = {row["symbol"]: row for row in self.signals}
         signals: list[dict] = []
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            futs = {pool.submit(self._analyze_row, row): row["symbol"] for row in uni}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {pool.submit(self._analyze_row, row): row for row in uni}
             for fut in as_completed(futs):
-                sym = futs[fut]
+                row = futs[fut]
+                sym = row["symbol"]
                 try:
                     signals.append(fut.result())
                 except Exception as exc:
                     self.last_error = f"{sym}: {exc}"
+                    old = previous.get(sym)
+                    if old:
+                        signals.append({**old, **row})
         order = {row["symbol"]: i for i, row in enumerate(uni)}
         signals.sort(key=lambda s: order.get(s["symbol"], 99))
         if self.book.ready() and self.auto_trade:
