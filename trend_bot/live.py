@@ -580,5 +580,5 @@ class LiveBook:
             "leverage": self.leverage,
             "margin_usdt": self.margin_usdt,
             "max_open": self.max_open,
-            "rr_target": 2.0,
+            "rr_target": 1.0,
         }

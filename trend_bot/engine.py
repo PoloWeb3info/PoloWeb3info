@@ -1,4 +1,4 @@
-"""Scan liquid futures and place live 2R trend setups when API keys are saved."""
+"""Scan liquid futures and place live daily VWAP 1R setups when API keys are saved."""
 
 from __future__ import annotations
 
@@ -108,8 +108,7 @@ class Engine:
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
         b15 = self.api.klines(sym, "15m", 250, max_age=120)
-        b1h = self.api.klines(sym, "1h", 120, max_age=180)
-        sig = analyze(sym, b15, b1h)
+        sig = analyze(sym, b15)
         return {**row, **sig.as_dict()}
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -160,22 +159,8 @@ class Engine:
             side = str(s.get("side") or "WAIT")
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
-            open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
-            for s in signals:
-                held = open_side.get(s["symbol"])
-                if should_reverse(held, s["side"]):
-                    try:
-                        self.book.reverse_trade(s)
-                    except Exception as exc:
-                        self.last_error = str(exc)
-                    continue
-                if held and should_exit_trend(held, s.get("trend_15m"), s.get("trend_1h"), bool(s.get("stale"))):
-                    try:
-                        closed = self.book.close_symbol(s["symbol"], "TREND")
-                        if not closed:
-                            self.last_error = f"{s['symbol']}: trend exit did not flatten the position"
-                    except Exception as exc:
-                        self.last_error = str(exc)
+            # Open trades, including ones from the previous analysis, stay until
+            # their own exchange SL or TP. A new VWAP cross does not close them.
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
@@ -193,22 +178,19 @@ class Engine:
                     self.last_error = str(exc)
         if self.book.ready():
             self.book.remember_signals(signals)
-        held_now = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
+        open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
+        held_now = {sym: pos.get("side") for sym, pos in open_pos.items()}
         for s in signals:
-            side = held_now.get(s["symbol"])
-            support = trend_supports(side, s.get("trend_15m"), s.get("trend_1h"))
-            if not side:
+            pos = open_pos.get(s["symbol"])
+            if not pos:
                 s["hold"] = ""
                 s["hold_reason"] = ""
-            elif support is True:
+            elif pos.get("legacy"):
                 s["hold"] = "HOLD"
-                s["hold_reason"] = f"Trend still {s.get('trend_15m')} on 15m and 1h"
-            elif support is False:
-                s["hold"] = "EXIT"
-                s["hold_reason"] = "Trend flipped against the open trade"
+                s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Trend not confirmed yet"
+                s["hold_reason"] = "VWAP trade. Exit only at SL or TP."
             signal_side = str(s.get("side") or "")
             if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
@@ -249,10 +231,9 @@ class Engine:
         interval = interval if interval in allowed else "15m"
         bars = self.api.klines(symbol, interval, 250, max_age=0.8)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
-        b1h = self.api.klines(symbol, "1h", 120)
         ov = chart_overlays(bars)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        live = analyze(symbol, b15, b1h).as_dict()
+        live = analyze(symbol, b15).as_dict()
         sig = {**cached, **live, "symbol": symbol}
         if cached.get("old_signal") and live.get("side") == cached.get("side"):
             sig["old_signal"] = True
@@ -291,12 +272,12 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Supertrend + EMA pullback",
+            "strategy": "Daily VWAP cross",
             "universe": "Futures top 50 gainers + top 50 losers, 10M+ volume, plus open trades",
             "min_quote_volume": 10_000_000,
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
-            "rr_target": 2.0,
+            "rr_target": 1.0,
             "risk_per_trade_pct": 0.5,
             "margin_usdt": self.book.margin_usdt,
             "leverage": self.book.leverage,

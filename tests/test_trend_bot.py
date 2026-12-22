@@ -39,28 +39,71 @@ def test_wait_without_enough_candles():
     assert sig.side == "WAIT"
 
 
-def test_rr_target_is_two():
-    assert RR == 2.0
+def test_rr_target_is_one():
+    assert RR == 1.0
 
 
-def test_long_breakout_and_wide_stop_keep_risk_small():
-    from trend_bot.strategy import MAX_SL_PCT, _long_stop
+def _vwap_cross_bars(direction="up"):
+    # 40 closed bars on one UTC day, plus a forming candle that analyze drops.
+    t0 = 1_700_000_000 - (1_700_000_000 % 86400)
+    bars = []
+    px = 100.0
+    for i in range(41):
+        drift = -0.04 if direction == "up" else 0.04
+        o = px
+        c = px + drift
+        bars.append({
+            "time": t0 + i * 900,
+            "open": o,
+            "high": max(o, c) + 0.05,
+            "low": min(o, c) - 0.05,
+            "close": c,
+            "volume": 10,
+        })
+        px = c
+    # Last closed candle, index -2, crosses VWAP. Forming candle stays quiet.
+    if direction == "up":
+        bars[-2]["close"] = bars[-2]["open"] + 1.6
+        bars[-2]["high"] = bars[-2]["close"] + 0.05
+        bars[-2]["low"] = bars[-2]["open"] - 0.05
+    else:
+        bars[-2]["close"] = bars[-2]["open"] - 1.6
+        bars[-2]["low"] = bars[-2]["close"] - 0.05
+        bars[-2]["high"] = bars[-2]["open"] + 0.05
+    bars[-1]["close"] = bars[-2]["close"]
+    bars[-1]["open"] = bars[-2]["close"]
+    bars[-1]["high"] = bars[-1]["close"] + 0.1
+    bars[-1]["low"] = bars[-1]["close"] - 0.1
+    return bars
 
-    stop, sl_pct, scale = _long_stop(100, 90)
-    assert sl_pct == 0.10
-    assert scale == MAX_SL_PCT / 0.10
-    assert stop == 90
 
-    bars_15 = _trend_bars(240, 100, 0.35)
-    bars_1h = _trend_bars(80, 100, 0.8, dt=3600)
-    # Last closed candle breaks the previous 20 highs.
-    bars_15[-2]["high"] = bars_15[-2]["close"] + 0.2
-    bars_15[-2]["close"] = bars_15[-2]["close"] + 4
-    bars_15[-2]["high"] = bars_15[-2]["close"] + 0.2
-    sig = analyze("BTCUSDT", bars_15, bars_1h)
-    assert sig.side == "LONG"
-    assert "breakout" in sig.reason or "pullback" in sig.reason
-    assert sig.size_scale <= 1
+def test_vwap_cross_sets_one_r_target():
+    long_sig = analyze("BTCUSDT", _vwap_cross_bars("up"))
+    assert long_sig.side == "LONG"
+    assert "VWAP" in long_sig.reason
+    assert long_sig.rr == 1.0
+    assert abs((long_sig.take - long_sig.entry) - (long_sig.entry - long_sig.stop)) < 1e-9
+
+    short_sig = analyze("BTCUSDT", _vwap_cross_bars("down"))
+    assert short_sig.side == "SHORT"
+    assert short_sig.rr == 1.0
+    assert abs((short_sig.entry - short_sig.take) - (short_sig.stop - short_sig.entry)) < 1e-9
+
+
+def test_wide_vwap_stop_is_skipped():
+    bars = _vwap_cross_bars("up")
+    for bar in bars:
+        bar["high"] = bar["close"] + 8
+        bar["low"] = bar["close"] - 8
+    sig = analyze("BTCUSDT", bars)
+    assert sig.side == "WAIT"
+    assert "1.25%" in sig.reason
+
+
+def test_legacy_strategy_backup_still_loads():
+    from trend_bot.strategy_legacy import RR as OLD_RR
+
+    assert OLD_RR == 2.0
 
 
 def test_reduced_long_skips_when_binance_minimum_would_raise_risk(tmp_path):
@@ -273,6 +316,15 @@ def test_reverse_only_when_signal_is_opposite():
     assert should_reverse("LONG", "LONG") is False
     assert should_reverse("SHORT", "WAIT") is False
     assert should_reverse(None, "SHORT") is False
+
+
+def test_new_analysis_does_not_auto_close_open_trades():
+    from pathlib import Path
+
+    source = Path("trend_bot/engine.py").read_text()
+    assert "reverse_trade" not in source
+    assert "close_symbol" not in source
+    assert "should_exit_trend" in source
 
 
 def test_open_trade_exits_only_when_trend_flips():
