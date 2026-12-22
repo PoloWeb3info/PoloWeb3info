@@ -169,6 +169,18 @@ def test_closed_signal_cannot_reenter_until_setup_resets(tmp_path):
     assert book.blocked_same_side("ADAUSDT", "SHORT") is False
 
 
+def test_trade_priority_prefers_higher_volume():
+    from trend_bot.engine import signal_volume
+
+    signals = [
+        {"symbol": "LOWUSDT", "quote_volume": 12_000_000, "change_pct": 18},
+        {"symbol": "HIGHUSDT", "quote_volume": 80_000_000, "change_pct": 2},
+        {"symbol": "MIDUSDT", "quote_volume": 25_000_000, "change_pct": 9},
+    ]
+    ordered = sorted(signals, key=signal_volume, reverse=True)
+    assert [row["symbol"] for row in ordered] == ["HIGHUSDT", "MIDUSDT", "LOWUSDT"]
+
+
 def test_reverse_only_when_signal_is_opposite():
     from trend_bot.engine import should_reverse
 

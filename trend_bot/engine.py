@@ -13,6 +13,10 @@ from trend_bot.live import LiveBook
 from trend_bot.strategy import analyze, chart_overlays
 
 
+def signal_volume(signal: dict) -> float:
+    return float(signal.get("quote_volume") or 0)
+
+
 def should_reverse(held: str | None, signal_side: str | None) -> bool:
     return held in {"LONG", "SHORT"} and signal_side in {"LONG", "SHORT"} and signal_side != held
 
@@ -176,7 +180,7 @@ class Engine:
                 and not s.get("stale")
                 and not self.book.blocked_same_side(s["symbol"], s["side"])
             ]
-            ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
+            ready.sort(key=signal_volume, reverse=True)
             for s in ready:
                 try:
                     self.book.open_trade(s)
