@@ -110,7 +110,7 @@ function ensureChart() {
     layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
     grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
     rightPriceScale: { borderColor: "#243049", autoScale: true },
-    timeScale: { borderColor: "#243049" },
+    timeScale: { borderColor: "#243049", rightOffset: 8 },
   });
   candleSeries = chart.addCandlestickSeries({
     upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
