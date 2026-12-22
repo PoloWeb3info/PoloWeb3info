@@ -126,8 +126,8 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Supertrend + EMA pullback",
-        "rr_target": 2.0,
+        "strategy": "Daily VWAP cross",
+        "rr_target": 1.0,
     }
 
 
