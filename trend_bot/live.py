@@ -482,26 +482,39 @@ class LiveBook:
         return bool(self.state.get("signal_seen_ready"))
 
     def is_new_signal(self, symbol: str, side: str) -> bool:
-        """True only on the scan where this side first appears. A signal already showing is old."""
+        """True while this side is still inside the 15m candle where it first appeared."""
         if side not in {"LONG", "SHORT"}:
             return False
         if not self.state.get("signal_seen_ready"):
             return False
+        window = (self.state.get("signal_new") or {}).get(symbol) or {}
+        if window.get("side") == side and time.time() < float(window.get("until") or 0):
+            return True
         previous = (self.state.get("signal_seen") or {}).get(symbol)
         return previous != side
 
     def remember_signals(self, rows: list[dict]) -> None:
         """Store the latest side. The first scan after deploy only records, it does not chase old signals."""
         with self.lock:
+            seeding = not self.state.get("signal_seen_ready")
             seen = dict(self.state.get("signal_seen") or {})
+            windows = dict(self.state.get("signal_new") or {})
+            until = (int(time.time()) // 900 + 1) * 900
             for row in rows:
                 if row.get("stale"):
                     continue
                 symbol = str(row.get("symbol") or "")
                 side = str(row.get("side") or "WAIT")
-                if symbol:
-                    seen[symbol] = side
+                if not symbol:
+                    continue
+                previous = seen.get(symbol)
+                if not seeding and side in {"LONG", "SHORT"} and previous != side:
+                    windows[symbol] = {"side": side, "until": until}
+                elif side not in {"LONG", "SHORT"}:
+                    windows.pop(symbol, None)
+                seen[symbol] = side
             self.state["signal_seen"] = seen
+            self.state["signal_new"] = windows
             self.state["signal_seen_ready"] = True
             self.save()
 

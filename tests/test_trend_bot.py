@@ -241,6 +241,8 @@ def test_only_a_new_signal_can_open(tmp_path):
     assert book.is_new_signal("SKYAIUSDT", "LONG") is False
     assert book.is_new_signal("HOMEUSDT", "LONG") is True
     book.remember_signals([{"symbol": "HOMEUSDT", "side": "LONG"}])
+    assert book.is_new_signal("HOMEUSDT", "LONG") is True
+    book.state["signal_new"]["HOMEUSDT"]["until"] = 0
     assert book.is_new_signal("HOMEUSDT", "LONG") is False
     book.remember_signals([{"symbol": "HOMEUSDT", "side": "WAIT"}])
     assert book.is_new_signal("HOMEUSDT", "LONG") is True
