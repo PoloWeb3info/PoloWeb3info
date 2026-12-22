@@ -106,13 +106,61 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 }
 .tf button.active { background: #1b2740; color: var(--text); }
 .levels { color: var(--muted); font-size: 13px; }
-.cards { display: grid; gap: 10px; }
-.card { padding: 14px; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
-.pos-pnl { font-size: 18px; font-weight: 800; margin-top: 6px; }
+.cards { display: grid; gap: 8px; }
+.card { padding: 14px; }
+.pos-board { display: grid; gap: 8px; }
+.pos-head, .pos-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.5fr) repeat(4, minmax(84px, 1fr)) minmax(118px, 1fr) 78px;
+  gap: 10px;
+  align-items: center;
+}
+.pos-head {
+  padding: 0 14px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.pos-row {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.pos-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pos-side {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #1b2740;
+}
+.pos-side.short { background: rgba(255, 107, 122, .12); }
+.pos-side.long { background: rgba(61, 214, 140, .12); }
+.pos-cell span, .pos-pnl-wrap span {
+  display: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.pos-cell b { font-weight: 650; font-variant-numeric: tabular-nums; }
+.pos-pnl { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.pos-pnl small { display: block; font-size: 11px; font-weight: 700; opacity: .9; }
+.pos-row button { padding: 7px 10px; font-size: 12px; }
 .row-pnl { margin-left: 6px; font-size: 12px; font-weight: 800; }
 #openPnl.long, #posPnl.long { color: var(--green); }
 #openPnl.short, #posPnl.short { color: var(--red); }
+#tab-positions h2 { margin: 0 0 12px; font-size: 18px; }
 @media (max-width: 960px) {
   .split { grid-template-columns: 1fr; }
   #chart { height: 320px; }
+  .pos-head { display: none; }
+  .pos-row {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+  }
+  .pos-id, .pos-pnl-wrap, .pos-row button { grid-column: 1 / -1; }
+  .pos-cell span, .pos-pnl-wrap span { display: block; }
+  .pos-row button { justify-self: start; }
 }

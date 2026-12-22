@@ -240,18 +240,23 @@ function render(state) {
   const openSyms = (state.open || []).map((p) => p.symbol).join(",");
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
+    box.className = "cards";
     box.innerHTML = '<div class="card">No open live positions. Bot waits for a 2R pullback setup.</div>';
   } else {
+    box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {
-      box.innerHTML = "";
+      box.innerHTML = `<div class="pos-head"><span>Pair</span><span>Entry</span><span>Mark</span><span>SL</span><span>TP</span><span>PnL</span><span></span></div>`;
       box.dataset.symbols = openSyms;
       state.open.forEach((p) => {
         const el = document.createElement("div");
-        el.className = "card";
+        el.className = "pos-row";
         el.dataset.symbol = p.symbol;
-        el.innerHTML = `<div>${pairHtml(p.symbol)} <span class="${sideClass(p.side)} pos-side">${p.side}</span>
-          <div class="muted pos-meta"></div>
-          <div class="pos-pnl"></div></div>
+        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${p.side}</span></div>
+          <div class="pos-cell"><span>Entry</span><b class="pos-entry"></b></div>
+          <div class="pos-cell"><span>Mark</span><b class="pos-mark"></b></div>
+          <div class="pos-cell"><span>SL</span><b class="pos-sl"></b></div>
+          <div class="pos-cell"><span>TP</span><b class="pos-tp"></b></div>
+          <div class="pos-pnl-wrap"><span>PnL</span><div class="pos-pnl"></div></div>
           <button data-close="${p.symbol}">Close</button>`;
         box.appendChild(el);
       });
@@ -263,15 +268,21 @@ function render(state) {
       });
     }
     state.open.forEach((p) => {
-      const el = box.querySelector(`.card[data-symbol="${p.symbol}"]`);
+      const el = box.querySelector(`.pos-row[data-symbol="${p.symbol}"]`);
       if (!el) return;
       const side = el.querySelector(".pos-side");
       if (side) {
         side.className = sideClass(p.side) + " pos-side";
         side.textContent = p.side;
       }
-      const meta = el.querySelector(".pos-meta");
-      if (meta) meta.textContent = `entry ${px(p.entry)} · mark ${px(p.mark)} · SL ${px(p.stop)} · TP ${px(p.take)}`;
+      const set = (sel, value) => {
+        const node = el.querySelector(sel);
+        if (node) node.textContent = value;
+      };
+      set(".pos-entry", px(p.entry));
+      set(".pos-mark", px(p.mark));
+      set(".pos-sl", px(p.stop));
+      set(".pos-tp", px(p.take));
       const pnlEl = el.querySelector(".pos-pnl");
       if (pnlEl) {
         const u = Number(p.unrealized || 0);
@@ -279,7 +290,7 @@ function render(state) {
         const roe = (u / margin) * 100;
         const roeSign = roe > 0 ? "+" : "";
         pnlEl.className = "pos-pnl " + pnlClass(u);
-        pnlEl.textContent = `${pnlMoney(u)}  (${roeSign}${roe.toFixed(1)}%)`;
+        pnlEl.innerHTML = `${pnlMoney(u)}<small>${roeSign}${roe.toFixed(1)}%</small>`;
       }
     });
   }
