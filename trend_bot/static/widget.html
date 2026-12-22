@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Positions" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="icon" href="/static/icon-192.png" />
+  <title>Open Positions</title>
+  <link rel="stylesheet" href="/static/widget.css?v=2" />
+</head>
+<body>
+  <div id="login" class="login">
+    <p class="eyebrow">Live positions</p>
+    <h1>Open pairs</h1>
+    <input id="user" placeholder="admin" autocomplete="username" />
+    <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
+    <button id="loginBtn">Log in</button>
+    <p id="loginErr" class="err"></p>
+  </div>
+
+  <main id="app" class="hidden">
+    <header>
+      <div>
+        <p class="eyebrow">Binance · live</p>
+        <h1>Open pairs</h1>
+      </div>
+      <div class="total">
+        <span>Open PnL</span>
+        <strong id="totalPnl">—</strong>
+      </div>
+    </header>
+    <p class="meta"><span id="openCount">0</span> open · updated <span id="updated">—</span></p>
+    <div id="list" class="list"></div>
+    <p class="hint" id="hint">Add to Home Screen only makes a shortcut. The Android app below puts live positions on the home screen.</p>
+    <div class="setup">
+      <p class="eyebrow">Android home widget</p>
+      <p class="hint">1. Download the new app. 2. Open Positions and log in. 3. Allow the battery prompt. 4. Remove the old Positions widget, then add it again. Tap Refresh on the widget for an immediate update. Profit then keeps updating every 2 seconds.</p>
+      <a class="full" href="/positions-widget.apk">Download Android widget</a>
+    </div>
+    <a class="full" href="/">Full dashboard</a>
+  </main>
+  <script src="/static/widget.js?v=4"></script>
+</body>
+</html>

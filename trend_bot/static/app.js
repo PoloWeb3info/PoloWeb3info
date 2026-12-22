@@ -1,0 +1,537 @@
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("tb_token") || "";
+let selected = "BTCUSDT";
+let chart, candleSeries, stSeries, emaSeries, ema50Series, ema200Series;
+let chartBusy = false;
+let chartFitted = "";
+let chartQueued = null;
+let chartReq = 0;
+let timeframe = "15m";
+let signalFilter = "all";
+let latestState = null;
+
+function headers() {
+  return { "Content-Type": "application/json", "X-Session-Token": token };
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+  if (res.status === 401) {
+    showLogin();
+    throw new Error("login required");
+  }
+  return res.json();
+}
+
+function showLogin() {
+  $("login").classList.remove("hidden");
+  $("app").classList.add("hidden");
+}
+
+function showApp() {
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+}
+
+function money(n) {
+  const v = Number(n || 0);
+  return "$" + v.toFixed(2);
+}
+
+function pnlMoney(n) {
+  const v = Number(n || 0);
+  const sign = v > 0 ? "+" : v < 0 ? "-" : "";
+  return sign + "$" + Math.abs(v).toFixed(3);
+}
+
+function pnlClass(n) {
+  const v = Number(n || 0);
+  if (v > 0) return "long";
+  if (v < 0) return "short";
+  return "wait";
+}
+
+function px(n) {
+  const v = Number(n || 0);
+  if (!v) return "—";
+  if (v >= 100) return v.toFixed(2);
+  if (v >= 1) return v.toFixed(4);
+  return v.toFixed(6);
+}
+
+function sideClass(side) {
+  if (side === "LONG") return "long";
+  if (side === "SHORT") return "short";
+  return "wait";
+}
+
+function signalKind(s, held) {
+  if (held) return "live";
+  const reason = String(s.reason || "");
+  if (reason.indexOf("Closed already") === 0) return "closed";
+  if (s.old_signal || reason.indexOf("Old signal") === 0) return "old";
+  if (s.fresh && (s.side === "LONG" || s.side === "SHORT")) return "new";
+  return "wait";
+}
+
+function changeClass(pct) {
+  const v = Number(pct || 0);
+  if (v > 0) return "gain";
+  if (v < 0) return "loss";
+  return "wait";
+}
+
+function pairHtml(symbol) {
+  const sym = String(symbol || "");
+  return `<span class="pair"><img alt="" src="/api/logo/${encodeURIComponent(sym)}" /><span>${sym}</span></span>`;
+}
+
+function priceFormat(bars) {
+  const px = Number((bars[bars.length - 1] || {}).close || 0);
+  let precision = 2;
+  if (px > 0 && px < 0.01) precision = 6;
+  else if (px > 0 && px < 1) precision = 5;
+  else if (px > 0 && px < 100) precision = 4;
+  return { type: "price", precision, minMove: Number((10 ** -precision).toFixed(precision)) };
+}
+
+function sizeChart() {
+  if (!chart) return;
+  const box = $("chart");
+  chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
+}
+
+function ensureChart() {
+  if (chart || !window.LightweightCharts) return;
+  const box = $("chart");
+  chart = LightweightCharts.createChart(box, {
+    width: box.clientWidth || 320,
+    height: box.clientHeight || 420,
+    layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
+    grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
+    rightPriceScale: { borderColor: "#243049", autoScale: true },
+    timeScale: { borderColor: "#243049", rightOffset: 8 },
+  });
+  candleSeries = chart.addCandlestickSeries({
+    upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
+    wickUpColor: "#3dd68c", wickDownColor: "#ff6b7a",
+    priceLineVisible: false,
+    lastValueVisible: true,
+  });
+  const quiet = { priceLineVisible: false, lastValueVisible: false };
+  stSeries = chart.addLineSeries({ color: "#f0c14b", lineWidth: 2, ...quiet });
+  emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1, ...quiet });
+  ema50Series = chart.addLineSeries({ color: "#c084fc", lineWidth: 1, ...quiet });
+  ema200Series = chart.addLineSeries({ color: "#94a3b8", lineWidth: 1, ...quiet });
+}
+
+function signalMarkerTime(bars, pos) {
+  if (!bars.length) return null;
+  if (pos && pos.opened_at) {
+    let found = bars[0].time;
+    bars.forEach((bar) => {
+      if (bar.time <= pos.opened_at) found = bar.time;
+    });
+    return found;
+  }
+  return bars.length > 1 ? bars[bars.length - 2].time : bars[bars.length - 1].time;
+}
+
+function showSignalArrow(bars, sig, pos) {
+  const side = pos ? pos.side : sig.side;
+  const time = signalMarkerTime(bars, pos);
+  if (!time || (side !== "LONG" && side !== "SHORT")) {
+    candleSeries.setMarkers([]);
+    return;
+  }
+  const old = Boolean(sig.old_signal) && !pos;
+  candleSeries.setMarkers([{
+    time,
+    position: side === "LONG" ? "belowBar" : "aboveBar",
+    color: old ? "#f0b429" : side === "LONG" ? "#3dd68c" : "#ff6b7a",
+    shape: side === "LONG" ? "arrowUp" : "arrowDown",
+    size: 2,
+  }]);
+}
+
+async function loadChart(symbol, fit) {
+  selected = symbol;
+  if (chartBusy) {
+    chartQueued = { symbol, fit: !!fit };
+    $("chartSym").innerHTML = pairHtml(symbol);
+    return;
+  }
+  chartBusy = true;
+  const viewSymbol = symbol;
+  const viewTf = timeframe;
+  $("chartSym").innerHTML = pairHtml(viewSymbol);
+  ensureChart();
+  sizeChart();
+  const viewKey = viewSymbol + ":" + viewTf;
+  const switched = chartFitted !== viewKey;
+  if (switched) {
+    candleSeries.setData([]);
+    stSeries.setData([]);
+    emaSeries.setData([]);
+    ema50Series.setData([]);
+    ema200Series.setData([]);
+    candleSeries.setMarkers([]);
+    $("chartSig").textContent = "Loading · " + viewTf;
+    $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
+  }
+  try {
+    const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
+    if (selected !== viewSymbol || timeframe !== viewTf) return;
+    const bars = (data.bars || []).map((b) => ({
+      time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
+    }));
+    const fmt = priceFormat(bars);
+    candleSeries.applyOptions({ priceFormat: fmt });
+    stSeries.applyOptions({ priceFormat: fmt });
+    emaSeries.applyOptions({ priceFormat: fmt });
+    ema50Series.applyOptions({ priceFormat: fmt });
+    ema200Series.applyOptions({ priceFormat: fmt });
+    candleSeries.setData(bars);
+    stSeries.setData((data.overlays && data.overlays.supertrend) || []);
+    emaSeries.setData((data.overlays && data.overlays.ema21) || []);
+    ema50Series.setData((data.overlays && data.overlays.ema50) || []);
+    ema200Series.setData((data.overlays && data.overlays.ema200) || []);
+    chart.priceScale("right").applyOptions({ autoScale: true });
+    const sig = data.signal || {};
+    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
+    $("chartSig").className = sig.old_signal ? "old-why" : "muted";
+    const pos = data.position;
+    showSignalArrow(bars, sig, pos);
+    if (pos) {
+      $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
+    } else if (sig.side === "LONG" || sig.side === "SHORT") {
+      $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
+    } else {
+      $("levels").textContent = sig.reason || "No setup";
+    }
+    if (fit || switched) {
+      chart.timeScale().fitContent();
+      chartFitted = viewKey;
+    }
+  } finally {
+    chartBusy = false;
+    if (chartQueued) {
+      const next = chartQueued;
+      chartQueued = null;
+      loadChart(next.symbol, next.fit);
+    }
+  }
+}
+
+function render(state) {
+  $("eq").textContent = money(state.equity);
+  $("openN").textContent = String((state.open || []).length);
+  const openPnl = Number(state.unrealized || 0);
+  $("openPnl").textContent = pnlMoney(openPnl);
+  $("openPnl").className = pnlClass(openPnl);
+  $("posPnl").textContent = (state.open || []).length ? "· live " + pnlMoney(openPnl) : "";
+  $("posPnl").className = "muted " + pnlClass(openPnl);
+  const st = state.stats || {};
+  $("wr").textContent = (st.win_rate || 0) + "%";
+  $("pf").textContent = String(st.profit_factor || 0);
+  $("avgR").textContent = String(st.avg_r || 0);
+  $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 6);
+  const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
+  $("scanMeta").textContent = "Last scan " + age;
+  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 50 gain + 50 loss · 10M+ vol`;
+  const keys = state.keys || {};
+  $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
+  $("keysStatus").textContent = keys.configured
+    ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
+    : "No API keys saved. Live orders stay off until keys work.";
+  if (state.error && (state.keys || {}).configured) $("keysErr").textContent = state.error;
+
+  latestState = state;
+  const rows = $("rows");
+  const signals = state.signals || [];
+  const openBySym = {};
+  (state.open || []).forEach((p) => { openBySym[p.symbol] = p; });
+  const signalBySym = {};
+  (state.signals || []).forEach((s) => { signalBySym[s.symbol] = s; });
+  const counts = { all: signals.length, new: 0, live: 0, old: 0, closed: 0 };
+  signals.forEach((s) => {
+    const kind = signalKind(s, openBySym[s.symbol]);
+    if (counts[kind] != null) counts[kind] += 1;
+  });
+  $("countAll").textContent = String(counts.all);
+  $("countNew").textContent = String(counts.new);
+  $("countLive").textContent = String(counts.live);
+  $("countOld").textContent = String(counts.old);
+  $("countClosed").textContent = String(counts.closed);
+  const visible = signals.filter((s) => signalFilter === "all" || signalKind(s, openBySym[s.symbol]) === signalFilter);
+  const symbols = visible.map((s) => s.symbol).join(",") + "|" + signalFilter;
+  if (rows.dataset.symbols !== symbols) {
+    rows.innerHTML = "";
+    rows.dataset.symbols = symbols;
+    if (!visible.length) {
+      const tr = document.createElement("tr");
+      tr.className = "empty-row";
+      const label = { new: "No new signal right now.", live: "No live trade.", old: "No old signal.", closed: "No closed signal waiting." }[signalFilter] || "No pair.";
+      tr.innerHTML = `<td colspan="5">${label}</td>`;
+      rows.appendChild(tr);
+    }
+    visible.forEach((s) => {
+      const tr = document.createElement("tr");
+      tr.dataset.symbol = s.symbol;
+      tr.innerHTML = `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
+      rows.appendChild(tr);
+    });
+  }
+  visible.forEach((s, i) => {
+    const tr = rows.children[i];
+    if (!tr || !tr.dataset.symbol) return;
+    const pct = Number(s.change_pct || 0);
+    const held = openBySym[s.symbol];
+    const kind = signalKind(s, held);
+    tr.classList.toggle("gainer", s.bucket === "GAINER");
+    tr.classList.toggle("loser", s.bucket === "LOSER");
+    tr.classList.toggle("open-pair", Boolean(held) || s.bucket === "OPEN");
+    const tag = tr.querySelector(".open-tag");
+    const rowPnl = tr.querySelector(".row-pnl");
+    if (tag) tag.textContent = held || s.bucket === "OPEN" ? " OPEN" : "";
+    if (rowPnl) {
+      if (held) {
+        rowPnl.className = "row-pnl " + pnlClass(held.unrealized);
+        rowPnl.textContent = pnlMoney(held.unrealized);
+      } else {
+        rowPnl.className = "row-pnl";
+        rowPnl.textContent = "";
+      }
+    }
+    const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
+    tr.children[1].className = changeClass(pct);
+    tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
+    const kindClass = { new: "new-signal", live: "live-signal", old: "old-signal", closed: "closed-signal" }[kind];
+    tr.children[2].className = kindClass || sideClass(s.side);
+    tr.children[2].textContent = s.side || "";
+    if (kind === "new" || kind === "live" || kind === "old" || kind === "closed") {
+      const typeTag = document.createElement("span");
+      typeTag.className = kind === "old" ? "old-tag" : "type-tag " + kind;
+      typeTag.textContent = { new: "NEW", live: "LIVE", old: "OLD", closed: "CLOSED" }[kind];
+      tr.children[2].appendChild(typeTag);
+    }
+    tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
+    tr.children[4].className = kind === "old" ? "old-why" : kind === "closed" ? "closed-why" : "";
+    tr.children[4].textContent = s.reason || "";
+  });
+
+  const box = $("posBox");
+  const openSyms = (state.open || []).map((p) => p.symbol).join(",");
+  if (!(state.open || []).length) {
+    box.dataset.symbols = "";
+    box.className = "cards";
+    box.innerHTML = '<div class="card">No open live positions. Bot waits for a 2R pullback setup.</div>';
+  } else {
+    box.className = "pos-board";
+    if (box.dataset.symbols !== openSyms) {
+      box.innerHTML = `<div class="pos-head"><span>Pair</span><span>Entry</span><span>Mark</span><span>SL</span><span>TP</span><span>PnL</span><span></span></div>`;
+      box.dataset.symbols = openSyms;
+      state.open.forEach((p) => {
+        const el = document.createElement("div");
+        el.className = "pos-row";
+        el.dataset.symbol = p.symbol;
+        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${p.side}</span><span class="pos-hold"></span></div>
+          <div class="pos-cell"><span>Entry</span><b class="pos-entry"></b></div>
+          <div class="pos-cell"><span>Mark</span><b class="pos-mark"></b></div>
+          <div class="pos-cell"><span>SL</span><b class="pos-sl"></b></div>
+          <div class="pos-cell"><span>TP</span><b class="pos-tp"></b></div>
+          <div class="pos-pnl-wrap"><span>PnL</span><div class="pos-pnl"></div></div>
+          <button data-close="${p.symbol}">Close</button>`;
+        box.appendChild(el);
+      });
+      box.querySelectorAll("button[data-close]").forEach((btn) => {
+        btn.onclick = async () => {
+          await api("/api/close", { method: "POST", body: JSON.stringify({ symbol: btn.dataset.close }) });
+          refresh();
+        };
+      });
+    }
+    state.open.forEach((p) => {
+      const el = box.querySelector(`.pos-row[data-symbol="${p.symbol}"]`);
+      if (!el) return;
+      const side = el.querySelector(".pos-side");
+      if (side) {
+        side.className = sideClass(p.side) + " pos-side";
+        side.textContent = p.side;
+      }
+      const hold = el.querySelector(".pos-hold");
+      const sig = signalBySym[p.symbol] || {};
+      if (hold) {
+        const label = sig.hold || "HOLD";
+        hold.textContent = label;
+        hold.className = "pos-hold " + (label === "EXIT" ? "exit" : "hold");
+        hold.title = sig.hold_reason || "";
+      }
+      const set = (sel, value) => {
+        const node = el.querySelector(sel);
+        if (node) node.textContent = value;
+      };
+      set(".pos-entry", px(p.entry));
+      set(".pos-mark", px(p.mark));
+      set(".pos-sl", px(p.stop));
+      set(".pos-tp", px(p.take));
+      const pnlEl = el.querySelector(".pos-pnl");
+      if (pnlEl) {
+        const u = Number(p.unrealized || 0);
+        const lev = Number(p.leverage || state.leverage || 10) || 10;
+        const basis = Math.abs(Number(p.entry || 0) * Number(p.qty || 0)) / lev;
+        const margin = basis || Number(p.margin || state.margin_usdt || 3) || 3;
+        const roe = (u / margin) * 100;
+        const roeSign = roe > 0 ? "+" : "";
+        pnlEl.className = "pos-pnl " + pnlClass(u);
+        pnlEl.innerHTML = `${pnlMoney(u)}<small>${roeSign}${roe.toFixed(1)}%</small>`;
+      }
+    });
+  }
+
+  const hist = $("histRows");
+  hist.innerHTML = "";
+  (state.closed || []).slice().reverse().forEach((t) => {
+    const tr = document.createElement("tr");
+    const pnl = Number(t.pnl || 0);
+    tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>
+      <td>${t.why || ""}</td><td class="${pnl >= 0 ? "long" : "short"}">${pnl.toFixed(2)}</td>
+      <td>${t.r_multiple}</td>`;
+    hist.appendChild(tr);
+  });
+}
+
+function pickChartSymbol(state) {
+  const symbols = (state.signals || []).map((s) => s.symbol);
+  if (selected && symbols.includes(selected)) return selected;
+  if (state.selected && symbols.includes(state.selected)) return state.selected;
+  return symbols[0] || selected || "BTCUSDT";
+}
+
+async function refresh() {
+  const state = await api("/api/state");
+  render(state);
+  if (!$("tab-market").classList.contains("hidden")) {
+    await loadChart(pickChartSymbol(state), true);
+  }
+}
+
+async function refreshState() {
+  const state = await api("/api/state");
+  render(state);
+}
+
+$("loginBtn").onclick = async () => {
+  $("loginErr").textContent = "";
+  const res = await fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: $("user").value || "admin", password: $("pass").value }),
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    $("loginErr").textContent = data.error || "Login failed";
+    return;
+  }
+  token = data.token;
+  localStorage.setItem("tb_token", token);
+  showApp();
+  await refresh();
+};
+
+$("logoutBtn").onclick = async () => {
+  await api("/api/logout", { method: "POST" }).catch(() => {});
+  token = "";
+  localStorage.removeItem("tb_token");
+  showLogin();
+};
+
+$("scanBtn").onclick = async () => {
+  $("scanBtn").disabled = true;
+  try {
+    const state = await api("/api/scan", { method: "POST" });
+    render(state);
+    await loadChart(selected, true);
+  } finally {
+    $("scanBtn").disabled = false;
+  }
+};
+
+$("rows").onclick = (ev) => {
+  const tr = ev.target.closest("tr");
+  if (tr && tr.dataset.symbol) loadChart(tr.dataset.symbol, true);
+};
+
+$("sigTabs").onclick = (ev) => {
+  const btn = ev.target.closest("button[data-filter]");
+  if (!btn) return;
+  signalFilter = btn.dataset.filter;
+  document.querySelectorAll("#sigTabs .sig-tab").forEach((b) => b.classList.toggle("active", b === btn));
+  if (latestState) render(latestState);
+};
+
+$("tfBox").onclick = (ev) => {
+  const btn = ev.target.closest("button[data-tf]");
+  if (!btn) return;
+  timeframe = btn.dataset.tf;
+  document.querySelectorAll("#tfBox button").forEach((b) => b.classList.toggle("active", b === btn));
+  chartFitted = "";
+  loadChart(selected, true);
+};
+
+window.addEventListener("resize", sizeChart);
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["market", "positions", "history", "settings"].forEach((name) => {
+      $("tab-" + name).classList.toggle("hidden", name !== btn.dataset.tab);
+    });
+  };
+});
+
+$("saveKeysBtn").onclick = async () => {
+  $("keysErr").textContent = "";
+  $("saveKeysBtn").disabled = true;
+  try {
+    const res = await fetch("/api/keys", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ api_key: $("apiKey").value, api_secret: $("apiSecret").value }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      $("keysErr").textContent = data.error || "Could not save keys";
+      return;
+    }
+    $("apiKey").value = "";
+    $("apiSecret").value = "";
+    await refresh();
+  } finally {
+    $("saveKeysBtn").disabled = false;
+  }
+};
+
+$("clearKeysBtn").onclick = async () => {
+  await api("/api/keys/clear", { method: "POST" });
+  $("keysErr").textContent = "";
+  await refresh();
+};
+
+if (token) {
+  showApp();
+  refresh().catch(showLogin);
+} else {
+  showLogin();
+}
+
+setInterval(() => {
+  if (token && !$("app").classList.contains("hidden") && !$("tab-market").classList.contains("hidden")) {
+    loadChart(selected, false).catch(() => {});
+  }
+}, 1000);
+
+setInterval(() => {
+  if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});
+}, 1000);

@@ -1,0 +1,297 @@
+from trend_bot.indicators import ema, supertrend
+from trend_bot.keys import KeyStore
+from trend_bot.live import _floor_step
+from trend_bot.paper import PaperBook
+from trend_bot.strategy import RR, analyze
+
+
+def _bar(t, o, h, l, c):
+    return {"time": t, "open": o, "high": h, "low": l, "close": c, "volume": 1}
+
+
+def _trend_bars(n, start, step, t0=1_700_000_000, dt=900):
+    bars = []
+    px = start
+    for i in range(n):
+        o = px
+        c = px + step
+        h = max(o, c) + abs(step) * 0.3
+        l = min(o, c) - abs(step) * 0.3
+        bars.append(_bar(t0 + i * dt, o, h, l, c))
+        px = c
+    return bars
+
+
+def test_ema_and_supertrend_follow_uptrend():
+    closes = [100 + i * 0.4 for i in range(80)]
+    e = ema(closes, 21)
+    assert e[20] is not None
+    assert e[-1] > e[40]
+    high = [c + 0.3 for c in closes]
+    low = [c - 0.3 for c in closes]
+    line, direction = supertrend(high, low, closes, 10, 3.0)
+    assert direction[-1] == 1
+    assert line[-1] < closes[-1]
+
+
+def test_wait_without_enough_candles():
+    sig = analyze("BTCUSDT", _trend_bars(20, 100, 0.2), _trend_bars(20, 100, 0.4, dt=3600))
+    assert sig.side == "WAIT"
+
+
+def test_rr_target_is_two():
+    assert RR == 2.0
+
+
+def test_long_breakout_and_wide_stop_keep_risk_small():
+    from trend_bot.strategy import MAX_SL_PCT, _long_stop
+
+    stop, sl_pct, scale = _long_stop(100, 90)
+    assert sl_pct == 0.10
+    assert scale == MAX_SL_PCT / 0.10
+    assert stop == 90
+
+    bars_15 = _trend_bars(240, 100, 0.35)
+    bars_1h = _trend_bars(80, 100, 0.8, dt=3600)
+    # Last closed candle breaks the previous 20 highs.
+    bars_15[-2]["high"] = bars_15[-2]["close"] + 0.2
+    bars_15[-2]["close"] = bars_15[-2]["close"] + 4
+    bars_15[-2]["high"] = bars_15[-2]["close"] + 0.2
+    sig = analyze("BTCUSDT", bars_15, bars_1h)
+    assert sig.side == "LONG"
+    assert "breakout" in sig.reason or "pullback" in sig.reason
+    assert sig.size_scale <= 1
+
+
+def test_reduced_long_skips_when_binance_minimum_would_raise_risk(tmp_path):
+    from trend_bot.live import LiveBook
+
+    class FakeClient:
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            return []
+
+        def filters(self, symbol):
+            return {"step": "1", "tick": "0.00001", "min_qty": 1, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            raise AssertionError("must not place a wide-stop long below the risk cap")
+
+        def set_leverage(self, symbol, leverage):
+            raise AssertionError("must not place a wide-stop long below the risk cap")
+
+        def market_order(self, *args, **kwargs):
+            raise AssertionError("must not place a wide-stop long below the risk cap")
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=6)
+    book.client = FakeClient()
+    opened = book.open_trade(
+        {
+            "symbol": "SKYAIUSDT",
+            "side": "LONG",
+            "entry": 0.12,
+            "stop": 0.106,
+            "take": 0.148,
+            "rr": 2,
+            "size_scale": 0.11,
+            "quote_volume": 50_000_000,
+            "reason": "test",
+        }
+    )
+    assert opened is None
+    assert "below Binance minimum" in book.last_error
+
+
+def test_paper_book_hits_take_profit_near_two_r(tmp_path):
+    book = PaperBook(tmp_path / "paper.json", capital=300, risk_pct=0.5, leverage=3)
+    opened = book.open_trade(
+        {
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "entry": 100.0,
+            "stop": 99.0,
+            "take": 102.0,
+            "rr": 2.0,
+            "reason": "test",
+        }
+    )
+    assert opened is not None
+    closed = book.mark({"BTCUSDT": 102.0})
+    assert len(closed) == 1
+    assert closed[0]["why"] == "TP"
+    assert closed[0]["pnl"] > 0
+    stats = book.stats()
+    assert stats["wins"] == 1
+    assert stats["profit_factor"] > 0
+
+
+def test_top_movers_picks_gainers_and_losers():
+    from trend_bot.binance import BinancePublic
+
+    import threading
+
+    api = BinancePublic.__new__(BinancePublic)
+    api._cache_lock = threading.Lock()
+    api._ticker_cache = None
+    api.crypto_perps = lambda: {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT", "EEEUSDT"}
+    api._get = lambda path: [
+        {"symbol": "AAAUSDT", "lastPrice": "1", "priceChangePercent": "12", "quoteVolume": "15000000"},
+        {"symbol": "BBBUSDT", "lastPrice": "1", "priceChangePercent": "8", "quoteVolume": "15000000"},
+        {"symbol": "CCCUSDT", "lastPrice": "1", "priceChangePercent": "-3", "quoteVolume": "15000000"},
+        {"symbol": "DDDUSDT", "lastPrice": "1", "priceChangePercent": "-9", "quoteVolume": "15000000"},
+        {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "9000000"},
+        {"symbol": "NVDAUSDT", "lastPrice": "1", "priceChangePercent": "50", "quoteVolume": "90000000"},
+    ]
+    rows = api.top_movers(1)
+    assert [r["symbol"] for r in rows] == ["AAAUSDT", "DDDUSDT"]
+    assert [r["bucket"] for r in rows] == ["GAINER", "LOSER"]
+
+
+def test_logo_asset_names_and_fallback(tmp_path):
+    from trend_bot.logos import LogoStore, base_asset
+
+    assert base_asset("HOMEUSDT") == "HOME"
+    assert base_asset("1000PEPEUSDT") == "1000PEPE"
+    store = LogoStore(tmp_path / "logos")
+    store._download = lambda asset: (None, "", "")
+    data, mime = store.get("NOLOGOCOINUSDT")
+    assert mime == "image/svg+xml"
+    assert b"NOLO" in data
+
+
+def test_live_book_allows_six_open_trades(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    assert book.max_open == 6
+    assert book.margin_usdt == 3
+    assert book.leverage == 10
+
+
+def test_sync_marks_updates_exchange_pnl_without_closing(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    book.client = type("Client", (), {})()
+    book.state["open"] = [{
+        "symbol": "ARBUSDT",
+        "side": "SHORT",
+        "entry": 1.0,
+        "mark": 1.0,
+        "qty": 10,
+        "unrealized": 0.0,
+    }]
+
+    def positions():
+        return [{
+            "symbol": "ARBUSDT",
+            "positionAmt": "-10",
+            "entryPrice": "1.02",
+            "markPrice": "1.01",
+            "unRealizedProfit": "0.1",
+        }]
+
+    book.client.positions = positions
+    assert book.sync_marks() is True
+    pos = book.snapshot()["open"][0]
+    assert pos["entry"] == 1.02
+    assert pos["mark"] == 1.01
+    assert pos["unrealized"] == 0.1
+    assert book.snapshot()["unrealized"] == 0.1
+
+    book.client.positions = lambda: []
+    assert book.sync_marks() is False
+    assert len(book.snapshot()["open"]) == 1
+
+
+def test_closed_signal_cannot_reenter_until_setup_resets(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    book.state["closed"] = [{
+        "symbol": "BCHUSDT",
+        "side": "SHORT",
+        "why": "EXCHANGE",
+        "closed_at": 1,
+    }]
+    book.seed_reentry_blocks()
+    assert book.blocked_same_side("BCHUSDT", "SHORT") is True
+    book.note_signal("BCHUSDT", "SHORT")
+    assert book.blocked_same_side("BCHUSDT", "SHORT") is True
+    book.note_signal("BCHUSDT", "WAIT")
+    assert book.blocked_same_side("BCHUSDT", "SHORT") is False
+
+    book.state["open"] = [{"symbol": "ADAUSDT", "side": "SHORT", "entry": 1, "qty": 1, "mark": 1}]
+    book._block_reentry(book.state["open"][0], "MANUAL")
+    assert book.blocked_same_side("ADAUSDT", "SHORT") is True
+    book.note_signal("ADAUSDT", "LONG")
+    assert book.blocked_same_side("ADAUSDT", "SHORT") is False
+
+
+def test_only_a_new_signal_can_open(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    book.remember_signals([
+        {"symbol": "SKYAIUSDT", "side": "LONG"},
+        {"symbol": "HOMEUSDT", "side": "WAIT"},
+    ])
+    assert book.is_new_signal("SKYAIUSDT", "LONG") is False
+    assert book.is_new_signal("HOMEUSDT", "LONG") is True
+    book.remember_signals([{"symbol": "HOMEUSDT", "side": "LONG"}])
+    assert book.is_new_signal("HOMEUSDT", "LONG") is True
+    book.state["signal_new"]["HOMEUSDT"]["until"] = 0
+    assert book.is_new_signal("HOMEUSDT", "LONG") is False
+    book.remember_signals([{"symbol": "HOMEUSDT", "side": "WAIT"}])
+    assert book.is_new_signal("HOMEUSDT", "LONG") is True
+
+    fresh = LiveBook(tmp_path / "fresh.json")
+    assert fresh.is_new_signal("SKYAIUSDT", "LONG") is False
+    fresh.remember_signals([{"symbol": "SKYAIUSDT", "side": "LONG"}])
+    assert fresh.is_new_signal("SKYAIUSDT", "LONG") is False
+
+
+def test_trade_priority_prefers_higher_volume():
+    from trend_bot.engine import signal_volume
+
+    signals = [
+        {"symbol": "LOWUSDT", "quote_volume": 12_000_000, "change_pct": 18},
+        {"symbol": "HIGHUSDT", "quote_volume": 80_000_000, "change_pct": 2},
+        {"symbol": "MIDUSDT", "quote_volume": 25_000_000, "change_pct": 9},
+    ]
+    ordered = sorted(signals, key=signal_volume, reverse=True)
+    assert [row["symbol"] for row in ordered] == ["HIGHUSDT", "MIDUSDT", "LOWUSDT"]
+
+
+def test_reverse_only_when_signal_is_opposite():
+    from trend_bot.engine import should_reverse
+
+    assert should_reverse("LONG", "SHORT") is True
+    assert should_reverse("SHORT", "LONG") is True
+    assert should_reverse("LONG", "LONG") is False
+    assert should_reverse("SHORT", "WAIT") is False
+    assert should_reverse(None, "SHORT") is False
+
+
+def test_open_trade_exits_only_when_trend_flips():
+    from trend_bot.engine import should_exit_trend, trend_supports
+
+    assert trend_supports("SHORT", "DOWN", "DOWN") is True
+    assert trend_supports("LONG", "UP", "UP") is True
+    assert should_exit_trend("SHORT", "DOWN", "DOWN") is False
+    assert should_exit_trend("SHORT", "UP", "DOWN") is True
+    assert should_exit_trend("LONG", "UP", "DOWN") is True
+    assert should_exit_trend("SHORT", "DOWN", "DOWN", stale=True) is False
+    assert should_exit_trend("SHORT", "—", "DOWN") is False
+
+
+def test_floor_step_and_key_mask(tmp_path):
+    assert _floor_step(1.239, "0.01") == "1.23"
+    store = KeyStore(tmp_path / "keys.json")
+    store.save("ABCD1234KEY", "SECRETVALUE")
+    pub = store.public()
+    assert pub["configured"] is True
+    assert "SECRET" not in str(pub)
+    assert pub["api_key_masked"].startswith("ABCD")

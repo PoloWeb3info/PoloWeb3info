@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <LinearLayout
+        android:id="@+id/header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="BINANCE FUTURES"
+                android:textColor="#6EA8FF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Open positions"
+                android:textColor="#E8EEFC"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/refresh"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/refresh_bg"
+            android:paddingLeft="12dp"
+            android:paddingTop="7dp"
+            android:paddingRight="12dp"
+            android:paddingBottom="7dp"
+            android:text="Refresh"
+            android:textColor="#E8EEFC"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/total"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="10dp"
+        android:text="Open PnL"
+        android:textColor="#E8EEFC"
+        android:textSize="22sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/meta"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingBottom="8dp"
+        android:text="Open Positions and log in"
+        android:textColor="#93A0BB"
+        android:textSize="12sp" />
+
+    <LinearLayout android:id="@+id/row1" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym1" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side1" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl1" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row2" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym2" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side2" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl2" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row3" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym3" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side3" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl3" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row4" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym4" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side4" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl4" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row5" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym5" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side5" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl5" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row6" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym6" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side6" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl6" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row7" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym7" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side7" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl7" style="@style/WidgetPnl" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row8" style="@style/WidgetRow">
+        <TextView android:id="@+id/sym8" style="@style/WidgetSymbol" />
+        <TextView android:id="@+id/side8" style="@style/WidgetSide" />
+        <TextView android:id="@+id/pnl8" style="@style/WidgetPnl" />
+    </LinearLayout>
+</LinearLayout>
