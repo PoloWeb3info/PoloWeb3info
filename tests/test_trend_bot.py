@@ -69,7 +69,11 @@ def test_paper_book_hits_take_profit_near_two_r(tmp_path):
 def test_top_movers_picks_gainers_and_losers():
     from trend_bot.binance import BinancePublic
 
+    import threading
+
     api = BinancePublic.__new__(BinancePublic)
+    api._cache_lock = threading.Lock()
+    api._ticker_cache = None
     api.crypto_perps = lambda: {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT", "EEEUSDT"}
     api._get = lambda path: [
         {"symbol": "AAAUSDT", "lastPrice": "1", "priceChangePercent": "12", "quoteVolume": "15000000"},
