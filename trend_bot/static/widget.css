@@ -79,5 +79,21 @@ header {
 .empty { color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 .hint { margin: 14px 0 8px; line-height: 1.4; }
 .full { color: var(--blue); font-size: 13px; }
+.setup {
+  margin-top: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+}
+.setup code {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 12px;
+}
+.setup button { width: 100%; }
 .long { color: var(--green); }
 .short { color: var(--red); }

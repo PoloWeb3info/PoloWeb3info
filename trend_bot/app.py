@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -29,12 +30,24 @@ PORT = int(os.getenv("DASHBOARD_PORT") or "8080")
 engine = Engine(DATA)
 logos = LogoStore(DATA / "logos")
 SESSION_FILE = DATA / "sessions.json"
+WIDGET_KEY_FILE = DATA / "widget_key.txt"
 sessions: dict[str, str] = {}
 if SESSION_FILE.exists():
     try:
         sessions.update(json.loads(SESSION_FILE.read_text(encoding="utf-8")))
     except Exception:
         sessions = {}
+
+
+def _widget_key() -> str:
+    if WIDGET_KEY_FILE.exists():
+        key = WIDGET_KEY_FILE.read_text(encoding="utf-8").strip()
+        if len(key) >= 16:
+            return key
+    key = secrets.token_urlsafe(24)
+    WIDGET_KEY_FILE.write_text(key, encoding="utf-8")
+    WIDGET_KEY_FILE.chmod(0o600)
+    return key
 
 
 def _save_sessions() -> None:
@@ -76,7 +89,7 @@ async def _auth_gate(request: Request, call_next):
     open_paths = (
         path.startswith("/static")
         or path.startswith("/api/logo/")
-        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/api/health", "/api/login"}
+        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/api/health", "/api/login", "/api/widget"}
     )
     if open_paths or _authed(request):
         return await call_next(request)
@@ -143,6 +156,41 @@ def logout(request: Request) -> JSONResponse:
 @app.get("/api/state")
 def state() -> dict:
     return engine.state()
+
+
+@app.get("/api/widget-link")
+def widget_link() -> dict:
+    return {"ok": True, "key": _widget_key(), "path": "/api/widget"}
+
+
+@app.get("/api/widget")
+def widget_feed(key: str = "") -> JSONResponse:
+    expected = _widget_key()
+    if not key or len(key) != len(expected) or not hmac.compare_digest(key, expected):
+        return JSONResponse({"ok": False, "error": "widget key required"}, status_code=401)
+    snap = engine.state()
+    holds = {row.get("symbol"): row.get("hold") or "" for row in snap.get("signals") or []}
+    positions = []
+    for pos in snap.get("open") or []:
+        positions.append(
+            {
+                "symbol": pos.get("symbol"),
+                "side": pos.get("side"),
+                "entry": pos.get("entry"),
+                "mark": pos.get("mark"),
+                "pnl": pos.get("unrealized"),
+                "hold": holds.get(pos.get("symbol")) or "HOLD",
+            }
+        )
+    return JSONResponse(
+        {
+            "ok": True,
+            "updated": int(time.time()),
+            "open": len(positions),
+            "pnl": snap.get("unrealized") or 0,
+            "positions": positions,
+        }
+    )
 
 
 @app.get("/api/logo/{asset}")

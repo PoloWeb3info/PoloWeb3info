@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <link rel="icon" href="/static/icon-192.png" />
   <title>Open Positions</title>
-  <link rel="stylesheet" href="/static/widget.css?v=1" />
+  <link rel="stylesheet" href="/static/widget.css?v=2" />
 </head>
 <body>
   <div id="login" class="login">
@@ -36,9 +36,16 @@
     </header>
     <p class="meta"><span id="openCount">0</span> open · updated <span id="updated">—</span></p>
     <div id="list" class="list"></div>
-    <p class="hint" id="hint">Phone home: Share or menu, then Add to Home Screen. This page opens as the widget.</p>
+    <p class="hint" id="hint">Add to Home Screen only makes a shortcut. A real home-screen widget needs Scriptable on iPhone.</p>
+    <div class="setup">
+      <p class="eyebrow">iPhone home widget</p>
+      <p class="hint">1. Install Scriptable. 2. Copy the script below into a new script. 3. Add a Scriptable widget and choose that script.</p>
+      <p class="hint">Widget key</p>
+      <code id="widgetKey">—</code>
+      <button id="copyScript" type="button">Copy widget script</button>
+    </div>
     <a class="full" href="/">Full dashboard</a>
   </main>
-  <script src="/static/widget.js?v=1"></script>
+  <script src="/static/widget.js?v=2"></script>
 </body>
 </html>

@@ -69,6 +69,24 @@ function render(state) {
   }).join("");
 }
 
+async function loadWidgetSetup() {
+  const res = await fetch("/api/widget-link", { headers: headers(), credentials: "same-origin" });
+  if (!res.ok) return;
+  const data = await res.json();
+  const key = data.key || "";
+  $("widgetKey").textContent = key || "—";
+  $("copyScript").onclick = async () => {
+    const src = await fetch("/static/positions-widget.js?v=1").then((r) => r.text());
+    const script = src.replace('const KEY = "PASTE_WIDGET_KEY";', 'const KEY = "' + key + '";');
+    try {
+      await navigator.clipboard.writeText(script);
+      $("copyScript").textContent = "Copied";
+    } catch (err) {
+      $("copyScript").textContent = "Copy failed";
+    }
+  };
+}
+
 async function refresh() {
   const res = await fetch("/api/state", { headers: headers(), credentials: "same-origin" });
   if (res.status === 401) {
@@ -94,11 +112,13 @@ $("loginBtn").onclick = async () => {
   token = data.token;
   localStorage.setItem("tb_token", token);
   showApp();
+  loadWidgetSetup().catch(() => {});
   refresh().catch(() => {});
 };
 
 if (token) {
   showApp();
+  loadWidgetSetup().catch(() => {});
   refresh().catch(showLogin);
 } else {
   showLogin();
