@@ -54,6 +54,12 @@ public class PositionsWidget extends AppWidgetProvider {
     }
 
     @Override
+    public void onDisabled(Context context) {
+        RefreshService.stop(context);
+        cancel(context);
+    }
+
+    @Override
     public void onReceive(Context context, Intent intent) {
         super.onReceive(context, intent);
         String action = intent.getAction();
@@ -64,6 +70,7 @@ public class PositionsWidget extends AppWidgetProvider {
     }
 
     private void schedule(Context context) {
+        RefreshService.start(context);
         AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         Intent intent = new Intent(context, PositionsWidget.class);
         intent.setAction(ACTION_REFRESH);
@@ -73,38 +80,52 @@ public class PositionsWidget extends AppWidgetProvider {
         alarms.setRepeating(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 60_000, 60_000, pending);
     }
 
+    private void cancel(Context context) {
+        AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        Intent intent = new Intent(context, PositionsWidget.class);
+        intent.setAction(ACTION_REFRESH);
+        PendingIntent pending = PendingIntent.getBroadcast(
+            context, 7, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        alarms.cancel(pending);
+    }
+
     private void refresh(Context context) {
         final PendingResult pending = goAsync();
         new Thread(() -> {
             try {
-                String textKey = key(context);
-                RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget);
-                Intent open = new Intent(context, SetupActivity.class);
-                PendingIntent tap = PendingIntent.getActivity(
-                    context, 1, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-                );
-                views.setOnClickPendingIntent(R.id.widget_root, tap);
-                if (textKey.isEmpty()) {
-                    views.setTextViewText(R.id.total, "Open PnL");
-                    views.setTextViewText(R.id.meta, "Open Positions and log in");
-                    clearLines(views);
-                } else {
-                    try {
-                        JSONObject data = fetch(textKey);
-                        paint(views, data);
-                    } catch (Exception exc) {
-                        views.setTextViewText(R.id.total, "Open PnL");
-                        views.setTextViewText(R.id.meta, "Login expired. Open Positions and log in.");
-                        clearLines(views);
-                    }
-                }
-                AppWidgetManager manager = AppWidgetManager.getInstance(context);
-                int[] ids = manager.getAppWidgetIds(new ComponentName(context, PositionsWidget.class));
-                manager.updateAppWidget(ids, views);
+                refreshNow(context);
             } finally {
                 pending.finish();
             }
         }).start();
+    }
+
+    static void refreshNow(Context context) {
+        String textKey = key(context);
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget);
+        Intent open = new Intent(context, SetupActivity.class);
+        PendingIntent tap = PendingIntent.getActivity(
+            context, 1, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        views.setOnClickPendingIntent(R.id.widget_root, tap);
+        if (textKey.isEmpty()) {
+            views.setTextViewText(R.id.total, "Open PnL");
+            views.setTextViewText(R.id.meta, "Open Positions and log in");
+            clearLines(views);
+        } else {
+            try {
+                JSONObject data = fetch(textKey);
+                paint(views, data);
+            } catch (Exception exc) {
+                views.setTextViewText(R.id.total, "Open PnL");
+                views.setTextViewText(R.id.meta, "Login expired. Open Positions and log in.");
+                clearLines(views);
+            }
+        }
+        AppWidgetManager manager = AppWidgetManager.getInstance(context);
+        int[] ids = manager.getAppWidgetIds(new ComponentName(context, PositionsWidget.class));
+        manager.updateAppWidget(ids, views);
     }
 
     static JSONObject fetch(String key) throws Exception {
@@ -130,7 +151,7 @@ public class PositionsWidget extends AppWidgetProvider {
         views.setTextColor(R.id.total, pnl >= 0 ? 0xFF3DD68C : 0xFFFF6B7A);
         JSONArray rows = data.optJSONArray("positions");
         int count = rows == null ? 0 : rows.length();
-        views.setTextViewText(R.id.meta, count + " open · tap to set key");
+        views.setTextViewText(R.id.meta, count + " open · every 2s");
         clearLines(views);
         for (int i = 0; i < LINES.length && i < count; i++) {
             JSONObject row = rows.getJSONObject(i);

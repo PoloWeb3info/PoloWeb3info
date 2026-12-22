@@ -1,10 +1,15 @@
 package com.trendbot.positions;
 
+import android.Manifest;
 import android.app.Activity;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -29,8 +34,12 @@ public class SetupActivity extends Activity {
         TextView status = findViewById(R.id.status);
         TextView positions = findViewById(R.id.positions);
         Button save = findViewById(R.id.save);
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 9);
+        }
         if (!PositionsWidget.key(this).isEmpty()) {
             status.setText("Already logged in. Refreshing positions…");
+            RefreshService.start(this);
             loadPositions(status, positions);
         }
         save.setOnClickListener(v -> {
@@ -43,7 +52,9 @@ public class SetupActivity extends Activity {
                     PositionsWidget.saveKey(this, key);
                     runOnUiThread(() -> {
                         pass.setText("");
-                        status.setText("Logged in. Positions loaded.");
+                        status.setText("Logged in. Widget updates every 2 seconds.");
+                        RefreshService.start(SetupActivity.this);
+                        askUnrestrictedBattery();
                         refreshWidget();
                     });
                     loadPositions(status, positions);
@@ -52,6 +63,18 @@ public class SetupActivity extends Activity {
                 }
             }).start();
         });
+    }
+
+    private void askUnrestrictedBattery() {
+        if (Build.VERSION.SDK_INT < 23) return;
+        PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+        if (power != null && power.isIgnoringBatteryOptimizations(getPackageName())) return;
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception ignored) {
+        }
     }
 
     private void refreshWidget() {

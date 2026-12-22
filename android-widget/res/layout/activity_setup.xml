@@ -23,7 +23,7 @@
             android:layout_height="wrap_content"
             android:paddingTop="8dp"
             android:paddingBottom="12dp"
-            android:text="Log in with the same admin login as the dashboard. The home-screen widget will then show the open pairs."
+            android:text="Log in with the same admin login as the dashboard. The home-screen widget then shows the open pairs and refreshes every 2 seconds."
             android:textColor="#93A0BB"
             android:textSize="14sp" />
 
