@@ -119,6 +119,18 @@ def test_reverse_only_when_signal_is_opposite():
     assert should_reverse(None, "SHORT") is False
 
 
+def test_open_trade_exits_only_when_trend_flips():
+    from trend_bot.engine import should_exit_trend, trend_supports
+
+    assert trend_supports("SHORT", "DOWN", "DOWN") is True
+    assert trend_supports("LONG", "UP", "UP") is True
+    assert should_exit_trend("SHORT", "DOWN", "DOWN") is False
+    assert should_exit_trend("SHORT", "UP", "DOWN") is True
+    assert should_exit_trend("LONG", "UP", "DOWN") is True
+    assert should_exit_trend("SHORT", "DOWN", "DOWN", stale=True) is False
+    assert should_exit_trend("SHORT", "—", "DOWN") is False
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

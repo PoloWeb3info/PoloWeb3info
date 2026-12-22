@@ -196,6 +196,8 @@ function render(state) {
   const signals = state.signals || [];
   const openBySym = {};
   (state.open || []).forEach((p) => { openBySym[p.symbol] = p; });
+  const signalBySym = {};
+  (state.signals || []).forEach((s) => { signalBySym[s.symbol] = s; });
   const symbols = signals.map((s) => s.symbol).join(",");
   if (rows.dataset.symbols !== symbols) {
     rows.innerHTML = "";
@@ -251,7 +253,7 @@ function render(state) {
         const el = document.createElement("div");
         el.className = "pos-row";
         el.dataset.symbol = p.symbol;
-        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${p.side}</span></div>
+        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${p.side}</span><span class="pos-hold"></span></div>
           <div class="pos-cell"><span>Entry</span><b class="pos-entry"></b></div>
           <div class="pos-cell"><span>Mark</span><b class="pos-mark"></b></div>
           <div class="pos-cell"><span>SL</span><b class="pos-sl"></b></div>
@@ -274,6 +276,14 @@ function render(state) {
       if (side) {
         side.className = sideClass(p.side) + " pos-side";
         side.textContent = p.side;
+      }
+      const hold = el.querySelector(".pos-hold");
+      const sig = signalBySym[p.symbol] || {};
+      if (hold) {
+        const label = sig.hold || "HOLD";
+        hold.textContent = label;
+        hold.className = "pos-hold " + (label === "EXIT" ? "exit" : "hold");
+        hold.title = sig.hold_reason || "";
       }
       const set = (sel, value) => {
         const node = el.querySelector(sel);

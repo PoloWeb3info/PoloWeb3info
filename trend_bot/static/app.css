@@ -139,6 +139,15 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 }
 .pos-side.short { background: rgba(255, 107, 122, .12); }
 .pos-side.long { background: rgba(61, 214, 140, .12); }
+.pos-hold {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.pos-hold.hold { color: var(--green); background: rgba(61, 214, 140, .12); }
+.pos-hold.exit { color: var(--red); background: rgba(255, 107, 122, .12); }
 .pos-cell span, .pos-pnl-wrap span {
   display: none;
   color: var(--muted);

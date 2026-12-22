@@ -17,6 +17,22 @@ def should_reverse(held: str | None, signal_side: str | None) -> bool:
     return held in {"LONG", "SHORT"} and signal_side in {"LONG", "SHORT"} and signal_side != held
 
 
+def trend_supports(side: str | None, trend_15m: str | None, trend_1h: str | None) -> bool | None:
+    """True when both timeframes still match the open side. None means the trend is unknown."""
+    if side not in {"LONG", "SHORT"}:
+        return None
+    if trend_15m not in {"UP", "DOWN"} or trend_1h not in {"UP", "DOWN"}:
+        return None
+    want = "UP" if side == "LONG" else "DOWN"
+    return trend_15m == want and trend_1h == want
+
+
+def should_exit_trend(held: str | None, trend_15m: str | None, trend_1h: str | None, stale: bool = False) -> bool:
+    if stale:
+        return False
+    return trend_supports(held, trend_15m, trend_1h) is False
+
+
 class Engine:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -126,7 +142,7 @@ class Engine:
                     self.last_error = f"{sym}: {exc}"
                     old = previous.get(sym)
                     if old:
-                        signals.append({**old, **row})
+                        signals.append({**old, **row, "stale": True})
         order = {row["symbol"]: i for i, row in enumerate(uni)}
         signals.sort(key=lambda s: order.get(s["symbol"], 99))
         if self.book.ready() and self.auto_trade:
@@ -138,6 +154,14 @@ class Engine:
                         self.book.reverse_trade(s)
                     except Exception as exc:
                         self.last_error = str(exc)
+                    continue
+                if held and should_exit_trend(held, s.get("trend_15m"), s.get("trend_1h"), bool(s.get("stale"))):
+                    try:
+                        closed = self.book.close_symbol(s["symbol"], "TREND")
+                        if not closed:
+                            self.last_error = f"{s['symbol']}: trend exit did not flatten the position"
+                    except Exception as exc:
+                        self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [s for s in signals if s["side"] in {"LONG", "SHORT"} and s["symbol"] not in open_side]
             ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
@@ -146,6 +170,22 @@ class Engine:
                     self.book.open_trade(s)
                 except Exception as exc:
                     self.last_error = str(exc)
+        held_now = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
+        for s in signals:
+            side = held_now.get(s["symbol"])
+            support = trend_supports(side, s.get("trend_15m"), s.get("trend_1h"))
+            if not side:
+                s["hold"] = ""
+                s["hold_reason"] = ""
+            elif support is True:
+                s["hold"] = "HOLD"
+                s["hold_reason"] = f"Trend still {s.get('trend_15m')} on 15m and 1h"
+            elif support is False:
+                s["hold"] = "EXIT"
+                s["hold_reason"] = "Trend flipped against the open trade"
+            else:
+                s["hold"] = "HOLD"
+                s["hold_reason"] = "Trend not confirmed yet"
         with self.lock:
             self.universe = uni
             self.signals = signals
