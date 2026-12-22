@@ -162,7 +162,7 @@ class LiveBook:
         risk_pct: float = 0.5,
         leverage: float = 10.0,
         margin_usdt: float = 3.0,
-        max_open: int = 10,
+        max_open: int = 6,
     ) -> None:
         self.path = path
         self.risk_pct = risk_pct
@@ -253,7 +253,7 @@ class LiveBook:
             self.state["closed"] = self.state["closed"][-400:]
             self.save()
 
-    def open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0) -> dict | None:
+    def open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0, replace: bool = False) -> dict | None:
         max_open = self.max_open if max_open is None else max_open
         if not self.client:
             self.last_error = "Add Binance API key and secret first"
@@ -262,7 +262,7 @@ class LiveBook:
         with self.lock:
             if any(p["symbol"] == signal["symbol"] for p in self.state["open"]):
                 return None
-            if len(self.state["open"]) >= max_open:
+            if not replace and len(self.state["open"]) >= max_open:
                 return None
             start = float(self.state.get("day_start_equity") or self.wallet or 0)
             if start > 0 and (start - self.wallet) / start * 100 >= daily_loss_pct:
@@ -393,7 +393,7 @@ class LiveBook:
         if not closed:
             self.last_error = f"{symbol}: reverse stopped because the open trade did not close"
             return None
-        opened = self.open_trade(signal)
+        opened = self.open_trade(signal, replace=True)
         if not opened:
             self.last_error = f"{symbol}: closed the old trade, but the reverse entry failed ({self.last_error})"
         return opened
