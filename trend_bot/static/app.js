@@ -7,6 +7,8 @@ let chartFitted = "";
 let chartQueued = null;
 let chartReq = 0;
 let timeframe = "15m";
+let signalFilter = "all";
+let latestState = null;
 
 function headers() {
   return { "Content-Type": "application/json", "X-Session-Token": token };
@@ -60,6 +62,15 @@ function px(n) {
 function sideClass(side) {
   if (side === "LONG") return "long";
   if (side === "SHORT") return "short";
+  return "wait";
+}
+
+function signalKind(s, held) {
+  if (held) return "live";
+  const reason = String(s.reason || "");
+  if (reason.indexOf("Closed already") === 0) return "closed";
+  if (s.old_signal || reason.indexOf("Old signal") === 0) return "old";
+  if (s.fresh && (s.side === "LONG" || s.side === "SHORT")) return "new";
   return "wait";
 }
 
@@ -193,28 +204,48 @@ function render(state) {
     : "No API keys saved. Live orders stay off until keys work.";
   if (state.error && (state.keys || {}).configured) $("keysErr").textContent = state.error;
 
+  latestState = state;
   const rows = $("rows");
   const signals = state.signals || [];
   const openBySym = {};
   (state.open || []).forEach((p) => { openBySym[p.symbol] = p; });
   const signalBySym = {};
   (state.signals || []).forEach((s) => { signalBySym[s.symbol] = s; });
-  const symbols = signals.map((s) => s.symbol).join(",");
+  const counts = { all: signals.length, new: 0, live: 0, old: 0, closed: 0 };
+  signals.forEach((s) => {
+    const kind = signalKind(s, openBySym[s.symbol]);
+    if (counts[kind] != null) counts[kind] += 1;
+  });
+  $("countAll").textContent = String(counts.all);
+  $("countNew").textContent = String(counts.new);
+  $("countLive").textContent = String(counts.live);
+  $("countOld").textContent = String(counts.old);
+  $("countClosed").textContent = String(counts.closed);
+  const visible = signals.filter((s) => signalFilter === "all" || signalKind(s, openBySym[s.symbol]) === signalFilter);
+  const symbols = visible.map((s) => s.symbol).join(",") + "|" + signalFilter;
   if (rows.dataset.symbols !== symbols) {
     rows.innerHTML = "";
     rows.dataset.symbols = symbols;
-    signals.forEach((s) => {
+    if (!visible.length) {
+      const tr = document.createElement("tr");
+      tr.className = "empty-row";
+      const label = { new: "No new signal right now.", live: "No live trade.", old: "No old signal.", closed: "No closed signal waiting." }[signalFilter] || "No pair.";
+      tr.innerHTML = `<td colspan="5">${label}</td>`;
+      rows.appendChild(tr);
+    }
+    visible.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
       tr.innerHTML = `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
-  signals.forEach((s, i) => {
+  visible.forEach((s, i) => {
     const tr = rows.children[i];
-    if (!tr) return;
+    if (!tr || !tr.dataset.symbol) return;
     const pct = Number(s.change_pct || 0);
     const held = openBySym[s.symbol];
+    const kind = signalKind(s, held);
     tr.classList.toggle("gainer", s.bucket === "GAINER");
     tr.classList.toggle("loser", s.bucket === "LOSER");
     tr.classList.toggle("open-pair", Boolean(held) || s.bucket === "OPEN");
@@ -233,17 +264,17 @@ function render(state) {
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
-    const oldSignal = Boolean(s.old_signal) || String(s.reason || "").indexOf("Old signal") === 0;
-    tr.children[2].className = oldSignal ? "old-signal" : sideClass(s.side);
+    const kindClass = { new: "new-signal", live: "live-signal", old: "old-signal", closed: "closed-signal" }[kind];
+    tr.children[2].className = kindClass || sideClass(s.side);
     tr.children[2].textContent = s.side || "";
-    if (oldSignal) {
-      const tag = document.createElement("span");
-      tag.className = "old-tag";
-      tag.textContent = "OLD";
-      tr.children[2].appendChild(tag);
+    if (kind === "new" || kind === "live" || kind === "old" || kind === "closed") {
+      const typeTag = document.createElement("span");
+      typeTag.className = kind === "old" ? "old-tag" : "type-tag " + kind;
+      typeTag.textContent = { new: "NEW", live: "LIVE", old: "OLD", closed: "CLOSED" }[kind];
+      tr.children[2].appendChild(typeTag);
     }
     tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
-    tr.children[4].className = oldSignal ? "old-why" : "";
+    tr.children[4].className = kind === "old" ? "old-why" : kind === "closed" ? "closed-why" : "";
     tr.children[4].textContent = s.reason || "";
   });
 
@@ -387,6 +418,14 @@ $("scanBtn").onclick = async () => {
 $("rows").onclick = (ev) => {
   const tr = ev.target.closest("tr");
   if (tr && tr.dataset.symbol) loadChart(tr.dataset.symbol, true);
+};
+
+$("sigTabs").onclick = (ev) => {
+  const btn = ev.target.closest("button[data-filter]");
+  if (!btn) return;
+  signalFilter = btn.dataset.filter;
+  document.querySelectorAll("#sigTabs .sig-tab").forEach((b) => b.classList.toggle("active", b === btn));
+  if (latestState) render(latestState);
 };
 
 $("tfBox").onclick = (ev) => {
