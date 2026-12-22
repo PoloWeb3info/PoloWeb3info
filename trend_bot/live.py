@@ -316,15 +316,24 @@ class LiveBook:
         qty = notional / entry
         filters = self.client.filters(symbol)
         qty_s = _floor_step(qty, filters["step"])
+        reduced_long = side == "LONG" and scale < 1
         if float(qty_s) < float(filters["min_qty"]):
             qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
         if float(qty_s) * entry < float(filters["min_notional"]):
             need = float(filters["min_notional"]) / entry
             qty_s = _floor_step(need + float(filters["step"]), filters["step"])
+        actual_notional = float(qty_s) * entry
+        # A reduced long must stay inside the risk-capped size. Do not bump it
+        # up to Binance minimum if that would put more dollars at the wide stop.
+        if reduced_long and actual_notional > notional * 1.02:
+            self.last_error = f"{symbol}: reduced long size is below Binance minimum"
+            return None
         # Keep the ticket near $3 margin. Skip coins whose Binance minimum is larger.
-        if float(qty_s) * entry > notional * 1.35:
+        if actual_notional > notional * 1.35:
             self.last_error = f"{symbol}: Binance minimum size is above $3 x {int(self.leverage)}"
             return None
+        if reduced_long and actual_notional > 0:
+            margin_needed = actual_notional / self.leverage
         risk_usdt = abs(entry - stop) * float(qty_s)
         stop_s = _floor_step(stop, filters["tick"])
         take_s = _floor_step(take, filters["tick"])

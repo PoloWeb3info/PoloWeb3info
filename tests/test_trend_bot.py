@@ -63,6 +63,47 @@ def test_long_breakout_and_wide_stop_keep_risk_small():
     assert sig.size_scale <= 1
 
 
+def test_reduced_long_skips_when_binance_minimum_would_raise_risk(tmp_path):
+    from trend_bot.live import LiveBook
+
+    class FakeClient:
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            return []
+
+        def filters(self, symbol):
+            return {"step": "1", "tick": "0.00001", "min_qty": 1, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            raise AssertionError("must not place a wide-stop long below the risk cap")
+
+        def set_leverage(self, symbol, leverage):
+            raise AssertionError("must not place a wide-stop long below the risk cap")
+
+        def market_order(self, *args, **kwargs):
+            raise AssertionError("must not place a wide-stop long below the risk cap")
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=6)
+    book.client = FakeClient()
+    opened = book.open_trade(
+        {
+            "symbol": "SKYAIUSDT",
+            "side": "LONG",
+            "entry": 0.12,
+            "stop": 0.106,
+            "take": 0.148,
+            "rr": 2,
+            "size_scale": 0.11,
+            "quote_volume": 50_000_000,
+            "reason": "test",
+        }
+    )
+    assert opened is None
+    assert "below Binance minimum" in book.last_error
+
+
 def test_paper_book_hits_take_profit_near_two_r(tmp_path):
     book = PaperBook(tmp_path / "paper.json", capital=300, risk_pct=0.5, leverage=3)
     opened = book.open_trade(
