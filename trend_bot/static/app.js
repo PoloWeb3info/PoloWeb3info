@@ -192,10 +192,10 @@ async function loadChart(symbol, fit) {
     ema50Series.applyOptions({ priceFormat: fmt });
     ema200Series.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
-    stSeries.setData((data.overlays && data.overlays.supertrend) || []);
-    emaSeries.setData((data.overlays && data.overlays.ema21) || []);
-    ema50Series.setData((data.overlays && data.overlays.ema50) || []);
-    ema200Series.setData((data.overlays && data.overlays.ema200) || []);
+    stSeries.setData((data.overlays && data.overlays.vwap) || []);
+    emaSeries.setData([]);
+    ema50Series.setData([]);
+    ema200Series.setData([]);
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
@@ -325,7 +325,7 @@ function render(state) {
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
     box.className = "cards";
-    box.innerHTML = '<div class="card">No open live positions. Bot waits for a 2R pullback setup.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Bot waits for a daily VWAP cross.</div>';
   } else {
     box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {
