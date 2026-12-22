@@ -28,6 +28,7 @@ class Signal:
     ema50: float
     ema200: float
     atr: float
+    size_scale: float = 1.0
 
     def as_dict(self) -> dict:
         return {
@@ -38,6 +39,7 @@ class Signal:
             "stop": round(self.stop, 8),
             "take": round(self.take, 8),
             "sl_pct": round(self.sl_pct * 100, 3),
+            "size_scale": round(self.size_scale, 4),
             "rr": self.rr,
             "trend_15m": self.trend_15m,
             "trend_1h": self.trend_1h,
@@ -88,6 +90,19 @@ def _clamp_stop(entry: float, raw_stop: float, side: str) -> tuple[float, float]
     if sl_pct > MAX_SL_PCT:
         return None
     return raw_stop, sl_pct
+
+
+def _long_stop(entry: float, raw_stop: float) -> tuple[float, float, float] | None:
+    """Keep a wide long stop, and shrink size so the dollar risk stays near a 1.25% stop."""
+    dist = abs(entry - raw_stop)
+    if entry <= 0 or raw_stop <= 0 or raw_stop >= entry:
+        return None
+    sl_pct = dist / entry
+    if sl_pct < MIN_SL_PCT:
+        sl_pct = MIN_SL_PCT
+        raw_stop = entry * (1 - sl_pct)
+    scale = 1.0 if sl_pct <= MAX_SL_PCT else MAX_SL_PCT / sl_pct
+    return raw_stop, sl_pct, scale
 
 
 def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict]) -> Signal:
@@ -154,17 +169,26 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict]) -> Signal:
     chase_short = (ema21_v - price) > 1.35 * atr_v
 
     if long_ok:
-        if chase_long and not touched_long:
-            return Signal(side="WAIT", reason="Uptrend, but price already extended — wait pullback", stop=0, take=0, sl_pct=0, **base)
-        if not (touched_long and price >= ema21_v):
+        pullback = touched_long and price >= ema21_v
+        prior_high = max(h[k] for k in range(max(0, i - 20), i)) if i > 0 else price
+        breakout = i >= 20 and price > prior_high and price >= ema21_v
+        if not pullback and not breakout:
+            if chase_long and not touched_long:
+                return Signal(side="WAIT", reason="Uptrend, but price already extended — wait pullback", stop=0, take=0, sl_pct=0, **base)
             return Signal(side="WAIT", reason="Uptrend aligned — wait EMA21 pullback close", stop=0, take=0, sl_pct=0, **base)
         raw_stop = min(st_v, price - 1.5 * atr_v)
-        clamped = _clamp_stop(price, raw_stop, "LONG")
-        if not clamped:
-            return Signal(side="WAIT", reason="Stop too wide — skip", stop=0, take=0, sl_pct=0, **base)
-        stop, sl_pct = clamped
+        sized = _long_stop(price, raw_stop)
+        if not sized:
+            return Signal(side="WAIT", reason="Long stop invalid — skip", stop=0, take=0, sl_pct=0, **base)
+        stop, sl_pct, scale = sized
         take = price + RR * (price - stop)
-        return Signal(side="LONG", reason="Supertrend UP + 1h trend + EMA21 pullback · target 2R", stop=stop, take=take, sl_pct=sl_pct, **base)
+        if pullback:
+            reason = "Supertrend UP + 1h trend + EMA21 pullback · target 2R"
+        else:
+            reason = "Supertrend UP + 1h trend + 15m breakout · target 2R"
+        if scale < 1:
+            reason += " · size reduced for wide stop"
+        return Signal(side="LONG", reason=reason, stop=stop, take=take, sl_pct=sl_pct, size_scale=scale, **base)
 
     if chase_short and not touched_short:
         return Signal(side="WAIT", reason="Downtrend, but price already extended — wait bounce", stop=0, take=0, sl_pct=0, **base)

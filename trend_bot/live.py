@@ -298,8 +298,12 @@ class LiveBook:
         sl_dist = abs(entry - stop)
         if sl_dist <= 0 or entry <= 0 or take <= 0 or self.wallet <= 0:
             return None
-        if self.available < self.margin_usdt:
-            self.last_error = "Available balance below $3 margin"
+        scale = float(signal.get("size_scale") or 1)
+        if side != "LONG" or scale <= 0 or scale > 1:
+            scale = 1.0
+        margin_needed = self.margin_usdt * scale
+        if self.available < margin_needed:
+            self.last_error = f"Available balance below ${margin_needed:.2f} margin"
             return None
         quote_volume = float(signal.get("quote_volume") or 0)
         if quote_volume < MIN_TRADE_QUOTE_VOLUME:
@@ -308,7 +312,7 @@ class LiveBook:
         if self.blocked_same_side(symbol, side):
             self.last_error = f"{symbol}: waiting for a fresh signal after the last close"
             return None
-        notional = self.margin_usdt * self.leverage
+        notional = self.margin_usdt * self.leverage * scale
         qty = notional / entry
         filters = self.client.filters(symbol)
         qty_s = _floor_step(qty, filters["step"])
@@ -349,7 +353,7 @@ class LiveBook:
             "stop": float(stop_s),
             "take": float(take_s),
             "qty": float(qty_s),
-            "margin": self.margin_usdt,
+            "margin": round(margin_needed, 4),
             "leverage": self.leverage,
             "risk_usdt": risk_usdt,
             "rr": float(signal.get("rr") or 2),

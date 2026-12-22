@@ -43,6 +43,26 @@ def test_rr_target_is_two():
     assert RR == 2.0
 
 
+def test_long_breakout_and_wide_stop_keep_risk_small():
+    from trend_bot.strategy import MAX_SL_PCT, _long_stop
+
+    stop, sl_pct, scale = _long_stop(100, 90)
+    assert sl_pct == 0.10
+    assert scale == MAX_SL_PCT / 0.10
+    assert stop == 90
+
+    bars_15 = _trend_bars(240, 100, 0.35)
+    bars_1h = _trend_bars(80, 100, 0.8, dt=3600)
+    # Last closed candle breaks the previous 20 highs.
+    bars_15[-2]["high"] = bars_15[-2]["close"] + 0.2
+    bars_15[-2]["close"] = bars_15[-2]["close"] + 4
+    bars_15[-2]["high"] = bars_15[-2]["close"] + 0.2
+    sig = analyze("BTCUSDT", bars_15, bars_1h)
+    assert sig.side == "LONG"
+    assert "breakout" in sig.reason or "pullback" in sig.reason
+    assert sig.size_scale <= 1
+
+
 def test_paper_book_hits_take_profit_near_two_r(tmp_path):
     book = PaperBook(tmp_path / "paper.json", capital=300, risk_pct=0.5, leverage=3)
     opened = book.open_trade(
