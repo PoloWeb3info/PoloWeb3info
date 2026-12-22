@@ -1,7 +1,8 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries, stSeries, emaSeries;
+let chart, candleSeries, stSeries, emaSeries, ema50Series, ema200Series;
+let levelLines = [];
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -118,6 +119,28 @@ function ensureChart() {
   });
   stSeries = chart.addLineSeries({ color: "#f0c14b", lineWidth: 2 });
   emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1 });
+  ema50Series = chart.addLineSeries({ color: "#c084fc", lineWidth: 1 });
+  ema200Series = chart.addLineSeries({ color: "#94a3b8", lineWidth: 1 });
+}
+
+function clearLevelLines() {
+  levelLines.forEach((line) => {
+    try { candleSeries.removePriceLine(line); } catch (err) {}
+  });
+  levelLines = [];
+}
+
+function addLevelLine(price, color, title) {
+  const value = Number(price || 0);
+  if (!candleSeries || !(value > 0)) return;
+  levelLines.push(candleSeries.createPriceLine({
+    price: value,
+    color,
+    lineWidth: 1,
+    lineStyle: 2,
+    axisLabelVisible: true,
+    title,
+  }));
 }
 
 async function loadChart(symbol, fit) {
@@ -139,6 +162,9 @@ async function loadChart(symbol, fit) {
     candleSeries.setData([]);
     stSeries.setData([]);
     emaSeries.setData([]);
+    ema50Series.setData([]);
+    ema200Series.setData([]);
+    clearLevelLines();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
@@ -152,17 +178,28 @@ async function loadChart(symbol, fit) {
     candleSeries.applyOptions({ priceFormat: fmt });
     stSeries.applyOptions({ priceFormat: fmt });
     emaSeries.applyOptions({ priceFormat: fmt });
+    ema50Series.applyOptions({ priceFormat: fmt });
+    ema200Series.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
     stSeries.setData((data.overlays && data.overlays.supertrend) || []);
     emaSeries.setData((data.overlays && data.overlays.ema21) || []);
+    ema50Series.setData((data.overlays && data.overlays.ema50) || []);
+    ema200Series.setData((data.overlays && data.overlays.ema200) || []);
+    clearLevelLines();
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
     $("chartSig").className = sig.old_signal ? "old-why" : "muted";
     const pos = data.position;
     if (pos) {
+      addLevelLine(pos.entry, "#6cb6ff", "ENTRY");
+      addLevelLine(pos.stop, "#ff6b7a", "SL");
+      addLevelLine(pos.take, "#3dd68c", "TP");
       $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
+      addLevelLine(sig.entry, "#6cb6ff", "ENTRY");
+      addLevelLine(sig.stop, "#ff6b7a", "SL");
+      addLevelLine(sig.take, "#3dd68c", "TP");
       $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
     } else {
       $("levels").textContent = sig.reason || "No setup";
