@@ -236,9 +236,18 @@ class LiveBook:
                     self.state["closed"].append(still_closed)
                     continue
                 amt = float(row.get("positionAmt") or 0)
+                exchange_entry = float(row.get("entryPrice") or 0)
+                if exchange_entry > 0:
+                    pos["entry"] = exchange_entry
                 pos["mark"] = float(row.get("markPrice") or pos["entry"])
                 pos["qty"] = abs(amt)
                 pos["unrealized"] = float(row.get("unRealizedProfit") or 0)
+                lev = float(row.get("leverage") or pos.get("leverage") or self.leverage or 10)
+                pos["leverage"] = lev
+                notional = abs(float(row.get("notional") or 0))
+                if notional <= 0 and pos["mark"]:
+                    notional = abs(amt) * float(pos["mark"])
+                pos["margin"] = (notional / lev) if lev else float(pos.get("margin") or self.margin_usdt)
                 still.append(pos)
             self.state["open"] = still
             self.state["closed"] = self.state["closed"][-400:]

@@ -296,7 +296,9 @@ function render(state) {
       const pnlEl = el.querySelector(".pos-pnl");
       if (pnlEl) {
         const u = Number(p.unrealized || 0);
-        const margin = Number(p.margin || state.margin_usdt || 3) || 3;
+        const lev = Number(p.leverage || state.leverage || 10) || 10;
+        const basis = Math.abs(Number(p.entry || 0) * Number(p.qty || 0)) / lev;
+        const margin = basis || Number(p.margin || state.margin_usdt || 3) || 3;
         const roe = (u / margin) * 100;
         const roeSign = roe > 0 ? "+" : "";
         pnlEl.className = "pos-pnl " + pnlClass(u);
