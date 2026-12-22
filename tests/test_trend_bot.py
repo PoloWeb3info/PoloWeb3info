@@ -109,6 +109,42 @@ def test_live_book_allows_six_open_trades(tmp_path):
     assert book.leverage == 10
 
 
+def test_sync_marks_updates_exchange_pnl_without_closing(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    book.client = type("Client", (), {})()
+    book.state["open"] = [{
+        "symbol": "ARBUSDT",
+        "side": "SHORT",
+        "entry": 1.0,
+        "mark": 1.0,
+        "qty": 10,
+        "unrealized": 0.0,
+    }]
+
+    def positions():
+        return [{
+            "symbol": "ARBUSDT",
+            "positionAmt": "-10",
+            "entryPrice": "1.02",
+            "markPrice": "1.01",
+            "unRealizedProfit": "0.1",
+        }]
+
+    book.client.positions = positions
+    assert book.sync_marks() is True
+    pos = book.snapshot()["open"][0]
+    assert pos["entry"] == 1.02
+    assert pos["mark"] == 1.01
+    assert pos["unrealized"] == 0.1
+    assert book.snapshot()["unrealized"] == 0.1
+
+    book.client.positions = lambda: []
+    assert book.sync_marks() is False
+    assert len(book.snapshot()["open"]) == 1
+
+
 def test_reverse_only_when_signal_is_opposite():
     from trend_bot.engine import should_reverse
 

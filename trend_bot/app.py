@@ -173,8 +173,14 @@ def widget_feed(key: str = "") -> JSONResponse:
     expected = _widget_key()
     if not key or len(key) != len(expected) or not hmac.compare_digest(key, expected):
         return JSONResponse({"ok": False, "error": "widget key required"}, status_code=401)
-    snap = engine.state()
-    holds = {row.get("symbol"): row.get("hold") or "" for row in snap.get("signals") or []}
+    if engine.book.ready():
+        try:
+            engine.refresh_marks()
+        except Exception as exc:
+            engine.last_error = str(exc)
+    snap = engine.book.snapshot()
+    with engine.lock:
+        holds = {row.get("symbol"): row.get("hold") or "" for row in engine.signals}
     positions = []
     for pos in snap.get("open") or []:
         positions.append(

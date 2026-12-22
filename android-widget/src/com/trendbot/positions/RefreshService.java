@@ -129,6 +129,7 @@ public class RefreshService extends Service {
         public void run() {
             try {
                 PositionsWidget.refreshNow(service);
+            } catch (RuntimeException ignored) {
             } finally {
                 service.busy.set(false);
             }

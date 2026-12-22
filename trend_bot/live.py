@@ -253,6 +253,27 @@ class LiveBook:
             self.state["closed"] = self.state["closed"][-400:]
             self.save()
 
+    def sync_marks(self) -> bool:
+        """Refresh mark price and unrealized PnL. False means a full sync should close or adopt positions."""
+        if not self.client:
+            return True
+        live_rows = {str(r.get("symbol")): r for r in self.client.positions()}
+        with self.lock:
+            opened = self.state["open"]
+            if len(live_rows) != len(opened):
+                return False
+            for pos in opened:
+                row = live_rows.get(pos["symbol"])
+                if not row:
+                    return False
+                exchange_entry = float(row.get("entryPrice") or 0)
+                if exchange_entry > 0:
+                    pos["entry"] = exchange_entry
+                pos["mark"] = float(row.get("markPrice") or pos.get("mark") or pos["entry"])
+                pos["qty"] = abs(float(row.get("positionAmt") or 0))
+                pos["unrealized"] = float(row.get("unRealizedProfit") or 0)
+        return True
+
     def open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0, replace: bool = False) -> dict | None:
         max_open = self.max_open if max_open is None else max_open
         if not self.client:

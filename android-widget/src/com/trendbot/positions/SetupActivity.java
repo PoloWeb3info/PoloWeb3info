@@ -25,6 +25,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 public class SetupActivity extends Activity {
+    private int widgetId = AppWidgetManager.INVALID_APPWIDGET_ID;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -37,10 +39,17 @@ public class SetupActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 9);
         }
+        widgetId = getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
+        if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) setResult(RESULT_CANCELED);
         if (!PositionsWidget.key(this).isEmpty()) {
             status.setText("Already logged in. Refreshing positions…");
             RefreshService.start(this);
             loadPositions(status, positions);
+            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                finishConfigure();
+            } else {
+                askUnrestrictedBattery();
+            }
         }
         save.setOnClickListener(v -> {
             status.setText("Logging in…");
@@ -54,8 +63,12 @@ public class SetupActivity extends Activity {
                         pass.setText("");
                         status.setText("Logged in. Widget updates every 2 seconds.");
                         RefreshService.start(SetupActivity.this);
-                        askUnrestrictedBattery();
                         refreshWidget();
+                        if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                            finishConfigure();
+                        } else {
+                            askUnrestrictedBattery();
+                        }
                     });
                     loadPositions(status, positions);
                 } catch (Exception exc) {
@@ -63,6 +76,14 @@ public class SetupActivity extends Activity {
                 }
             }).start();
         });
+    }
+
+    private void finishConfigure() {
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return;
+        Intent result = new Intent();
+        result.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
+        setResult(RESULT_OK, result);
+        finish();
     }
 
     private void askUnrestrictedBattery() {

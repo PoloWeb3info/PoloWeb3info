@@ -51,6 +51,7 @@ class Engine:
         self.scan_sec = 4
         self.auto_trade = True
         self._sync_at = 0.0
+        self._marks_at = 0.0
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -202,6 +203,16 @@ class Engine:
             return
         self.book.sync()
         self._sync_at = now
+
+    def refresh_marks(self) -> None:
+        if not self.book.ready():
+            return
+        now = time.time()
+        if now - self._marks_at < 0.8:
+            return
+        if not self.book.sync_marks():
+            self._sync_book(force=True)
+        self._marks_at = time.time()
 
     def chart(self, symbol: str, interval: str = "15m") -> dict:
         allowed = {"1m", "5m", "15m", "1h", "4h"}
