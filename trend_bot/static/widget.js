@@ -75,14 +75,12 @@ async function loadWidgetSetup() {
   const data = await res.json();
   const key = data.key || "";
   $("widgetKey").textContent = key || "—";
-  $("copyScript").onclick = async () => {
-    const src = await fetch("/static/positions-widget.js?v=1").then((r) => r.text());
-    const script = src.replace('const KEY = "PASTE_WIDGET_KEY";', 'const KEY = "' + key + '";');
+  $("copyKey").onclick = async () => {
     try {
-      await navigator.clipboard.writeText(script);
-      $("copyScript").textContent = "Copied";
+      await navigator.clipboard.writeText(key);
+      $("copyKey").textContent = "Copied";
     } catch (err) {
-      $("copyScript").textContent = "Copy failed";
+      $("copyKey").textContent = "Copy failed";
     }
   };
 }

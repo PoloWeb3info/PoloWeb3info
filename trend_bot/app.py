@@ -89,7 +89,7 @@ async def _auth_gate(request: Request, call_next):
     open_paths = (
         path.startswith("/static")
         or path.startswith("/api/logo/")
-        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/api/health", "/api/login", "/api/widget"}
+        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/positions-widget.apk", "/api/health", "/api/login", "/api/widget"}
     )
     if open_paths or _authed(request):
         return await call_next(request)
@@ -110,6 +110,11 @@ def widget() -> FileResponse:
 @app.get("/manifest.webmanifest")
 def manifest() -> FileResponse:
     return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/positions-widget.apk")
+def widget_apk() -> FileResponse:
+    return FileResponse(STATIC / "positions-widget.apk", media_type="application/vnd.android.package-archive", filename="positions-widget.apk")
 
 
 @app.get("/api/health")
