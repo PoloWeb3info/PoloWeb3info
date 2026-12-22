@@ -145,6 +145,30 @@ def test_sync_marks_updates_exchange_pnl_without_closing(tmp_path):
     assert len(book.snapshot()["open"]) == 1
 
 
+def test_closed_signal_cannot_reenter_until_setup_resets(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    book.state["closed"] = [{
+        "symbol": "BCHUSDT",
+        "side": "SHORT",
+        "why": "EXCHANGE",
+        "closed_at": 1,
+    }]
+    book.seed_reentry_blocks()
+    assert book.blocked_same_side("BCHUSDT", "SHORT") is True
+    book.note_signal("BCHUSDT", "SHORT")
+    assert book.blocked_same_side("BCHUSDT", "SHORT") is True
+    book.note_signal("BCHUSDT", "WAIT")
+    assert book.blocked_same_side("BCHUSDT", "SHORT") is False
+
+    book.state["open"] = [{"symbol": "ADAUSDT", "side": "SHORT", "entry": 1, "qty": 1, "mark": 1}]
+    book._block_reentry(book.state["open"][0], "MANUAL")
+    assert book.blocked_same_side("ADAUSDT", "SHORT") is True
+    book.note_signal("ADAUSDT", "LONG")
+    assert book.blocked_same_side("ADAUSDT", "SHORT") is False
+
+
 def test_reverse_only_when_signal_is_opposite():
     from trend_bot.engine import should_reverse
 

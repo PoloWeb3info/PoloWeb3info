@@ -174,7 +174,7 @@ class LiveBook:
         self.last_error = ""
         self.wallet = 0.0
         self.available = 0.0
-        self.state = {"open": [], "closed": [], "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
+        self.state = {"open": [], "closed": [], "reentry_block": {}, "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
             try:
@@ -234,6 +234,7 @@ class LiveBook:
                     px = float(pos.get("mark") or pos["entry"])
                     still_closed = self._close_locked(pos, px, "EXCHANGE")
                     self.state["closed"].append(still_closed)
+                    self._block_reentry(pos, "EXCHANGE")
                     continue
                 amt = float(row.get("positionAmt") or 0)
                 exchange_entry = float(row.get("entryPrice") or 0)
@@ -303,6 +304,9 @@ class LiveBook:
         quote_volume = float(signal.get("quote_volume") or 0)
         if quote_volume < MIN_TRADE_QUOTE_VOLUME:
             self.last_error = f"{symbol}: 24h volume below 10M, trade skipped"
+            return None
+        if self.blocked_same_side(symbol, side):
+            self.last_error = f"{symbol}: waiting for a fresh signal after the last close"
             return None
         notional = self.margin_usdt * self.leverage
         qty = notional / entry
@@ -392,6 +396,7 @@ class LiveBook:
             rec = self._close_locked(pos, px, why)
             self.state["open"] = [p for p in self.state["open"] if p["symbol"] != symbol]
             self.state["closed"].append(rec)
+            self._block_reentry(pos, why)
             self.save()
         return rec
 
@@ -418,6 +423,55 @@ class LiveBook:
         if not opened:
             self.last_error = f"{symbol}: closed the old trade, but the reverse entry failed ({self.last_error})"
         return opened
+
+    def seed_reentry_blocks(self) -> None:
+        """After a restart, keep the last closed side blocked until a fresh signal appears."""
+        with self.lock:
+            if self.state.get("reentry_seeded"):
+                return
+            blocks = dict(self.state.get("reentry_block") or {})
+            open_syms = {p.get("symbol") for p in self.state.get("open") or []}
+            latest = {}
+            for trade in self.state.get("closed") or []:
+                symbol = trade.get("symbol")
+                if symbol:
+                    latest[symbol] = trade
+            for symbol, trade in latest.items():
+                if symbol in open_syms or symbol in blocks:
+                    continue
+                side = trade.get("side")
+                if side in {"LONG", "SHORT"}:
+                    blocks[symbol] = {
+                        "side": side,
+                        "closed_at": trade.get("closed_at"),
+                        "why": trade.get("why") or "",
+                    }
+            self.state["reentry_block"] = blocks
+            self.state["reentry_seeded"] = True
+            self.save()
+
+    def blocked_same_side(self, symbol: str, side: str) -> bool:
+        block = (self.state.get("reentry_block") or {}).get(symbol) or {}
+        return block.get("side") == side and side in {"LONG", "SHORT"}
+
+    def note_signal(self, symbol: str, side: str) -> None:
+        """Clear the block once the old setup ends or the opposite signal appears."""
+        with self.lock:
+            blocks = self.state.setdefault("reentry_block", {})
+            block = blocks.get(symbol)
+            if not block:
+                return
+            if side == "WAIT" or (side in {"LONG", "SHORT"} and side != block.get("side")):
+                blocks.pop(symbol, None)
+                self.save()
+
+    def _block_reentry(self, pos: dict, why: str) -> None:
+        blocks = self.state.setdefault("reentry_block", {})
+        blocks[pos["symbol"]] = {
+            "side": pos.get("side"),
+            "closed_at": int(time.time()),
+            "why": why,
+        }
 
     def _close_locked(self, pos: dict, px: float, why: str) -> dict:
         qty = float(pos["qty"])

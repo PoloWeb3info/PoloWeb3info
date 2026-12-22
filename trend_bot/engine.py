@@ -81,6 +81,7 @@ class Engine:
         if self.running:
             return
         self.running = True
+        self.book.seed_reentry_blocks()
         self.thread = threading.Thread(target=self._loop, name="trend-bot", daemon=True)
         self.thread.start()
 
@@ -146,6 +147,10 @@ class Engine:
                         signals.append({**old, **row, "stale": True})
         order = {row["symbol"]: i for i, row in enumerate(uni)}
         signals.sort(key=lambda s: order.get(s["symbol"], 99))
+        if self.book.ready():
+            for s in signals:
+                if not s.get("stale"):
+                    self.book.note_signal(s["symbol"], str(s.get("side") or "WAIT"))
         if self.book.ready() and self.auto_trade:
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             for s in signals:
@@ -164,7 +169,13 @@ class Engine:
                     except Exception as exc:
                         self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
-            ready = [s for s in signals if s["side"] in {"LONG", "SHORT"} and s["symbol"] not in open_side]
+            ready = [
+                s for s in signals
+                if s["side"] in {"LONG", "SHORT"}
+                and s["symbol"] not in open_side
+                and not s.get("stale")
+                and not self.book.blocked_same_side(s["symbol"], s["side"])
+            ]
             ready.sort(key=lambda s: abs(float(s.get("change_pct") or 0)))
             for s in ready:
                 try:
@@ -187,6 +198,9 @@ class Engine:
             else:
                 s["hold"] = "HOLD"
                 s["hold_reason"] = "Trend not confirmed yet"
+            if not side and self.book.blocked_same_side(s["symbol"], str(s.get("side") or "")):
+                s["blocked"] = True
+                s["reason"] = "Closed already. Waiting for a fresh signal."
         with self.lock:
             self.universe = uni
             self.signals = signals
