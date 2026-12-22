@@ -69,21 +69,7 @@ function render(state) {
   }).join("");
 }
 
-async function loadWidgetSetup() {
-  const res = await fetch("/api/widget-link", { headers: headers(), credentials: "same-origin" });
-  if (!res.ok) return;
-  const data = await res.json();
-  const key = data.key || "";
-  $("widgetKey").textContent = key || "—";
-  $("copyKey").onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(key);
-      $("copyKey").textContent = "Copied";
-    } catch (err) {
-      $("copyKey").textContent = "Copy failed";
-    }
-  };
-}
+async function loadWidgetSetup() {}
 
 async function refresh() {
   const res = await fetch("/api/state", { headers: headers(), credentials: "same-origin" });

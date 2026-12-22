@@ -86,14 +86,16 @@ public class PositionsWidget extends AppWidgetProvider {
                 views.setOnClickPendingIntent(R.id.widget_root, tap);
                 if (textKey.isEmpty()) {
                     views.setTextViewText(R.id.total, "Open PnL");
-                    views.setTextViewText(R.id.meta, "Open the app and paste the widget key");
+                    views.setTextViewText(R.id.meta, "Open Positions and log in");
                     clearLines(views);
                 } else {
                     try {
                         JSONObject data = fetch(textKey);
                         paint(views, data);
                     } catch (Exception exc) {
-                        views.setTextViewText(R.id.meta, "Update failed");
+                        views.setTextViewText(R.id.total, "Open PnL");
+                        views.setTextViewText(R.id.meta, "Login expired. Open Positions and log in.");
+                        clearLines(views);
                     }
                 }
                 AppWidgetManager manager = AppWidgetManager.getInstance(context);
@@ -105,11 +107,13 @@ public class PositionsWidget extends AppWidgetProvider {
         }).start();
     }
 
-    private static JSONObject fetch(String key) throws Exception {
+    static JSONObject fetch(String key) throws Exception {
         String url = "http://165.245.183.179/api/widget?key=" + URLEncoder.encode(key, "UTF-8");
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(8000);
         conn.setReadTimeout(8000);
+        int code = conn.getResponseCode();
+        if (code != 200) throw new RuntimeException("widget http " + code);
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
             StringBuilder body = new StringBuilder();
             String line;
@@ -145,7 +149,7 @@ public class PositionsWidget extends AppWidgetProvider {
         for (int id : LINES) views.setTextViewText(id, "");
     }
 
-    private static String money(double value) {
+    static String money(double value) {
         String sign = value > 0 ? "+" : value < 0 ? "-" : "";
         return sign + "$" + String.format(Locale.US, "%.3f", Math.abs(value));
     }
