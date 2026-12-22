@@ -100,6 +100,15 @@ def test_logo_asset_names_and_fallback(tmp_path):
     assert b"NOLO" in data
 
 
+def test_live_book_allows_ten_open_trades(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    assert book.max_open == 10
+    assert book.margin_usdt == 3
+    assert book.leverage == 10
+
+
 def test_reverse_only_when_signal_is_opposite():
     from trend_bot.engine import should_reverse
 

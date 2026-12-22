@@ -162,7 +162,7 @@ class LiveBook:
         risk_pct: float = 0.5,
         leverage: float = 10.0,
         margin_usdt: float = 3.0,
-        max_open: int = 5,
+        max_open: int = 10,
     ) -> None:
         self.path = path
         self.risk_pct = risk_pct
