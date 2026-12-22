@@ -162,9 +162,7 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .lg-e21 { color: #6ea8ff; }
 .lg-e50 { color: #c084fc; }
 .lg-e200 { color: #94a3b8; }
-.lg-entry { color: #6cb6ff; }
-.lg-sl { color: #ff6b7a; }
-.lg-tp { color: #3dd68c; }
+.lg-arrow { color: #e8eefc; }
 .cards { display: grid; gap: 8px; }
 .card { padding: 14px; }
 .pos-board { display: grid; gap: 8px; }
