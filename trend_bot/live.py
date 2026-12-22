@@ -174,7 +174,7 @@ class LiveBook:
         self.last_error = ""
         self.wallet = 0.0
         self.available = 0.0
-        self.state = {"open": [], "closed": [], "reentry_block": {}, "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
+        self.state = {"open": [], "closed": [], "reentry_block": {}, "signal_seen": {}, "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
             try:
@@ -477,6 +477,33 @@ class LiveBook:
             if side == "WAIT" or (side in {"LONG", "SHORT"} and side != block.get("side")):
                 blocks.pop(symbol, None)
                 self.save()
+
+    def signals_seeded(self) -> bool:
+        return bool(self.state.get("signal_seen_ready"))
+
+    def is_new_signal(self, symbol: str, side: str) -> bool:
+        """True only on the scan where this side first appears. A signal already showing is old."""
+        if side not in {"LONG", "SHORT"}:
+            return False
+        if not self.state.get("signal_seen_ready"):
+            return False
+        previous = (self.state.get("signal_seen") or {}).get(symbol)
+        return previous != side
+
+    def remember_signals(self, rows: list[dict]) -> None:
+        """Store the latest side. The first scan after deploy only records, it does not chase old signals."""
+        with self.lock:
+            seen = dict(self.state.get("signal_seen") or {})
+            for row in rows:
+                if row.get("stale"):
+                    continue
+                symbol = str(row.get("symbol") or "")
+                side = str(row.get("side") or "WAIT")
+                if symbol:
+                    seen[symbol] = side
+            self.state["signal_seen"] = seen
+            self.state["signal_seen_ready"] = True
+            self.save()
 
     def _block_reentry(self, pos: dict, why: str) -> None:
         blocks = self.state.setdefault("reentry_block", {})

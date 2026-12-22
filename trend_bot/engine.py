@@ -155,6 +155,10 @@ class Engine:
             for s in signals:
                 if not s.get("stale"):
                     self.book.note_signal(s["symbol"], str(s.get("side") or "WAIT"))
+        seeded = self.book.signals_seeded() if self.book.ready() else False
+        for s in signals:
+            side = str(s.get("side") or "WAIT")
+            s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             for s in signals:
@@ -175,7 +179,8 @@ class Engine:
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
-                if s["side"] in {"LONG", "SHORT"}
+                if s.get("fresh")
+                and s["side"] in {"LONG", "SHORT"}
                 and s["symbol"] not in open_side
                 and not s.get("stale")
                 and not self.book.blocked_same_side(s["symbol"], s["side"])
@@ -186,6 +191,8 @@ class Engine:
                     self.book.open_trade(s)
                 except Exception as exc:
                     self.last_error = str(exc)
+        if self.book.ready():
+            self.book.remember_signals(signals)
         held_now = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
         for s in signals:
             side = held_now.get(s["symbol"])
@@ -202,9 +209,14 @@ class Engine:
             else:
                 s["hold"] = "HOLD"
                 s["hold_reason"] = "Trend not confirmed yet"
-            if not side and self.book.blocked_same_side(s["symbol"], str(s.get("side") or "")):
+            signal_side = str(s.get("side") or "")
+            if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
                 s["reason"] = "Closed already. Waiting for a fresh signal."
+            elif not side and signal_side in {"LONG", "SHORT"} and not s.get("fresh") and not s.get("stale"):
+                s["blocked"] = True
+                s["old_signal"] = True
+                s["reason"] = "Old signal. Trade only when a new signal appears."
         with self.lock:
             self.universe = uni
             self.signals = signals
@@ -242,6 +254,10 @@ class Engine:
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
         live = analyze(symbol, b15, b1h).as_dict()
         sig = {**cached, **live, "symbol": symbol}
+        if cached.get("old_signal") and live.get("side") == cached.get("side"):
+            sig["old_signal"] = True
+            sig["blocked"] = True
+            sig["reason"] = "Old signal. Trade only when a new signal appears."
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         return {
             "symbol": symbol,

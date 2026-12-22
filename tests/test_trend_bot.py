@@ -230,6 +230,27 @@ def test_closed_signal_cannot_reenter_until_setup_resets(tmp_path):
     assert book.blocked_same_side("ADAUSDT", "SHORT") is False
 
 
+def test_only_a_new_signal_can_open(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    book.remember_signals([
+        {"symbol": "SKYAIUSDT", "side": "LONG"},
+        {"symbol": "HOMEUSDT", "side": "WAIT"},
+    ])
+    assert book.is_new_signal("SKYAIUSDT", "LONG") is False
+    assert book.is_new_signal("HOMEUSDT", "LONG") is True
+    book.remember_signals([{"symbol": "HOMEUSDT", "side": "LONG"}])
+    assert book.is_new_signal("HOMEUSDT", "LONG") is False
+    book.remember_signals([{"symbol": "HOMEUSDT", "side": "WAIT"}])
+    assert book.is_new_signal("HOMEUSDT", "LONG") is True
+
+    fresh = LiveBook(tmp_path / "fresh.json")
+    assert fresh.is_new_signal("SKYAIUSDT", "LONG") is False
+    fresh.remember_signals([{"symbol": "SKYAIUSDT", "side": "LONG"}])
+    assert fresh.is_new_signal("SKYAIUSDT", "LONG") is False
+
+
 def test_trade_priority_prefers_higher_volume():
     from trend_bot.engine import signal_volume
 
