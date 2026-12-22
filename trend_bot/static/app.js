@@ -39,7 +39,7 @@ function money(n) {
 function pnlMoney(n) {
   const v = Number(n || 0);
   const sign = v > 0 ? "+" : v < 0 ? "-" : "";
-  return sign + "$" + Math.abs(v).toFixed(2);
+  return sign + "$" + Math.abs(v).toFixed(3);
 }
 
 function pnlClass(n) {
