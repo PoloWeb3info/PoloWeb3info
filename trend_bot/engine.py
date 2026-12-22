@@ -158,7 +158,7 @@ class Engine:
         if not self.book.ready():
             return
         now = time.time()
-        if not force and now - self._sync_at < 2:
+        if not force and now - self._sync_at < 1:
             return
         self.book.sync()
         self._sync_at = now

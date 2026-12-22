@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Trend Bot · Binance Futures</title>
-  <link rel="stylesheet" href="/static/app.css?v=8" />
+  <link rel="stylesheet" href="/static/app.css?v=9" />
 </head>
 <body>
   <div id="login" class="login">
@@ -26,6 +26,7 @@
       <div class="kpis">
         <div><span>Equity</span><strong id="eq">—</strong></div>
         <div><span>Open</span><strong id="openN">—</strong></div>
+        <div><span>Open PnL</span><strong id="openPnl">—</strong></div>
         <div><span>Win rate</span><strong id="wr">—</strong></div>
         <div><span>Profit factor</span><strong id="pf">—</strong></div>
         <div><span>Avg R</span><strong id="avgR">—</strong></div>
@@ -85,7 +86,7 @@
     </section>
 
     <section id="tab-positions" class="panel hidden">
-      <h2>Open positions</h2>
+      <h2>Open positions <span id="posPnl" class="muted"></span></h2>
       <div id="posBox" class="cards"></div>
     </section>
 
@@ -117,6 +118,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=20"></script>
+  <script src="/static/app.js?v=21"></script>
 </body>
 </html>

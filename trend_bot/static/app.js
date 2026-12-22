@@ -36,6 +36,19 @@ function money(n) {
   return "$" + v.toFixed(2);
 }
 
+function pnlMoney(n) {
+  const v = Number(n || 0);
+  const sign = v > 0 ? "+" : v < 0 ? "-" : "";
+  return sign + "$" + Math.abs(v).toFixed(2);
+}
+
+function pnlClass(n) {
+  const v = Number(n || 0);
+  if (v > 0) return "long";
+  if (v < 0) return "short";
+  return "wait";
+}
+
 function px(n) {
   const v = Number(n || 0);
   if (!v) return "—";
@@ -159,6 +172,11 @@ async function loadChart(symbol, fit) {
 function render(state) {
   $("eq").textContent = money(state.equity);
   $("openN").textContent = String((state.open || []).length);
+  const openPnl = Number(state.unrealized || 0);
+  $("openPnl").textContent = pnlMoney(openPnl);
+  $("openPnl").className = pnlClass(openPnl);
+  $("posPnl").textContent = (state.open || []).length ? "· live " + pnlMoney(openPnl) : "";
+  $("posPnl").className = "muted " + pnlClass(openPnl);
   const st = state.stats || {};
   $("wr").textContent = (st.win_rate || 0) + "%";
   $("pf").textContent = String(st.profit_factor || 0);
@@ -176,6 +194,8 @@ function render(state) {
 
   const rows = $("rows");
   const signals = state.signals || [];
+  const openBySym = {};
+  (state.open || []).forEach((p) => { openBySym[p.symbol] = p; });
   const symbols = signals.map((s) => s.symbol).join(",");
   if (rows.dataset.symbols !== symbols) {
     rows.innerHTML = "";
@@ -183,8 +203,7 @@ function render(state) {
     signals.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
-      const held = s.bucket === "OPEN" ? ' <span class="open-tag">OPEN</span>' : "";
-      tr.innerHTML = `<td>${pairHtml(s.symbol)}${held}</td><td></td><td></td><td></td><td></td>`;
+      tr.innerHTML = `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
@@ -192,9 +211,22 @@ function render(state) {
     const tr = rows.children[i];
     if (!tr) return;
     const pct = Number(s.change_pct || 0);
+    const held = openBySym[s.symbol];
     tr.classList.toggle("gainer", s.bucket === "GAINER");
     tr.classList.toggle("loser", s.bucket === "LOSER");
-    tr.classList.toggle("open-pair", s.bucket === "OPEN");
+    tr.classList.toggle("open-pair", Boolean(held) || s.bucket === "OPEN");
+    const tag = tr.querySelector(".open-tag");
+    const rowPnl = tr.querySelector(".row-pnl");
+    if (tag) tag.textContent = held || s.bucket === "OPEN" ? " OPEN" : "";
+    if (rowPnl) {
+      if (held) {
+        rowPnl.className = "row-pnl " + pnlClass(held.unrealized);
+        rowPnl.textContent = pnlMoney(held.unrealized);
+      } else {
+        rowPnl.className = "row-pnl";
+        rowPnl.textContent = "";
+      }
+    }
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
@@ -205,23 +237,50 @@ function render(state) {
   });
 
   const box = $("posBox");
-  box.innerHTML = "";
+  const openSyms = (state.open || []).map((p) => p.symbol).join(",");
   if (!(state.open || []).length) {
+    box.dataset.symbols = "";
     box.innerHTML = '<div class="card">No open live positions. Bot waits for a 2R pullback setup.</div>';
   } else {
+    if (box.dataset.symbols !== openSyms) {
+      box.innerHTML = "";
+      box.dataset.symbols = openSyms;
+      state.open.forEach((p) => {
+        const el = document.createElement("div");
+        el.className = "card";
+        el.dataset.symbol = p.symbol;
+        el.innerHTML = `<div>${pairHtml(p.symbol)} <span class="${sideClass(p.side)} pos-side">${p.side}</span>
+          <div class="muted pos-meta"></div>
+          <div class="pos-pnl"></div></div>
+          <button data-close="${p.symbol}">Close</button>`;
+        box.appendChild(el);
+      });
+      box.querySelectorAll("button[data-close]").forEach((btn) => {
+        btn.onclick = async () => {
+          await api("/api/close", { method: "POST", body: JSON.stringify({ symbol: btn.dataset.close }) });
+          refresh();
+        };
+      });
+    }
     state.open.forEach((p) => {
-      const el = document.createElement("div");
-      el.className = "card";
-      el.innerHTML = `<div>${pairHtml(p.symbol)} <span class="${sideClass(p.side)}">${p.side}</span>
-        <div class="muted">entry ${px(p.entry)} · SL ${px(p.stop)} · TP ${px(p.take)}</div></div>
-        <button data-close="${p.symbol}">Close</button>`;
-      box.appendChild(el);
-    });
-    box.querySelectorAll("button[data-close]").forEach((btn) => {
-      btn.onclick = async () => {
-        await api("/api/close", { method: "POST", body: JSON.stringify({ symbol: btn.dataset.close }) });
-        refresh();
-      };
+      const el = box.querySelector(`.card[data-symbol="${p.symbol}"]`);
+      if (!el) return;
+      const side = el.querySelector(".pos-side");
+      if (side) {
+        side.className = sideClass(p.side) + " pos-side";
+        side.textContent = p.side;
+      }
+      const meta = el.querySelector(".pos-meta");
+      if (meta) meta.textContent = `entry ${px(p.entry)} · mark ${px(p.mark)} · SL ${px(p.stop)} · TP ${px(p.take)}`;
+      const pnlEl = el.querySelector(".pos-pnl");
+      if (pnlEl) {
+        const u = Number(p.unrealized || 0);
+        const margin = Number(p.margin || state.margin_usdt || 3) || 3;
+        const roe = (u / margin) * 100;
+        const roeSign = roe > 0 ? "+" : "";
+        pnlEl.className = "pos-pnl " + pnlClass(u);
+        pnlEl.textContent = `${pnlMoney(u)}  (${roeSign}${roe.toFixed(1)}%)`;
+      }
     });
   }
 
@@ -362,4 +421,4 @@ setInterval(() => {
 
 setInterval(() => {
   if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});
-}, 2000);
+}, 1000);

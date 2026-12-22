@@ -108,6 +108,10 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .levels { color: var(--muted); font-size: 13px; }
 .cards { display: grid; gap: 10px; }
 .card { padding: 14px; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.pos-pnl { font-size: 18px; font-weight: 800; margin-top: 6px; }
+.row-pnl { margin-left: 6px; font-size: 12px; font-weight: 800; }
+#openPnl.long, #posPnl.long { color: var(--green); }
+#openPnl.short, #posPnl.short { color: var(--red); }
 @media (max-width: 960px) {
   .split { grid-template-columns: 1fr; }
   #chart { height: 320px; }
