@@ -1,6 +1,6 @@
-"""Daily VWAP cross on the last closed 5m candle.
+"""Daily VWAP cross on the last closed 15m candle.
 
-The 5m close must finish at least 0.10% beyond VWAP. A forming candle is ignored.
+The 15m close must finish at least 0.10% beyond VWAP. A forming candle is ignored.
 Stop uses 15m ATR, 1.5 times, target 1R.
 """
 
@@ -173,9 +173,9 @@ def _cross_signal(symbol: str, bars: list[dict], price: float, atr_v: float | No
         return _wait(symbol, "Stop wider than 1.25% — skip", price, float(vwap_now), float(atr_v))
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 5m close · target 1R"
+        "Daily VWAP cross up · 15m close · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 5m close · target 1R"
+        else "Daily VWAP cross down · 15m close · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -226,9 +226,9 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
         return _wait(symbol, "Stop wider than 1.25% — skip", price, vwap, atr_v)
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 5m close · target 1R"
+        "Daily VWAP cross up · 15m close · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 5m close · target 1R"
+        else "Daily VWAP cross down · 15m close · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -252,25 +252,23 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
 
 def analyze(
     symbol: str,
-    bars_5m: list[dict],
-    bars_15m: list[dict] | None = None,
+    bars_15m: list[dict],
     current_price: float | None = None,
 ) -> Signal:
-    """Enter only after a 5m candle closes at least 0.10% beyond daily VWAP."""
-    if len(bars_5m) < 41:
+    """Enter only after a 15m candle closes at least 0.10% beyond daily VWAP."""
+    if len(bars_15m) < 41:
         return _wait(symbol, "Not enough candles yet")
 
-    forming = bars_5m[-1]
-    closed = bars_5m[:-1]
+    forming = bars_15m[-1]
+    closed = bars_15m[:-1]
     if len(closed) < 40:
-        return _wait(symbol, "Waiting for a closed 5m candle")
+        return _wait(symbol, "Waiting for a closed 15m candle")
 
-    atr_src = bars_15m[:-1] if bars_15m and len(bars_15m) > 16 else closed
-    atr_v = _atr_value(atr_src)
+    atr_v = _atr_value(closed)
     price_close = float(closed[-1]["close"])
     done = _cross_signal(symbol, closed, price_close, atr_v)
     live_price = float(current_price) if current_price and current_price > 0 else float(forming["close"])
-    vwaps = session_vwap(bars_5m)
+    vwaps = session_vwap(bars_15m)
     vwap_now = vwaps[-1]
 
     # The close is the signal. If price has already reversed before the order, skip it.
@@ -286,7 +284,7 @@ def analyze(
         if done.side in {"LONG", "SHORT"} or "1.25%" in done.reason or "under 0.10%" in done.reason:
             return _wait(
                 symbol,
-                "5m close crossed VWAP, but price is no longer 0.10% beyond it.",
+                "15m close crossed VWAP, but price is no longer 0.10% beyond it.",
                 live_price,
                 float(vwap_now or 0),
                 float(atr_v or 0),
@@ -296,10 +294,10 @@ def analyze(
         return done
     vwap_show = float(vwap_now or 0.0)
     if live_price > vwap_show > 0:
-        return _wait(symbol, "Price is above daily VWAP. Waiting for a new 5m close.", live_price, vwap_show)
+        return _wait(symbol, "Price is above daily VWAP. Waiting for a new 15m close.", live_price, vwap_show)
     if vwap_show > 0 and live_price < vwap_show:
-        return _wait(symbol, "Price is below daily VWAP. Waiting for a new 5m close.", live_price, vwap_show)
-    return _wait(symbol, "Waiting for a 5m close across daily VWAP.", live_price, vwap_show)
+        return _wait(symbol, "Price is below daily VWAP. Waiting for a new 15m close.", live_price, vwap_show)
+    return _wait(symbol, "Waiting for a 15m close across daily VWAP.", live_price, vwap_show)
 
 
 def chart_overlays(bars: list[dict]) -> dict:

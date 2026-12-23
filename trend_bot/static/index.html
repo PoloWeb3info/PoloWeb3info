@@ -12,7 +12,7 @@
   <div id="login" class="login">
     <p class="eyebrow">Live mode</p>
     <h1>Trend Bot</h1>
-    <p class="sub">Daily VWAP cross · 5m close 0.10% · target 1R · Binance Futures</p>
+    <p class="sub">Daily VWAP cross · 15m close 0.10% · target 1R · Binance Futures</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Log in</button>
@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Daily VWAP cross · entry after the 5m candle closes at least 0.10% past VWAP · stop and target reset from the fill · target 1R · top 50 gainers and top 50 losers · 20M+ volume · open trades stay until their own SL or TP · $3 margin · 10x · max 10.</p>
+    <p class="note" id="liveNote">Daily VWAP cross · entry after the 15m candle closes at least 0.10% past VWAP · stop and target reset from the fill · target 1R · top 50 gainers and top 50 losers · 20M+ volume · open trades stay until their own SL or TP · $3 margin · 10x · max 10.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -82,12 +82,12 @@
             <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
             <div class="tf" id="tfBox">
               <button type="button" data-tf="1m">1m</button>
-              <button type="button" data-tf="5m" class="active">5m</button>
-              <button type="button" data-tf="15m">15m</button>
+              <button type="button" data-tf="5m">5m</button>
+              <button type="button" data-tf="15m" class="active">15m</button>
               <button type="button" data-tf="1h">1h</button>
               <button type="button" data-tf="4h">4h</button>
             </div>
-            <span id="chartSig" class="muted">5m · live 1s</span>
+            <span id="chartSig" class="muted">15m · live 1s</span>
           </div>
           <div id="chart"></div>
           <div class="chart-legend">
@@ -132,6 +132,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=36"></script>
+  <script src="/static/app.js?v=37"></script>
 </body>
 </html>
