@@ -318,11 +318,11 @@ def test_top_movers_picks_gainers_and_losers():
     api._ticker_cache = None
     api.crypto_perps = lambda: {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT", "EEEUSDT"}
     api._get = lambda path: [
-        {"symbol": "AAAUSDT", "lastPrice": "1", "priceChangePercent": "12", "quoteVolume": "15000000"},
-        {"symbol": "BBBUSDT", "lastPrice": "1", "priceChangePercent": "8", "quoteVolume": "15000000"},
-        {"symbol": "CCCUSDT", "lastPrice": "1", "priceChangePercent": "-3", "quoteVolume": "15000000"},
-        {"symbol": "DDDUSDT", "lastPrice": "1", "priceChangePercent": "-9", "quoteVolume": "15000000"},
-        {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "9000000"},
+        {"symbol": "AAAUSDT", "lastPrice": "1", "priceChangePercent": "12", "quoteVolume": "25000000"},
+        {"symbol": "BBBUSDT", "lastPrice": "1", "priceChangePercent": "8", "quoteVolume": "25000000"},
+        {"symbol": "CCCUSDT", "lastPrice": "1", "priceChangePercent": "-3", "quoteVolume": "25000000"},
+        {"symbol": "DDDUSDT", "lastPrice": "1", "priceChangePercent": "-9", "quoteVolume": "25000000"},
+        {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "15000000"},
         {"symbol": "NVDAUSDT", "lastPrice": "1", "priceChangePercent": "50", "quoteVolume": "90000000"},
     ]
     rows = api.top_movers(1)
@@ -475,6 +475,12 @@ def test_open_trade_exits_only_when_trend_flips():
     assert should_exit_trend("LONG", "UP", "DOWN") is True
     assert should_exit_trend("SHORT", "DOWN", "DOWN", stale=True) is False
     assert should_exit_trend("SHORT", "—", "DOWN") is False
+
+
+def test_new_trades_require_20m_quote_volume():
+    from trend_bot.live import MIN_TRADE_QUOTE_VOLUME
+
+    assert MIN_TRADE_QUOTE_VOLUME == 20_000_000
 
 
 def test_floor_step_and_key_mask(tmp_path):

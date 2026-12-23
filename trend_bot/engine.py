@@ -135,7 +135,7 @@ class Engine:
                 self._sync_book(force=True)
             except Exception as exc:
                 self.last_error = str(exc)
-        uni = self._with_open_pairs(self.api.top_movers(50, min_quote_volume=10_000_000))
+        uni = self._with_open_pairs(self.api.top_movers(50, min_quote_volume=20_000_000))
         self.api_ok = True
         previous = {row["symbol"]: row for row in self.signals}
         signals: list[dict] = []
@@ -276,8 +276,8 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Daily VWAP cross 0.10%",
-            "universe": "Futures top 50 gainers + top 50 losers, 10M+ volume, plus open trades",
-            "min_quote_volume": 10_000_000,
+            "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
+            "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 1.0,
