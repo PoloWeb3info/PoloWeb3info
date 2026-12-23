@@ -1,6 +1,8 @@
-"""Daily VWAP cross on the last closed 15m candle. Stop 1.5 ATR, target 1R.
+"""Daily VWAP cross. A forming 15m candle can signal before it closes.
 
-The close must finish at least 0.10% beyond VWAP. A bare cross is ignored.
+Price must be at least 0.10% beyond VWAP. A bare cross is ignored.
+If the forming candle never qualified, the closed candle can still signal.
+Stop 1.5 ATR, target 1R.
 """
 
 from __future__ import annotations
@@ -134,55 +136,47 @@ def _levels(entry: float, atr_v: float, side: str) -> tuple[float, float, float]
     return entry + dist, entry - RR * dist, sl_pct
 
 
-def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict] | None = None) -> Signal:
-    """Signal only on the last closed 15m candle. The forming candle is ignored."""
-    del bars_1h
-    if len(bars_15m) < 40:
-        return _wait(symbol, "Not enough candles yet")
-
-    bars = bars_15m[:-1] if len(bars_15m) > 1 else bars_15m
+def _cross_signal(symbol: str, bars: list[dict], price: float, forming: bool) -> Signal | None:
+    """Return a VWAP signal for this price, or None when this candle is not a cross."""
     if len(bars) < 30:
-        return _wait(symbol, "Waiting for closed candles")
-
+        return None
     high = [float(b["high"]) for b in bars]
     low = [float(b["low"]) for b in bars]
     close = [float(b["close"]) for b in bars]
     vwaps = session_vwap(bars)
-    atrs = atr(high, low, close, 14)
+    # ATR stays on closed candles so a partial candle does not widen the stop by itself.
+    atr_bars = bars[:-1] if forming and len(bars) > 30 else bars
+    atrs = atr(
+        [float(b["high"]) for b in atr_bars],
+        [float(b["low"]) for b in atr_bars],
+        [float(b["close"]) for b in atr_bars],
+        14,
+    )
     i = len(bars) - 1
-    price = close[i]
     vwap_now = vwaps[i]
-    atr_v = atrs[i]
+    atr_v = atrs[-1] if atrs else None
     if vwap_now is None or atr_v is None or i < 1:
-        return _wait(symbol, "VWAP warming up", price)
-
+        return None
     vwap_prev = vwaps[i - 1]
     same_day = int(bars[i]["time"]) // 86400 == int(bars[i - 1]["time"]) // 86400
-    crossed_up = bool(
-        same_day and vwap_prev is not None and close[i - 1] <= vwap_prev and price > vwap_now
-    )
-    crossed_dn = bool(
-        same_day and vwap_prev is not None and close[i - 1] >= vwap_prev and price < vwap_now
-    )
-    far_enough = bool(price > 0 and abs(price - vwap_now) / price >= MIN_CROSS_PCT)
-    if (crossed_up or crossed_dn) and not far_enough:
-        return _wait(symbol, "VWAP cross is under 0.10%. Waiting for a clearer close.", price, float(vwap_now), float(atr_v))
+    prev_close = close[i - 1]
+    crossed_up = bool(same_day and vwap_prev is not None and prev_close <= vwap_prev and price > vwap_now)
+    crossed_dn = bool(same_day and vwap_prev is not None and prev_close >= vwap_prev and price < vwap_now)
+    far_enough = bool(price > 0 and abs(price - float(vwap_now)) / price >= MIN_CROSS_PCT)
     if not crossed_up and not crossed_dn:
-        if price > vwap_now:
-            return _wait(symbol, "Price is above daily VWAP. Waiting for a new cross.", price, vwap_now, float(atr_v))
-        if price < vwap_now:
-            return _wait(symbol, "Price is below daily VWAP. Waiting for a new cross.", price, vwap_now, float(atr_v))
-        return _wait(symbol, "Price is on daily VWAP. Waiting for a cross.", price, float(vwap_now), float(atr_v))
-
+        return None
+    if not far_enough:
+        return _wait(symbol, "VWAP cross is under 0.10%. Waiting for a clearer move.", price, float(vwap_now), float(atr_v))
     side = "LONG" if crossed_up else "SHORT"
     levels = _levels(price, float(atr_v), side)
     if not levels:
         return _wait(symbol, "Stop wider than 1.25% — skip", price, float(vwap_now), float(atr_v))
     stop, take, sl_pct = levels
+    when = "forming candle" if forming else "closed candle"
     reason = (
-        "Daily VWAP cross up · target 1R"
+        f"Daily VWAP cross up · {when} · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · target 1R"
+        else f"Daily VWAP cross down · {when} · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -202,6 +196,103 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict] | None = None
         atr=float(atr_v),
         vwap=float(vwap_now),
     )
+
+
+def with_live_price(bars: list[dict], price: float) -> list[dict]:
+    """Put the latest trade price on the forming candle. Cached klines can be stale."""
+    if not bars or price <= 0:
+        return bars
+    out = [dict(bar) for bar in bars]
+    last = dict(out[-1])
+    last["close"] = float(price)
+    last["high"] = max(float(last["high"]), float(price))
+    last["low"] = min(float(last["low"]), float(price))
+    out[-1] = last
+    return out
+
+
+def _still_beyond(side: str, price: float, vwap: float | None) -> bool:
+    if price <= 0 or vwap is None or vwap <= 0:
+        return False
+    if abs(price - vwap) / price < MIN_CROSS_PCT:
+        return False
+    if side == "LONG":
+        return price > vwap
+    return price < vwap
+
+
+def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: float, forming: bool) -> Signal:
+    levels = _levels(price, atr_v, side)
+    if not levels:
+        return _wait(symbol, "Stop wider than 1.25% — skip", price, vwap, atr_v)
+    stop, take, sl_pct = levels
+    when = "forming candle" if forming else "closed candle"
+    reason = (
+        f"Daily VWAP cross up · {when} · target 1R"
+        if side == "LONG"
+        else f"Daily VWAP cross down · {when} · target 1R"
+    )
+    return Signal(
+        symbol=symbol,
+        side=side,
+        reason=reason,
+        entry=price,
+        stop=stop,
+        take=take,
+        sl_pct=sl_pct,
+        rr=RR,
+        trend_15m="UP" if side == "LONG" else "DOWN",
+        trend_1h="—",
+        supertrend=0.0,
+        ema21=0.0,
+        ema50=0.0,
+        ema200=0.0,
+        atr=atr_v,
+        vwap=vwap,
+    )
+
+
+def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict] | None = None) -> Signal:
+    """Enter on the forming candle once price is 0.10% beyond VWAP. Closed candle is the fallback."""
+    del bars_1h
+    if len(bars_15m) < 40:
+        return _wait(symbol, "Not enough candles yet")
+
+    forming = bars_15m[-1]
+    closed = bars_15m[:-1]
+    if len(closed) < 30:
+        return _wait(symbol, "Waiting for closed candles")
+
+    price = float(forming["close"])
+    live = _cross_signal(symbol, closed + [forming], price, True)
+    if live is not None and live.side in {"LONG", "SHORT"}:
+        return live
+    if live is not None and "1.25%" in live.reason:
+        return live
+
+    # A closed cross may still enter, but only while the current price is still
+    # at least 0.10% beyond VWAP. A reverse is skipped, and levels use the current price.
+    done = _cross_signal(symbol, closed, float(closed[-1]["close"]), False)
+    vwaps = session_vwap(closed + [forming])
+    vwap_now = vwaps[-1]
+    if done is not None and vwap_now:
+        closed_side = done.side if done.side in {"LONG", "SHORT"} else (
+            "LONG" if float(closed[-1]["close"]) > float(done.vwap or 0) else "SHORT"
+        )
+        if _still_beyond(closed_side, price, float(vwap_now)):
+            if done.side in {"LONG", "SHORT"}:
+                return _from_current(symbol, done.side, price, float(done.atr), float(vwap_now), False)
+            if "1.25%" in done.reason:
+                return _wait(symbol, done.reason, price, float(vwap_now), float(done.atr))
+
+    if live is not None:
+        return live
+    vwap_show = float(vwap_now or 0.0)
+    if price > vwap_show > 0:
+        return _wait(symbol, "Price is above daily VWAP. Waiting for a new cross.", price, vwap_show)
+    if vwap_show > 0 and price < vwap_show:
+        return _wait(symbol, "Price is below daily VWAP. Waiting for a new cross.", price, vwap_show)
+    return _wait(symbol, "Price is on daily VWAP. Waiting for a cross.", price, vwap_show)
 
 
 def chart_overlays(bars: list[dict]) -> dict:

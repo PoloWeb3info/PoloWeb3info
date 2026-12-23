@@ -96,8 +96,69 @@ def test_tiny_vwap_cross_is_ignored():
     bars[-2]["close"] = bars[-2]["open"] + 0.02
     bars[-2]["high"] = bars[-2]["close"] + 0.01
     bars[-2]["low"] = bars[-2]["open"] - 0.01
+    bars[-1]["open"] = bars[-2]["close"]
+    bars[-1]["close"] = bars[-2]["close"]
+    bars[-1]["high"] = bars[-1]["close"] + 0.01
+    bars[-1]["low"] = bars[-1]["close"] - 0.01
     sig = analyze("BTCUSDT", bars)
     assert sig.side == "WAIT"
+
+
+def test_forming_candle_can_enter_before_close():
+    bars = _vwap_cross_bars("up")
+    # The last closed candle has not crossed yet. The forming candle has.
+    bars[-2]["close"] = bars[-2]["open"] - 0.04
+    bars[-2]["high"] = bars[-2]["open"] + 0.02
+    bars[-2]["low"] = bars[-2]["close"] - 0.02
+    bars[-1]["open"] = bars[-2]["close"]
+    bars[-1]["close"] = bars[-2]["close"] + 1.6
+    bars[-1]["high"] = bars[-1]["close"] + 0.05
+    bars[-1]["low"] = bars[-1]["open"] - 0.02
+    sig = analyze("BTCUSDT", bars)
+    assert sig.side == "LONG"
+    assert "forming candle" in sig.reason
+    assert sig.entry == bars[-1]["close"]
+
+
+def test_closed_cross_does_not_enter_after_price_reverses():
+    from trend_bot.strategy import session_vwap
+
+    bars = _vwap_cross_bars("up")
+    # Last closed candle crossed up. Price then slips back next to VWAP.
+    # The old long must not stay active, and a sub-0.10% dip is not a short.
+    vwap = session_vwap(bars)[-1]
+    bars[-1]["close"] = vwap * 0.9995
+    bars[-1]["low"] = bars[-1]["close"] - 0.01
+    bars[-1]["high"] = bars[-2]["close"]
+    sig = analyze("BTCUSDT", bars)
+    assert sig.side == "WAIT"
+
+
+def test_closed_cross_still_enters_while_price_holds():
+    bars = _vwap_cross_bars("up")
+    bars[-1]["close"] = bars[-2]["close"] + 0.2
+    bars[-1]["high"] = bars[-1]["close"] + 0.05
+    sig = analyze("BTCUSDT", bars)
+    assert sig.side == "LONG"
+    assert sig.entry == bars[-1]["close"]
+    assert "closed candle" in sig.reason
+
+
+def test_live_price_updates_the_forming_candle():
+    from trend_bot.strategy import with_live_price
+
+    bars = _vwap_cross_bars("up")
+    bars[-2]["close"] = bars[-2]["open"] - 0.04
+    bars[-2]["high"] = bars[-2]["open"] + 0.02
+    bars[-2]["low"] = bars[-2]["close"] - 0.02
+    bars[-1]["open"] = bars[-2]["close"]
+    bars[-1]["close"] = bars[-2]["close"]
+    bars[-1]["high"] = bars[-1]["close"] + 0.02
+    bars[-1]["low"] = bars[-1]["close"] - 0.02
+    live = bars[-2]["close"] + 1.6
+    sig = analyze("BTCUSDT", with_live_price(bars, live))
+    assert sig.side == "LONG"
+    assert sig.entry == live
 
 
 def test_fill_rebuilds_one_r_from_the_fill():

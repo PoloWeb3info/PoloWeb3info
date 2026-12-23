@@ -10,7 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import analyze, chart_overlays
+from trend_bot.strategy import analyze, chart_overlays, with_live_price
 
 
 def signal_volume(signal: dict) -> float:
@@ -107,7 +107,10 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
-        b15 = self.api.klines(sym, "15m", 250, max_age=120)
+        # Keep the old kline refresh so the scan does not trip Binance limits.
+        # The ticker price is applied on every scan, so a forming-candle reverse
+        # is seen even while the cached candle is a little old.
+        b15 = with_live_price(self.api.klines(sym, "15m", 250, max_age=120), float(row.get("price") or 0))
         sig = analyze(sym, b15)
         return {**row, **sig.as_dict()}
 
