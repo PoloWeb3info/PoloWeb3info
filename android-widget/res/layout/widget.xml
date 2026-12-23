@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="12dp">
 
     <LinearLayout
         android:id="@+id/header"
@@ -29,9 +29,10 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Open positions"
+                android:text="Live Trade"
                 android:textColor="#E8EEFC"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -52,21 +53,45 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tab_live"
+            style="@style/WidgetTab"
+            android:text="Live Trade" />
+
+        <TextView
+            android:id="@+id/tab_open"
+            style="@style/WidgetTab"
+            android:layout_marginLeft="4dp"
+            android:text="Open Position" />
+
+        <TextView
+            android:id="@+id/tab_hist"
+            style="@style/WidgetTab"
+            android:layout_marginLeft="4dp"
+            android:text="History" />
+    </LinearLayout>
+
     <TextView
         android:id="@+id/total"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingTop="10dp"
+        android:paddingTop="8dp"
         android:text="Open PnL"
         android:textColor="#E8EEFC"
-        android:textSize="22sp"
+        android:textSize="20sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/meta"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingBottom="8dp"
+        android:paddingBottom="6dp"
         android:text="Open Positions and log in"
         android:textColor="#93A0BB"
         android:textSize="12sp" />
@@ -75,40 +100,48 @@
         <TextView android:id="@+id/sym1" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side1" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl1" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close1" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row2" style="@style/WidgetRow">
         <TextView android:id="@+id/sym2" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side2" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl2" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close2" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row3" style="@style/WidgetRow">
         <TextView android:id="@+id/sym3" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side3" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl3" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close3" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row4" style="@style/WidgetRow">
         <TextView android:id="@+id/sym4" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side4" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl4" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close4" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row5" style="@style/WidgetRow">
         <TextView android:id="@+id/sym5" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side5" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl5" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close5" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row6" style="@style/WidgetRow">
         <TextView android:id="@+id/sym6" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side6" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl6" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close6" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row7" style="@style/WidgetRow">
         <TextView android:id="@+id/sym7" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side7" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl7" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close7" style="@style/WidgetClose" />
     </LinearLayout>
     <LinearLayout android:id="@+id/row8" style="@style/WidgetRow">
         <TextView android:id="@+id/sym8" style="@style/WidgetSymbol" />
         <TextView android:id="@+id/side8" style="@style/WidgetSide" />
         <TextView android:id="@+id/pnl8" style="@style/WidgetPnl" />
+        <TextView android:id="@+id/close8" style="@style/WidgetClose" />
     </LinearLayout>
 </LinearLayout>
