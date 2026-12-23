@@ -18,7 +18,7 @@ from trend_bot.binance import REST
 from trend_bot.strategy import fill_still_open, levels_from_fill
 
 FEE_RATE = 0.0004
-MIN_TRADE_QUOTE_VOLUME = 10_000_000
+MIN_TRADE_QUOTE_VOLUME = 20_000_000
 
 
 def _dec(value: float | str) -> Decimal:
@@ -308,7 +308,7 @@ class LiveBook:
             return None
         quote_volume = float(signal.get("quote_volume") or 0)
         if quote_volume < MIN_TRADE_QUOTE_VOLUME:
-            self.last_error = f"{symbol}: 24h volume below 10M, trade skipped"
+            self.last_error = f"{symbol}: 24h volume below 20M, trade skipped"
             return None
         if self.blocked_same_side(symbol, side):
             self.last_error = f"{symbol}: waiting for a fresh signal after the last close"
@@ -434,7 +434,7 @@ class LiveBook:
             self.last_error = f"{symbol}: reverse skipped, signal has no stop or target"
             return None
         if float(signal.get("quote_volume") or 0) < MIN_TRADE_QUOTE_VOLUME:
-            self.last_error = f"{symbol}: reverse skipped, 24h volume below 10M"
+            self.last_error = f"{symbol}: reverse skipped, 24h volume below 20M"
             return None
         with self.lock:
             pos = next((p for p in self.state["open"] if p["symbol"] == symbol), None)

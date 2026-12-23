@@ -238,7 +238,7 @@ function render(state) {
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 10);
   const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
   $("scanMeta").textContent = "Last scan " + age;
-  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 50 gain + 50 loss · 10M+ vol`;
+  $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 50 gain + 50 loss · 20M+ vol`;
   const keys = state.keys || {};
   $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
   $("keysStatus").textContent = keys.configured

@@ -101,7 +101,7 @@ class BinancePublic:
         out.sort(key=lambda x: x["quote_volume"], reverse=True)
         return out[:n]
 
-    def top_movers(self, n: int = 10, min_quote_volume: float = 10_000_000) -> list[dict]:
+    def top_movers(self, n: int = 10, min_quote_volume: float = 20_000_000) -> list[dict]:
         """Top n gainers and top n losers on USDT-M crypto perpetuals."""
         allowed = self.crypto_perps()
         rows = self._tickers()
