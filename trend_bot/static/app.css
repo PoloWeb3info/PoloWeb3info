@@ -159,6 +159,8 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .levels { color: var(--muted); font-size: 13px; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px 0; font-size: 11px; font-weight: 700; }
 .lg-st { color: #f0c14b; }
+.lg-k { color: #6ea8ff; }
+.lg-d { color: #f0c14b; }
 .lg-e21 { color: #6ea8ff; }
 .lg-e50 { color: #c084fc; }
 .lg-e200 { color: #94a3b8; }

@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries, stSeries, emaSeries, ema50Series, ema200Series;
+let chart, candleSeries, stSeries, emaSeries, ema50Series, ema200Series, stochKSeries, stochDSeries;
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -123,6 +123,19 @@ function ensureChart() {
   emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1, ...quiet });
   ema50Series = chart.addLineSeries({ color: "#c084fc", lineWidth: 1, ...quiet });
   ema200Series = chart.addLineSeries({ color: "#94a3b8", lineWidth: 1, ...quiet });
+  stochKSeries = chart.addLineSeries({
+    color: "#6ea8ff", lineWidth: 1, priceScaleId: "stoch",
+    priceLineVisible: false, lastValueVisible: true,
+  });
+  stochDSeries = chart.addLineSeries({
+    color: "#f0c14b", lineWidth: 1, priceScaleId: "stoch",
+    priceLineVisible: false, lastValueVisible: true,
+  });
+  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.06, bottom: 0.28 } });
+  chart.priceScale("stoch").applyOptions({
+    scaleMargins: { top: 0.76, bottom: 0.02 },
+    borderVisible: false,
+  });
 }
 
 function signalMarkerTime(bars, pos) {
@@ -175,6 +188,8 @@ async function loadChart(symbol, fit) {
     emaSeries.setData([]);
     ema50Series.setData([]);
     ema200Series.setData([]);
+    stochKSeries.setData([]);
+    stochDSeries.setData([]);
     candleSeries.setMarkers([]);
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
@@ -196,7 +211,10 @@ async function loadChart(symbol, fit) {
     emaSeries.setData([]);
     ema50Series.setData([]);
     ema200Series.setData([]);
+    stochKSeries.setData((data.overlays && data.overlays.stoch_k) || []);
+    stochDSeries.setData((data.overlays && data.overlays.stoch_d) || []);
     chart.priceScale("right").applyOptions({ autoScale: true });
+    chart.priceScale("stoch").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
     $("chartSig").className = sig.old_signal ? "old-why" : "muted";
