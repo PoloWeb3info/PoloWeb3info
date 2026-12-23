@@ -89,7 +89,7 @@ async def _auth_gate(request: Request, call_next):
     open_paths = (
         path.startswith("/static")
         or path.startswith("/api/logo/")
-        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/positions-widget.apk", "/api/health", "/api/login", "/api/widget"}
+        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/positions-widget.apk", "/api/health", "/api/login", "/api/widget", "/api/widget/close"}
     )
     if open_paths or _authed(request):
         return await call_next(request)
@@ -189,10 +189,25 @@ def widget_feed(key: str = "") -> JSONResponse:
                 "side": pos.get("side"),
                 "entry": pos.get("entry"),
                 "mark": pos.get("mark"),
+                "stop": pos.get("stop"),
+                "take": pos.get("take"),
                 "pnl": pos.get("unrealized"),
                 "hold": holds.get(pos.get("symbol")) or "HOLD",
             }
         )
+    history = []
+    for trade in reversed(list(snap.get("closed") or [])):
+        history.append(
+            {
+                "symbol": trade.get("symbol"),
+                "side": trade.get("side"),
+                "pnl": trade.get("pnl"),
+                "why": trade.get("why") or "",
+                "closed_at": trade.get("closed_at") or 0,
+            }
+        )
+        if len(history) >= 8:
+            break
     return JSONResponse(
         {
             "ok": True,
@@ -200,8 +215,22 @@ def widget_feed(key: str = "") -> JSONResponse:
             "open": len(positions),
             "pnl": snap.get("unrealized") or 0,
             "positions": positions,
+            "history": history,
         }
     )
+
+
+@app.post("/api/widget/close")
+async def widget_close(request: Request, key: str = "") -> JSONResponse:
+    expected = _widget_key()
+    if not key or len(key) != len(expected) or not hmac.compare_digest(key, expected):
+        return JSONResponse({"ok": False, "error": "widget key required"}, status_code=401)
+    body = await request.json()
+    symbol = str(body.get("symbol") or "").upper()
+    if not symbol:
+        return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+    rec = engine.book.close_symbol(symbol, "MANUAL")
+    return JSONResponse({"ok": bool(rec), "symbol": symbol})
 
 
 @app.get("/api/logo/{asset}")

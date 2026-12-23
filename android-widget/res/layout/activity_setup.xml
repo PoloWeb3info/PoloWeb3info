@@ -13,7 +13,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Open positions"
+            android:text="Positions 1.5"
             android:textColor="#E8EEFC"
             android:textSize="22sp"
             android:textStyle="bold" />
