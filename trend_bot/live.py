@@ -494,7 +494,7 @@ class LiveBook:
         return bool(self.state.get("signal_seen_ready"))
 
     def is_new_signal(self, symbol: str, side: str) -> bool:
-        """True while this side is still inside the 15m candle where it first appeared."""
+        """True while this side is still inside the 5m candle where it first appeared."""
         if side not in {"LONG", "SHORT"}:
             return False
         if not self.state.get("signal_seen_ready"):
@@ -511,7 +511,7 @@ class LiveBook:
             seeding = not self.state.get("signal_seen_ready")
             seen = dict(self.state.get("signal_seen") or {})
             windows = dict(self.state.get("signal_new") or {})
-            until = (int(time.time()) // 900 + 1) * 900
+            until = (int(time.time()) // 300 + 1) * 300
             for row in rows:
                 if row.get("stale"):
                     continue

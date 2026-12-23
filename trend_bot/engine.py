@@ -10,7 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import analyze, chart_overlays, with_live_price
+from trend_bot.strategy import analyze, chart_overlays
 
 
 def signal_volume(signal: dict) -> float:
@@ -107,11 +107,11 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
-        # Keep the old kline refresh so the scan does not trip Binance limits.
-        # The ticker price is applied on every scan, so a forming-candle reverse
-        # is seen even while the cached candle is a little old.
-        b15 = with_live_price(self.api.klines(sym, "15m", 250, max_age=120), float(row.get("price") or 0))
-        sig = analyze(sym, b15)
+        # Signal on the closed 5m candle. 15m candles are only for the ATR stop.
+        # 400 five-minute bars cover a full UTC day, so daily VWAP is not cut off.
+        b5 = self.api.klines(sym, "5m", 400, max_age=20)
+        b15 = self.api.klines(sym, "15m", 80, max_age=120)
+        sig = analyze(sym, b5, b15, float(row.get("price") or 0))
         return {**row, **sig.as_dict()}
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -232,11 +232,13 @@ class Engine:
     def chart(self, symbol: str, interval: str = "15m") -> dict:
         allowed = {"1m", "5m", "15m", "1h", "4h"}
         interval = interval if interval in allowed else "15m"
-        bars = self.api.klines(symbol, interval, 250, max_age=0.8)
-        b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
+        limit = 400 if interval == "5m" else 250
+        bars = self.api.klines(symbol, interval, limit, max_age=0.8)
+        b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 400, max_age=0.8)
+        b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 80, max_age=0.8)
         ov = chart_overlays(bars)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        live = analyze(symbol, b15).as_dict()
+        live = analyze(symbol, b5, b15).as_dict()
         sig = {**cached, **live, "symbol": symbol}
         if cached.get("old_signal") and live.get("side") == cached.get("side"):
             sig["old_signal"] = True

@@ -1,8 +1,7 @@
-"""Daily VWAP cross. A forming 15m candle can signal before it closes.
+"""Daily VWAP cross on the last closed 5m candle.
 
-Price must be at least 0.10% beyond VWAP. A bare cross is ignored.
-If the forming candle never qualified, the closed candle can still signal.
-Stop 1.5 ATR, target 1R.
+The 5m close must finish at least 0.10% beyond VWAP. A forming candle is ignored.
+Stop uses 15m ATR, 1.5 times, target 1R.
 """
 
 from __future__ import annotations
@@ -136,25 +135,26 @@ def _levels(entry: float, atr_v: float, side: str) -> tuple[float, float, float]
     return entry + dist, entry - RR * dist, sl_pct
 
 
-def _cross_signal(symbol: str, bars: list[dict], price: float, forming: bool) -> Signal | None:
-    """Return a VWAP signal for this price, or None when this candle is not a cross."""
-    if len(bars) < 30:
+def _atr_value(bars: list[dict]) -> float | None:
+    if len(bars) < 16:
         return None
-    high = [float(b["high"]) for b in bars]
-    low = [float(b["low"]) for b in bars]
-    close = [float(b["close"]) for b in bars]
-    vwaps = session_vwap(bars)
-    # ATR stays on closed candles so a partial candle does not widen the stop by itself.
-    atr_bars = bars[:-1] if forming and len(bars) > 30 else bars
-    atrs = atr(
-        [float(b["high"]) for b in atr_bars],
-        [float(b["low"]) for b in atr_bars],
-        [float(b["close"]) for b in atr_bars],
+    values = atr(
+        [float(b["high"]) for b in bars],
+        [float(b["low"]) for b in bars],
+        [float(b["close"]) for b in bars],
         14,
     )
+    return values[-1] if values else None
+
+
+def _cross_signal(symbol: str, bars: list[dict], price: float, atr_v: float | None) -> Signal | None:
+    """Return a VWAP signal for this closed-candle price, or None when it is not a cross."""
+    if len(bars) < 30:
+        return None
+    close = [float(b["close"]) for b in bars]
+    vwaps = session_vwap(bars)
     i = len(bars) - 1
     vwap_now = vwaps[i]
-    atr_v = atrs[-1] if atrs else None
     if vwap_now is None or atr_v is None or i < 1:
         return None
     vwap_prev = vwaps[i - 1]
@@ -172,11 +172,10 @@ def _cross_signal(symbol: str, bars: list[dict], price: float, forming: bool) ->
     if not levels:
         return _wait(symbol, "Stop wider than 1.25% — skip", price, float(vwap_now), float(atr_v))
     stop, take, sl_pct = levels
-    when = "forming candle" if forming else "closed candle"
     reason = (
-        f"Daily VWAP cross up · {when} · target 1R"
+        "Daily VWAP cross up · 5m close · target 1R"
         if side == "LONG"
-        else f"Daily VWAP cross down · {when} · target 1R"
+        else "Daily VWAP cross down · 5m close · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -221,16 +220,15 @@ def _still_beyond(side: str, price: float, vwap: float | None) -> bool:
     return price < vwap
 
 
-def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: float, forming: bool) -> Signal:
+def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: float) -> Signal:
     levels = _levels(price, atr_v, side)
     if not levels:
         return _wait(symbol, "Stop wider than 1.25% — skip", price, vwap, atr_v)
     stop, take, sl_pct = levels
-    when = "forming candle" if forming else "closed candle"
     reason = (
-        f"Daily VWAP cross up · {when} · target 1R"
+        "Daily VWAP cross up · 5m close · target 1R"
         if side == "LONG"
-        else f"Daily VWAP cross down · {when} · target 1R"
+        else "Daily VWAP cross down · 5m close · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -252,47 +250,56 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
     )
 
 
-def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict] | None = None) -> Signal:
-    """Enter on the forming candle once price is 0.10% beyond VWAP. Closed candle is the fallback."""
-    del bars_1h
-    if len(bars_15m) < 40:
+def analyze(
+    symbol: str,
+    bars_5m: list[dict],
+    bars_15m: list[dict] | None = None,
+    current_price: float | None = None,
+) -> Signal:
+    """Enter only after a 5m candle closes at least 0.10% beyond daily VWAP."""
+    if len(bars_5m) < 41:
         return _wait(symbol, "Not enough candles yet")
 
-    forming = bars_15m[-1]
-    closed = bars_15m[:-1]
-    if len(closed) < 30:
-        return _wait(symbol, "Waiting for closed candles")
+    forming = bars_5m[-1]
+    closed = bars_5m[:-1]
+    if len(closed) < 40:
+        return _wait(symbol, "Waiting for a closed 5m candle")
 
-    price = float(forming["close"])
-    live = _cross_signal(symbol, closed + [forming], price, True)
-    if live is not None and live.side in {"LONG", "SHORT"}:
-        return live
-    if live is not None and "1.25%" in live.reason:
-        return live
-
-    # A closed cross may still enter, but only while the current price is still
-    # at least 0.10% beyond VWAP. A reverse is skipped, and levels use the current price.
-    done = _cross_signal(symbol, closed, float(closed[-1]["close"]), False)
-    vwaps = session_vwap(closed + [forming])
+    atr_src = bars_15m[:-1] if bars_15m and len(bars_15m) > 16 else closed
+    atr_v = _atr_value(atr_src)
+    price_close = float(closed[-1]["close"])
+    done = _cross_signal(symbol, closed, price_close, atr_v)
+    live_price = float(current_price) if current_price and current_price > 0 else float(forming["close"])
+    vwaps = session_vwap(bars_5m)
     vwap_now = vwaps[-1]
-    if done is not None and vwap_now:
-        closed_side = done.side if done.side in {"LONG", "SHORT"} else (
-            "LONG" if float(closed[-1]["close"]) > float(done.vwap or 0) else "SHORT"
-        )
-        if _still_beyond(closed_side, price, float(vwap_now)):
-            if done.side in {"LONG", "SHORT"}:
-                return _from_current(symbol, done.side, price, float(done.atr), float(vwap_now), False)
-            if "1.25%" in done.reason:
-                return _wait(symbol, done.reason, price, float(vwap_now), float(done.atr))
 
-    if live is not None:
-        return live
+    # The close is the signal. If price has already reversed before the order, skip it.
+    if done is not None and vwap_now and atr_v:
+        side = done.side if done.side in {"LONG", "SHORT"} else (
+            "LONG" if price_close > float(done.vwap or 0) else "SHORT"
+        )
+        if _still_beyond(side, live_price, float(vwap_now)):
+            if done.side in {"LONG", "SHORT"}:
+                return _from_current(symbol, done.side, live_price, float(atr_v), float(vwap_now))
+            if "1.25%" in done.reason:
+                return _wait(symbol, done.reason, live_price, float(vwap_now), float(atr_v))
+        if done.side in {"LONG", "SHORT"} or "1.25%" in done.reason or "under 0.10%" in done.reason:
+            return _wait(
+                symbol,
+                "5m close crossed VWAP, but price is no longer 0.10% beyond it.",
+                live_price,
+                float(vwap_now or 0),
+                float(atr_v or 0),
+            )
+
+    if done is not None and done.side == "WAIT":
+        return done
     vwap_show = float(vwap_now or 0.0)
-    if price > vwap_show > 0:
-        return _wait(symbol, "Price is above daily VWAP. Waiting for a new cross.", price, vwap_show)
-    if vwap_show > 0 and price < vwap_show:
-        return _wait(symbol, "Price is below daily VWAP. Waiting for a new cross.", price, vwap_show)
-    return _wait(symbol, "Price is on daily VWAP. Waiting for a cross.", price, vwap_show)
+    if live_price > vwap_show > 0:
+        return _wait(symbol, "Price is above daily VWAP. Waiting for a new 5m close.", live_price, vwap_show)
+    if vwap_show > 0 and live_price < vwap_show:
+        return _wait(symbol, "Price is below daily VWAP. Waiting for a new 5m close.", live_price, vwap_show)
+    return _wait(symbol, "Waiting for a 5m close across daily VWAP.", live_price, vwap_show)
 
 
 def chart_overlays(bars: list[dict]) -> dict:
