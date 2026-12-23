@@ -161,6 +161,60 @@ def test_live_price_updates_the_forming_candle():
     assert sig.entry == live
 
 
+def _minute(t, o, h, l, c):
+    return {"time": t, "open": o, "high": h, "low": l, "close": c, "volume": 1}
+
+
+def test_bullish_engulfing_confirms_a_long():
+    from trend_bot.patterns import pattern_confirm
+
+    bars = []
+    px = 100.0
+    t0 = 1_700_000_000
+    for i in range(20):
+        bars.append(_minute(t0 + i * 60, px, px + 0.1, px - 0.2, px - 0.05))
+        px -= 0.05
+    # Last closed minute engulfs the prior bearish minute. The final bar is still forming.
+    bars.append(_minute(t0 + 20 * 60, px, px + 0.05, px - 0.3, px - 0.2))
+    bars.append(_minute(t0 + 21 * 60, px - 0.25, px + 0.4, px - 0.3, px + 0.3))
+    bars.append(_minute(t0 + 22 * 60, px + 0.3, px + 0.32, px + 0.28, px + 0.3))
+    ok, detail = pattern_confirm("LONG", bars)
+    assert ok
+    assert "Engulfing" in detail or "Hammer" in detail or "Star" in detail or "Soldiers" in detail
+
+
+def test_long_waits_without_a_bullish_pattern():
+    from trend_bot.patterns import pattern_confirm
+
+    bars = []
+    t0 = 1_700_000_000
+    px = 100.0
+    for i in range(24):
+        bars.append(_minute(t0 + i * 60, px, px + 0.05, px - 0.05, px - 0.02))
+        px -= 0.02
+    ok, detail = pattern_confirm("LONG", bars)
+    assert not ok
+    assert "bullish pattern" in detail
+
+
+def test_short_needs_a_bearish_pattern():
+    from trend_bot.patterns import pattern_confirm
+
+    bars = []
+    t0 = 1_700_000_000
+    # Flat candles first, so an older uptrend cannot count as three white soldiers.
+    for i in range(20):
+        bars.append(_minute(t0 + i * 60, 100.0, 100.04, 99.96, 100.0))
+    bars.append(_minute(t0 + 20 * 60, 100.0, 100.3, 99.95, 100.2))
+    bars.append(_minute(t0 + 21 * 60, 100.25, 100.3, 99.6, 99.7))
+    bars.append(_minute(t0 + 22 * 60, 99.7, 99.72, 99.68, 99.7))
+    ok, detail = pattern_confirm("SHORT", bars)
+    assert ok
+    assert "Bearish" in detail or "Shooting" in detail or "Evening" in detail or "Crows" in detail
+    long_ok, _ = pattern_confirm("LONG", bars)
+    assert not long_ok
+
+
 def test_fill_rebuilds_one_r_from_the_fill():
     from trend_bot.strategy import fill_still_open, levels_from_fill
 

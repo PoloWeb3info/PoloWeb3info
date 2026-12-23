@@ -10,6 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
+from trend_bot.patterns import pattern_confirm
 from trend_bot.strategy import analyze, chart_overlays, with_live_price
 
 
@@ -112,6 +113,21 @@ class Engine:
         # is seen even while the cached candle is a little old.
         b15 = with_live_price(self.api.klines(sym, "15m", 250, max_age=120), float(row.get("price") or 0))
         sig = analyze(sym, b15)
+        # Fetch 1m candles only after a VWAP cross, so the scan stays inside Binance limits.
+        if sig.side in {"LONG", "SHORT"}:
+            try:
+                bars_1m = self.api.klines(sym, "1m", 80, max_age=15)
+                ok, detail = pattern_confirm(sig.side, bars_1m)
+            except Exception as exc:
+                ok, detail = False, f"Pattern check failed: {exc}"
+            if not ok:
+                waited = sig.as_dict()
+                waited["side"] = "WAIT"
+                waited["reason"] = detail
+                waited["stop"] = 0.0
+                waited["take"] = 0.0
+                return {**row, **waited}
+            sig.reason = f"{sig.reason} · {detail}"
         return {**row, **sig.as_dict()}
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
