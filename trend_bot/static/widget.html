@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <link rel="icon" href="/static/icon-192.png" />
   <title>Trend Bot Widget</title>
-  <link rel="stylesheet" href="/static/widget.css?v=4" />
+  <link rel="stylesheet" href="/static/widget.css?v=5" />
 </head>
 <body>
   <div id="login" class="login">
@@ -21,6 +21,8 @@
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Log in</button>
     <p id="loginErr" class="err"></p>
+    <a class="full" href="/positions-widget.apk?v=5">Download Android app 1.5</a>
+    <p class="hint">Home widget tabs and $0.10 alerts need this app. The old home widget keeps the old screen until the new app is installed.</p>
   </div>
 
   <main id="app" class="hidden">
@@ -57,8 +59,8 @@
     <p class="hint" id="hint">Add to Home Screen only makes a shortcut. The Android app below puts live positions on the home screen.</p>
     <div class="setup">
       <p class="eyebrow">Android home widget</p>
-      <p class="hint">1. Download the new app and install it over the old one. 2. Open Positions and log in. 3. Allow notifications and the battery prompt. 4. Remove the old home widget, then add it again. The home widget then shows Live Trade, Open Position, and History. A phone notification comes when a pair reaches +$0.10 or -$0.10.</p>
-      <a class="full" href="/positions-widget.apk">Download Android widget</a>
+      <p class="hint">1. Download Android app 1.5 and install it over the old one. 2. Open Positions and allow notifications. 3. Allow the battery prompt. 4. Remove the old home widget, then add it again. The new widget title says Live Trade and shows v1.5. A notification comes when one pair reaches +$0.10 or -$0.10.</p>
+      <a class="full" href="/positions-widget.apk?v=5">Download Android app 1.5</a>
     </div>
     <a class="full" href="/">Full dashboard</a>
   </main>

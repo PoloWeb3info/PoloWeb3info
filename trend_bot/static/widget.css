@@ -39,6 +39,8 @@ input, button {
 input { background: #0d1526; color: var(--text); }
 button { background: var(--blue); color: #06101f; font-weight: 700; }
 .err { color: var(--red); min-height: 1.2em; margin: 0; }
+.login .full { display: block; text-align: center; padding: 8px 0; }
+.login .hint { margin: 0; }
 header {
   display: flex;
   justify-content: space-between;

@@ -338,13 +338,11 @@ public class PositionsWidget extends AppWidgetProvider {
             String profitKey = "profit_" + symbol;
             String lossKey = "loss_" + symbol;
             if (pnl >= ALERT) {
-                if (!store.getBoolean(profitKey, false)) {
-                    alert(context, symbol, row.optString("side", ""), pnl, true);
+                if (!store.getBoolean(profitKey, false) && alert(context, symbol, row.optString("side", ""), pnl, true)) {
                     store.edit().putBoolean(profitKey, true).putBoolean(lossKey, false).apply();
                 }
             } else if (pnl <= -ALERT) {
-                if (!store.getBoolean(lossKey, false)) {
-                    alert(context, symbol, row.optString("side", ""), pnl, false);
+                if (!store.getBoolean(lossKey, false) && alert(context, symbol, row.optString("side", ""), pnl, false)) {
                     store.edit().putBoolean(lossKey, true).putBoolean(profitKey, false).apply();
                 }
             } else {
@@ -360,9 +358,14 @@ public class PositionsWidget extends AppWidgetProvider {
         editor.apply();
     }
 
-    private static void alert(Context context, String symbol, String side, double pnl, boolean profit) {
+    private static boolean alert(Context context, String symbol, String side, double pnl, boolean profit) {
+        if (Build.VERSION.SDK_INT >= 33
+            && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
         NotificationManager notes = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (notes == null) return;
+        if (notes == null) return false;
+        if (Build.VERSION.SDK_INT >= 24 && !notes.areNotificationsEnabled()) return false;
         String channel = "pnl_alert";
         if (Build.VERSION.SDK_INT >= 26 && notes.getNotificationChannel(channel) == null) {
             NotificationChannel created = new NotificationChannel(channel, "Profit and loss alerts", NotificationManager.IMPORTANCE_HIGH);
@@ -385,6 +388,7 @@ public class PositionsWidget extends AppWidgetProvider {
             .setAutoCancel(true)
             .build();
         notes.notify(Math.abs(symbol.hashCode()), note);
+        return true;
     }
 
     private static PendingIntent closeIntent(Context context, String symbol, int code) {

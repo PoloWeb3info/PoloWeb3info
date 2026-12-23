@@ -42,7 +42,7 @@ public class SetupActivity extends Activity {
         widgetId = getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
         if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) setResult(RESULT_CANCELED);
         if (!PositionsWidget.key(this).isEmpty()) {
-            status.setText("Already logged in. Refreshing positions…");
+            status.setText("App 1.5. Allow notifications so a pair can alert at +$0.10 or -$0.10.");
             RefreshService.start(this);
             loadPositions(status, positions);
             if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {

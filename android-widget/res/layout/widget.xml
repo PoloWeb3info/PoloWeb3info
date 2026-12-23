@@ -23,7 +23,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="BINANCE FUTURES"
+                android:text="BINANCE FUTURES · v1.5"
                 android:textColor="#6EA8FF"
                 android:textSize="10sp"
                 android:textStyle="bold" />
