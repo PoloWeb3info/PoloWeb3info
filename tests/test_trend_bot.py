@@ -22,6 +22,33 @@ def _trend_bars(n, start, step, t0=1_700_000_000, dt=900):
     return bars
 
 
+def test_stochastic_cross_uses_smoothed_k_and_d():
+    from trend_bot.indicators import stochastic
+    from trend_bot.strategy import stoch_cross
+
+    # A drop, then a sharp rise, should make smoothed %K cross above %D.
+    bars = []
+    px = 100.0
+    for i in range(30):
+        px -= 0.4
+        bars.append({"high": px + 0.2, "low": px - 0.2, "close": px})
+    for i in range(6):
+        px += 1.5
+        bars.append({"high": px + 0.2, "low": px - 0.2, "close": px})
+    high = [b["high"] for b in bars]
+    low = [b["low"] for b in bars]
+    close = [b["close"] for b in bars]
+    k, d = stochastic(high, low, close, 15, 4, 4)
+    assert k[-1] is not None and d[-1] is not None
+    assert any(
+        k[i - 1] is not None and d[i - 1] is not None and k[i] is not None and d[i] is not None
+        and k[i - 1] <= d[i - 1] and k[i] > d[i]
+        for i in range(1, len(bars))
+    )
+    # The helper only accepts a cross on the last bar.
+    assert stoch_cross(bars, "SHORT") is False
+
+
 def test_ema_and_supertrend_follow_uptrend():
     closes = [100 + i * 0.4 for i in range(80)]
     e = ema(closes, 21)
@@ -139,6 +166,26 @@ def test_closed_cross_still_enters_while_price_holds():
     sig = analyze("BTCUSDT", bars)
     assert sig.side == "LONG"
     assert "15m close" in sig.reason
+
+
+def test_vwap_cross_waits_without_stochastic_cross():
+    bars = _vwap_cross_bars("up")
+    # The rise starts early, so the VWAP cross candle is not the Stochastic cross.
+    for i in range(-7, -2):
+        bars[i]["close"] = bars[i]["open"] + 0.8
+        bars[i]["high"] = bars[i]["close"] + 0.05
+        bars[i]["low"] = bars[i]["open"] - 0.05
+    bars[-2]["open"] = bars[-3]["close"]
+    bars[-2]["close"] = bars[-2]["open"] + 1.6
+    bars[-2]["high"] = bars[-2]["close"] + 0.05
+    bars[-2]["low"] = bars[-2]["open"] - 0.05
+    bars[-1]["open"] = bars[-2]["close"]
+    bars[-1]["close"] = bars[-2]["close"]
+    bars[-1]["high"] = bars[-1]["close"] + 0.1
+    bars[-1]["low"] = bars[-1]["close"] - 0.1
+    sig = analyze("BTCUSDT", bars)
+    assert sig.side == "WAIT"
+    assert "Stochastic" in sig.reason
 
 
 def test_15m_close_skips_if_price_already_reversed():
