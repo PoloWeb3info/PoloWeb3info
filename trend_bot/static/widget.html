@@ -10,13 +10,13 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <link rel="icon" href="/static/icon-192.png" />
-  <title>Open Positions</title>
-  <link rel="stylesheet" href="/static/widget.css?v=2" />
+  <title>Trend Bot Widget</title>
+  <link rel="stylesheet" href="/static/widget.css?v=4" />
 </head>
 <body>
   <div id="login" class="login">
     <p class="eyebrow">Live positions</p>
-    <h1>Open pairs</h1>
+    <h1>Trend Bot</h1>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Log in</button>
@@ -27,7 +27,7 @@
     <header>
       <div>
         <p class="eyebrow">Binance · live</p>
-        <h1>Open pairs</h1>
+        <h1>Widget</h1>
       </div>
       <div class="total">
         <span>Open PnL</span>
@@ -35,7 +35,25 @@
       </div>
     </header>
     <p class="meta"><span id="openCount">0</span> open · updated <span id="updated">—</span></p>
-    <div id="list" class="list"></div>
+
+    <nav class="tabs" id="tabs">
+      <button type="button" class="tab active" data-tab="live">Live Trade</button>
+      <button type="button" class="tab" data-tab="open">Open Position</button>
+      <button type="button" class="tab" data-tab="history">Last trade<br />History</button>
+    </nav>
+
+    <section id="panel-live" class="panel">
+      <div id="liveList" class="list"></div>
+    </section>
+    <section id="panel-open" class="panel hidden">
+      <p class="hint tight">Close sends a market close for that pair only. Stop and target of the other open trades stay as they are.</p>
+      <div id="openList" class="list"></div>
+      <p id="closeErr" class="err"></p>
+    </section>
+    <section id="panel-history" class="panel hidden">
+      <div id="histList" class="list"></div>
+    </section>
+
     <p class="hint" id="hint">Add to Home Screen only makes a shortcut. The Android app below puts live positions on the home screen.</p>
     <div class="setup">
       <p class="eyebrow">Android home widget</p>
@@ -44,6 +62,6 @@
     </div>
     <a class="full" href="/">Full dashboard</a>
   </main>
-  <script src="/static/widget.js?v=4"></script>
+  <script src="/static/widget.js?v=5"></script>
 </body>
 </html>
