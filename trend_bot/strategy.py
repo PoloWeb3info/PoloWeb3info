@@ -1,4 +1,7 @@
-"""Daily VWAP cross on the last closed 15m candle. Stop 1.5 ATR, target 1R."""
+"""Daily VWAP cross on the last closed 15m candle. Stop 1.5 ATR, target 1R.
+
+The close must finish at least 0.10% beyond VWAP. A bare cross is ignored.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ RR = 1.0
 MIN_SL_PCT = 0.0035
 MAX_SL_PCT = 0.0125
 ATR_MULT = 1.5
+MIN_CROSS_PCT = 0.001
 
 
 @dataclass
@@ -100,6 +104,21 @@ def session_vwap(bars: list[dict]) -> list[float | None]:
     return out
 
 
+def levels_from_fill(side: str, fill: float, sl_pct: float) -> tuple[float, float]:
+    """Rebuild the 1R stop and target from the actual fill price."""
+    dist = fill * sl_pct
+    if side == "LONG":
+        return fill - dist, fill + dist
+    return fill + dist, fill - dist
+
+
+def fill_still_open(side: str, fill: float, stop: float, take: float) -> bool:
+    """False when the fill is already through the planned stop or target."""
+    if side == "LONG":
+        return stop < fill < take
+    return take < fill < stop
+
+
 def _levels(entry: float, atr_v: float, side: str) -> tuple[float, float, float] | None:
     if entry <= 0 or atr_v <= 0:
         return None
@@ -145,6 +164,9 @@ def analyze(symbol: str, bars_15m: list[dict], bars_1h: list[dict] | None = None
     crossed_dn = bool(
         same_day and vwap_prev is not None and close[i - 1] >= vwap_prev and price < vwap_now
     )
+    far_enough = bool(price > 0 and abs(price - vwap_now) / price >= MIN_CROSS_PCT)
+    if (crossed_up or crossed_dn) and not far_enough:
+        return _wait(symbol, "VWAP cross is under 0.10%. Waiting for a clearer close.", price, float(vwap_now), float(atr_v))
     if not crossed_up and not crossed_dn:
         if price > vwap_now:
             return _wait(symbol, "Price is above daily VWAP. Waiting for a new cross.", price, vwap_now, float(atr_v))

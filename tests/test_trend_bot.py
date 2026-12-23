@@ -90,6 +90,29 @@ def test_vwap_cross_sets_one_r_target():
     assert abs((short_sig.entry - short_sig.take) - (short_sig.stop - short_sig.entry)) < 1e-9
 
 
+def test_tiny_vwap_cross_is_ignored():
+    bars = _vwap_cross_bars("up")
+    # A close only a hair above VWAP is not enough for the 0.10% rule.
+    bars[-2]["close"] = bars[-2]["open"] + 0.02
+    bars[-2]["high"] = bars[-2]["close"] + 0.01
+    bars[-2]["low"] = bars[-2]["open"] - 0.01
+    sig = analyze("BTCUSDT", bars)
+    assert sig.side == "WAIT"
+
+
+def test_fill_rebuilds_one_r_from_the_fill():
+    from trend_bot.strategy import fill_still_open, levels_from_fill
+
+    stop, take = levels_from_fill("LONG", 100.0, 0.01)
+    assert stop == 99.0
+    assert take == 101.0
+    assert fill_still_open("LONG", 100.2, 99.0, 101.0)
+    assert not fill_still_open("LONG", 98.9, 99.0, 101.0)
+    stop, take = levels_from_fill("SHORT", 100.0, 0.01)
+    assert stop == 101.0
+    assert take == 99.0
+
+
 def test_wide_vwap_stop_is_skipped():
     bars = _vwap_cross_bars("up")
     for bar in bars:
@@ -145,6 +168,60 @@ def test_reduced_long_skips_when_binance_minimum_would_raise_risk(tmp_path):
     )
     assert opened is None
     assert "below Binance minimum" in book.last_error
+
+
+def test_open_trade_resets_stop_and_target_from_fill(tmp_path):
+    from trend_bot.live import LiveBook
+
+    class FakeClient:
+        def __init__(self):
+            self.protect = []
+
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            return []
+
+        def filters(self, symbol):
+            return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            return None
+
+        def set_leverage(self, symbol, leverage):
+            return None
+
+        def market_order(self, *args, **kwargs):
+            return {"avgPrice": "100.2"}
+
+        def close_protect(self, symbol, side, price, kind):
+            self.protect.append((kind, float(price)))
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=6)
+    client = FakeClient()
+    book.client = client
+    book.wallet = 100
+    book.available = 100
+    opened = book.open_trade(
+        {
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "entry": 100.0,
+            "stop": 99.0,
+            "take": 101.0,
+            "rr": 1.0,
+            "quote_volume": 50_000_000,
+            "reason": "Daily VWAP cross up · target 1R",
+        }
+    )
+    assert opened is not None
+    assert opened["entry"] == 100.2
+    # 1% planned stop, rebuilt from the fill: 100.2 * 0.99 and 100.2 * 1.01
+    assert opened["stop"] == 99.19
+    assert opened["take"] == 101.20
+    assert ("STOP_MARKET", 99.19) in client.protect
+    assert ("TAKE_PROFIT_MARKET", 101.20) in client.protect
 
 
 def test_paper_book_hits_take_profit_near_two_r(tmp_path):

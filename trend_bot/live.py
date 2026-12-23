@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import httpx
 
 from trend_bot.binance import REST
+from trend_bot.strategy import fill_still_open, levels_from_fill
 
 FEE_RATE = 0.0004
 MIN_TRADE_QUOTE_VOLUME = 10_000_000
@@ -344,6 +345,17 @@ class LiveBook:
             self.client.set_leverage(symbol, int(self.leverage))
             filled = self.client.market_order(symbol, order_side, qty_s)
             fill_px = float(filled.get("avgPrice") or 0) or entry
+            planned_pct = abs(entry - stop) / entry
+            # Keep the planned stop distance, but measure it from the real fill.
+            # A fill already through the old stop or target is closed at once.
+            if not fill_still_open(side, fill_px, stop, take):
+                self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+                self.last_error = f"{symbol}: fill already through the planned stop or target, position closed"
+                return None
+            stop, take = levels_from_fill(side, fill_px, planned_pct)
+            stop_s = _floor_step(stop, filters["tick"])
+            take_s = _floor_step(take, filters["tick"])
+            risk_usdt = abs(fill_px - float(stop_s)) * float(qty_s)
             try:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
