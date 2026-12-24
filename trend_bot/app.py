@@ -126,7 +126,7 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "EMA signal + VWAP confirm",
+        "strategy": "Indicator analysis off",
         "rr_target": 1.0,
     }
 

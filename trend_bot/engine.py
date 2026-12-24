@@ -1,4 +1,4 @@
-"""Scan liquid futures and place live daily VWAP 1R setups when API keys are saved."""
+"""Scan liquid futures. Indicator analysis is off, so new trades stay closed."""
 
 from __future__ import annotations
 
@@ -107,10 +107,8 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
-        # EMA uses closed candles. Live price can confirm VWAP before the candle closes.
         b15 = self.api.klines(sym, "15m", 250, max_age=20)
-        b1h = self.api.klines(sym, "1h", 99, max_age=30)
-        sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
+        sig = analyze(sym, b15, float(row.get("price") or 0), None)
         return {**row, **sig.as_dict()}
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -192,7 +190,7 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "VWAP trade. Exit only at SL or TP."
+                s["hold_reason"] = "Open trade. Exit only at SL or TP."
             signal_side = str(s.get("side") or "")
             if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
@@ -233,10 +231,9 @@ class Engine:
         interval = interval if interval in allowed else "15m"
         bars = self.api.klines(symbol, interval, 250, max_age=0.8)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
-        b1h = bars if interval == "1h" else self.api.klines(symbol, "1h", 99, max_age=30)
         ov = chart_overlays(bars)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        live = analyze(symbol, b15, None, b1h).as_dict()
+        live = analyze(symbol, b15, None, None).as_dict()
         sig = {**cached, **live, "symbol": symbol}
         if cached.get("old_signal") and live.get("side") == cached.get("side"):
             sig["old_signal"] = True
@@ -275,7 +272,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "EMA signal + VWAP confirm",
+            "strategy": "Indicator analysis off",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,

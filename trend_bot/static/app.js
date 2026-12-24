@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries, stSeries, spSeries, emaSeries, ema50Series, ema200Series;
+let chart, candleSeries;
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -118,12 +118,6 @@ function ensureChart() {
     priceLineVisible: false,
     lastValueVisible: true,
   });
-  const quiet = { priceLineVisible: false, lastValueVisible: false };
-  stSeries = chart.addLineSeries({ color: "#f0c14b", lineWidth: 2, ...quiet });
-  spSeries = chart.addLineSeries({ color: "#fb7185", lineWidth: 1, ...quiet });
-  emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1, ...quiet });
-  ema50Series = chart.addLineSeries({ color: "#c084fc", lineWidth: 1, ...quiet });
-  ema200Series = chart.addLineSeries({ color: "#94a3b8", lineWidth: 1, ...quiet });
   chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
 }
 
@@ -173,11 +167,6 @@ async function loadChart(symbol, fit) {
   const switched = chartFitted !== viewKey;
   if (switched) {
     candleSeries.setData([]);
-    stSeries.setData([]);
-    spSeries.setData([]);
-    emaSeries.setData([]);
-    ema50Series.setData([]);
-    ema200Series.setData([]);
     candleSeries.setMarkers([]);
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
@@ -190,17 +179,7 @@ async function loadChart(symbol, fit) {
     }));
     const fmt = priceFormat(bars);
     candleSeries.applyOptions({ priceFormat: fmt });
-    stSeries.applyOptions({ priceFormat: fmt });
-    spSeries.applyOptions({ priceFormat: fmt });
-    emaSeries.applyOptions({ priceFormat: fmt });
-    ema50Series.applyOptions({ priceFormat: fmt });
-    ema200Series.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
-    stSeries.setData((data.overlays && data.overlays.vwap) || []);
-    spSeries.setData((data.overlays && data.overlays.supertrend) || []);
-    emaSeries.setData((data.overlays && data.overlays.ema21) || []);
-    ema50Series.setData((data.overlays && data.overlays.ema50) || []);
-    ema200Series.setData((data.overlays && data.overlays.ema200) || []);
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
@@ -330,7 +309,7 @@ function render(state) {
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
     box.className = "cards";
-    box.innerHTML = '<div class="card">No open live positions. Bot waits for an EMA signal confirmed by VWAP.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Indicator analysis is off.</div>';
   } else {
     box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {

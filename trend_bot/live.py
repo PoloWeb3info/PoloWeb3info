@@ -183,9 +183,9 @@ class LiveBook:
             except Exception:
                 pass
         # A rule change must record the current board once before any new order.
-        if self.state.get("signal_rule") != "ema_signal_vwap_touch":
+        if self.state.get("signal_rule") != "indicators_off":
             self.state["signal_seen_ready"] = False
-            self.state["signal_rule"] = "ema_signal_vwap_touch"
+            self.state["signal_rule"] = "indicators_off"
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")

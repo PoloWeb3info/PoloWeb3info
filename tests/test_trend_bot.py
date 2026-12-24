@@ -22,18 +22,12 @@ def _trend_bars(n, start, step, t0=1_700_000_000, dt=900):
     return bars
 
 
-def test_chart_overlays_include_ema_and_supertrend():
+def test_chart_overlays_stay_empty():
     from trend_bot.strategy import chart_overlays
 
     bars = _vwap_cross_bars("up")
     ov = chart_overlays(bars)
-    assert ov["vwap"]
-    assert ov["ema21"]
-    assert ov["ema50"]
-    assert ov["ema200"]
-    assert ov["supertrend"]
-    assert "stoch_k" not in ov
-    assert ov["ema21"][-1]["time"] == bars[-1]["time"]
+    assert ov == {}
 
 
 def test_ema_and_supertrend_follow_uptrend():
@@ -127,84 +121,14 @@ def _analyze(direction, bars=None, price=None):
     return analyze("BTCUSDT", bars, price, _hour_bars(direction))
 
 
-def test_vwap_cross_sets_one_r_target():
+def test_indicator_analysis_does_not_open_a_trade():
     long_sig = _analyze("up")
-    assert long_sig.side == "LONG"
-    assert "VWAP" in long_sig.reason
-    assert long_sig.rr == 1.0
-    assert abs((long_sig.take - long_sig.entry) - (long_sig.entry - long_sig.stop)) < 1e-9
-
     short_sig = _analyze("down")
-    assert short_sig.side == "SHORT"
-    assert short_sig.rr == 1.0
-    assert abs((short_sig.entry - short_sig.take) - (short_sig.stop - short_sig.entry)) < 1e-9
-
-
-def test_tiny_vwap_cross_is_ignored():
-    bars = _vwap_cross_bars("up")
-    # A close only a hair above VWAP is not enough for the 0.10% rule.
-    bars[-2]["close"] = bars[-2]["open"] + 0.02
-    bars[-2]["high"] = bars[-2]["close"] + 0.01
-    bars[-2]["low"] = bars[-2]["open"] - 0.01
-    bars[-1]["open"] = bars[-2]["close"]
-    bars[-1]["close"] = bars[-2]["close"]
-    bars[-1]["high"] = bars[-1]["close"] + 0.01
-    bars[-1]["low"] = bars[-1]["close"] - 0.01
-    sig = _analyze("up", bars)
-    assert sig.side == "WAIT"
-
-
-def test_live_price_can_confirm_vwap_before_the_candle_closes():
-    from trend_bot.strategy import session_vwap
-
-    bars = _vwap_cross_bars("up")
-    vwap = session_vwap(bars)[-1]
-    waiting = _analyze("up", bars, vwap)
-    assert waiting.side == "WAIT"
-    assert "VWAP" in waiting.reason
-    touched = _analyze("up", bars, vwap * 1.004)
-    assert touched.side == "LONG", touched.reason
-    assert "VWAP confirm" in touched.reason
-
-
-def test_closed_cross_does_not_enter_after_price_reverses():
-    from trend_bot.strategy import session_vwap
-
-    bars = _vwap_cross_bars("up")
-    # Last closed candle crossed up. Price then slips back next to VWAP.
-    # The old long must not stay active, and a sub-0.10% dip is not a short.
-    vwap = session_vwap(bars)[-1]
-    bars[-1]["close"] = vwap * 0.9995
-    bars[-1]["low"] = bars[-1]["close"] - 0.01
-    bars[-1]["high"] = bars[-2]["close"]
-    sig = _analyze("up", bars)
-    assert sig.side == "WAIT"
-
-
-def test_closed_cross_still_enters_while_price_holds():
-    bars = _vwap_cross_bars("up")
-    bars[-1]["close"] = bars[-2]["close"] + 0.2
-    bars[-1]["high"] = bars[-1]["close"] + 0.05
-    sig = _analyze("up", bars)
-    assert sig.side == "LONG"
-    assert "EMA signal" in sig.reason
-    assert "VWAP confirm" in sig.reason
-
-
-def test_vwap_cross_waits_when_ema_analysis_disagrees():
-    bars = _vwap_cross_bars("up")
-    sig = analyze("BTCUSDT", bars, None, _hour_bars("down"))
-    assert sig.side == "WAIT"
-    assert "EMA" in sig.reason
-
-
-def test_15m_close_skips_if_price_already_reversed():
-    from trend_bot.strategy import session_vwap
-
-    bars = _vwap_cross_bars("up")
-    vwap = session_vwap(bars)[-1]
-    sig = analyze("BTCUSDT", bars, vwap * 0.9995, _hour_bars("up"))
-    assert sig.side == "WAIT"
+    assert long_sig.side == "WAIT"
+    assert short_sig.side == "WAIT"
+    assert long_sig.reason == "Indicator analysis is off."
+    assert short_sig.stop == 0
+    assert short_sig.take == 0
 
 
 def test_fill_rebuilds_one_r_from_the_fill():
@@ -220,14 +144,14 @@ def test_fill_rebuilds_one_r_from_the_fill():
     assert take == 99.0
 
 
-def test_wide_vwap_stop_is_skipped():
+def test_wide_move_still_does_not_open_while_analysis_is_off():
     bars = _vwap_cross_bars("up")
     for bar in bars:
         bar["high"] = bar["close"] + 8
         bar["low"] = bar["close"] - 8
     sig = _analyze("up", bars)
     assert sig.side == "WAIT"
-    assert "1.25%" in sig.reason
+    assert sig.reason == "Indicator analysis is off."
 
 
 def test_legacy_strategy_backup_still_loads():
