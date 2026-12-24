@@ -139,7 +139,7 @@ function ensureChart() {
     layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
     grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
     rightPriceScale: { borderColor: "#243049", autoScale: true },
-    timeScale: { borderColor: "#243049", rightOffset: 8 },
+    timeScale: { borderColor: "#243049", rightOffset: 18 },
   });
   candleSeries = chart.addCandlestickSeries({
     upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
@@ -218,7 +218,25 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
     addPriceLine(plan.stop, "#ff6b7a", "SL");
     addPriceLine(plan.take, "#3dd68c", "TP");
   }
-  const markers = (ov.markers || []).slice();
+  const shortMark = {
+    "break and retest": "retest",
+    "bearish liquidity sweep": "sweep",
+    "bullish liquidity sweep": "sweep",
+    "bearish engulfing": "engulf",
+    "bullish engulfing": "engulf",
+    "inside bar break down": "inside break",
+    "inside bar break up": "inside break",
+    "shooting star": "star",
+    hammer: "hammer",
+    "evening star": "star",
+    "morning star": "star",
+    "double top": "double top",
+    "double bottom": "double bottom",
+  };
+  const markers = (ov.markers || []).map((mark) => ({
+    ...mark,
+    text: shortMark[mark.text] || mark.text,
+  }));
   const side = pos ? pos.side : sig.side;
   const time = signalMarkerTime(bars || [], pos);
   if (time && (side === "LONG" || side === "SHORT") && pos) {
@@ -303,6 +321,7 @@ async function loadChart(symbol, fit) {
     }
     if (fit || switched) {
       chart.timeScale().fitContent();
+      chart.timeScale().applyOptions({ rightOffset: 18 });
       chartFitted = viewKey;
     }
   } catch (err) {
