@@ -175,6 +175,19 @@ def test_hammer_at_support_sets_chart_stop_and_target():
     assert sig.stop < sig.entry < sig.take
     assert sig.rr >= 1
     assert (sig.take - sig.entry) + 1e-9 >= (sig.entry - sig.stop)
+    assert "fib" in sig.reason
+
+
+def test_fib_stop_uses_786_until_price_is_past_it():
+    from trend_bot.strategy import fib_stop, fibonacci
+
+    fib = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
+    stop, name = fib_stop("LONG", 104.0, fib, 103.6)
+    assert name == "0.786"
+    assert stop < 102.14
+    stop, name = fib_stop("LONG", 101.2, fib, 100.8)
+    assert name == "1.0"
+    assert stop < 100.0
 
 
 def test_forming_hammer_does_not_enter_before_the_candle_closes():

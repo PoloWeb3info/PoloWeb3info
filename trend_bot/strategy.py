@@ -398,6 +398,44 @@ def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
     return {"direction": "up" if up else "down", "levels": levels, "high": high, "low": low}
 
 
+def fib_stop(side: str, entry: float, fib: dict, candle_extreme: float) -> tuple[float, str]:
+    """Long stop sits beyond fib 0.786, or beyond the swing if price is already past 0.786."""
+    if not fib.get("levels") or entry <= 0:
+        return 0.0, ""
+    deep = _fib_price(fib, 0.786)
+    swing = _fib_price(fib, 1.0)
+    if side == "LONG":
+        if swing <= 0 or entry <= swing:
+            return 0.0, ""
+        level, name = (deep, "0.786") if entry > deep else (swing, "1.0")
+        stop = min(level, candle_extreme) * (1 - BUFFER)
+        return (stop, name) if stop < entry else (0.0, "")
+    if swing <= 0 or entry >= swing:
+        return 0.0, ""
+    level, name = (deep, "0.786") if entry < deep else (swing, "1.0")
+    stop = max(level, candle_extreme) * (1 + BUFFER)
+    return (stop, name) if stop > entry else (0.0, "")
+
+
+def fib_take(side: str, entry: float, stop: float, fib: dict) -> float | None:
+    risk = abs(entry - stop)
+    if not fib.get("levels") or risk <= 0:
+        return None
+    if side == "LONG":
+        prices = sorted(float(lv["price"]) for lv in fib["levels"] if float(lv["price"]) > entry)
+        for price in prices:
+            if price - entry >= risk:
+                return price
+        extension = float(fib["high"]) + (float(fib["high"]) - float(fib["low"])) * 0.272
+        return extension if extension - entry >= risk else None
+    prices = sorted((float(lv["price"]) for lv in fib["levels"] if float(lv["price"]) < entry), reverse=True)
+    for price in prices:
+        if entry - price >= risk:
+            return price
+    extension = float(fib["low"]) - (float(fib["high"]) - float(fib["low"])) * 0.272
+    return extension if extension > 0 and entry - extension >= risk else None
+
+
 def _fib_price(fib: dict, ratio: float) -> float:
     for level in fib.get("levels") or []:
         if level["ratio"] == ratio:
@@ -522,19 +560,19 @@ def analyze(
         waited.trend_1h = trend_1h
         return waited
     if side == "LONG":
-        floor = support
-        if str(pattern).startswith("fib "):
-            floor = _fib_price(fib, 0.786) or support
-        stop = min(_px(last, "low"), floor) * (1 - BUFFER)
+        stop, fib_name = fib_stop("LONG", live, fib, _px(last, "low"))
+        if not stop:
+            stop = min(_px(last, "low"), support) * (1 - BUFFER)
+            fib_name = "swing"
         if live <= stop:
             waited = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
             waited.trend_1h = trend_1h
             return waited
     else:
-        cap = resistance
-        if str(pattern).startswith("fib "):
-            cap = _fib_price(fib, 0.786) or resistance
-        stop = max(_px(last, "high"), cap) * (1 + BUFFER)
+        stop, fib_name = fib_stop("SHORT", live, fib, _px(last, "high"))
+        if not stop:
+            stop = max(_px(last, "high"), resistance) * (1 + BUFFER)
+            fib_name = "swing"
         if live >= stop:
             waited = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
             waited.trend_1h = trend_1h
@@ -563,15 +601,11 @@ def analyze(
         waited.trend_1h = trend_1h
         return waited
 
-    take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
+    take = fib_take(side, live, stop, fib)
+    if take is None:
+        take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
     if take is None:
         take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
-    if take is None and fib.get("levels"):
-        extension = fib["high"] + (fib["high"] - fib["low"]) * 0.272 if side == "LONG" else fib["low"] - (fib["high"] - fib["low"]) * 0.272
-        if side == "LONG" and extension > live and (extension - live) >= abs(live - stop):
-            take = extension
-        if side == "SHORT" and 0 < extension < live and (live - extension) >= abs(live - stop):
-            take = extension
     if take is None:
         waited = _wait(symbol, "Next level is closer than 1R. Skip.", live, trend, support, resistance, pattern)
         waited.trend_1h = trend_1h
@@ -587,7 +621,7 @@ def analyze(
 
     rr = round(abs(take - live) / abs(live - stop), 2)
     level_name = "support" if side == "LONG" else "resistance"
-    reason = f"{side} · {trend} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond the swing · TP next level"
+    reason = f"{side} · {trend} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond fib {fib_name} · TP next fib level"
     return Signal(
         symbol=symbol,
         side=side,
