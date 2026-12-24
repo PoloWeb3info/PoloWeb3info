@@ -44,7 +44,7 @@ def test_rr_target_is_one():
 
 
 def _vwap_cross_bars(direction="up"):
-    # 40 closed bars on one UTC day, plus a forming candle that analyze drops.
+    # 40 closed 5m bars on one UTC day, plus a forming candle that analyze drops.
     t0 = 1_700_000_000 - (1_700_000_000 % 86400)
     bars = []
     px = 100.0
@@ -53,7 +53,7 @@ def _vwap_cross_bars(direction="up"):
         o = px
         c = px + drift
         bars.append({
-            "time": t0 + i * 900,
+            "time": t0 + i * 300,
             "open": o,
             "high": max(o, c) + 0.05,
             "low": min(o, c) - 0.05,
@@ -61,7 +61,7 @@ def _vwap_cross_bars(direction="up"):
             "volume": 10,
         })
         px = c
-    # Last closed candle, index -2, crosses VWAP. Forming candle stays quiet.
+    # Last closed 5m candle, index -2, crosses VWAP. Forming candle stays quiet.
     if direction == "up":
         bars[-2]["close"] = bars[-2]["open"] + 1.6
         bars[-2]["high"] = bars[-2]["close"] + 0.05
@@ -104,7 +104,7 @@ def test_tiny_vwap_cross_is_ignored():
     assert sig.side == "WAIT"
 
 
-def test_forming_candle_can_enter_before_close():
+def test_forming_5m_candle_does_not_enter_before_close():
     bars = _vwap_cross_bars("up")
     # The last closed candle has not crossed yet. The forming candle has.
     bars[-2]["close"] = bars[-2]["open"] - 0.04
@@ -115,9 +115,7 @@ def test_forming_candle_can_enter_before_close():
     bars[-1]["high"] = bars[-1]["close"] + 0.05
     bars[-1]["low"] = bars[-1]["open"] - 0.02
     sig = analyze("BTCUSDT", bars)
-    assert sig.side == "LONG"
-    assert "forming candle" in sig.reason
-    assert sig.entry == bars[-1]["close"]
+    assert sig.side == "WAIT"
 
 
 def test_closed_cross_does_not_enter_after_price_reverses():
@@ -140,25 +138,16 @@ def test_closed_cross_still_enters_while_price_holds():
     bars[-1]["high"] = bars[-1]["close"] + 0.05
     sig = analyze("BTCUSDT", bars)
     assert sig.side == "LONG"
-    assert sig.entry == bars[-1]["close"]
-    assert "closed candle" in sig.reason
+    assert "5m close" in sig.reason
 
 
-def test_live_price_updates_the_forming_candle():
-    from trend_bot.strategy import with_live_price
+def test_5m_close_skips_if_price_already_reversed():
+    from trend_bot.strategy import session_vwap
 
     bars = _vwap_cross_bars("up")
-    bars[-2]["close"] = bars[-2]["open"] - 0.04
-    bars[-2]["high"] = bars[-2]["open"] + 0.02
-    bars[-2]["low"] = bars[-2]["close"] - 0.02
-    bars[-1]["open"] = bars[-2]["close"]
-    bars[-1]["close"] = bars[-2]["close"]
-    bars[-1]["high"] = bars[-1]["close"] + 0.02
-    bars[-1]["low"] = bars[-1]["close"] - 0.02
-    live = bars[-2]["close"] + 1.6
-    sig = analyze("BTCUSDT", with_live_price(bars, live))
-    assert sig.side == "LONG"
-    assert sig.entry == live
+    vwap = session_vwap(bars)[-1]
+    sig = analyze("BTCUSDT", bars, current_price=vwap * 0.9995)
+    assert sig.side == "WAIT"
 
 
 def test_fill_rebuilds_one_r_from_the_fill():

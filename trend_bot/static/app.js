@@ -6,7 +6,7 @@ let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
 let chartReq = 0;
-let timeframe = "15m";
+let timeframe = "5m";
 let signalFilter = "all";
 let latestState = null;
 
