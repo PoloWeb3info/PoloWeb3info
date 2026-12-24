@@ -784,27 +784,30 @@ def analyze(
     )
 
 
-def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
+def _marker_time(bars: list[dict], pattern_time: int) -> int:
+    """Place a 5m pattern on the chart candle that contains that 5m time."""
+    chosen = 0
+    for bar in bars:
+        stamp = int(bar["time"])
+        if stamp <= pattern_time:
+            chosen = stamp
+        else:
+            break
+    return chosen
+
+
+def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time: int = 0) -> dict:
     if len(bars) < WING * 2 + 3:
         return {"swings": [], "support": 0, "resistance": 0, "day_high": 0, "day_low": 0, "trend": "—", "pattern": "", "markers": []}
     view = _read(bars)
     swings = [{"time": s["time"], "price": round(s["price"], 8), "kind": s["kind"]} for s in (view["highs"] + view["lows"])]
     swings.sort(key=lambda s: s["time"])
     swings = swings[-8:]
-    pattern = ""
-    pattern_time = 0
-    if signal and signal.pattern:
-        pattern = signal.pattern
-        pattern_time = int(view["closed"][-1]["time"]) if view["closed"] else 0
-    elif view["closed"]:
-        long_pat, short_pat = _candle_read(view["closed"], view["sweep"])
-        if long_pat and not short_pat:
-            pattern = long_pat
-        elif short_pat and not long_pat:
-            pattern = short_pat
-        elif long_pat and short_pat:
-            pattern = long_pat if _bull(view["closed"][-1]) else short_pat
+    # The trade read is the closed 5m candle. Do not invent a pattern from a 15m or 1h candle.
+    pattern = signal.pattern if signal and signal.pattern else ""
+    if pattern and not pattern_time and view["closed"]:
         pattern_time = int(view["closed"][-1]["time"])
+    marker_time = _marker_time(bars, pattern_time) if pattern else 0
     markers = []
     for swing in swings[-12:]:
         markers.append({
@@ -814,10 +817,10 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
             "shape": "circle",
             "text": "H" if swing["kind"] == "high" else "L",
         })
-    if pattern and pattern_time:
+    if pattern and marker_time:
         bullish = pattern in _BULL_READ or (pattern == "break and retest" and signal is not None and signal.side == "LONG")
         markers.append({
-            "time": pattern_time,
+            "time": marker_time,
             "position": "belowBar" if bullish else "aboveBar",
             "color": "#3dd68c" if bullish else "#ff6b7a",
             "shape": "arrowUp" if bullish else "arrowDown",
@@ -828,8 +831,8 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
         plan = {"side": signal.side, "entry": signal.entry, "stop": signal.stop, "take": signal.take, "rr": signal.rr}
     return {
         "swings": swings,
-        "support": round(view["support"], 8),
-        "resistance": round(view["resistance"], 8),
+        "support": round(signal.support if signal and signal.support else view["support"], 8),
+        "resistance": round(signal.resistance if signal and signal.resistance else view["resistance"], 8),
         "day_high": round(view["day_high"], 8),
         "day_low": round(view["day_low"], 8),
         "prev_high": round(view["prev_high"], 8),

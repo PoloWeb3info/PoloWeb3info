@@ -74,6 +74,13 @@ def test_chart_overlays_show_structure_and_pattern():
     assert "prev_high" in ov
     assert "trendline" in ov
     assert "event" in ov
+    blank = chart_overlays(bars, None)
+    assert blank["pattern"] == ""
+    assert all(mark["text"] in {"H", "L"} for mark in blank["markers"])
+    earlier = int(bars[-3]["time"])
+    placed = chart_overlays(bars, sig, earlier)
+    pattern_marks = [mark for mark in placed["markers"] if mark["text"] == "hammer"]
+    assert pattern_marks and pattern_marks[0]["time"] == earlier
 
 
 def test_ema_and_supertrend_follow_uptrend():

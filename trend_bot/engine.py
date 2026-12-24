@@ -300,7 +300,8 @@ class Engine:
                 live_px = 0.0
         trade = analyze(symbol, b5, live_px or None, b1h, b15)
         live = trade.as_dict()
-        ov = chart_overlays(bars, trade)
+        pattern_time = int(b5[-2]["time"]) if len(b5) >= 2 else 0
+        ov = chart_overlays(bars, trade, pattern_time)
         sig = {**cached, **live, "symbol": symbol}
         if cached.get("old_signal") and live.get("side") == cached.get("side"):
             sig["old_signal"] = True
