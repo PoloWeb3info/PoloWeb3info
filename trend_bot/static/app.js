@@ -244,7 +244,7 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
     }));
   const side = pos ? pos.side : sig.side;
   const time = signalMarkerTime(bars || [], pos);
-  if (time && (side === "LONG" || side === "SHORT") && pos && !patternTimes.has(time)) {
+  if (time && (side === "LONG" || side === "SHORT") && pos && patternTimes.size === 0) {
     markers.push({
       time,
       position: side === "LONG" ? "belowBar" : "aboveBar",
