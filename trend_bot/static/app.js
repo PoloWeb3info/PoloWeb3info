@@ -363,7 +363,7 @@ function render(state) {
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
-    const kindClass = { new: "new-signal", live: "live-signal", old: "old-signal", closed: "closed-signal" }[kind];
+    const kindClass = { old: "old-signal", closed: "closed-signal" }[kind];
     tr.children[2].className = kindClass || sideClass(s.side);
     tr.children[2].textContent = s.side || "";
     if (kind === "new" || kind === "live" || kind === "old" || kind === "closed") {
