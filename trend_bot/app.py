@@ -126,7 +126,7 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Chart structure + candle pattern",
+        "strategy": "Chart structure, sweep, retest, candle pattern",
         "rr_target": 1.0,
     }
 

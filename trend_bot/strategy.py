@@ -162,6 +162,91 @@ def _day_levels(bars: list[dict]) -> tuple[float, float]:
     return max(_px(b, "high") for b in todays), min(_px(b, "low") for b in todays)
 
 
+def _prev_day_levels(bars: list[dict]) -> tuple[float, float]:
+    if not bars:
+        return 0.0, 0.0
+    day = int(bars[-1]["time"]) - (int(bars[-1]["time"]) % 86400)
+    prev = [b for b in bars if day - 86400 <= int(b["time"]) < day]
+    if not prev:
+        return 0.0, 0.0
+    return max(_px(b, "high") for b in prev), min(_px(b, "low") for b in prev)
+
+
+def _structure_event(closed: list[dict], highs: list[dict], lows: list[dict], trend: str) -> str:
+    if not closed or not highs or not lows:
+        return ""
+    close = _px(closed[-1], "close")
+    last_i = len(closed) - 1
+    swing_high = highs[-1] if highs[-1]["index"] < last_i else (highs[-2] if len(highs) > 1 else None)
+    swing_low = lows[-1] if lows[-1]["index"] < last_i else (lows[-2] if len(lows) > 1 else None)
+    if swing_high and close > swing_high["price"]:
+        return "BOS up" if trend == "UP" else "CHoCH up"
+    if swing_low and close < swing_low["price"]:
+        return "BOS down" if trend == "DOWN" else "CHoCH down"
+    return ""
+
+
+def _sweep(bar: dict, support: float, resistance: float) -> str:
+    if support and _px(bar, "low") < support and _px(bar, "close") > support:
+        return "bullish liquidity sweep"
+    if resistance and _px(bar, "high") > resistance and _px(bar, "close") < resistance:
+        return "bearish liquidity sweep"
+    return ""
+
+
+def _double_bottom(lows: list[dict]) -> bool:
+    if len(lows) < 2 or lows[-1]["price"] <= 0:
+        return False
+    return abs(lows[-1]["price"] - lows[-2]["price"]) / lows[-1]["price"] <= 0.0035
+
+
+def _double_top(highs: list[dict]) -> bool:
+    if len(highs) < 2 or highs[-1]["price"] <= 0:
+        return False
+    return abs(highs[-1]["price"] - highs[-2]["price"]) / highs[-1]["price"] <= 0.0035
+
+
+def _retest(closed: list[dict], side: str, level: float) -> bool:
+    if len(closed) < 4 or level <= 0:
+        return False
+    last = closed[-1]
+    prior = closed[-6:-1]
+    if side == "LONG":
+        broke = any(_px(bar, "close") > level for bar in prior)
+        return broke and _px(last, "low") <= level * (1 + NEAR) and _px(last, "close") > level
+    broke = any(_px(bar, "close") < level for bar in prior)
+    return broke and _px(last, "high") >= level * (1 - NEAR) and _px(last, "close") < level
+
+
+def _trendline(points: list[dict], last_time: int) -> list[dict]:
+    if len(points) < 2 or last_time <= points[-1]["time"]:
+        return []
+    a, b = points[-2], points[-1]
+    span = b["time"] - a["time"]
+    if span <= 0:
+        return []
+    slope = (b["price"] - a["price"]) / span
+    end = b["price"] + slope * (last_time - b["time"])
+    return [
+        {"time": int(a["time"]), "value": round(float(a["price"]), 8)},
+        {"time": int(b["time"]), "value": round(float(b["price"]), 8)},
+        {"time": int(last_time), "value": round(float(end), 8)},
+    ]
+
+
+def _where(live: float, support: float, resistance: float) -> str:
+    hold = 0.004
+    if support and support * (1 - NEAR) <= live <= support * (1 + hold):
+        return "support"
+    if resistance and resistance * (1 - hold) <= live <= resistance * (1 + NEAR):
+        return "resistance"
+    if support and live < support:
+        return "below support"
+    if resistance and live > resistance:
+        return "above resistance"
+    return "between levels"
+
+
 def _is_doji(bar: dict) -> bool:
     return _body(bar) / _span(bar) <= 0.12
 
@@ -297,6 +382,9 @@ def _read(bars: list[dict]) -> dict:
     support = float(lows[-1]["price"]) if lows else 0.0
     resistance = float(highs[-1]["price"]) if highs else 0.0
     day_high, day_low = _day_levels(bars)
+    prev_high, prev_low = _prev_day_levels(bars)
+    event = _structure_event(closed, highs, lows, trend)
+    sweep = _sweep(closed[-1], support, resistance) if closed else ""
     return {
         "closed": closed,
         "highs": highs,
@@ -306,6 +394,12 @@ def _read(bars: list[dict]) -> dict:
         "resistance": resistance,
         "day_high": day_high,
         "day_low": day_low,
+        "prev_high": prev_high,
+        "prev_low": prev_low,
+        "event": event,
+        "sweep": sweep,
+        "double_bottom": _double_bottom(lows),
+        "double_top": _double_top(highs),
     }
 
 
@@ -330,26 +424,57 @@ def analyze(
         return _wait(symbol, "Waiting for swing structure", live, trend, support, resistance)
 
     last = closed[-1]
+    trend_1h = "—"
+    if bars_1h and len(bars_1h) >= 12:
+        trend_1h = _read(bars_1h)["trend"]
     long_ok = trend in {"UP", "RANGE"} and _tagged_support(last, support) and live >= support * (1 - NEAR)
     short_ok = trend in {"DOWN", "RANGE"} and _tagged_resistance(last, resistance) and live <= resistance * (1 + NEAR)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
     short_pat = _pattern(closed, "SHORT") if short_ok else ""
+    if not long_pat and trend in {"UP", "RANGE"} and view["sweep"] == "bullish liquidity sweep" and live >= support * (1 - NEAR):
+        long_pat = view["sweep"]
+    if not short_pat and trend in {"DOWN", "RANGE"} and view["sweep"] == "bearish liquidity sweep" and live <= resistance * (1 + NEAR):
+        short_pat = view["sweep"]
+    if not long_pat and trend in {"UP", "RANGE"} and view["double_bottom"] and _tagged_support(last, support) and _bull(last):
+        long_pat = "double bottom"
+    if not short_pat and trend in {"DOWN", "RANGE"} and view["double_top"] and _tagged_resistance(last, resistance) and _bear(last):
+        short_pat = "double top"
+    broken_high = view["highs"][-2]["price"] if len(view["highs"]) > 1 else resistance
+    broken_low = view["lows"][-2]["price"] if len(view["lows"]) > 1 else support
+    if not long_pat and trend in {"UP", "RANGE"} and _retest(closed, "LONG", broken_high):
+        long_pat = "break and retest"
+    if not short_pat and trend in {"DOWN", "RANGE"} and _retest(closed, "SHORT", broken_low):
+        short_pat = "break and retest"
 
     if long_pat and short_pat:
-        return _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
+        waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
+        waited.trend_1h = trend_1h
+        return waited
     if not long_pat and not short_pat:
-        where = "support" if _near(live, support) or live <= support * (1 + NEAR) else "resistance" if _near(live, resistance) or live >= resistance * (1 - NEAR) else "between levels"
-        return _wait(
+        where = _where(live, support, resistance)
+        extra = view["event"] or view["sweep"] or ("double bottom" if view["double_bottom"] else "double top" if view["double_top"] else "")
+        note = f" {extra}." if extra else ""
+        waited = _wait(
             symbol,
-            f"{trend} structure. Price is {where}. Waiting for a candle pattern at the level.",
+            f"{trend} structure. 1h {trend_1h}. Price is {where}.{note} Waiting for confirmation at the level.",
             live,
             trend,
             support,
             resistance,
         )
+        waited.trend_1h = trend_1h
+        return waited
 
     side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
+    if side == "LONG" and trend_1h == "DOWN":
+        waited = _wait(symbol, "15m long setup, but 1h structure is down.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
+    if side == "SHORT" and trend_1h == "UP":
+        waited = _wait(symbol, "15m short setup, but 1h structure is up.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
     if side == "LONG":
         stop = min(_px(last, "low"), support) * (1 - BUFFER)
         if live <= stop:
@@ -359,18 +484,24 @@ def analyze(
         if live >= stop:
             return _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
 
-    # Stay with the level. A candle that already left support or resistance is not an entry.
+    # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004
-    if side == "LONG" and abs(live - support) / live > hold:
-        return _wait(symbol, "Price left support. Waiting for the next touch.", live, trend, support, resistance, pattern)
-    if side == "SHORT" and abs(live - resistance) / live > hold:
-        return _wait(symbol, "Price left resistance. Waiting for the next touch.", live, trend, support, resistance, pattern)
+    level = support if side == "LONG" else resistance
+    if pattern == "break and retest":
+        level = broken_high if side == "LONG" else broken_low
+    if abs(live - level) / live > hold:
+        left = "support" if side == "LONG" else "resistance"
+        if pattern == "break and retest":
+            left = "the retest level"
+        return _wait(symbol, f"Price left {left}. Waiting for the next touch.", live, trend, support, resistance, pattern)
 
     sl_pct = abs(live - stop) / live if live else 0.0
     if sl_pct <= 0 or sl_pct > MAX_SL:
         return _wait(symbol, "Stop wider than 1.25%. Skip.", live, trend, support, resistance, pattern)
 
     take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
+    if take is None:
+        take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
     if take is None:
         return _wait(symbol, "Next level is closer than 1R. Skip.", live, trend, support, resistance, pattern)
     if side == "LONG" and live >= take:
@@ -380,7 +511,7 @@ def analyze(
 
     rr = round(abs(take - live) / abs(live - stop), 2)
     level_name = "support" if side == "LONG" else "resistance"
-    reason = f"{side} · {trend} · {pattern} at {level_name} · SL beyond the swing · TP next level"
+    reason = f"{side} · {trend} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond the swing · TP next level"
     return Signal(
         symbol=symbol,
         side=side,
@@ -391,7 +522,7 @@ def analyze(
         sl_pct=sl_pct,
         rr=rr,
         trend_15m=trend,
-        trend_1h="—",
+        trend_1h=trend_1h,
         supertrend=0.0,
         ema21=0.0,
         ema50=0.0,
@@ -446,8 +577,15 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
         "resistance": round(view["resistance"], 8),
         "day_high": round(view["day_high"], 8),
         "day_low": round(view["day_low"], 8),
+        "prev_high": round(view["prev_high"], 8),
+        "prev_low": round(view["prev_low"], 8),
         "trend": view["trend"],
+        "trend_1h": signal.trend_1h if signal else "—",
+        "event": view["event"],
+        "sweep": view["sweep"],
+        "double": "double bottom" if view["double_bottom"] else "double top" if view["double_top"] else "",
         "pattern": pattern,
+        "trendline": _trendline(view["lows"] if view["trend"] != "DOWN" else view["highs"], int(bars[-1]["time"])),
         "plan": plan,
         "markers": markers,
     }

@@ -70,6 +70,9 @@ def test_chart_overlays_show_structure_and_pattern():
     assert ov["markers"]
     assert ov["plan"]["side"] == "LONG"
     assert "ema21" not in ov
+    assert "prev_high" in ov
+    assert "trendline" in ov
+    assert "event" in ov
 
 
 def test_ema_and_supertrend_follow_uptrend():
@@ -181,6 +184,60 @@ def test_forming_hammer_does_not_enter_before_the_candle_closes():
     bars[-1] = closed_hammer
     sig = analyze("BTCUSDT", bars, closed_hammer["close"])
     assert sig.side == "WAIT"
+
+
+def test_price_below_support_is_not_called_at_support():
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 97.4)
+    assert sig.side == "WAIT"
+    assert "below support" in sig.reason or "left support" in sig.reason
+
+
+def _hour_downtrend():
+    hours = []
+    t = 1_700_000_000
+    px = 130.0
+
+    def add(o, h, l, c):
+        nonlocal t
+        hours.append({"time": t, "open": o, "high": h, "low": l, "close": c, "volume": 1})
+        t += 3600
+
+    def walk(end, steps):
+        nonlocal px
+        step = (end - px) / steps
+        for _ in range(steps):
+            o = px
+            c = px + step
+            add(o, max(o, c) + 0.05, min(o, c) - 0.05, c)
+            px = c
+
+    walk(128, 4)
+    add(px, px + 1.4, px - 0.04, px - 0.02)  # swing high
+    px -= 0.02
+    walk(120, 5)
+    add(px, px + 0.04, px - 1.2, px + 0.02)  # swing low
+    px += 0.02
+    walk(124, 4)
+    add(px, px + 0.8, px - 0.04, px - 0.02)  # lower high
+    px -= 0.02
+    walk(116, 5)
+    add(px, px + 0.04, px - 1.4, px + 0.02)  # lower low
+    px += 0.02
+    walk(117, 3)
+    add(px, px + 0.05, px - 0.05, px)  # forming
+    return hours
+
+
+def test_one_hour_downtrend_blocks_a_long():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    hours = _hour_downtrend()
+    assert _read(hours)["trend"] == "DOWN"
+    sig = analyze("BTCUSDT", bars, 99.08, hours)
+    assert sig.side == "WAIT"
+    assert "1h" in sig.reason
 
 
 def test_long_waits_once_price_leaves_support():

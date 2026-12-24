@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries, priceLines = [];
+let chart, candleSeries, trendSeries, priceLines = [];
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -118,6 +118,12 @@ function ensureChart() {
     priceLineVisible: false,
     lastValueVisible: true,
   });
+  trendSeries = chart.addLineSeries({
+    color: "#c084fc",
+    lineWidth: 1,
+    priceLineVisible: false,
+    lastValueVisible: false,
+  });
   chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
 }
 
@@ -168,6 +174,13 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
   if (!nearPrice(ov.day_low, ov.support) && !nearPrice(ov.day_low, ov.resistance)) {
     addPriceLine(ov.day_low, "#94a3b8", "Day low", false);
   }
+  if (ov.prev_high && !nearPrice(ov.prev_high, ov.resistance) && !nearPrice(ov.prev_high, ov.day_high)) {
+    addPriceLine(ov.prev_high, "#fb7185", "Prev day high", false);
+  }
+  if (ov.prev_low && !nearPrice(ov.prev_low, ov.support) && !nearPrice(ov.prev_low, ov.day_low)) {
+    addPriceLine(ov.prev_low, "#38bdf8", "Prev day low", false);
+  }
+  if (trendSeries) trendSeries.setData(ov.trendline || []);
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   if (plan) {
     addPriceLine(plan.entry, "#e8eefc", "Entry");
@@ -208,6 +221,7 @@ async function loadChart(symbol, fit) {
   if (switched) {
     candleSeries.setData([]);
     candleSeries.setMarkers([]);
+    if (trendSeries) trendSeries.setData([]);
     clearPriceLines();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
@@ -232,7 +246,8 @@ async function loadChart(symbol, fit) {
     drawChartAnalysis(ov, sig, pos, bars);
     const trend = ov.trend || sig.trend_15m || "—";
     const pattern = ov.pattern || sig.pattern || "none";
-    const analysis = `Trend ${trend} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · day ${px(ov.day_low)}–${px(ov.day_high)} · pattern ${pattern}`;
+    const extra = [ov.event, ov.sweep, ov.double].filter(Boolean).join(" · ") || "none";
+    const analysis = `Trend ${trend} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
     if (pos) {
       $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {

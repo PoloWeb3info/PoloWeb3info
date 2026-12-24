@@ -108,7 +108,8 @@ class Engine:
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
         b15 = self.api.klines(sym, "15m", 250, max_age=20)
-        sig = analyze(sym, b15, float(row.get("price") or 0), None)
+        b1h = self.api.klines(sym, "1h", 99, max_age=30)
+        sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
         return {**row, **sig.as_dict()}
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -231,8 +232,9 @@ class Engine:
         interval = interval if interval in allowed else "15m"
         bars = self.api.klines(symbol, interval, 250, max_age=0.8)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
+        b1h = bars if interval == "1h" else self.api.klines(symbol, "1h", 99, max_age=30)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        trade = analyze(symbol, b15, None, None)
+        trade = analyze(symbol, b15, None, b1h)
         live = trade.as_dict()
         ov = chart_overlays(bars, trade)
         sig = {**cached, **live, "symbol": symbol}
@@ -273,7 +275,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Chart structure + candle pattern",
+            "strategy": "Chart structure, sweep, retest, candle pattern",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,
