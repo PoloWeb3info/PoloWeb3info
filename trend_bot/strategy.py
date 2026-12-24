@@ -478,11 +478,15 @@ def analyze(
     if side == "LONG":
         stop = min(_px(last, "low"), support) * (1 - BUFFER)
         if live <= stop:
-            return _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
+            waited = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
+            waited.trend_1h = trend_1h
+            return waited
     else:
         stop = max(_px(last, "high"), resistance) * (1 + BUFFER)
         if live >= stop:
-            return _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
+            waited = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
+            waited.trend_1h = trend_1h
+            return waited
 
     # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004
@@ -493,21 +497,31 @@ def analyze(
         left = "support" if side == "LONG" else "resistance"
         if pattern == "break and retest":
             left = "the retest level"
-        return _wait(symbol, f"Price left {left}. Waiting for the next touch.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, f"Price left {left}. Waiting for the next touch.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
 
     sl_pct = abs(live - stop) / live if live else 0.0
     if sl_pct <= 0 or sl_pct > MAX_SL:
-        return _wait(symbol, "Stop wider than 1.25%. Skip.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "Stop wider than 1.25%. Skip.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
 
     take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
     if take is None:
         take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
     if take is None:
-        return _wait(symbol, "Next level is closer than 1R. Skip.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "Next level is closer than 1R. Skip.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
     if side == "LONG" and live >= take:
-        return _wait(symbol, "Price already reached the long target.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "Price already reached the long target.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
     if side == "SHORT" and live <= take:
-        return _wait(symbol, "Price already reached the short target.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "Price already reached the short target.", live, trend, support, resistance, pattern)
+        waited.trend_1h = trend_1h
+        return waited
 
     rr = round(abs(take - live) / abs(live - stop), 2)
     level_name = "support" if side == "LONG" else "resistance"
