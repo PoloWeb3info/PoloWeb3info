@@ -718,18 +718,25 @@ def test_bullish_candle_read_blocks_a_short_retest():
     assert bear == ""
 
 
-def test_opposite_signal_waits_two_minutes_and_wait_is_not_a_change():
-    from trend_bot.engine import FLIP_WAIT_SEC, flip_ready, should_leave, should_reverse
+def test_opposite_signal_closes_now_and_wait_is_not_a_change():
+    from trend_bot.engine import FLIP_WAIT_SEC, close_reason, flip_ready, should_close_move, should_leave, should_reverse
 
-    assert FLIP_WAIT_SEC == 120
+    assert FLIP_WAIT_SEC == 0
     assert should_reverse("LONG", "SHORT") is True
     assert should_reverse("SHORT", "LONG") is True
     assert should_reverse("LONG", "LONG") is False
     assert should_reverse("SHORT", "WAIT") is False
     assert should_reverse("LONG", "WAIT") is False
     assert should_leave("SHORT", "WAIT") is False
-    assert flip_ready(1000, 1119) is False
-    assert flip_ready(1000, 1120) is True
+    assert should_close_move("LONG", broke_low=True) is True
+    assert should_close_move("LONG", broke_high=True) is False
+    assert should_close_move("SHORT", broke_high=True) is True
+    assert should_close_move("SHORT", broke_low=True) is False
+    assert close_reason("LONG", "SHORT") == "SIGNAL"
+    assert close_reason("LONG", "WAIT", broke_low=True) == "MOVE"
+    assert close_reason("LONG", "WAIT") == ""
+    assert close_reason("SHORT", "WAIT", broke_high=True) == "MOVE"
+    assert flip_ready(1000, 1000) is True
     assert flip_ready(0, 2000) is False
 
 
@@ -739,7 +746,8 @@ def test_trade_does_not_close_on_wait_or_a_pattern_alone():
     source = Path("trend_bot/engine.py").read_text()
     assert "should_leave" in source
     assert "FLIP_WAIT_SEC" in source
-    assert 'close_symbol(s["symbol"], "SIGNAL")' in source
+    assert "close_reason" in source
+    assert 'close_symbol(s["symbol"], why)' in source
     assert 'close_symbol(symbol, "PATTERN")' not in source
     assert "reverse_trade" not in source
     assert "opposite_reversal" not in source

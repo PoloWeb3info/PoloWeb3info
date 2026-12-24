@@ -512,7 +512,7 @@ class LiveBook:
             return now
 
     def clear_opposite(self, symbol: str) -> None:
-        """WAIT or the same side is not a signal change, so the 2 minute wait resets."""
+        """WAIT or the same side is not a signal change, so any opposite mark is cleared."""
         with self.lock:
             pos = next((p for p in self.state["open"] if p.get("symbol") == symbol), None)
             if not pos or not pos.get("opposite_since"):

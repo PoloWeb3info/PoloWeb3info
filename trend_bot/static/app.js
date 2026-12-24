@@ -80,9 +80,7 @@ function scanNow(held, signal) {
   const reason = String((signal && signal.reason) || "");
   if (side === held.side) return "Still " + held.side;
   if (side === "LONG" || side === "SHORT") {
-    const started = Number(held.opposite_since || 0);
-    const left = started ? Math.max(0, 120 - Math.floor(Date.now() / 1000 - started)) : Number(signal.flip_wait || 0);
-    return left > 0 ? side + " · wait " + left + "s" : side;
+    return side;
   }
   if (reason.indexOf("1h structure") >= 0) return "WAIT · 1h blocks";
   if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";

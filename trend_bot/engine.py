@@ -10,7 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import analyze, chart_overlays
+from trend_bot.strategy import _read, analyze, chart_overlays
 
 _ENTRY_PATTERNS = (
     "morning doji star",
@@ -41,7 +41,7 @@ def signal_volume(signal: dict) -> float:
     return float(signal.get("quote_volume") or 0)
 
 
-FLIP_WAIT_SEC = 120
+FLIP_WAIT_SEC = 0
 
 
 def should_reverse(held: str | None, signal_side: str | None) -> bool:
@@ -52,6 +52,24 @@ def should_reverse(held: str | None, signal_side: str | None) -> bool:
 def should_leave(held: str | None, signal_side: str | None) -> bool:
     """WAIT does not close an open trade and is not a signal change."""
     return False
+
+
+def should_close_move(held: str | None, broke_low: bool = False, broke_high: bool = False) -> bool:
+    """A closed 15m break of the swing is a movement change. A wick alone is not."""
+    if held == "LONG":
+        return bool(broke_low)
+    if held == "SHORT":
+        return bool(broke_high)
+    return False
+
+
+def close_reason(held: str | None, signal_side: str | None, broke_low: bool = False, broke_high: bool = False) -> str:
+    """SIGNAL when the closed read flips. MOVE when the closed candle breaks the swing. Empty means stay."""
+    if should_reverse(held, signal_side):
+        return "SIGNAL"
+    if should_close_move(held, broke_low, broke_high):
+        return "MOVE"
+    return ""
 
 
 def flip_ready(opposite_since: float, now: float, wait: int = FLIP_WAIT_SEC) -> bool:
@@ -170,6 +188,9 @@ class Engine:
         b1h = self.api.klines(sym, "1h", 99, max_age=30)
         sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
         out = {**row, **sig.as_dict()}
+        view = _read(b15) if len(b15) >= 2 else {}
+        out["broke_low"] = bool(view.get("broke_low"))
+        out["broke_high"] = bool(view.get("broke_high"))
         out["pattern_time"] = int(b15[-2]["time"]) if len(b15) >= 2 else 0
         out["pattern_tf"] = "15m"
         return out
@@ -227,8 +248,7 @@ class Engine:
             except Exception as exc:
                 self.last_error = str(exc)
             open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
-            now = time.time()
-            # WAIT is not a signal change. An opposite LONG or SHORT must still be there after 2 minutes.
+            # WAIT is not a signal change. An opposite closed signal, or a closed swing break, closes now.
             for s in signals:
                 if s.get("stale"):
                     continue
@@ -237,15 +257,13 @@ class Engine:
                     s["flip_wait"] = 0
                     continue
                 side = str(s.get("side") or "")
-                if should_reverse(pos.get("side"), side):
+                why = close_reason(pos.get("side"), side, bool(s.get("broke_low")), bool(s.get("broke_high")))
+                if why:
                     try:
-                        started = self.book.mark_opposite(s["symbol"], now)
-                        left = max(0, int(FLIP_WAIT_SEC - (now - started)))
-                        s["flip_wait"] = left
-                        if flip_ready(started, now):
-                            self.book.close_symbol(s["symbol"], "SIGNAL")
+                        self.book.close_symbol(s["symbol"], why)
                     except Exception as exc:
                         self.last_error = str(exc)
+                    s["flip_wait"] = 0
                 else:
                     try:
                         self.book.clear_opposite(s["symbol"])
@@ -282,7 +300,7 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Open trade. WAIT is not a change. An opposite LONG or SHORT closes it only after 2 minutes. SL and TP still close it."
+                s["hold_reason"] = "Open trade. WAIT is not a change. An opposite closed signal, or a closed swing break, closes it now. SL and TP still close it."
             signal_side = str(s.get("side") or "")
             held = held_now.get(s["symbol"])
             if not held and self.book.blocked_same_side(s["symbol"], signal_side):
@@ -372,11 +390,7 @@ class Engine:
             sig["old_signal"] = True
             sig["blocked"] = True
             sig["reason"] = "Old signal. Trade only when a new signal appears."
-        if pos and should_reverse(pos.get("side"), live.get("side")):
-            started = float(pos.get("opposite_since") or 0)
-            live["flip_wait"] = max(0, int(FLIP_WAIT_SEC - (time.time() - started))) if started else FLIP_WAIT_SEC
-        else:
-            live["flip_wait"] = 0
+        live["flip_wait"] = 0
         payload = {
             "symbol": symbol,
             "interval": interval,
