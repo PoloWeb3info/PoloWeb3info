@@ -284,6 +284,14 @@ def _hour_downtrend():
     return hours
 
 
+def test_fifteen_minute_downtrend_blocks_a_five_minute_long():
+    bars = _support_hammer_bars()
+    down = _hour_downtrend()
+    sig = analyze("BTCUSDT", bars, 99.08, None, down)
+    assert sig.side == "WAIT"
+    assert "15m" in sig.reason
+
+
 def test_one_hour_downtrend_blocks_a_long():
     from trend_bot.strategy import _read
 

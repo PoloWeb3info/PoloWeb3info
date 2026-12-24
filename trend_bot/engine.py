@@ -114,9 +114,10 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
+        b5 = self.api.klines(sym, "5m", 250, max_age=10)
         b15 = self.api.klines(sym, "15m", 250, max_age=20)
         b1h = self.api.klines(sym, "1h", 99, max_age=30)
-        sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
+        sig = analyze(sym, b5, float(row.get("price") or 0), b1h, b15)
         return {**row, **sig.as_dict()}
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -264,6 +265,7 @@ class Engine:
         allowed = {"1m", "5m", "15m", "1h", "4h"}
         interval = interval if interval in allowed else "15m"
         bars = self.api.klines(symbol, interval, 250, max_age=0.8)
+        b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 250, max_age=2)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
         b1h = bars if interval == "1h" else self.api.klines(symbol, "1h", 99, max_age=30)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
@@ -271,7 +273,7 @@ class Engine:
             live_px = float(self.api.last_price(symbol) or 0)
         except Exception:
             live_px = float(cached.get("price") or 0)
-        trade = analyze(symbol, b15, live_px or None, b1h)
+        trade = analyze(symbol, b5, live_px or None, b1h, b15)
         live = trade.as_dict()
         ov = chart_overlays(bars, trade)
         sig = {**cached, **live, "symbol": symbol}

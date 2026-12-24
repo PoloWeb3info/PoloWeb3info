@@ -6,7 +6,7 @@ let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
 let chartReq = 0;
-let timeframe = "15m";
+let timeframe = "5m";
 let signalFilter = "all";
 let latestState = null;
 
@@ -262,7 +262,7 @@ async function loadChart(symbol, fit) {
     } else if ((sig.side === "LONG" || sig.side === "SHORT") && sig.entry_ok === false) {
       $("levels").textContent = `${analysis}\n${sig.side} stays  SL ${px(sig.stop)}  TP ${px(sig.take)}  new entry waits`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `${analysis}\n15m setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
+      $("levels").textContent = `${analysis}\n5m setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
     } else {
       $("levels").textContent = `${analysis}\n${sig.reason || "No setup"}`;
     }
