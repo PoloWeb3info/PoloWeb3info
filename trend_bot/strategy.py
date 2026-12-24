@@ -38,6 +38,7 @@ class Signal:
     support: float = 0.0
     resistance: float = 0.0
     pattern: str = ""
+    entry_ok: bool = True
 
     def as_dict(self) -> dict:
         return {
@@ -61,6 +62,7 @@ class Signal:
             "support": round(self.support, 8),
             "resistance": round(self.resistance, 8),
             "pattern": self.pattern,
+            "entry_ok": self.entry_ok,
         }
 
 
@@ -100,6 +102,7 @@ def _wait(symbol: str, reason: str, price: float = 0.0, trend: str = "—", supp
         support=support,
         resistance=resistance,
         pattern=pattern,
+        entry_ok=False,
     )
 
 
@@ -513,13 +516,14 @@ def analyze(
     trend_1h = "—"
     if bars_1h and len(bars_1h) >= 12:
         trend_1h = _read(bars_1h)["trend"]
-    long_ok = trend in {"UP", "RANGE"} and _tagged_support(last, support) and live >= support * (1 - NEAR)
-    short_ok = trend in {"DOWN", "RANGE"} and _tagged_resistance(last, resistance) and live <= resistance * (1 + NEAR)
+    # The closed candle decides LONG or SHORT. Live price only decides whether a new entry can open.
+    long_ok = trend in {"UP", "RANGE"} and _tagged_support(last, support)
+    short_ok = trend in {"DOWN", "RANGE"} and _tagged_resistance(last, resistance)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
     short_pat = _pattern(closed, "SHORT") if short_ok else ""
-    if not long_pat and trend in {"UP", "RANGE"} and view["sweep"] == "bullish liquidity sweep" and live >= support * (1 - NEAR):
+    if not long_pat and trend in {"UP", "RANGE"} and view["sweep"] == "bullish liquidity sweep":
         long_pat = view["sweep"]
-    if not short_pat and trend in {"DOWN", "RANGE"} and view["sweep"] == "bearish liquidity sweep" and live <= resistance * (1 + NEAR):
+    if not short_pat and trend in {"DOWN", "RANGE"} and view["sweep"] == "bearish liquidity sweep":
         short_pat = view["sweep"]
     if not long_pat and trend in {"UP", "RANGE"} and view["double_bottom"] and _tagged_support(last, support) and _bull(last):
         long_pat = "double bottom"
@@ -536,14 +540,14 @@ def analyze(
     if not long_pat and fib.get("direction") == "up" and trend in {"UP", "RANGE"}:
         for ratio in (0.618, 0.5, 0.382):
             level = _fib_price(fib, ratio)
-            if _tagged_support(last, level) and _pattern(closed, "LONG") and live >= level * (1 - NEAR):
+            if _tagged_support(last, level) and _pattern(closed, "LONG"):
                 long_pat = f"fib {ratio} hold"
                 fib_hold = level
                 break
     if not short_pat and fib.get("direction") == "down" and trend in {"DOWN", "RANGE"}:
         for ratio in (0.618, 0.5, 0.382):
             level = _fib_price(fib, ratio)
-            if _tagged_resistance(last, level) and _pattern(closed, "SHORT") and live <= level * (1 + NEAR):
+            if _tagged_resistance(last, level) and _pattern(closed, "SHORT"):
                 short_pat = f"fib {ratio} hold"
                 fib_hold = level
                 break
@@ -583,18 +587,29 @@ def analyze(
             stop = min(_px(last, "low"), support) * (1 - BUFFER)
             fib_name = "swing"
         if live <= stop:
-            waited = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
-            waited.trend_1h = trend_1h
-            return waited
+            held = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
+            held.side = "LONG"
+            held.trend_1h = trend_1h
+            held.stop = stop
+            return held
     else:
         stop, fib_name = fib_stop("SHORT", live, fib, _px(last, "high"))
         if not stop:
             stop = max(_px(last, "high"), resistance) * (1 + BUFFER)
             fib_name = "swing"
         if live >= stop:
-            waited = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
-            waited.trend_1h = trend_1h
-            return waited
+            held = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
+            held.side = "SHORT"
+            held.trend_1h = trend_1h
+            held.stop = stop
+            return held
+
+    take, take_name = fib_take(side, live, stop, fib)
+    if take is None:
+        take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
+        take_name = "next level"
+    if take is None:
+        take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
 
     # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004
@@ -609,34 +624,42 @@ def analyze(
             left = "the retest level"
         elif str(pattern).startswith("fib "):
             left = "the fib level"
-        waited = _wait(symbol, f"Price left {left}. Waiting for the next touch.", live, trend, support, resistance, pattern)
-        waited.trend_1h = trend_1h
-        return waited
+        held = _wait(symbol, f"{side} stays. Price left {left}. New entry waits for the next touch.", live, trend, support, resistance, pattern)
+        held.side = side
+        held.trend_1h = trend_1h
+        held.stop = stop
+        held.take = float(take or 0)
+        return held
 
     sl_pct = abs(live - stop) / live if live else 0.0
     if sl_pct <= 0 or sl_pct > MAX_SL:
-        waited = _wait(symbol, "Stop wider than 1.25%. Skip.", live, trend, support, resistance, pattern)
-        waited.trend_1h = trend_1h
-        return waited
+        held = _wait(symbol, f"{side} stays. Stop wider than 1.25%. New entry skipped.", live, trend, support, resistance, pattern)
+        held.side = side
+        held.trend_1h = trend_1h
+        held.stop = stop
+        held.take = float(take or 0)
+        return held
 
-    take, take_name = fib_take(side, live, stop, fib)
     if take is None:
-        take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
-        take_name = "next level"
-    if take is None:
-        take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
-    if take is None:
-        waited = _wait(symbol, "Next level is closer than 1R. Skip.", live, trend, support, resistance, pattern)
-        waited.trend_1h = trend_1h
-        return waited
+        held = _wait(symbol, f"{side} stays. Next level is closer than 1R. New entry skipped.", live, trend, support, resistance, pattern)
+        held.side = side
+        held.trend_1h = trend_1h
+        held.stop = stop
+        return held
     if side == "LONG" and live >= take:
-        waited = _wait(symbol, "Price already reached the long target.", live, trend, support, resistance, pattern)
-        waited.trend_1h = trend_1h
-        return waited
+        held = _wait(symbol, "LONG stays. Price already reached the long target.", live, trend, support, resistance, pattern)
+        held.side = "LONG"
+        held.trend_1h = trend_1h
+        held.stop = stop
+        held.take = take
+        return held
     if side == "SHORT" and live <= take:
-        waited = _wait(symbol, "Price already reached the short target.", live, trend, support, resistance, pattern)
-        waited.trend_1h = trend_1h
-        return waited
+        held = _wait(symbol, "SHORT stays. Price already reached the short target.", live, trend, support, resistance, pattern)
+        held.side = "SHORT"
+        held.trend_1h = trend_1h
+        held.stop = stop
+        held.take = take
+        return held
 
     rr = round(abs(take - live) / abs(live - stop), 2)
     level_name = "support" if side == "LONG" else "resistance"
@@ -662,6 +685,7 @@ def analyze(
         support=support,
         resistance=resistance,
         pattern=pattern,
+        entry_ok=True,
     )
 
 

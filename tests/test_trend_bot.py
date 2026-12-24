@@ -172,6 +172,7 @@ def test_hammer_at_support_sets_chart_stop_and_target():
     assert sig.side == "LONG", sig.reason
     assert sig.pattern == "hammer"
     assert "support" in sig.reason
+    assert sig.entry_ok is True
     assert sig.stop < sig.entry < sig.take
     assert sig.rr >= 1
     assert (sig.take - sig.entry) + 1e-9 >= (sig.entry - sig.stop)
@@ -242,8 +243,9 @@ def test_forming_hammer_does_not_enter_before_the_candle_closes():
 def test_price_below_support_is_not_called_at_support():
     bars = _support_hammer_bars()
     sig = analyze("BTCUSDT", bars, 97.4)
-    assert sig.side == "WAIT"
-    assert "below support" in sig.reason or "left support" in sig.reason
+    assert sig.side == "LONG"
+    assert sig.entry_ok is False
+    assert "through the long stop" in sig.reason
 
 
 def _hour_downtrend():
@@ -296,7 +298,8 @@ def test_one_hour_downtrend_blocks_a_long():
 def test_long_waits_once_price_leaves_support():
     bars = _support_hammer_bars()
     sig = analyze("BTCUSDT", bars, 101.2)
-    assert sig.side == "WAIT"
+    assert sig.side == "LONG"
+    assert sig.entry_ok is False
     assert "left support" in sig.reason
 
 
@@ -328,7 +331,8 @@ def test_wide_chart_stop_is_skipped():
     bars = _support_hammer_bars()
     bars[-2]["low"] = 90.0
     sig = analyze("BTCUSDT", bars, 99.08)
-    assert sig.side == "WAIT"
+    assert sig.side == "LONG"
+    assert sig.entry_ok is False
     assert "1.25%" in sig.reason
 
 
@@ -618,13 +622,12 @@ def test_reverse_only_when_signal_is_opposite():
 
 
 def test_trade_closes_when_the_signal_leaves_its_side():
-    from trend_bot.engine import should_leave
+    from pathlib import Path
 
-    assert should_leave("LONG", "WAIT") is True
-    assert should_leave("SHORT", "WAIT") is True
-    assert should_leave("LONG", "LONG") is False
-    assert should_leave("LONG", "SHORT") is False
-    assert should_leave(None, "WAIT") is False
+    source = Path("trend_bot/engine.py").read_text()
+    assert "should_leave" in source
+    assert 'close_symbol(s["symbol"], "SIGNAL")' not in source
+    assert "seen >= 2" not in source
 
 
 def test_opposite_signal_closes_the_open_trade_and_follows():
@@ -633,9 +636,8 @@ def test_opposite_signal_closes_the_open_trade_and_follows():
     source = Path("trend_bot/engine.py").read_text()
     assert "reverse_trade" in source
     assert "should_reverse" in source
-    assert "should_leave" in source
-    assert 'close_symbol(s["symbol"], "SIGNAL")' in source
-    assert "seen >= 2" in source
+    assert "entry_ok" in source
+    assert 'close_symbol(s["symbol"], "REVERSE")' in source
 
 
 def test_fibonacci_retracement_sits_inside_the_last_swing():

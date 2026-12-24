@@ -70,7 +70,7 @@ function signalKind(s, held) {
   const reason = String(s.reason || "");
   if (reason.indexOf("Closed already") === 0) return "closed";
   if (s.old_signal || reason.indexOf("Old signal") === 0) return "old";
-  if (s.fresh && (s.side === "LONG" || s.side === "SHORT")) return "new";
+  if (s.fresh && s.entry_ok !== false && (s.side === "LONG" || s.side === "SHORT")) return "new";
   return "wait";
 }
 
@@ -259,6 +259,8 @@ async function loadChart(symbol, fit) {
     const analysis = `Trend ${trend} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · fib ${fib.direction || "—"} 0.618 ${px(fib618)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
     if (pos) {
       $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
+    } else if ((sig.side === "LONG" || sig.side === "SHORT") && sig.entry_ok === false) {
+      $("levels").textContent = `${analysis}\n${sig.side} stays  SL ${px(sig.stop)}  TP ${px(sig.take)}  new entry waits`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
       $("levels").textContent = `${analysis}\n15m setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
     } else {

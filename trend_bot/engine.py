@@ -168,7 +168,7 @@ class Engine:
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
-            # Leave when the signal is no longer on the open side. An opposite signal also opens the new side.
+            # Live price leaving the level does not cancel LONG or SHORT. Only the opposite side reverses.
             for s in signals:
                 if s.get("stale"):
                     continue
@@ -176,26 +176,18 @@ class Engine:
                 side = str(s.get("side") or "")
                 if should_reverse(held, side):
                     try:
-                        self.book.reverse_trade(s)
+                        if s.get("entry_ok", True):
+                            self.book.reverse_trade(s)
+                        else:
+                            self.book.close_symbol(s["symbol"], "REVERSE")
                     except Exception as exc:
                         self.last_error = str(exc)
-                elif held and side == held:
-                    self._away.pop(s["symbol"], None)
-                elif should_leave(held, side):
-                    seen = self._away.get(s["symbol"], 0) + 1
-                    self._away[s["symbol"]] = seen
-                    # One WAIT scan can be price stepping off the level. Close only if the next scan is still off the side.
-                    if seen >= 2:
-                        try:
-                            self.book.close_symbol(s["symbol"], "SIGNAL")
-                            self._away.pop(s["symbol"], None)
-                        except Exception as exc:
-                            self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
                 if s.get("fresh")
                 and s["side"] in {"LONG", "SHORT"}
+                and s.get("entry_ok", True)
                 and s["symbol"] not in open_side
                 and not s.get("stale")
                 and not self.book.blocked_same_side(s["symbol"], s["side"])
@@ -220,7 +212,7 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Open trade. It closes when the signal leaves this side. An opposite signal is followed."
+                s["hold_reason"] = "Open trade. It stays until the opposite signal, SL, or TP."
             signal_side = str(s.get("side") or "")
             if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
