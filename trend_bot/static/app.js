@@ -6,7 +6,7 @@ let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
 let chartReq = 0;
-let timeframe = "5m";
+let timeframe = "15m";
 let signalFilter = "all";
 let latestState = null;
 
@@ -282,7 +282,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
     drawChartAnalysis(ov, sig, pos, bars, data.price);
-    const readName = viewTf === "5m" ? "5m trade read" : "Chart " + viewTf + " · trade read and levels stay on 5m";
+    const readName = viewTf === "15m" ? "15m trade read" : "Chart " + viewTf + " · trade read and levels stay on 15m";
     const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
     const level = `Level  support ${px(sig.support)} · resistance ${px(sig.resistance)}`;
     const trigger = sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet";

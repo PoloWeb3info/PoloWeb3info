@@ -558,7 +558,7 @@ def analyze(
     bars_1h: list[dict] | None = None,
     bars_filter_15m: list[dict] | None = None,
 ) -> Signal:
-    """Read the latest closed 5m candle. 15m and 1h only block a side that fights them."""
+    """Read the latest closed 15m candle. 1h only blocks a side that fights it."""
     if len(bars_15m) < MIN_CLOSED + 1:
         return _wait(symbol, "Not enough candles yet")
 
@@ -578,10 +578,7 @@ def analyze(
     trend_1h = "—"
     if bars_1h and len(bars_1h) >= 12:
         trend_1h = _read(bars_1h)["trend"]
-    trend_filter_15m = "—"
-    if bars_filter_15m and len(bars_filter_15m) >= 12:
-        trend_filter_15m = _read(bars_filter_15m)["trend"]
-    # The latest closed 5m candle decides LONG or SHORT. Live price only decides whether a new entry can open.
+    # The latest closed 15m candle decides LONG or SHORT. Live price only decides whether a new entry can open.
     long_ok = bool(support) and trend in {"UP", "RANGE"} and not view["broke_low"] and _tagged_support(last, support)
     short_ok = bool(resistance) and trend in {"DOWN", "RANGE"} and not view["broke_high"] and _tagged_resistance(last, resistance)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
@@ -644,7 +641,7 @@ def analyze(
             note = f" {extra}." if extra else ""
         waited = _wait(
             symbol,
-            f"No trade. 5m {trend}. 1h {trend_1h}. Price is {where}.{note} Waiting for a rejection at the level.",
+            f"No trade. 15m {trend}. 1h {trend_1h}. Price is {where}.{note} Waiting for a rejection at the level.",
             live,
             trend,
             support,
@@ -655,24 +652,14 @@ def analyze(
 
     side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
-    if side == "LONG" and trend_filter_15m == "DOWN":
-        waited = _wait(symbol, "No trade. 5m long setup, but 15m structure is down.", live, trend, support, resistance, pattern)
-        waited.trend_15m = trend_filter_15m
-        waited.trend_1h = trend_1h
-        return waited
-    if side == "SHORT" and trend_filter_15m == "UP":
-        waited = _wait(symbol, "No trade. 5m short setup, but 15m structure is up.", live, trend, support, resistance, pattern)
-        waited.trend_15m = trend_filter_15m
-        waited.trend_1h = trend_1h
-        return waited
     if side == "LONG" and trend_1h == "DOWN":
-        waited = _wait(symbol, "No trade. 5m long setup, but 1h structure is down.", live, trend, support, resistance, pattern)
-        waited.trend_15m = trend_filter_15m if trend_filter_15m != "—" else trend
+        waited = _wait(symbol, "No trade. 15m long setup, but 1h structure is down.", live, trend, support, resistance, pattern)
+        waited.trend_15m = trend
         waited.trend_1h = trend_1h
         return waited
     if side == "SHORT" and trend_1h == "UP":
-        waited = _wait(symbol, "No trade. 5m short setup, but 1h structure is up.", live, trend, support, resistance, pattern)
-        waited.trend_15m = trend_filter_15m if trend_filter_15m != "—" else trend
+        waited = _wait(symbol, "No trade. 15m short setup, but 1h structure is up.", live, trend, support, resistance, pattern)
+        waited.trend_15m = trend
         waited.trend_1h = trend_1h
         return waited
     level = support if side == "LONG" else resistance
@@ -760,7 +747,7 @@ def analyze(
         level_name = "support" if side == "LONG" else "resistance"
     stop_label = "swing low" if side == "LONG" else "swing high"
     take_label = "resistance" if side == "LONG" else "support"
-    reason = f"{side} · bias 1h {trend_1h} · 15m {trend_filter_15m} · 5m {trend} · {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"
+    reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"
     return Signal(
         symbol=symbol,
         side=side,
@@ -770,7 +757,7 @@ def analyze(
         take=take,
         sl_pct=sl_pct,
         rr=rr,
-        trend_15m=trend_filter_15m if trend_filter_15m != "—" else trend,
+        trend_15m=trend,
         trend_1h=trend_1h,
         supertrend=0.0,
         ema21=0.0,
@@ -785,7 +772,7 @@ def analyze(
 
 
 def _marker_time(bars: list[dict], pattern_time: int) -> int:
-    """Place a 5m pattern on the chart candle that contains that 5m time."""
+    """Place a 15m pattern on the chart candle that contains that 15m time."""
     chosen = 0
     for bar in bars:
         stamp = int(bar["time"])
@@ -803,7 +790,7 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time:
     swings = [{"time": s["time"], "price": round(s["price"], 8), "kind": s["kind"]} for s in (view["highs"] + view["lows"])]
     swings.sort(key=lambda s: s["time"])
     swings = swings[-8:]
-    # The trade read is the closed 5m candle. Do not invent a pattern from a 15m or 1h candle.
+    # The trade read is the closed 15m candle. Do not invent a pattern from another timeframe.
     pattern = signal.pattern if signal and signal.pattern else ""
     if pattern and not pattern_time and view["closed"]:
         pattern_time = int(view["closed"][-1]["time"])

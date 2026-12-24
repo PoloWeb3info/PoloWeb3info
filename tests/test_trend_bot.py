@@ -271,12 +271,12 @@ def _hour_downtrend():
     return hours
 
 
-def test_fifteen_minute_downtrend_blocks_a_five_minute_long():
+def test_fifteen_minute_candle_is_the_trade_read():
     bars = _support_hammer_bars()
-    down = _hour_downtrend()
-    sig = analyze("BTCUSDT", bars, 99.08, None, down)
-    assert sig.side == "WAIT"
+    sig = analyze("BTCUSDT", bars, 99.08)
+    assert sig.side == "LONG", sig.reason
     assert "15m" in sig.reason
+    assert "· 5m " not in sig.reason
 
 
 def test_one_hour_downtrend_blocks_a_long():
