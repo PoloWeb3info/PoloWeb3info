@@ -54,20 +54,35 @@ def should_leave(held: str | None, signal_side: str | None) -> bool:
     return False
 
 
-def should_close_move(held: str | None, broke_low: bool = False, broke_high: bool = False) -> bool:
-    """A closed 15m break of the swing is a movement change. A wick alone is not."""
+def should_close_move(
+    held: str | None,
+    close: float = 0.0,
+    support: float = 0.0,
+    resistance: float = 0.0,
+    broke_low: bool = False,
+    broke_high: bool = False,
+) -> bool:
+    """A closed 15m close through support or resistance is a movement change. A wick alone is not."""
     if held == "LONG":
-        return bool(broke_low)
+        return bool(broke_low or (support and close and close < support))
     if held == "SHORT":
-        return bool(broke_high)
+        return bool(broke_high or (resistance and close and close > resistance))
     return False
 
 
-def close_reason(held: str | None, signal_side: str | None, broke_low: bool = False, broke_high: bool = False) -> str:
-    """SIGNAL when the closed read flips. MOVE when the closed candle breaks the swing. Empty means stay."""
+def close_reason(
+    held: str | None,
+    signal_side: str | None,
+    close: float = 0.0,
+    support: float = 0.0,
+    resistance: float = 0.0,
+    broke_low: bool = False,
+    broke_high: bool = False,
+) -> str:
+    """SIGNAL when the closed read flips. MOVE when the closed candle breaks the level. Empty means stay."""
     if should_reverse(held, signal_side):
         return "SIGNAL"
-    if should_close_move(held, broke_low, broke_high):
+    if should_close_move(held, close, support, resistance, broke_low, broke_high):
         return "MOVE"
     return ""
 
@@ -189,6 +204,8 @@ class Engine:
         sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
         out = {**row, **sig.as_dict()}
         view = _read(b15) if len(b15) >= 2 else {}
+        closed = (view.get("closed") or [None])[-1]
+        out["closed_close"] = float(closed["close"]) if closed else 0.0
         out["broke_low"] = bool(view.get("broke_low"))
         out["broke_high"] = bool(view.get("broke_high"))
         out["pattern_time"] = int(b15[-2]["time"]) if len(b15) >= 2 else 0
@@ -257,7 +274,15 @@ class Engine:
                     s["flip_wait"] = 0
                     continue
                 side = str(s.get("side") or "")
-                why = close_reason(pos.get("side"), side, bool(s.get("broke_low")), bool(s.get("broke_high")))
+                why = close_reason(
+                    pos.get("side"),
+                    side,
+                    float(s.get("closed_close") or 0),
+                    float(s.get("support") or 0),
+                    float(s.get("resistance") or 0),
+                    bool(s.get("broke_low")),
+                    bool(s.get("broke_high")),
+                )
                 if why:
                     try:
                         self.book.close_symbol(s["symbol"], why)

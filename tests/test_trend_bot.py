@@ -728,16 +728,98 @@ def test_opposite_signal_closes_now_and_wait_is_not_a_change():
     assert should_reverse("SHORT", "WAIT") is False
     assert should_reverse("LONG", "WAIT") is False
     assert should_leave("SHORT", "WAIT") is False
+    assert should_close_move("LONG", close=98.9, support=99.0) is True
+    assert should_close_move("LONG", close=99.2, support=99.0) is False
     assert should_close_move("LONG", broke_low=True) is True
-    assert should_close_move("LONG", broke_high=True) is False
+    assert should_close_move("LONG", close=101.0, resistance=100.0, broke_high=True) is False
+    assert should_close_move("SHORT", close=100.2, resistance=100.0) is True
+    assert should_close_move("SHORT", close=99.8, resistance=100.0) is False
     assert should_close_move("SHORT", broke_high=True) is True
-    assert should_close_move("SHORT", broke_low=True) is False
+    assert should_close_move("SHORT", close=98.0, support=99.0, broke_low=True) is False
     assert close_reason("LONG", "SHORT") == "SIGNAL"
-    assert close_reason("LONG", "WAIT", broke_low=True) == "MOVE"
-    assert close_reason("LONG", "WAIT") == ""
-    assert close_reason("SHORT", "WAIT", broke_high=True) == "MOVE"
+    assert close_reason("LONG", "WAIT", close=98.9, support=99.0) == "MOVE"
+    assert close_reason("LONG", "WAIT", close=99.2, support=99.0) == ""
+    assert close_reason("SHORT", "WAIT", close=100.2, resistance=100.0) == "MOVE"
     assert flip_ready(1000, 1000) is True
     assert flip_ready(0, 2000) is False
+
+
+def test_opposite_close_can_open_the_new_side_on_the_same_scan(tmp_path):
+    from trend_bot.engine import close_reason
+    from trend_bot.live import LiveBook
+
+    class FakeClient:
+        def __init__(self):
+            self.amt = 0.0
+
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            if abs(self.amt) <= 0:
+                return []
+            return [{"symbol": "BTCUSDT", "positionAmt": self.amt, "entryPrice": 100.0, "markPrice": 100.0}]
+
+        def filters(self, symbol):
+            return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            return None
+
+        def set_leverage(self, symbol, leverage):
+            return None
+
+        def cancel_all(self, symbol):
+            return None
+
+        def market_order(self, symbol, side, qty, reduce_only=False):
+            qty = float(qty)
+            if reduce_only:
+                self.amt = 0.0
+            elif side == "BUY":
+                self.amt = qty
+            else:
+                self.amt = -qty
+            return {"avgPrice": "100.0"}
+
+        def close_protect(self, symbol, side, price, kind):
+            return None
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=8)
+    book.client = FakeClient()
+    book.wallet = 100
+    book.available = 100
+    opened = book.open_trade({
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "entry": 100.0,
+        "stop": 99.0,
+        "take": 102.0,
+        "rr": 1.0,
+        "quote_volume": 50_000_000,
+        "reason": "LONG · hammer rejected support",
+        "pattern": "hammer",
+    })
+    assert opened is not None
+    assert close_reason("LONG", "WAIT", close=100.2, support=99.0, resistance=102.0) == ""
+    assert close_reason("LONG", "SHORT", close=100.2, support=99.0, resistance=102.0) == "SIGNAL"
+    closed = book.close_symbol("BTCUSDT", "SIGNAL")
+    assert closed is not None
+    assert book.blocked_same_side("BTCUSDT", "SHORT") is False
+    reversed_trade = book.open_trade({
+        "symbol": "BTCUSDT",
+        "side": "SHORT",
+        "entry": 100.0,
+        "stop": 101.0,
+        "take": 98.0,
+        "rr": 1.0,
+        "quote_volume": 50_000_000,
+        "reason": "SHORT · bearish engulfing rejected resistance",
+        "pattern": "bearish engulfing",
+    })
+    assert reversed_trade is not None
+    assert reversed_trade["side"] == "SHORT"
+    assert book.snapshot()["open"][0]["side"] == "SHORT"
 
 
 def test_trade_does_not_close_on_wait_or_a_pattern_alone():
@@ -748,6 +830,8 @@ def test_trade_does_not_close_on_wait_or_a_pattern_alone():
     assert "FLIP_WAIT_SEC" in source
     assert "close_reason" in source
     assert 'close_symbol(s["symbol"], why)' in source
+    assert "closed_close" in source
+    assert "FLIP_WAIT_SEC = 0" in source
     assert 'close_symbol(symbol, "PATTERN")' not in source
     assert "reverse_trade" not in source
     assert "opposite_reversal" not in source
