@@ -482,13 +482,43 @@ def test_logo_asset_names_and_fallback(tmp_path):
     assert b"NOLO" in data
 
 
-def test_live_book_allows_five_open_trades(tmp_path):
+def test_live_book_allows_eight_open_trades(tmp_path):
     from trend_bot.live import LiveBook
 
     book = LiveBook(tmp_path / "live.json")
-    assert book.max_open == 5
+    assert book.max_open == 8
     assert book.margin_usdt == 3
     assert book.leverage == 10
+
+    class FakeClient:
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            return [
+                {"symbol": f"P{i}USDT", "positionAmt": "1", "entryPrice": "1", "markPrice": "1", "unRealizedProfit": "0"}
+                for i in range(8)
+            ]
+
+        def market_order(self, *args, **kwargs):
+            raise AssertionError("must not open a ninth trade")
+
+    book.client = FakeClient()
+    book.wallet = 100
+    book.available = 100
+    book.state["open"] = [{"symbol": f"P{i}USDT", "side": "LONG", "entry": 1, "qty": 1, "mark": 1} for i in range(8)]
+    opened = book.open_trade({
+        "symbol": "NEWUSDT",
+        "side": "LONG",
+        "entry": 1.0,
+        "stop": 0.99,
+        "take": 1.01,
+        "rr": 1.0,
+        "quote_volume": 50_000_000,
+        "reason": "test",
+    })
+    assert opened is None
+    assert len(book.state["open"]) == 8
 
 
 def test_sync_marks_updates_exchange_pnl_without_closing(tmp_path):
