@@ -233,13 +233,18 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
     "double top": "double top",
     "double bottom": "double bottom",
   };
-  const markers = (ov.markers || []).map((mark) => ({
-    ...mark,
-    text: shortMark[mark.text] || mark.text,
-  }));
+  const patternTimes = new Set(
+    (ov.markers || []).filter((mark) => mark.text && mark.text !== "H" && mark.text !== "L").map((mark) => mark.time)
+  );
+  const markers = (ov.markers || [])
+    .filter((mark) => !((mark.text === "H" || mark.text === "L") && patternTimes.has(mark.time)))
+    .map((mark) => ({
+      ...mark,
+      text: shortMark[mark.text] || mark.text,
+    }));
   const side = pos ? pos.side : sig.side;
   const time = signalMarkerTime(bars || [], pos);
-  if (time && (side === "LONG" || side === "SHORT") && pos) {
+  if (time && (side === "LONG" || side === "SHORT") && pos && !patternTimes.has(time)) {
     markers.push({
       time,
       position: side === "LONG" ? "belowBar" : "aboveBar",
@@ -320,8 +325,12 @@ async function loadChart(symbol, fit) {
       $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${sig.reason || "No trade"}`;
     }
     if (fit || switched) {
-      chart.timeScale().fitContent();
-      chart.timeScale().applyOptions({ rightOffset: 18 });
+      const scale = chart.timeScale();
+      if (bars.length > 64) {
+        scale.setVisibleLogicalRange({ from: bars.length - 64, to: bars.length + 8 });
+      } else {
+        scale.fitContent();
+      }
       chartFitted = viewKey;
     }
   } catch (err) {
