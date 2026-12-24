@@ -175,13 +175,13 @@ function clearPriceLines() {
   priceLines = [];
 }
 
-function addPriceLine(price, color, title, label) {
+function addPriceLine(price, color, title, label, solid) {
   if (!price || price <= 0) return;
   priceLines.push(candleSeries.createPriceLine({
     price,
     color,
-    lineWidth: 1,
-    lineStyle: 2,
+    lineWidth: solid ? 2 : 1,
+    lineStyle: solid ? 0 : 2,
     axisLabelVisible: label !== false,
     title,
   }));
@@ -192,10 +192,12 @@ function nearPrice(a, b) {
   return Math.abs(a - b) / b < 0.0008;
 }
 
-function drawChartAnalysis(overlays, sig, pos, bars) {
+function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
   clearPriceLines();
   const ov = overlays || {};
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
+  const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
+  addPriceLine(price, "#7dd3fc", "Price", true, true);
   addPriceLine(ov.support, "#6ea8ff", "Support", !plan);
   addPriceLine(ov.resistance, "#f0c14b", "Resistance", !plan);
   if (!nearPrice(ov.day_high, ov.resistance) && !nearPrice(ov.day_high, ov.support)) {
@@ -279,7 +281,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").textContent = head + " · " + viewTf + " · live";
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
-    drawChartAnalysis(ov, sig, pos, bars);
+    drawChartAnalysis(ov, sig, pos, bars, data.price);
     const readName = viewTf === "5m" ? "5m trade read" : "Chart " + viewTf + " · trade read stays on 5m";
     const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
     const level = `Level  support ${px(sig.support)} · resistance ${px(sig.resistance)}`;

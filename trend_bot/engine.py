@@ -319,6 +319,7 @@ class Engine:
             "overlays": ov,
             "signal": sig,
             "position": pos,
+            "price": live_px or (float(bars[-1]["close"]) if bars else 0.0),
             "analyzed_at": int(time.time()),
             "live": True,
         }
