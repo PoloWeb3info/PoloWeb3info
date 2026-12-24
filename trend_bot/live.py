@@ -317,6 +317,11 @@ class LiveBook:
         if self.blocked_same_side(symbol, side):
             self.last_error = f"{symbol}: waiting for a fresh signal after the last close"
             return None
+        if self.client:
+            leftover = [r for r in self.client.positions() if r.get("symbol") == symbol]
+            if leftover:
+                self.last_error = f"{symbol}: exchange already has this position"
+                return None
         notional = self.margin_usdt * self.leverage * scale
         qty = notional / entry
         filters = self.client.filters(symbol)
@@ -364,7 +369,12 @@ class LiveBook:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
             except Exception as exc:
-                self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+                self.client.cancel_all(symbol)
+                try:
+                    self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+                except Exception as close_exc:
+                    self.last_error = f"{symbol}: protective order failed and close failed ({exc}; {close_exc})"
+                    return None
                 self.last_error = f"{symbol}: protective order failed, position closed ({exc})"
                 return None
         except Exception as exc:
@@ -428,6 +438,62 @@ class LiveBook:
             self._block_reentry(pos, why)
             self.save()
         return rec
+
+    def adopt_missing(self, signals: list[dict]) -> None:
+        """Take back an exchange position that filled but never reached the book."""
+        if not self.client:
+            return
+        by_symbol = {str(s.get("symbol") or ""): s for s in signals}
+        live_rows = {str(r.get("symbol")): r for r in self.client.positions()}
+        with self.lock:
+            known = {p["symbol"] for p in self.state["open"]}
+        for symbol, row in live_rows.items():
+            if symbol in known:
+                continue
+            amt = float(row.get("positionAmt") or 0)
+            if abs(amt) < 1e-12:
+                continue
+            side = "LONG" if amt > 0 else "SHORT"
+            entry = float(row.get("entryPrice") or 0)
+            signal = by_symbol.get(symbol) or {}
+            stop = float(signal.get("stop") or 0)
+            take = float(signal.get("take") or 0)
+            if signal.get("side") != side or stop <= 0 or take <= 0:
+                stop = entry * (0.99 if side == "LONG" else 1.01)
+                take = entry * (1.01 if side == "LONG" else 0.99)
+            filters = self.client.filters(symbol)
+            stop_s = _floor_step(stop, filters["tick"])
+            take_s = _floor_step(take, filters["tick"])
+            close_side = "SELL" if side == "LONG" else "BUY"
+            try:
+                self.client.cancel_all(symbol)
+                self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
+                self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
+            except Exception as exc:
+                self.last_error = f"{symbol}: could not protect adopted position ({exc})"
+                continue
+            pos = {
+                "id": f"{symbol}-adopt-{int(time.time())}",
+                "symbol": symbol,
+                "side": side,
+                "entry": entry,
+                "stop": float(stop_s),
+                "take": float(take_s),
+                "qty": abs(amt),
+                "margin": self.margin_usdt,
+                "leverage": self.leverage,
+                "risk_usdt": abs(entry - float(stop_s)) * abs(amt),
+                "rr": float(signal.get("rr") or 1),
+                "opened_at": int(time.time()),
+                "mark": float(row.get("markPrice") or entry),
+                "reason": signal.get("reason") or "Adopted exchange position",
+                "live": True,
+            }
+            with self.lock:
+                if any(p["symbol"] == symbol for p in self.state["open"]):
+                    continue
+                self.state["open"].append(pos)
+                self.save()
 
     def reverse_trade(self, signal: dict) -> dict | None:
         symbol = str(signal.get("symbol") or "")

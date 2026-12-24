@@ -168,6 +168,10 @@ class Engine:
             side = str(s.get("side") or "WAIT")
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
+            try:
+                self.book.adopt_missing(signals)
+            except Exception as exc:
+                self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             # Live price leaving the level does not cancel LONG or SHORT. Only the opposite side reverses.
             for s in signals:
