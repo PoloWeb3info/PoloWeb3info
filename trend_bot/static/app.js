@@ -95,6 +95,8 @@ function scanNow(held, signal) {
 function setSignalHead(live) {
   const head = $("sigHead");
   if (!head) return;
+  const table = head.closest("table");
+  if (table) table.classList.toggle("live-table", live);
   head.innerHTML = live
     ? "<tr><th>Pair</th><th>Side</th><th>Entry</th><th>Mark</th><th>SL</th><th>TP</th><th>PnL</th><th>Scan now</th></tr>"
     : "<tr><th>Pair</th><th>24h</th><th>Signal</th><th>R:R</th><th>Why</th></tr>";
@@ -270,7 +272,7 @@ async function loadChart(symbol, fit) {
     const head = pos
       ? "Open " + pos.side + " · scan " + scanNow(pos, sig)
       : (reason.startsWith(sig.side || "") ? reason : ((sig.side || "WAIT") + " · " + reason));
-    $("chartSig").textContent = head + " · " + viewTf + " · live 1s";
+    $("chartSig").textContent = head + " · " + viewTf + " · live";
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
     drawChartAnalysis(ov, sig, pos, bars);
@@ -290,6 +292,11 @@ async function loadChart(symbol, fit) {
     if (fit || switched) {
       chart.timeScale().fitContent();
       chartFitted = viewKey;
+    }
+  } catch (err) {
+    if (String($("levels").textContent || "").indexOf("Loading") === 0) {
+      $("chartSig").textContent = "Chart read failed";
+      $("levels").textContent = "Chart read failed. The next refresh will try again.";
     }
   } finally {
     chartBusy = false;
