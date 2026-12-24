@@ -87,7 +87,7 @@ function scanNow(held, signal) {
   if (reason.indexOf("1h structure") >= 0) return "WAIT · 1h blocks";
   if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
   if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
-  if (reason.indexOf("too close") >= 0) return "WAIT · levels too close";
+  if (reason.indexOf("too close") >= 0) return "WAIT · tight";
   if (reason.indexOf("left ") >= 0) return "WAIT · left the level";
   return "WAIT";
 }
@@ -234,6 +234,8 @@ async function loadChart(symbol, fit) {
   if (chartBusy) {
     chartQueued = { symbol, fit: !!fit };
     $("chartSym").innerHTML = pairHtml(symbol);
+    $("chartSig").textContent = "Loading · " + timeframe;
+    $("levels").textContent = "Loading " + symbol + " · " + timeframe;
     return;
   }
   chartBusy = true;
@@ -631,7 +633,7 @@ setInterval(() => {
   if (token && !$("app").classList.contains("hidden") && !$("tab-market").classList.contains("hidden")) {
     loadChart(selected, false).catch(() => {});
   }
-}, 1000);
+}, 3000);
 
 setInterval(() => {
   if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});

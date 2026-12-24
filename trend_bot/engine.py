@@ -276,15 +276,17 @@ class Engine:
     def chart(self, symbol: str, interval: str = "15m") -> dict:
         allowed = {"1m", "5m", "15m", "1h", "4h"}
         interval = interval if interval in allowed else "15m"
-        bars = self.api.klines(symbol, interval, 250, max_age=0.8)
+        bars = self.api.klines(symbol, interval, 250, max_age=2)
         b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 250, max_age=2)
-        b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
+        b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=8)
         b1h = bars if interval == "1h" else self.api.klines(symbol, "1h", 99, max_age=30)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        try:
-            live_px = float(self.api.last_price(symbol) or 0)
-        except Exception:
-            live_px = float(cached.get("price") or 0)
+        live_px = float(cached.get("price") or 0)
+        if not live_px:
+            try:
+                live_px = float(self.api.last_price(symbol) or 0)
+            except Exception:
+                live_px = 0.0
         trade = analyze(symbol, b5, live_px or None, b1h, b15)
         live = trade.as_dict()
         ov = chart_overlays(bars, trade)
