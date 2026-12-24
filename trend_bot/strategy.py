@@ -375,6 +375,36 @@ def _next_target(side: str, entry: float, stop: float, highs: list[dict], lows: 
     return None
 
 
+FIB_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
+
+
+def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
+    """Retracement of the latest swing. An up swing measures down from the high."""
+    empty = {"direction": "", "levels": [], "high": 0.0, "low": 0.0}
+    if not highs or not lows:
+        return empty
+    swing_high = highs[-1]
+    swing_low = lows[-1]
+    high = float(swing_high["price"])
+    low = float(swing_low["price"])
+    if high <= low:
+        return empty
+    span = high - low
+    up = int(swing_high["index"]) > int(swing_low["index"])
+    levels = []
+    for ratio in FIB_RATIOS:
+        price = high - span * ratio if up else low + span * ratio
+        levels.append({"ratio": ratio, "price": round(price, 8)})
+    return {"direction": "up" if up else "down", "levels": levels, "high": high, "low": low}
+
+
+def _fib_price(fib: dict, ratio: float) -> float:
+    for level in fib.get("levels") or []:
+        if level["ratio"] == ratio:
+            return float(level["price"])
+    return 0.0
+
+
 def _read(bars: list[dict]) -> dict:
     closed = bars[:-1] if bars else []
     highs, lows = _swings(closed)
@@ -445,6 +475,22 @@ def analyze(
         long_pat = "break and retest"
     if not short_pat and trend in {"DOWN", "RANGE"} and _retest(closed, "SHORT", broken_low):
         short_pat = "break and retest"
+    fib = fibonacci(view["highs"], view["lows"])
+    fib_hold = 0.0
+    if not long_pat and fib.get("direction") == "up" and trend in {"UP", "RANGE"}:
+        for ratio in (0.618, 0.5, 0.382):
+            level = _fib_price(fib, ratio)
+            if _tagged_support(last, level) and _pattern(closed, "LONG") and live >= level * (1 - NEAR):
+                long_pat = f"fib {ratio} hold"
+                fib_hold = level
+                break
+    if not short_pat and fib.get("direction") == "down" and trend in {"DOWN", "RANGE"}:
+        for ratio in (0.618, 0.5, 0.382):
+            level = _fib_price(fib, ratio)
+            if _tagged_resistance(last, level) and _pattern(closed, "SHORT") and live <= level * (1 + NEAR):
+                short_pat = f"fib {ratio} hold"
+                fib_hold = level
+                break
 
     if long_pat and short_pat:
         waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
@@ -476,13 +522,19 @@ def analyze(
         waited.trend_1h = trend_1h
         return waited
     if side == "LONG":
-        stop = min(_px(last, "low"), support) * (1 - BUFFER)
+        floor = support
+        if str(pattern).startswith("fib "):
+            floor = _fib_price(fib, 0.786) or support
+        stop = min(_px(last, "low"), floor) * (1 - BUFFER)
         if live <= stop:
             waited = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
             waited.trend_1h = trend_1h
             return waited
     else:
-        stop = max(_px(last, "high"), resistance) * (1 + BUFFER)
+        cap = resistance
+        if str(pattern).startswith("fib "):
+            cap = _fib_price(fib, 0.786) or resistance
+        stop = max(_px(last, "high"), cap) * (1 + BUFFER)
         if live >= stop:
             waited = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
             waited.trend_1h = trend_1h
@@ -493,10 +545,14 @@ def analyze(
     level = support if side == "LONG" else resistance
     if pattern == "break and retest":
         level = broken_high if side == "LONG" else broken_low
+    elif str(pattern).startswith("fib ") and fib_hold:
+        level = fib_hold
     if abs(live - level) / live > hold:
         left = "support" if side == "LONG" else "resistance"
         if pattern == "break and retest":
             left = "the retest level"
+        elif str(pattern).startswith("fib "):
+            left = "the fib level"
         waited = _wait(symbol, f"Price left {left}. Waiting for the next touch.", live, trend, support, resistance, pattern)
         waited.trend_1h = trend_1h
         return waited
@@ -510,6 +566,12 @@ def analyze(
     take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
     if take is None:
         take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
+    if take is None and fib.get("levels"):
+        extension = fib["high"] + (fib["high"] - fib["low"]) * 0.272 if side == "LONG" else fib["low"] - (fib["high"] - fib["low"]) * 0.272
+        if side == "LONG" and extension > live and (extension - live) >= abs(live - stop):
+            take = extension
+        if side == "SHORT" and 0 < extension < live and (live - extension) >= abs(live - stop):
+            take = extension
     if take is None:
         waited = _wait(symbol, "Next level is closer than 1R. Skip.", live, trend, support, resistance, pattern)
         waited.trend_1h = trend_1h
@@ -600,6 +662,7 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
         "double": "double bottom" if view["double_bottom"] else "double top" if view["double_top"] else "",
         "pattern": pattern,
         "trendline": _trendline(view["lows"] if view["trend"] != "DOWN" else view["highs"], int(bars[-1]["time"])),
+        "fib": fibonacci(view["highs"], view["lows"]),
         "plan": plan,
         "markers": markers,
     }

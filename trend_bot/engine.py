@@ -52,7 +52,7 @@ class Engine:
         self.universe: list[dict] = []
         self.signals: list[dict] = []
         self.selected = "BTCUSDT"
-        self.scan_sec = 4
+        self.scan_sec = 2
         self.auto_trade = True
         self._sync_at = 0.0
         self._marks_at = 0.0
@@ -160,8 +160,16 @@ class Engine:
             side = str(s.get("side") or "WAIT")
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
-            # Open trades, including ones from the previous analysis, stay until
-            # their own exchange SL or TP. A new chart rule does not close them.
+            open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
+            # An opposite live signal closes the open trade and follows the new side.
+            for s in signals:
+                if s.get("stale"):
+                    continue
+                if should_reverse(open_side.get(s["symbol"]), str(s.get("side") or "")):
+                    try:
+                        self.book.reverse_trade(s)
+                    except Exception as exc:
+                        self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
@@ -191,7 +199,7 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Open trade. Exit only at SL or TP."
+                s["hold_reason"] = "Open trade. An opposite signal closes it and follows the new side."
             signal_side = str(s.get("side") or "")
             if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True

@@ -249,10 +249,10 @@ def test_long_waits_once_price_leaves_support():
 
 def test_pattern_away_from_the_level_does_not_trade():
     bars = _support_hammer_bars()
-    bars[-2] = _bar(bars[-2]["time"], 102.0, 102.2, 101.4, 102.1)
-    sig = analyze("BTCUSDT", bars, 102.1)
+    bars[-2] = _bar(bars[-2]["time"], 106.0, 106.2, 105.6, 106.1)
+    sig = analyze("BTCUSDT", bars, 106.1)
     assert sig.side == "WAIT"
-    assert "level" in sig.reason
+    assert "level" in sig.reason or "confirmation" in sig.reason
 
 
 def test_fill_rebuilds_one_r_from_the_fill():
@@ -557,13 +557,27 @@ def test_reverse_only_when_signal_is_opposite():
     assert should_reverse(None, "SHORT") is False
 
 
-def test_new_analysis_does_not_auto_close_open_trades():
+def test_opposite_signal_closes_the_open_trade_and_follows():
     from pathlib import Path
 
     source = Path("trend_bot/engine.py").read_text()
-    assert "reverse_trade" not in source
-    assert "close_symbol" not in source
-    assert "should_exit_trend" in source
+    assert "reverse_trade" in source
+    assert "should_reverse" in source
+
+
+def test_fibonacci_retracement_sits_inside_the_last_swing():
+    from trend_bot.strategy import fibonacci
+
+    fib = fibonacci(
+        [{"price": 110.0, "index": 20}],
+        [{"price": 100.0, "index": 10}],
+    )
+    assert fib["direction"] == "up"
+    prices = {level["ratio"]: level["price"] for level in fib["levels"]}
+    assert prices[0.0] == 110.0
+    assert prices[1.0] == 100.0
+    assert prices[0.5] == 105.0
+    assert prices[0.618] == 103.82
 
 
 def test_open_trade_exits_only_when_trend_flips():

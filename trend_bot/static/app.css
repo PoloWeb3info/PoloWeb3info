@@ -175,6 +175,7 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .lg-tp { color: #3dd68c; }
 .lg-prev { color: #fb7185; }
 .lg-tl { color: #c084fc; }
+.lg-fib { color: #e8b86d; }
 .levels { white-space: pre-line; }
 .cards { display: grid; gap: 8px; }
 .card { padding: 14px; }

@@ -181,6 +181,10 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
     addPriceLine(ov.prev_low, "#38bdf8", "Prev day low", false);
   }
   if (trendSeries) trendSeries.setData(ov.trendline || []);
+  (ov.fib && ov.fib.levels || []).forEach((level) => {
+    if (![0.382, 0.5, 0.618, 0.786].includes(level.ratio)) return;
+    addPriceLine(level.price, "#e8b86d", "Fib " + level.ratio, level.ratio === 0.5 || level.ratio === 0.618);
+  });
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   if (plan) {
     addPriceLine(plan.entry, "#e8eefc", "Entry");
@@ -247,7 +251,9 @@ async function loadChart(symbol, fit) {
     const trend = ov.trend || sig.trend_15m || "—";
     const pattern = ov.pattern || sig.pattern || "none";
     const extra = [ov.event, ov.sweep, ov.double].filter(Boolean).join(" · ") || "none";
-    const analysis = `Trend ${trend} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
+    const fib = ov.fib || {};
+    const fib618 = ((fib.levels || []).find((level) => level.ratio === 0.618) || {}).price;
+    const analysis = `Trend ${trend} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · fib ${fib.direction || "—"} 0.618 ${px(fib618)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
     if (pos) {
       $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {

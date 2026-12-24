@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Chart analysis only. 15m and 1h swing structure, BOS, CHoCH, liquidity sweep, double top or bottom, break and retest, trendline, and a candle pattern at the level. Entry after that 15m candle closes, while price is still at the level. SL beyond the swing. TP at the next level, at least 1R. Open trades stay until their own SL or TP. $3 margin · 10x · max 10.</p>
+    <p class="note" id="liveNote">Chart analysis only. 15m and 1h structure, Fibonacci retracement, BOS, CHoCH, liquidity sweep, double top or bottom, break and retest, trendline, and a candle pattern at the level. Entry after that 15m candle closes, while price is still at the level. If an open long gets a short signal, or an open short gets a long signal, that trade closes and the new signal is followed. SL beyond the swing. TP at the next level, at least 1R. $3 margin · 10x · max 10.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -96,6 +96,7 @@
             <span class="lg-day">Day high / low</span>
             <span class="lg-prev">Prev day high / low</span>
             <span class="lg-tl">Trendline</span>
+            <span class="lg-fib">Fibonacci</span>
             <span class="lg-swing">Swing H / L</span>
             <span class="lg-pat">Pattern · sweep · retest</span>
             <span class="lg-sl">SL</span>
@@ -139,6 +140,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=47"></script>
 </body>
 </html>
