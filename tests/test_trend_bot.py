@@ -623,8 +623,13 @@ def test_opposite_5m_reversal_after_entry_closes_the_short():
     assert opposite_reversal("SHORT", bars, 1600) == "bullish engulfing"
     assert opposite_reversal("SHORT", bars, 1900) == ""
     assert opposite_reversal("LONG", bars, 1600) == ""
-    forming_only = bars[:-1] + [_bar(1900, 10.22, 10.4, 10.2, 10.38)]
-    assert opposite_reversal("SHORT", forming_only, 1900) == ""
+    weak = [
+        _bar(1000, 10.0, 10.1, 9.9, 10.05),
+        _bar(1300, 10.05, 10.08, 10.0, 10.02),
+        _bar(1600, 10.04, 10.12, 10.03, 10.08),
+        _bar(1900, 10.18, 10.2, 10.16, 10.19),
+    ]
+    assert opposite_reversal("SHORT", weak, 1600) == ""
 
 
 def test_reverse_only_when_signal_is_opposite():
