@@ -15,6 +15,7 @@ BUFFER = 0.0004
 MAX_SL = 0.0125
 MIN_SL = 0.0015
 MIN_CLOSED = 40
+MIN_RANGE = 0.005
 
 
 @dataclass
@@ -301,6 +302,10 @@ def _trendline(points: list[dict], last_time: int) -> list[dict]:
     ]
 
 
+def _range_too_close(support: float, resistance: float, price: float) -> bool:
+    return bool(support and resistance and price and (resistance - support) / price < MIN_RANGE)
+
+
 def _where(live: float, support: float, resistance: float) -> str:
     hold = 0.004
     if support and support * (1 - NEAR) <= live <= support * (1 + hold):
@@ -392,6 +397,10 @@ def _candle_read(closed: list[dict], sweep: str) -> tuple[str, str]:
     """Bullish and bearish reads of the latest closed candle, including a sweep."""
     bull = _pattern(closed, "LONG")
     bear = _pattern(closed, "SHORT")
+    if not bull and len(closed) >= 2 and _strong_bull(closed[-2], closed[-1]):
+        bull = "strong bullish candle"
+    if not bear and len(closed) >= 2 and _strong_bear(closed[-2], closed[-1]):
+        bear = "strong bearish candle"
     if not bull and sweep == "bullish liquidity sweep":
         bull = sweep
     if not bear and sweep == "bearish liquidity sweep":
@@ -412,8 +421,6 @@ def _pattern(closed: list[dict], side: str) -> str:
             return "morning star"
         if _inside_break_up(older, prev, cur):
             return "inside bar break up"
-        if _strong_bull(prev, cur):
-            return "strong bullish candle"
         return ""
     if _bear_engulf(prev, cur):
         return "bearish engulfing"
@@ -423,8 +430,6 @@ def _pattern(closed: list[dict], side: str) -> str:
         return "evening star"
     if _inside_break_down(older, prev, cur):
         return "inside bar break down"
-    if _strong_bear(prev, cur):
-        return "strong bearish candle"
     return ""
 
 
@@ -512,7 +517,9 @@ def analyze(
     support = view["support"]
     resistance = view["resistance"]
     if trend == "—" or len(closed) < MIN_CLOSED or (not support and not resistance):
-        return _wait(symbol, "Waiting for swing structure", live, trend, support, resistance)
+        return _wait(symbol, "No trade. Waiting for swing structure.", live, trend, support, resistance)
+    if _range_too_close(support, resistance, live):
+        return _wait(symbol, "No trade. Support and resistance are too close.", live, trend, support, resistance)
 
     last = closed[-1]
     trend_1h = "—"
@@ -536,9 +543,10 @@ def analyze(
         short_pat = "double top"
     broken_high = _retest_level(closed, view["highs"], "LONG")
     broken_low = _retest_level(closed, view["lows"], "SHORT")
-    if not long_pat and trend in {"UP", "RANGE"} and not view["broke_low"] and broken_high:
+    # A retest is a trend continuation. In a range, only a rejection at the edge is a trade.
+    if not long_pat and trend == "UP" and not view["broke_low"] and broken_high:
         long_pat = "break and retest"
-    if not short_pat and trend in {"DOWN", "RANGE"} and not view["broke_high"] and broken_low:
+    if not short_pat and trend == "DOWN" and not view["broke_high"] and broken_low:
         short_pat = "break and retest"
 
     # The closed candle decides the side. A bullish read cannot open a short, and a bearish read cannot open a long.
@@ -572,7 +580,7 @@ def analyze(
         note = f" {extra}." if extra else ""
         waited = _wait(
             symbol,
-            f"{trend} structure. 1h {trend_1h}. Price is {where}.{note} Waiting for confirmation at the level.",
+            f"No trade. 5m {trend}. 1h {trend_1h}. Price is {where}.{note} Waiting for a rejection at the level.",
             live,
             trend,
             support,
@@ -584,22 +592,22 @@ def analyze(
     side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
     if side == "LONG" and trend_filter_15m == "DOWN":
-        waited = _wait(symbol, "5m long setup, but 15m structure is down.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "No trade. 5m long setup, but 15m structure is down.", live, trend, support, resistance, pattern)
         waited.trend_15m = trend_filter_15m
         waited.trend_1h = trend_1h
         return waited
     if side == "SHORT" and trend_filter_15m == "UP":
-        waited = _wait(symbol, "5m short setup, but 15m structure is up.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "No trade. 5m short setup, but 15m structure is up.", live, trend, support, resistance, pattern)
         waited.trend_15m = trend_filter_15m
         waited.trend_1h = trend_1h
         return waited
     if side == "LONG" and trend_1h == "DOWN":
-        waited = _wait(symbol, "5m long setup, but 1h structure is down.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "No trade. 5m long setup, but 1h structure is down.", live, trend, support, resistance, pattern)
         waited.trend_15m = trend_filter_15m if trend_filter_15m != "—" else trend
         waited.trend_1h = trend_1h
         return waited
     if side == "SHORT" and trend_1h == "UP":
-        waited = _wait(symbol, "5m short setup, but 1h structure is up.", live, trend, support, resistance, pattern)
+        waited = _wait(symbol, "No trade. 5m short setup, but 1h structure is up.", live, trend, support, resistance, pattern)
         waited.trend_15m = trend_filter_15m if trend_filter_15m != "—" else trend
         waited.trend_1h = trend_1h
         return waited
@@ -688,7 +696,7 @@ def analyze(
         level_name = "support" if side == "LONG" else "resistance"
     stop_label = "swing low" if side == "LONG" else "swing high"
     take_label = "resistance" if side == "LONG" else "support"
-    reason = f"{side} · 5m {trend} · 15m {trend_filter_15m} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond {stop_label} · TP {take_label}"
+    reason = f"{side} · bias 1h {trend_1h} · 15m {trend_filter_15m} · 5m {trend} · {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"
     return Signal(
         symbol=symbol,
         side=side,

@@ -177,7 +177,7 @@ def test_hammer_at_support_sets_chart_stop_and_target():
     assert sig.stop < sig.entry < sig.take
     assert sig.rr >= 1
     assert (sig.take - sig.entry) + 1e-9 >= (sig.entry - sig.stop)
-    assert "SL beyond swing low" in sig.reason
+    assert "SL beyond the swing low" in sig.reason
     assert "fib" not in sig.reason
     assert sig.stop < 98.55
     assert sig.support < sig.entry < sig.resistance
@@ -627,6 +627,30 @@ def test_trade_priority_prefers_higher_volume():
     ]
     ordered = sorted(signals, key=signal_volume, reverse=True)
     assert [row["symbol"] for row in ordered] == ["HIGHUSDT", "MIDUSDT", "LOWUSDT"]
+
+
+def test_strong_candle_alone_is_not_an_entry_pattern():
+    from trend_bot.strategy import _candle_read, _pattern
+
+    bars = [
+        _bar(1000, 10.2, 10.3, 9.8, 10.1),
+        _bar(1300, 10.1, 10.15, 9.7, 9.9),
+        _bar(1600, 9.85, 9.88, 9.3, 9.35),
+    ]
+    assert _pattern(bars, "SHORT") == ""
+    _bull, bear = _candle_read(bars, "")
+    assert bear == "strong bearish candle"
+
+
+def test_close_levels_are_not_a_trade():
+    from trend_bot.strategy import _range_too_close
+
+    assert _range_too_close(42.14, 42.18, 42.16) is True
+    assert _range_too_close(98.8, 104.9, 99.08) is False
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 99.08)
+    assert sig.side == "LONG"
+    assert "too close" not in sig.reason
 
 
 def test_bullish_candle_read_blocks_a_short_retest():

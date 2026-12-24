@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Chart analysis only. The trade signal reads the latest closed 5m candle: structure, sweep, retest, and candle pattern. Support is the nearest swing low under price. Resistance is the nearest swing high above price. A broken swing stops being that level. 15m and 1h block a side that fights them. Entry waits until that 5m candle closes, while price is still at the level. A new entry waits until price is back at the level. An open trade stays while the signal is WAIT, because WAIT is not a change. If the 5m signal turns to the opposite LONG or SHORT, the trade waits 2 minutes and closes only if that opposite signal is still there. SL and TP still close it. A 1m pattern alone does not close it. The closed candle must agree with the side: a bullish read cannot open a short, and a bearish read cannot open a long. SL sits beyond the swing and the signal candle. TP is the next level that pays at least 1R. $3 margin · 10x · max 8.</p>
+    <p class="note" id="liveNote">Chart analysis only, read like a trader. 1h and 15m set the bias. 5m marks support and resistance. A trade needs price at that level and a closed rejection: engulfing, hammer, star, sweep, double top or bottom, or a retest in the trend. A strong candle alone is not a setup. Support and resistance must be far enough apart to read. 15m and 1h block a side that fights them. An open trade stays while the signal is WAIT. An opposite LONG or SHORT waits 2 minutes, then closes only if it is still there. SL sits beyond the swing and the rejection candle. TP is the next level that pays at least 1R. $3 margin · 10x · max 8.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -139,6 +139,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=59"></script>
+  <script src="/static/app.js?v=60"></script>
 </body>
 </html>

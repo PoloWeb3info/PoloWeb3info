@@ -87,6 +87,7 @@ function scanNow(held, signal) {
   if (reason.indexOf("1h structure") >= 0) return "WAIT · 1h blocks";
   if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
   if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
+  if (reason.indexOf("too close") >= 0) return "WAIT · levels too close";
   if (reason.indexOf("left ") >= 0) return "WAIT · left the level";
   return "WAIT";
 }
@@ -271,18 +272,18 @@ async function loadChart(symbol, fit) {
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
     drawChartAnalysis(ov, sig, pos, bars);
-    const trend = ov.trend || sig.trend_15m || "—";
-    const pattern = ov.pattern || sig.pattern || "none";
-    const extra = [ov.event, ov.sweep, ov.double].filter(Boolean).join(" · ") || "none";
-    const analysis = `Trend ${trend} · 15m ${sig.trend_15m || "—"} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
+    const readName = viewTf === "5m" ? "5m trade read" : "Chart " + viewTf + " · trade read stays on 5m";
+    const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
+    const level = `Level  support ${px(sig.support)} · resistance ${px(sig.resistance)}`;
+    const trigger = sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet";
     if (pos) {
-      $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\nOpen ${pos.side}   entry ${px(pos.entry)}   SL ${px(pos.stop)}   TP ${px(pos.take)}\n${sig.reason || ""}`;
     } else if ((sig.side === "LONG" || sig.side === "SHORT") && sig.entry_ok === false) {
-      $("levels").textContent = `${analysis}\n${sig.side} stays  SL ${px(sig.stop)}  TP ${px(sig.take)}  new entry waits`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${sig.side} stays   SL ${px(sig.stop)}   TP ${px(sig.take)}   new entry waits\n${sig.reason || ""}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `${analysis}\n5m setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\nPlan  ${sig.side}   entry ${px(sig.entry)}   SL ${px(sig.stop)}   TP ${px(sig.take)}   R:R ${sig.rr}`;
     } else {
-      $("levels").textContent = `${analysis}\n${sig.reason || "No setup"}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${sig.reason || "No trade"}`;
     }
     if (fit || switched) {
       chart.timeScale().fitContent();
