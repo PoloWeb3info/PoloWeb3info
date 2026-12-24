@@ -688,10 +688,10 @@ def analyze(
             note = f" {late_reversal} is not at the turn of the move."
         else:
             note = f" {extra}." if extra else ""
-        seek = "up signal at support" if chart_side == "DOWN" else "down signal at resistance"
+        seek = "an up signal at support" if chart_side == "DOWN" else "a down signal at resistance"
         waited = _wait(
             symbol,
-            f"No trade. 15m {trend}. Chart is {chart_side}. Price is {where}.{note} Looking only for an {seek}.",
+            f"No trade. 15m {trend}. Chart is {chart_side}. Price is {where}.{note} Looking only for {seek}.",
             live,
             trend,
             support,
