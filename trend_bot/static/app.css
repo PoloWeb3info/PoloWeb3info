@@ -166,6 +166,14 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .lg-e50 { color: #c084fc; }
 .lg-e200 { color: #94a3b8; }
 .lg-arrow { color: #e8eefc; }
+.lg-sup { color: #6ea8ff; }
+.lg-res { color: #f0c14b; }
+.lg-day { color: #94a3b8; }
+.lg-swing { color: #c9d4ee; }
+.lg-pat { color: #3dd68c; }
+.lg-sl { color: #ff6b7a; }
+.lg-tp { color: #3dd68c; }
+.levels { white-space: pre-line; }
 .cards { display: grid; gap: 8px; }
 .card { padding: 14px; }
 .pos-board { display: grid; gap: 8px; }

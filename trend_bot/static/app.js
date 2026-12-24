@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries;
+let chart, candleSeries, priceLines = [];
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -133,21 +133,52 @@ function signalMarkerTime(bars, pos) {
   return bars.length > 1 ? bars[bars.length - 2].time : bars[bars.length - 1].time;
 }
 
-function showSignalArrow(bars, sig, pos) {
-  const side = pos ? pos.side : sig.side;
-  const time = signalMarkerTime(bars, pos);
-  if (!time || (side !== "LONG" && side !== "SHORT")) {
-    candleSeries.setMarkers([]);
-    return;
+function clearPriceLines() {
+  priceLines.forEach((line) => {
+    try { candleSeries.removePriceLine(line); } catch (err) {}
+  });
+  priceLines = [];
+}
+
+function addPriceLine(price, color, title) {
+  if (!price || price <= 0) return;
+  priceLines.push(candleSeries.createPriceLine({
+    price,
+    color,
+    lineWidth: 1,
+    lineStyle: 2,
+    axisLabelVisible: true,
+    title,
+  }));
+}
+
+function drawChartAnalysis(overlays, sig, pos, bars) {
+  clearPriceLines();
+  const ov = overlays || {};
+  addPriceLine(ov.support, "#6ea8ff", "Support");
+  addPriceLine(ov.resistance, "#f0c14b", "Resistance");
+  addPriceLine(ov.day_high, "#94a3b8", "Day high");
+  addPriceLine(ov.day_low, "#94a3b8", "Day low");
+  const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
+  if (plan) {
+    addPriceLine(plan.entry, "#e8eefc", "Entry");
+    addPriceLine(plan.stop, "#ff6b7a", "SL");
+    addPriceLine(plan.take, "#3dd68c", "TP");
   }
-  const old = Boolean(sig.old_signal) && !pos;
-  candleSeries.setMarkers([{
-    time,
-    position: side === "LONG" ? "belowBar" : "aboveBar",
-    color: old ? "#f0b429" : side === "LONG" ? "#3dd68c" : "#ff6b7a",
-    shape: side === "LONG" ? "arrowUp" : "arrowDown",
-    size: 2,
-  }]);
+  const markers = (ov.markers || []).slice();
+  const side = pos ? pos.side : sig.side;
+  const time = signalMarkerTime(bars || [], pos);
+  if (time && (side === "LONG" || side === "SHORT") && pos) {
+    markers.push({
+      time,
+      position: side === "LONG" ? "belowBar" : "aboveBar",
+      color: side === "LONG" ? "#3dd68c" : "#ff6b7a",
+      shape: side === "LONG" ? "arrowUp" : "arrowDown",
+      text: "Trade",
+    });
+  }
+  markers.sort((a, b) => a.time - b.time);
+  candleSeries.setMarkers(markers);
 }
 
 async function loadChart(symbol, fit) {
@@ -168,6 +199,7 @@ async function loadChart(symbol, fit) {
   if (switched) {
     candleSeries.setData([]);
     candleSeries.setMarkers([]);
+    clearPriceLines();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
@@ -185,13 +217,17 @@ async function loadChart(symbol, fit) {
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
     $("chartSig").className = sig.old_signal ? "old-why" : "muted";
     const pos = data.position;
-    showSignalArrow(bars, sig, pos);
+    const ov = data.overlays || {};
+    drawChartAnalysis(ov, sig, pos, bars);
+    const trend = ov.trend || sig.trend_15m || "—";
+    const pattern = ov.pattern || sig.pattern || "none";
+    const analysis = `Trend ${trend} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · day ${px(ov.day_low)}–${px(ov.day_high)} · pattern ${pattern}`;
     if (pos) {
-      $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
+      $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
+      $("levels").textContent = `${analysis}\nSetup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
     } else {
-      $("levels").textContent = sig.reason || "No setup";
+      $("levels").textContent = `${analysis}\n${sig.reason || "No setup"}`;
     }
     if (fit || switched) {
       chart.timeScale().fitContent();
@@ -309,7 +345,7 @@ function render(state) {
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
     box.className = "cards";
-    box.innerHTML = '<div class="card">No open live positions. Indicator analysis is off.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Waiting for a candle pattern at support or resistance.</div>';
   } else {
     box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {

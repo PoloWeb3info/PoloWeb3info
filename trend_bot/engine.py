@@ -1,4 +1,4 @@
-"""Scan liquid futures. Indicator analysis is off, so new trades stay closed."""
+"""Scan liquid futures and trade chart structure with a candle pattern at the level."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ class Engine:
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
             # Open trades, including ones from the previous analysis, stay until
-            # their own exchange SL or TP. Turning analysis off does not close them.
+            # their own exchange SL or TP. A new chart rule does not close them.
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
@@ -231,9 +231,10 @@ class Engine:
         interval = interval if interval in allowed else "15m"
         bars = self.api.klines(symbol, interval, 250, max_age=0.8)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=0.8)
-        ov = chart_overlays(bars)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
-        live = analyze(symbol, b15, None, None).as_dict()
+        trade = analyze(symbol, b15, None, None)
+        live = trade.as_dict()
+        ov = chart_overlays(bars, trade)
         sig = {**cached, **live, "symbol": symbol}
         if cached.get("old_signal") and live.get("side") == cached.get("side"):
             sig["old_signal"] = True
@@ -272,7 +273,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Indicator analysis off",
+            "strategy": "Chart structure + candle pattern",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,

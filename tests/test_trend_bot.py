@@ -22,12 +22,54 @@ def _trend_bars(n, start, step, t0=1_700_000_000, dt=900):
     return bars
 
 
-def test_chart_overlays_stay_empty():
+def _walk(bars, t, start, end, steps, wick=0.05):
+    px = start
+    step = (end - start) / steps
+    for _ in range(steps):
+        o = px
+        c = px + step
+        bars.append(_bar(t, o, max(o, c) + wick, min(o, c) - wick, c))
+        t += 900
+        px = c
+    return t, px
+
+
+def _support_hammer_bars():
+    bars = []
+    t = 1_700_006_400
+    t, px = _walk(bars, t, 100, 100.2, 6)
+    t, px = _walk(bars, t, px, 101, 8)
+    bars.append(_bar(t, px, px + 0.04, px - 0.8, px + 0.02))
+    t, px = t + 900, px + 0.02
+    t, px = _walk(bars, t, px, 104, 6)
+    bars.append(_bar(t, px, px + 0.9, px - 0.04, px - 0.02))
+    t, px = t + 900, px - 0.02
+    t, px = _walk(bars, t, px, 99.5, 7)
+    bars.append(_bar(t, px, px + 0.04, px - 0.7, px + 0.02))
+    t, px = t + 900, px + 0.02
+    t, px = _walk(bars, t, px, 107, 7)
+    bars.append(_bar(t, px, px + 1.0, px - 0.04, px - 0.02))
+    t, px = t + 900, px - 0.02
+    t, px = _walk(bars, t, px, 99.05, 6)
+    bars.append(_bar(t, 98.96, 99.12, 98.55, 99.06))
+    t += 900
+    bars.append(_bar(t, 99.06, 99.10, 99.00, 99.08))
+    return bars
+
+
+def test_chart_overlays_show_structure_and_pattern():
     from trend_bot.strategy import chart_overlays
 
-    bars = _vwap_cross_bars("up")
-    ov = chart_overlays(bars)
-    assert ov == {}
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 99.08)
+    ov = chart_overlays(bars, sig)
+    assert ov["support"] > 0
+    assert ov["resistance"] > ov["support"]
+    assert ov["trend"] in {"UP", "DOWN", "RANGE"}
+    assert ov["pattern"] == "hammer"
+    assert ov["markers"]
+    assert ov["plan"]["side"] == "LONG"
+    assert "ema21" not in ov
 
 
 def test_ema_and_supertrend_follow_uptrend():
@@ -121,14 +163,32 @@ def _analyze(direction, bars=None, price=None):
     return analyze("BTCUSDT", bars, price, _hour_bars(direction))
 
 
-def test_indicator_analysis_does_not_open_a_trade():
-    long_sig = _analyze("up")
-    short_sig = _analyze("down")
-    assert long_sig.side == "WAIT"
-    assert short_sig.side == "WAIT"
-    assert long_sig.reason == "Indicator analysis is off."
-    assert short_sig.stop == 0
-    assert short_sig.take == 0
+def test_hammer_at_support_sets_chart_stop_and_target():
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 99.08)
+    assert sig.side == "LONG", sig.reason
+    assert sig.pattern == "hammer"
+    assert "support" in sig.reason
+    assert sig.stop < sig.entry < sig.take
+    assert sig.rr >= 1
+    assert (sig.take - sig.entry) + 1e-9 >= (sig.entry - sig.stop)
+
+
+def test_forming_hammer_does_not_enter_before_the_candle_closes():
+    bars = _support_hammer_bars()
+    closed_hammer = bars[-2]
+    bars[-2] = _bar(closed_hammer["time"], 99.4, 99.5, 99.3, 99.35)
+    bars[-1] = closed_hammer
+    sig = analyze("BTCUSDT", bars, closed_hammer["close"])
+    assert sig.side == "WAIT"
+
+
+def test_pattern_away_from_the_level_does_not_trade():
+    bars = _support_hammer_bars()
+    bars[-2] = _bar(bars[-2]["time"], 102.0, 102.2, 101.4, 102.1)
+    sig = analyze("BTCUSDT", bars, 102.1)
+    assert sig.side == "WAIT"
+    assert "level" in sig.reason
 
 
 def test_fill_rebuilds_one_r_from_the_fill():
@@ -142,16 +202,17 @@ def test_fill_rebuilds_one_r_from_the_fill():
     stop, take = levels_from_fill("SHORT", 100.0, 0.01)
     assert stop == 101.0
     assert take == 99.0
+    stop, take = levels_from_fill("LONG", 100.0, 0.01, 2.0)
+    assert stop == 99.0
+    assert take == 102.0
 
 
-def test_wide_move_still_does_not_open_while_analysis_is_off():
-    bars = _vwap_cross_bars("up")
-    for bar in bars:
-        bar["high"] = bar["close"] + 8
-        bar["low"] = bar["close"] - 8
-    sig = _analyze("up", bars)
+def test_wide_chart_stop_is_skipped():
+    bars = _support_hammer_bars()
+    bars[-2]["low"] = 90.0
+    sig = analyze("BTCUSDT", bars, 99.08)
     assert sig.side == "WAIT"
-    assert sig.reason == "Indicator analysis is off."
+    assert "1.25%" in sig.reason
 
 
 def test_legacy_strategy_backup_still_loads():

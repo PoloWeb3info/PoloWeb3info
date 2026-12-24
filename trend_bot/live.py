@@ -183,9 +183,9 @@ class LiveBook:
             except Exception:
                 pass
         # A rule change must record the current board once before any new order.
-        if self.state.get("signal_rule") != "indicators_off":
+        if self.state.get("signal_rule") != "chart_structure":
             self.state["signal_seen_ready"] = False
-            self.state["signal_rule"] = "indicators_off"
+            self.state["signal_rule"] = "chart_structure"
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -356,7 +356,7 @@ class LiveBook:
                 self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
                 self.last_error = f"{symbol}: fill already through the planned stop or target, position closed"
                 return None
-            stop, take = levels_from_fill(side, fill_px, planned_pct)
+            stop, take = levels_from_fill(side, fill_px, planned_pct, float(signal.get("rr") or 1.0))
             stop_s = _floor_step(stop, filters["tick"])
             take_s = _floor_step(take, filters["tick"])
             risk_usdt = abs(fill_px - float(stop_s)) * float(qty_s)
