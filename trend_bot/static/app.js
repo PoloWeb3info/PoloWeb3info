@@ -74,6 +74,22 @@ function signalKind(s, held) {
   return "wait";
 }
 
+function scanNow(held, signal) {
+  const side = String((signal && signal.side) || "WAIT");
+  const reason = String((signal && signal.reason) || "");
+  if (side === held.side) return "Scan still " + held.side;
+  if (side === "LONG" || side === "SHORT") return "Scan " + side + (reason ? " · " + reason : "");
+  return reason ? "Scan WAIT · " + reason : "Scan WAIT";
+}
+
+function setSignalHead(live) {
+  const head = $("sigHead");
+  if (!head) return;
+  head.innerHTML = live
+    ? "<tr><th>Pair</th><th>Side</th><th>Entry</th><th>Mark</th><th>SL</th><th>TP</th><th>PnL</th><th>Scan now</th></tr>"
+    : "<tr><th>Pair</th><th>24h</th><th>Signal</th><th>R:R</th><th>Why</th></tr>";
+}
+
 function changeClass(pct) {
   const v = Number(pct || 0);
   if (v > 0) return "gain";
@@ -312,6 +328,8 @@ function render(state) {
   $("countOld").textContent = String(counts.old);
   $("countClosed").textContent = String(counts.closed);
   const visible = signals.filter((s) => signalFilter === "all" || signalKind(s, openBySym[s.symbol]) === signalFilter);
+  const liveView = signalFilter === "live";
+  setSignalHead(liveView);
   const symbols = visible.map((s) => s.symbol).join(",") + "|" + signalFilter;
   if (rows.dataset.symbols !== symbols) {
     rows.innerHTML = "";
@@ -320,25 +338,43 @@ function render(state) {
       const tr = document.createElement("tr");
       tr.className = "empty-row";
       const label = { new: "No new signal right now.", live: "No live trade.", old: "No old signal.", closed: "No closed signal waiting." }[signalFilter] || "No pair.";
-      tr.innerHTML = `<td colspan="5">${label}</td>`;
+      tr.innerHTML = `<td colspan="${liveView ? 8 : 5}">${label}</td>`;
       rows.appendChild(tr);
     }
     visible.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
-      tr.innerHTML = `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
+      tr.innerHTML = liveView
+        ? `<td>${pairHtml(s.symbol)}</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>`
+        : `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
   visible.forEach((s, i) => {
     const tr = rows.children[i];
     if (!tr || !tr.dataset.symbol) return;
-    const pct = Number(s.change_pct || 0);
     const held = openBySym[s.symbol];
     const kind = signalKind(s, held);
-    tr.classList.toggle("gainer", s.bucket === "GAINER");
-    tr.classList.toggle("loser", s.bucket === "LOSER");
+    tr.classList.toggle("gainer", !liveView && s.bucket === "GAINER");
+    tr.classList.toggle("loser", !liveView && s.bucket === "LOSER");
     tr.classList.toggle("open-pair", Boolean(held) || s.bucket === "OPEN");
+    if (liveView && held) {
+      tr.children[1].className = sideClass(held.side);
+      tr.children[1].innerHTML = `${held.side}<span class="type-tag live">LIVE</span>`;
+      tr.children[2].textContent = px(held.entry);
+      tr.children[3].textContent = px(held.mark);
+      tr.children[4].className = "short";
+      tr.children[4].textContent = px(held.stop);
+      tr.children[5].className = "long";
+      tr.children[5].textContent = px(held.take);
+      tr.children[6].className = pnlClass(held.unrealized);
+      tr.children[6].textContent = pnlMoney(held.unrealized);
+      const scanSide = String(s.side || "WAIT");
+      tr.children[7].className = scanSide === held.side ? "muted" : sideClass(scanSide);
+      tr.children[7].textContent = scanNow(held, s);
+      return;
+    }
+    const pct = Number(s.change_pct || 0);
     const tag = tr.querySelector(".open-tag");
     const rowPnl = tr.querySelector(".row-pnl");
     if (tag) tag.textContent = held || s.bucket === "OPEN" ? " OPEN" : "";
@@ -354,18 +390,22 @@ function render(state) {
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
-    const kindClass = { old: "old-signal", closed: "closed-signal" }[kind];
-    tr.children[2].className = kindClass || sideClass(s.side);
-    tr.children[2].textContent = s.side || "";
+    const shownSide = held ? held.side : s.side;
+    const kindClass = held ? "" : ({ old: "old-signal", closed: "closed-signal" }[kind] || "");
+    tr.children[2].className = kindClass || sideClass(shownSide);
+    tr.children[2].textContent = shownSide || "";
     if (kind === "new" || kind === "live" || kind === "old" || kind === "closed") {
       const typeTag = document.createElement("span");
       typeTag.className = kind === "old" ? "old-tag" : "type-tag " + kind;
       typeTag.textContent = { new: "NEW", live: "LIVE", old: "OLD", closed: "CLOSED" }[kind];
       tr.children[2].appendChild(typeTag);
     }
-    tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
+    const showRr = held ? s.side === held.side && s.rr : s.side !== "WAIT" && s.rr;
+    tr.children[3].textContent = showRr ? "1:" + s.rr : "—";
     tr.children[4].className = kind === "old" ? "old-why" : kind === "closed" ? "closed-why" : "";
-    tr.children[4].textContent = s.reason || "";
+    tr.children[4].textContent = held
+      ? `Open ${held.side} · SL ${px(held.stop)} · TP ${px(held.take)} · ${scanNow(held, s)}`
+      : (s.reason || "");
   });
 
   const box = $("posBox");
