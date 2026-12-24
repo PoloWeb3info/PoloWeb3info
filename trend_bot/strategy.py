@@ -831,8 +831,8 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time:
         plan = {"side": signal.side, "entry": signal.entry, "stop": signal.stop, "take": signal.take, "rr": signal.rr}
     return {
         "swings": swings,
-        "support": round(signal.support if signal and signal.support else view["support"], 8),
-        "resistance": round(signal.resistance if signal and signal.resistance else view["resistance"], 8),
+        "support": round(signal.support if signal else view["support"], 8),
+        "resistance": round(signal.resistance if signal else view["resistance"], 8),
         "day_high": round(view["day_high"], 8),
         "day_low": round(view["day_low"], 8),
         "prev_high": round(view["prev_high"], 8),
