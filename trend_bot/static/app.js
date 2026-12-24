@@ -259,6 +259,7 @@ async function loadChart(symbol, fit) {
   try {
     const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
     if (selected !== viewSymbol || timeframe !== viewTf) return;
+    if (data.stale && !switched && chartFitted === viewKey) return;
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));

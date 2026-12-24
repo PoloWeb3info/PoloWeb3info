@@ -70,6 +70,7 @@ class Engine:
         self.auto_trade = True
         self._sync_at = 0.0
         self._marks_at = 0.0
+        self._chart_cache: dict[tuple[str, str], dict] = {}
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -276,6 +277,16 @@ class Engine:
     def chart(self, symbol: str, interval: str = "15m") -> dict:
         allowed = {"1m", "5m", "15m", "1h", "4h"}
         interval = interval if interval in allowed else "15m"
+        try:
+            return self._chart_live(symbol, interval)
+        except Exception as exc:
+            self.last_error = f"{symbol}: {exc}"
+            cached = self._chart_cache.get((symbol, interval))
+            if cached:
+                return {**cached, "stale": True}
+            raise
+
+    def _chart_live(self, symbol: str, interval: str) -> dict:
         bars = self.api.klines(symbol, interval, 250, max_age=2)
         b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 250, max_age=2)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=8)
@@ -301,7 +312,7 @@ class Engine:
             live["flip_wait"] = max(0, int(FLIP_WAIT_SEC - (time.time() - started))) if started else FLIP_WAIT_SEC
         else:
             live["flip_wait"] = 0
-        return {
+        payload = {
             "symbol": symbol,
             "interval": interval,
             "bars": bars,
@@ -311,6 +322,8 @@ class Engine:
             "analyzed_at": int(time.time()),
             "live": True,
         }
+        self._chart_cache[(symbol, interval)] = payload
+        return payload
 
     def state(self) -> dict:
         if self.book.ready():
