@@ -192,6 +192,14 @@ def test_chart_overlays_do_not_draw_fibonacci():
     assert ov["support"] < ov["resistance"]
 
 
+def test_through_stop_still_keeps_the_target():
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 97.4)
+    assert sig.side == "LONG"
+    assert sig.entry_ok is False
+    assert sig.take > sig.stop
+
+
 def test_broken_swing_is_no_longer_the_active_level():
     from trend_bot.strategy import _read
 

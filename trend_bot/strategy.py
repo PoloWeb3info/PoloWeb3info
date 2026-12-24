@@ -532,15 +532,21 @@ def analyze(
         short_pat = "break and retest"
 
     if long_pat and short_pat:
-        waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
-        waited.trend_1h = trend_1h
-        return waited
+        # One candle can wick both levels. The close decides which rejection held.
+        if _bull(last) and _px(last, "close") >= support:
+            short_pat = ""
+        elif _bear(last) and _px(last, "close") <= resistance:
+            long_pat = ""
+        else:
+            waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
+            waited.trend_1h = trend_1h
+            return waited
     if not long_pat and not short_pat:
-        where = _where(live, support, resistance)
+        where = _where(_px(last, "close"), support, resistance)
         extra = view["event"] or view["sweep"]
-        if not extra and view["double_bottom"] and _where(live, support, resistance) == "support":
+        if not extra and view["double_bottom"] and where == "support":
             extra = "double bottom"
-        elif not extra and view["double_top"] and _where(live, support, resistance) == "resistance":
+        elif not extra and view["double_top"] and where == "resistance":
             extra = "double top"
         note = f" {extra}." if extra else ""
         waited = _wait(
@@ -587,6 +593,7 @@ def analyze(
             held.side = "LONG"
             held.trend_1h = trend_1h
             held.stop = stop
+            held.take = float(_next_target("LONG", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
             return held
     else:
         anchor = max(_px(last, "high"), level) if level else _px(last, "high")
@@ -596,6 +603,7 @@ def analyze(
             held.side = "SHORT"
             held.trend_1h = trend_1h
             held.stop = stop
+            held.take = float(_next_target("SHORT", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
             return held
 
     take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
