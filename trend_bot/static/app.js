@@ -137,7 +137,7 @@ function ensureChart() {
     upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
     wickUpColor: "#3dd68c", wickDownColor: "#ff6b7a",
     priceLineVisible: false,
-    lastValueVisible: true,
+    lastValueVisible: false,
   });
   trendSeries = chart.addLineSeries({
     color: "#c084fc",
