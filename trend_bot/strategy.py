@@ -13,6 +13,7 @@ WING = 2
 NEAR = 0.0025
 BUFFER = 0.0004
 MAX_SL = 0.0125
+MIN_SL = 0.0015
 MIN_CLOSED = 40
 
 
@@ -143,7 +144,7 @@ def _swings(bars: list[dict]) -> tuple[list[dict], list[dict]]:
     return highs, lows
 
 
-def _trend(highs: list[dict], lows: list[dict]) -> str:
+def _trend(highs: list[dict], lows: list[dict], close: float | None = None) -> str:
     if len(highs) < 2 or len(lows) < 2:
         return "—"
     higher_high = highs[-1]["price"] > highs[-2]["price"]
@@ -151,10 +152,18 @@ def _trend(highs: list[dict], lows: list[dict]) -> str:
     lower_high = highs[-1]["price"] < highs[-2]["price"]
     lower_low = lows[-1]["price"] < lows[-2]["price"]
     if higher_high and higher_low:
-        return "UP"
-    if lower_high and lower_low:
-        return "DOWN"
-    return "RANGE"
+        trend = "UP"
+    elif lower_high and lower_low:
+        trend = "DOWN"
+    else:
+        trend = "RANGE"
+    # A close through the last swing ends that trend. The old label must not stay.
+    if close:
+        if trend == "UP" and close < lows[-1]["price"]:
+            return "RANGE"
+        if trend == "DOWN" and close > highs[-1]["price"]:
+            return "RANGE"
+    return trend
 
 
 def _day_levels(bars: list[dict]) -> tuple[float, float]:
@@ -197,28 +206,83 @@ def _sweep(bar: dict, support: float, resistance: float) -> str:
     return ""
 
 
-def _double_bottom(lows: list[dict]) -> bool:
+def _double_bottom(lows: list[dict], highs: list[dict]) -> bool:
     if len(lows) < 2 or lows[-1]["price"] <= 0:
         return False
-    return abs(lows[-1]["price"] - lows[-2]["price"]) / lows[-1]["price"] <= 0.0035
+    first, second = lows[-2], lows[-1]
+    if second["index"] - first["index"] < 4:
+        return False
+    if abs(second["price"] - first["price"]) / second["price"] > 0.0035:
+        return False
+    return any(first["index"] < high["index"] < second["index"] for high in highs)
 
 
-def _double_top(highs: list[dict]) -> bool:
+def _double_top(highs: list[dict], lows: list[dict]) -> bool:
     if len(highs) < 2 or highs[-1]["price"] <= 0:
         return False
-    return abs(highs[-1]["price"] - highs[-2]["price"]) / highs[-1]["price"] <= 0.0035
-
-
-def _retest(closed: list[dict], side: str, level: float) -> bool:
-    if len(closed) < 4 or level <= 0:
+    first, second = highs[-2], highs[-1]
+    if second["index"] - first["index"] < 4:
         return False
+    if abs(second["price"] - first["price"]) / second["price"] > 0.0035:
+        return False
+    return any(first["index"] < low["index"] < second["index"] for low in lows)
+
+
+def _retest_level(closed: list[dict], swings: list[dict], side: str) -> float:
+    """Return the broken swing that the latest closed candle is retesting, or 0."""
+    if len(closed) < 6 or not swings:
+        return 0.0
     last = closed[-1]
-    prior = closed[-6:-1]
-    if side == "LONG":
-        broke = any(_px(bar, "close") > level for bar in prior)
-        return broke and _px(last, "low") <= level * (1 + NEAR) and _px(last, "close") > level
-    broke = any(_px(bar, "close") < level for bar in prior)
-    return broke and _px(last, "high") >= level * (1 - NEAR) and _px(last, "close") < level
+    last_i = len(closed) - 1
+    for swing in reversed(swings):
+        index = int(swing["index"])
+        level = float(swing["price"])
+        if level <= 0 or index >= last_i - 1:
+            continue
+        after = closed[index + 1 : last_i]
+        if side == "LONG":
+            broke_at = next((i for i, bar in enumerate(after) if _px(bar, "close") > level), None)
+            if broke_at is None:
+                continue
+            if any(_px(bar, "close") < level for bar in after[broke_at + 1 :]):
+                continue
+            if _px(last, "low") <= level * (1 + NEAR) and _px(last, "close") > level:
+                return level
+        else:
+            broke_at = next((i for i, bar in enumerate(after) if _px(bar, "close") < level), None)
+            if broke_at is None:
+                continue
+            if any(_px(bar, "close") > level for bar in after[broke_at + 1 :]):
+                continue
+            if _px(last, "high") >= level * (1 - NEAR) and _px(last, "close") < level:
+                return level
+    return 0.0
+
+
+def _active_levels(
+    close: float,
+    highs: list[dict],
+    lows: list[dict],
+    day_high: float,
+    day_low: float,
+    prev_high: float,
+    prev_low: float,
+) -> tuple[float, float]:
+    """Nearest swing still in front of price. A broken swing is no longer the level."""
+    supports = [float(low["price"]) for low in lows if float(low["price"]) <= close * (1 + NEAR)]
+    resistances = [float(high["price"]) for high in highs if float(high["price"]) >= close * (1 - NEAR)]
+    support = max(supports) if supports else 0.0
+    resistance = min(resistances) if resistances else 0.0
+    if not support:
+        support = next((level for level in (day_low, prev_low) if 0 < level <= close * (1 + NEAR)), 0.0)
+    if not resistance:
+        resistance = next((level for level in (day_high, prev_high) if level >= close * (1 - NEAR)), 0.0)
+    if support and resistance and support >= resistance:
+        if abs(close - support) <= abs(resistance - close):
+            resistance = 0.0
+        else:
+            support = 0.0
+    return support, resistance
 
 
 def _trendline(points: list[dict], last_time: int) -> list[dict]:
@@ -248,10 +312,6 @@ def _where(live: float, support: float, resistance: float) -> str:
     if resistance and live > resistance:
         return "above resistance"
     return "between levels"
-
-
-def _is_doji(bar: dict) -> bool:
-    return _body(bar) / _span(bar) <= 0.12
 
 
 def _hammer(bar: dict) -> bool:
@@ -342,8 +402,6 @@ def _pattern(closed: list[dict], side: str) -> str:
             return "morning star"
         if _inside_break_up(older, prev, cur):
             return "inside bar break up"
-        if _is_doji(prev) and _bull(cur) and _px(cur, "close") > _px(prev, "high"):
-            return "doji confirmation up"
         if _strong_bull(prev, cur):
             return "strong bullish candle"
         return ""
@@ -355,17 +413,9 @@ def _pattern(closed: list[dict], side: str) -> str:
         return "evening star"
     if _inside_break_down(older, prev, cur):
         return "inside bar break down"
-    if _is_doji(prev) and _bear(cur) and _px(cur, "close") < _px(prev, "low"):
-        return "doji confirmation down"
     if _strong_bear(prev, cur):
         return "strong bearish candle"
     return ""
-
-
-def _near(price: float, level: float) -> bool:
-    if price <= 0 or level <= 0:
-        return False
-    return abs(price - level) / price <= NEAR
 
 
 def _tagged_support(bar: dict, support: float) -> bool:
@@ -399,102 +449,20 @@ def _next_target(side: str, entry: float, stop: float, highs: list[dict], lows: 
     return None
 
 
-FIB_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
-
-
-def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
-    """Retracement of the latest swing. An up swing measures down from the high."""
-    empty = {"direction": "", "levels": [], "high": 0.0, "low": 0.0}
-    if not highs or not lows:
-        return empty
-    swing_high = highs[-1]
-    swing_low = lows[-1]
-    high = float(swing_high["price"])
-    low = float(swing_low["price"])
-    if high <= low:
-        return empty
-    span = high - low
-    up = int(swing_high["index"]) > int(swing_low["index"])
-    levels = []
-    for ratio in FIB_RATIOS:
-        price = high - span * ratio if up else low + span * ratio
-        levels.append({"ratio": ratio, "price": round(price, 8)})
-    # Extensions sit beyond both ends, so a long target above the high is still a fib line.
-    for extra, ratio in ((0.272, 1.272), (0.618, 1.618)):
-        levels.append({"ratio": ratio, "price": round(high + span * extra, 8)})
-        levels.append({"ratio": ratio, "price": round(low - span * extra, 8)})
-    return {"direction": "up" if up else "down", "levels": levels, "high": high, "low": low}
-
-
-def fib_stop(side: str, entry: float, fib: dict, candle_extreme: float) -> tuple[float, str]:
-    """Long stop sits beyond fib 0.786, or beyond the swing low if price is already past it."""
-    if not fib.get("levels") or entry <= 0 or not fib.get("high") or not fib.get("low"):
-        return 0.0, ""
-    deep = _fib_price(fib, 0.786)
-    if side == "LONG":
-        swing_low = float(fib["low"])
-        if swing_low <= 0 or entry <= swing_low or deep <= 0:
-            return 0.0, ""
-        if entry > deep:
-            level, name = deep, "0.786"
-        else:
-            level, name = swing_low, "swing low"
-        stop = min(level, candle_extreme) * (1 - BUFFER)
-        return (stop, name) if 0 < stop < entry else (0.0, "")
-    swing_high = float(fib["high"])
-    if swing_high <= 0 or entry >= swing_high or deep <= 0:
-        return 0.0, ""
-    if entry < deep:
-        level, name = deep, "0.786"
-    else:
-        level, name = swing_high, "swing high"
-    stop = max(level, candle_extreme) * (1 + BUFFER)
-    return (stop, name) if stop > entry else (0.0, "")
-
-
-def fib_take(side: str, entry: float, stop: float, fib: dict) -> tuple[float | None, str]:
-    """Long targets the swing high. If price is already there, keep going on fib extensions."""
-    risk = abs(entry - stop)
-    if not fib.get("levels") or risk <= 0 or not fib.get("high") or not fib.get("low"):
-        return None, ""
-    span = float(fib["high"]) - float(fib["low"])
-    extensions = ((0.272, "1.272"), (0.618, "1.618"), (1.0, "2.0"), (1.618, "2.618"))
-    if side == "LONG":
-        swing = float(fib["high"])
-        if swing > entry and swing - entry >= risk:
-            return swing, "swing high"
-        for extra, name in extensions:
-            extension = swing + span * extra
-            if extension > entry and extension - entry >= risk:
-                return extension, name
-        return None, ""
-    swing = float(fib["low"])
-    if swing < entry and entry - swing >= risk:
-        return swing, "swing low"
-    for extra, name in extensions:
-        extension = swing - span * extra
-        if extension > 0 and extension < entry and entry - extension >= risk:
-            return extension, name
-    return None, ""
-
-
-def _fib_price(fib: dict, ratio: float) -> float:
-    for level in fib.get("levels") or []:
-        if level["ratio"] == ratio:
-            return float(level["price"])
-    return 0.0
-
-
 def _read(bars: list[dict]) -> dict:
     closed = bars[:-1] if bars else []
     highs, lows = _swings(closed)
-    trend = _trend(highs, lows)
-    support = float(lows[-1]["price"]) if lows else 0.0
-    resistance = float(highs[-1]["price"]) if highs else 0.0
+    close = _px(closed[-1], "close") if closed else 0.0
+    trend = _trend(highs, lows, close or None)
     day_high, day_low = _day_levels(bars)
     prev_high, prev_low = _prev_day_levels(bars)
+    support, resistance = _active_levels(close, highs, lows, day_high, day_low, prev_high, prev_low)
     event = _structure_event(closed, highs, lows, trend)
     sweep = _sweep(closed[-1], support, resistance) if closed else ""
+    broke_low = bool(lows and close and close < lows[-1]["price"])
+    broke_high = bool(highs and close and close > highs[-1]["price"])
+    at_support = bool(support and close and _tagged_support(closed[-1], support))
+    at_resistance = bool(resistance and close and _tagged_resistance(closed[-1], resistance))
     return {
         "closed": closed,
         "highs": highs,
@@ -508,8 +476,10 @@ def _read(bars: list[dict]) -> dict:
         "prev_low": prev_low,
         "event": event,
         "sweep": sweep,
-        "double_bottom": _double_bottom(lows),
-        "double_top": _double_top(highs),
+        "broke_low": broke_low,
+        "broke_high": broke_high,
+        "double_bottom": at_support and _double_bottom(lows, highs),
+        "double_top": at_resistance and _double_top(highs, lows),
     }
 
 
@@ -542,40 +512,24 @@ def analyze(
     if bars_filter_15m and len(bars_filter_15m) >= 12:
         trend_filter_15m = _read(bars_filter_15m)["trend"]
     # The latest closed 5m candle decides LONG or SHORT. Live price only decides whether a new entry can open.
-    long_ok = trend in {"UP", "RANGE"} and _tagged_support(last, support)
-    short_ok = trend in {"DOWN", "RANGE"} and _tagged_resistance(last, resistance)
+    long_ok = trend in {"UP", "RANGE"} and not view["broke_low"] and _tagged_support(last, support)
+    short_ok = trend in {"DOWN", "RANGE"} and not view["broke_high"] and _tagged_resistance(last, resistance)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
     short_pat = _pattern(closed, "SHORT") if short_ok else ""
-    if not long_pat and trend in {"UP", "RANGE"} and view["sweep"] == "bullish liquidity sweep":
+    if not long_pat and long_ok and view["sweep"] == "bullish liquidity sweep":
         long_pat = view["sweep"]
-    if not short_pat and trend in {"DOWN", "RANGE"} and view["sweep"] == "bearish liquidity sweep":
+    if not short_pat and short_ok and view["sweep"] == "bearish liquidity sweep":
         short_pat = view["sweep"]
-    if not long_pat and trend in {"UP", "RANGE"} and view["double_bottom"] and _tagged_support(last, support) and _bull(last):
+    if not long_pat and long_ok and view["double_bottom"] and _bull(last):
         long_pat = "double bottom"
-    if not short_pat and trend in {"DOWN", "RANGE"} and view["double_top"] and _tagged_resistance(last, resistance) and _bear(last):
+    if not short_pat and short_ok and view["double_top"] and _bear(last):
         short_pat = "double top"
-    broken_high = view["highs"][-2]["price"] if len(view["highs"]) > 1 else resistance
-    broken_low = view["lows"][-2]["price"] if len(view["lows"]) > 1 else support
-    if not long_pat and trend in {"UP", "RANGE"} and _retest(closed, "LONG", broken_high):
+    broken_high = _retest_level(closed, view["highs"], "LONG")
+    broken_low = _retest_level(closed, view["lows"], "SHORT")
+    if not long_pat and trend in {"UP", "RANGE"} and not view["broke_low"] and broken_high:
         long_pat = "break and retest"
-    if not short_pat and trend in {"DOWN", "RANGE"} and _retest(closed, "SHORT", broken_low):
+    if not short_pat and trend in {"DOWN", "RANGE"} and not view["broke_high"] and broken_low:
         short_pat = "break and retest"
-    fib = fibonacci(view["highs"], view["lows"])
-    fib_hold = 0.0
-    if not long_pat and fib.get("direction") == "up" and trend in {"UP", "RANGE"}:
-        for ratio in (0.618, 0.5, 0.382):
-            level = _fib_price(fib, ratio)
-            if _tagged_support(last, level) and _pattern(closed, "LONG"):
-                long_pat = f"fib {ratio} hold"
-                fib_hold = level
-                break
-    if not short_pat and fib.get("direction") == "down" and trend in {"DOWN", "RANGE"}:
-        for ratio in (0.618, 0.5, 0.382):
-            level = _fib_price(fib, ratio)
-            if _tagged_resistance(last, level) and _pattern(closed, "SHORT"):
-                short_pat = f"fib {ratio} hold"
-                fib_hold = level
-                break
 
     if long_pat and short_pat:
         waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
@@ -583,7 +537,11 @@ def analyze(
         return waited
     if not long_pat and not short_pat:
         where = _where(live, support, resistance)
-        extra = view["event"] or view["sweep"] or ("double bottom" if view["double_bottom"] else "double top" if view["double_top"] else "")
+        extra = view["event"] or view["sweep"]
+        if not extra and view["double_bottom"] and _where(live, support, resistance) == "support":
+            extra = "double bottom"
+        elif not extra and view["double_top"] and _where(live, support, resistance) == "resistance":
+            extra = "double top"
         note = f" {extra}." if extra else ""
         waited = _wait(
             symbol,
@@ -618,11 +576,12 @@ def analyze(
         waited.trend_15m = trend_filter_15m if trend_filter_15m != "—" else trend
         waited.trend_1h = trend_1h
         return waited
+    level = support if side == "LONG" else resistance
+    if pattern == "break and retest":
+        level = broken_high if side == "LONG" else broken_low
     if side == "LONG":
-        stop, fib_name = fib_stop("LONG", live, fib, _px(last, "low"))
-        if not stop:
-            stop = min(_px(last, "low"), support) * (1 - BUFFER)
-            fib_name = "swing"
+        anchor = min(_px(last, "low"), level) if level else _px(last, "low")
+        stop = anchor * (1 - BUFFER)
         if live <= stop:
             held = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
             held.side = "LONG"
@@ -630,10 +589,8 @@ def analyze(
             held.stop = stop
             return held
     else:
-        stop, fib_name = fib_stop("SHORT", live, fib, _px(last, "high"))
-        if not stop:
-            stop = max(_px(last, "high"), resistance) * (1 + BUFFER)
-            fib_name = "swing"
+        anchor = max(_px(last, "high"), level) if level else _px(last, "high")
+        stop = anchor * (1 + BUFFER)
         if live >= stop:
             held = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
             held.side = "SHORT"
@@ -641,26 +598,16 @@ def analyze(
             held.stop = stop
             return held
 
-    take, take_name = fib_take(side, live, stop, fib)
-    if take is None:
-        take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
-        take_name = "next level"
+    take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
     if take is None:
         take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
 
     # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004
-    level = support if side == "LONG" else resistance
-    if pattern == "break and retest":
-        level = broken_high if side == "LONG" else broken_low
-    elif str(pattern).startswith("fib ") and fib_hold:
-        level = fib_hold
     if abs(live - level) / live > hold:
         left = "support" if side == "LONG" else "resistance"
         if pattern == "break and retest":
             left = "the retest level"
-        elif str(pattern).startswith("fib "):
-            left = "the fib level"
         held = _wait(symbol, f"{side} stays. Price left {left}. New entry waits for the next touch.", live, trend, support, resistance, pattern)
         held.side = side
         held.trend_1h = trend_1h
@@ -669,7 +616,14 @@ def analyze(
         return held
 
     sl_pct = abs(live - stop) / live if live else 0.0
-    if sl_pct <= 0 or sl_pct > MAX_SL:
+    if sl_pct <= 0 or sl_pct < MIN_SL:
+        held = _wait(symbol, f"{side} stays. Stop is inside the candle noise. New entry skipped.", live, trend, support, resistance, pattern)
+        held.side = side
+        held.trend_1h = trend_1h
+        held.stop = stop
+        held.take = float(take or 0)
+        return held
+    if sl_pct > MAX_SL:
         held = _wait(symbol, f"{side} stays. Stop wider than 1.25%. New entry skipped.", live, trend, support, resistance, pattern)
         held.side = side
         held.trend_1h = trend_1h
@@ -699,9 +653,12 @@ def analyze(
         return held
 
     rr = round(abs(take - live) / abs(live - stop), 2)
-    level_name = "support" if side == "LONG" else "resistance"
-    stop_label = f"fib {fib_name}" if fib_name else "swing"
-    take_label = take_name if take_name == "next level" else f"fib {take_name}"
+    if pattern == "break and retest":
+        level_name = "the broken high" if side == "LONG" else "the broken low"
+    else:
+        level_name = "support" if side == "LONG" else "resistance"
+    stop_label = "swing low" if side == "LONG" else "swing high"
+    take_label = "resistance" if side == "LONG" else "support"
     reason = f"{side} · 5m {trend} · 15m {trend_filter_15m} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond {stop_label} · TP {take_label}"
     return Signal(
         symbol=symbol,
@@ -778,7 +735,6 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
         "double": "double bottom" if view["double_bottom"] else "double top" if view["double_top"] else "",
         "pattern": pattern,
         "trendline": _trendline(view["lows"] if view["trend"] != "DOWN" else view["highs"], int(bars[-1]["time"])),
-        "fib": fibonacci(view["highs"], view["lows"]),
         "plan": plan,
         "markers": markers,
     }

@@ -182,13 +182,6 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
   }
   if (trendSeries) trendSeries.setData(ov.trendline || []);
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
-  (ov.fib && ov.fib.levels || []).forEach((level) => {
-    if (![0.382, 0.5, 0.618, 0.786, 1.272, 1.618].includes(level.ratio)) return;
-    const crowded = nearPrice(level.price, ov.support) || nearPrice(level.price, ov.resistance)
-      || (plan && (nearPrice(level.price, plan.entry) || nearPrice(level.price, plan.stop) || nearPrice(level.price, plan.take)));
-    const title = crowded ? "" : "Fib " + level.ratio;
-    addPriceLine(level.price, "#e8b86d", title, !crowded && (level.ratio === 0.5 || level.ratio === 0.618));
-  });
   if (plan) {
     addPriceLine(plan.entry, "#e8eefc", "Entry");
     addPriceLine(plan.stop, "#ff6b7a", "SL");
@@ -254,9 +247,7 @@ async function loadChart(symbol, fit) {
     const trend = ov.trend || sig.trend_15m || "—";
     const pattern = ov.pattern || sig.pattern || "none";
     const extra = [ov.event, ov.sweep, ov.double].filter(Boolean).join(" · ") || "none";
-    const fib = ov.fib || {};
-    const fib618 = ((fib.levels || []).find((level) => level.ratio === 0.618) || {}).price;
-    const analysis = `Trend ${trend} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · fib ${fib.direction || "—"} 0.618 ${px(fib618)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
+    const analysis = `Trend ${trend} · 15m ${sig.trend_15m || "—"} · 1h ${ov.trend_1h || sig.trend_1h || "—"} · support ${px(ov.support || sig.support)} · resistance ${px(ov.resistance || sig.resistance)} · day ${px(ov.day_low)}–${px(ov.day_high)} · prev day ${px(ov.prev_low)}–${px(ov.prev_high)} · ${extra} · pattern ${pattern}`;
     if (pos) {
       $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
     } else if ((sig.side === "LONG" || sig.side === "SHORT") && sig.entry_ok === false) {

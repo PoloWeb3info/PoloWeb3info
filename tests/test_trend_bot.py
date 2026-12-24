@@ -70,6 +70,7 @@ def test_chart_overlays_show_structure_and_pattern():
     assert ov["markers"]
     assert ov["plan"]["side"] == "LONG"
     assert "ema21" not in ov
+    assert "fib" not in ov
     assert "prev_high" in ov
     assert "trendline" in ov
     assert "event" in ov
@@ -176,59 +177,30 @@ def test_hammer_at_support_sets_chart_stop_and_target():
     assert sig.stop < sig.entry < sig.take
     assert sig.rr >= 1
     assert (sig.take - sig.entry) + 1e-9 >= (sig.entry - sig.stop)
-    assert "fib" in sig.reason
+    assert "SL beyond swing low" in sig.reason
+    assert "fib" not in sig.reason
+    assert sig.stop < 98.55
+    assert sig.support < sig.entry < sig.resistance
 
 
-def test_fib_stop_uses_786_until_price_is_past_it():
-    from trend_bot.strategy import fib_stop, fibonacci
+def test_chart_overlays_do_not_draw_fibonacci():
+    from trend_bot.strategy import chart_overlays
 
-    fib = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
-    stop, name = fib_stop("LONG", 104.0, fib, 103.6)
-    assert name == "0.786"
-    assert stop < 102.14
-    stop, name = fib_stop("LONG", 101.2, fib, 100.8)
-    assert name == "swing low"
-    assert stop < 100.0
+    bars = _support_hammer_bars()
+    ov = chart_overlays(bars, analyze("BTCUSDT", bars, 99.08))
+    assert "fib" not in ov
+    assert ov["support"] < ov["resistance"]
 
 
-def test_fib_target_is_the_swing_high_then_the_extension():
-    from trend_bot.strategy import fib_take, fibonacci
+def test_broken_swing_is_no_longer_the_active_level():
+    from trend_bot.strategy import _read
 
-    fib = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
-    take, name = fib_take("LONG", 104.0, 102.0, fib)
-    assert name == "swing high"
-    assert take == 110.0
-    take, name = fib_take("LONG", 109.6, 108.8, fib)
-    assert name == "1.272"
-    assert take > 110.0
-    take, name = fib_take("SHORT", 106.0, 108.0, fib)
-    assert name == "swing low"
-    assert take == 100.0
-    take, name = fib_take("LONG", 111.4, 110.6, fib)
-    assert name in {"1.272", "1.618", "2.0", "2.618"}
-    assert take > 111.4
-
-
-def test_fib_stop_follows_the_swing_that_matches_the_trade():
-    from trend_bot.strategy import fib_stop, fibonacci
-
-    down = fibonacci([{"price": 110.0, "index": 10}], [{"price": 100.0, "index": 20}])
-    stop, name = fib_stop("LONG", 101.2, down, 100.8)
-    assert name == "swing low"
-    assert stop < 100.0
-    stop, name = fib_stop("LONG", 108.4, down, 108.0)
-    assert name == "0.786"
-    assert stop < 107.86
-    up = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
-    stop, name = fib_stop("SHORT", 108.8, up, 109.2)
-    assert name == "swing high"
-    assert stop > 110.0
-    stop, name = fib_stop("SHORT", 101.6, up, 102.0)
-    assert name == "0.786"
-    assert stop > 102.14
-    prices = [level["price"] for level in down["levels"] if level["ratio"] == 1.272]
-    assert 112.72 in prices
-    assert 97.28 in prices
+    bars = _support_hammer_bars()
+    view = _read(bars)
+    close = bars[-2]["close"]
+    assert view["support"] <= close * 1.01
+    assert view["resistance"] > close
+    assert view["support"] < view["resistance"]
 
 
 def test_forming_hammer_does_not_enter_before_the_candle_closes():
@@ -667,21 +639,6 @@ def test_opposite_signal_closes_the_open_trade_and_follows():
     assert "should_reverse" in source
     assert "entry_ok" in source
     assert 'close_symbol(s["symbol"], "REVERSE")' in source
-
-
-def test_fibonacci_retracement_sits_inside_the_last_swing():
-    from trend_bot.strategy import fibonacci
-
-    fib = fibonacci(
-        [{"price": 110.0, "index": 20}],
-        [{"price": 100.0, "index": 10}],
-    )
-    assert fib["direction"] == "up"
-    prices = {level["ratio"]: level["price"] for level in fib["levels"]}
-    assert prices[0.0] == 110.0
-    assert prices[1.0] == 100.0
-    assert prices[0.5] == 105.0
-    assert prices[0.618] == 103.82
 
 
 def test_open_trade_exits_only_when_trend_flips():

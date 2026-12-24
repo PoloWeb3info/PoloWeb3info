@@ -12,7 +12,7 @@
   <div id="login" class="login">
     <p class="eyebrow">Live mode</p>
     <h1>Trend Bot</h1>
-    <p class="sub">Chart structure · candle pattern at the level · SL beyond fib 0.786 · TP swing high · Binance Futures</p>
+    <p class="sub">Chart structure · candle pattern at the level · SL beyond the swing · TP next level · Binance Futures</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Log in</button>
@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Chart analysis only. The trade signal reads the latest closed 5m candle: structure, Fibonacci, sweep, retest, and candle pattern. 15m and 1h block a side that fights them. Entry waits until that 5m candle closes, while price is still at the level. A new entry waits until price is back at the level. An open trade closes when the 5m signal turns to the opposite side, or on a clear opposite reversal, SL, or TP. A 1m pattern alone does not close it. SL sits beyond fib 0.786, or beyond the swing when price is already past 0.786. TP is the swing high for a long and the swing low for a short. If price is already there, TP follows the fib extension until the reward is at least 1R. $3 margin · 10x · max 5.</p>
+    <p class="note" id="liveNote">Chart analysis only. The trade signal reads the latest closed 5m candle: structure, sweep, retest, and candle pattern. Support is the nearest swing low under price. Resistance is the nearest swing high above price. A broken swing stops being that level. 15m and 1h block a side that fights them. Entry waits until that 5m candle closes, while price is still at the level. A new entry waits until price is back at the level. An open trade closes when the 5m signal turns to the opposite side, or on a clear opposite reversal, SL, or TP. A 1m pattern alone does not close it. SL sits beyond the swing and the signal candle. TP is the next level that pays at least 1R. $3 margin · 10x · max 5.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -96,7 +96,6 @@
             <span class="lg-day">Day high / low</span>
             <span class="lg-prev">Prev day high / low</span>
             <span class="lg-tl">Trendline</span>
-            <span class="lg-fib">Fibonacci</span>
             <span class="lg-swing">Swing H / L</span>
             <span class="lg-pat">Pattern · sweep · retest</span>
             <span class="lg-sl">SL</span>
@@ -140,6 +139,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=53"></script>
+  <script src="/static/app.js?v=54"></script>
 </body>
 </html>
