@@ -799,6 +799,65 @@ def test_new_trades_require_20m_quote_volume():
     assert MIN_TRADE_QUOTE_VOLUME == 20_000_000
 
 
+def test_sweep_alone_is_not_an_entry():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    bars[-2] = _bar(bars[-2]["time"], 99.00, 99.08, 98.70, 99.04)
+    view = _read(bars)
+    assert view["sweep"] == "bullish liquidity sweep"
+    sig = analyze("BTCUSDT", bars, 99.04)
+    assert sig.pattern != "bullish liquidity sweep"
+    assert sig.side != "LONG" or sig.pattern != "bullish liquidity sweep"
+
+
+def test_best_rated_candle_patterns_are_read():
+    from trend_bot.strategy import _pattern, _three_black_crows, _three_outside_up, _three_white_soldiers
+
+    outside = [
+        _bar(1000, 10.4, 10.45, 10.1, 10.15),
+        _bar(1900, 10.12, 10.55, 10.08, 10.5),
+        _bar(2800, 10.48, 10.7, 10.42, 10.66),
+    ]
+    assert _three_outside_up(outside[0], outside[1], outside[2])
+    assert _pattern(outside, "LONG") == "three outside up"
+
+    soldiers = [
+        _bar(1000, 10.0, 10.42, 9.98, 10.4),
+        _bar(1900, 10.2, 10.72, 10.18, 10.7),
+        _bar(2800, 10.5, 11.02, 10.48, 11.0),
+    ]
+    assert _three_white_soldiers(soldiers[0], soldiers[1], soldiers[2])
+    assert _pattern(soldiers, "LONG") == "three white soldiers"
+
+    crows = [
+        _bar(1000, 11.0, 11.02, 10.58, 10.6),
+        _bar(1900, 10.8, 10.82, 10.28, 10.3),
+        _bar(2800, 10.5, 10.52, 9.98, 10.0),
+    ]
+    assert _three_black_crows(crows[0], crows[1], crows[2])
+    assert _pattern(crows, "SHORT") == "three black crows"
+
+
+def test_double_top_waits_for_the_neckline_close():
+    from trend_bot.strategy import _confirmed_double_top
+
+    highs = [
+        {"price": 10.5, "index": 10},
+        {"price": 10.52, "index": 20},
+    ]
+    lows = [{"price": 10.1, "index": 15}]
+    waiting = [
+        _bar(1000, 10.4, 10.45, 10.3, 10.35),
+        _bar(1900, 10.35, 10.4, 10.2, 10.25),
+    ]
+    assert _confirmed_double_top(waiting, highs, lows) == ("", 0.0)
+    confirmed = waiting[:-1] + [_bar(1900, 10.2, 10.22, 9.95, 10.0)]
+    name, extreme = _confirmed_double_top(confirmed, highs, lows)
+    assert name == "double top"
+    assert extreme == 10.52
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

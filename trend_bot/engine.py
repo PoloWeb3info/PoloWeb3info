@@ -13,6 +13,14 @@ from trend_bot.live import LiveBook
 from trend_bot.strategy import analyze, chart_overlays
 
 _ENTRY_PATTERNS = (
+    "morning doji star",
+    "evening doji star",
+    "three outside up",
+    "three outside down",
+    "three white soldiers",
+    "three black crows",
+    "head and shoulders bottom",
+    "head and shoulders top",
     "bearish engulfing",
     "bullish engulfing",
     "shooting star",
@@ -404,7 +412,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Chart structure, sweep, retest, candle pattern",
+            "strategy": "Chart structure, confirmed reversal patterns, candle pattern",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,

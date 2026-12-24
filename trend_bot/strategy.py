@@ -229,6 +229,106 @@ def _double_top(highs: list[dict], lows: list[dict]) -> bool:
     return any(first["index"] < low["index"] < second["index"] for low in lows)
 
 
+def _between(swings: list[dict], start: int, end: int) -> list[dict]:
+    return [swing for swing in swings if start < swing["index"] < end]
+
+
+def _just_crossed_up(closed: list[dict], level: float) -> bool:
+    if len(closed) < 2 or level <= 0:
+        return False
+    return _px(closed[-2], "close") <= level and _px(closed[-1], "close") > level
+
+
+def _just_crossed_down(closed: list[dict], level: float) -> bool:
+    if len(closed) < 2 or level <= 0:
+        return False
+    return _px(closed[-2], "close") >= level and _px(closed[-1], "close") < level
+
+
+def _confirmed_double_bottom(closed: list[dict], lows: list[dict], highs: list[dict]) -> tuple[str, float]:
+    """A double bottom trades only after the close crosses the neckline between the two lows."""
+    if not _double_bottom(lows, highs) or len(closed) < 2:
+        return "", 0.0
+    first, second = lows[-2], lows[-1]
+    mids = _between(highs, first["index"], second["index"])
+    if not mids or len(closed) - 1 - second["index"] > 8:
+        return "", 0.0
+    neck = max(float(high["price"]) for high in mids)
+    if not _just_crossed_up(closed, neck):
+        return "", 0.0
+    return "double bottom", min(float(first["price"]), float(second["price"]))
+
+
+def _confirmed_double_top(closed: list[dict], highs: list[dict], lows: list[dict]) -> tuple[str, float]:
+    """A double top trades only after the close crosses the neckline between the two highs."""
+    if not _double_top(highs, lows) or len(closed) < 2:
+        return "", 0.0
+    first, second = highs[-2], highs[-1]
+    mids = _between(lows, first["index"], second["index"])
+    if not mids or len(closed) - 1 - second["index"] > 8:
+        return "", 0.0
+    neck = min(float(low["price"]) for low in mids)
+    if not _just_crossed_down(closed, neck):
+        return "", 0.0
+    return "double top", max(float(first["price"]), float(second["price"]))
+
+
+def _head_shoulders_bottom(closed: list[dict], lows: list[dict], highs: list[dict]) -> tuple[str, float]:
+    """Inverse head and shoulders. The long waits for a close above the neckline."""
+    if len(lows) < 3 or len(closed) < 2:
+        return "", 0.0
+    left, head, right = lows[-3], lows[-2], lows[-1]
+    if not (head["price"] < left["price"] and head["price"] < right["price"]):
+        return "", 0.0
+    if right["price"] <= 0 or abs(right["price"] - left["price"]) / right["price"] > 0.006:
+        return "", 0.0
+    if (left["price"] - head["price"]) / left["price"] < 0.0015:
+        return "", 0.0
+    if right["index"] - left["index"] < 8 or len(closed) - 1 - right["index"] > 8:
+        return "", 0.0
+    mids = _between(highs, left["index"], right["index"])
+    if len(mids) < 2:
+        return "", 0.0
+    neck = max(float(high["price"]) for high in mids)
+    if not _just_crossed_up(closed, neck):
+        return "", 0.0
+    return "head and shoulders bottom", float(head["price"])
+
+
+def _head_shoulders_top(closed: list[dict], highs: list[dict], lows: list[dict]) -> tuple[str, float]:
+    """Head and shoulders top. The short waits for a close below the neckline."""
+    if len(highs) < 3 or len(closed) < 2:
+        return "", 0.0
+    left, head, right = highs[-3], highs[-2], highs[-1]
+    if not (head["price"] > left["price"] and head["price"] > right["price"]):
+        return "", 0.0
+    if right["price"] <= 0 or abs(right["price"] - left["price"]) / right["price"] > 0.006:
+        return "", 0.0
+    if (head["price"] - left["price"]) / left["price"] < 0.0015:
+        return "", 0.0
+    if right["index"] - left["index"] < 8 or len(closed) - 1 - right["index"] > 8:
+        return "", 0.0
+    mids = _between(lows, left["index"], right["index"])
+    if len(mids) < 2:
+        return "", 0.0
+    neck = min(float(low["price"]) for low in mids)
+    if not _just_crossed_down(closed, neck):
+        return "", 0.0
+    return "head and shoulders top", float(head["price"])
+
+
+def _structure_signal(closed: list[dict], highs: list[dict], lows: list[dict], side: str) -> tuple[str, float]:
+    if side == "LONG":
+        name, extreme = _head_shoulders_bottom(closed, lows, highs)
+        if name:
+            return name, extreme
+        return _confirmed_double_bottom(closed, lows, highs)
+    name, extreme = _head_shoulders_top(closed, highs, lows)
+    if name:
+        return name, extreme
+    return _confirmed_double_top(closed, highs, lows)
+
+
 def _retest_level(closed: list[dict], swings: list[dict], side: str) -> float:
     """Return the broken swing that the latest closed candle is retesting, or 0."""
     if len(closed) < 6 or not swings:
@@ -384,6 +484,10 @@ def _bear_engulf(prev: dict, cur: dict) -> bool:
     return _bull(prev) and _bear(cur) and _px(cur, "open") >= _px(prev, "close") and _px(cur, "close") <= _px(prev, "open") and _body(cur) > _body(prev)
 
 
+def _doji(bar: dict) -> bool:
+    return _body(bar) <= _span(bar) * 0.1
+
+
 def _morning(a: dict, b: dict, c: dict) -> bool:
     mid = (_px(a, "open") + _px(a, "close")) / 2
     return _bear(a) and _body(a) >= _span(a) * 0.45 and _body(b) <= _body(a) * 0.45 and _bull(c) and _px(c, "close") > mid
@@ -392,6 +496,52 @@ def _morning(a: dict, b: dict, c: dict) -> bool:
 def _evening(a: dict, b: dict, c: dict) -> bool:
     mid = (_px(a, "open") + _px(a, "close")) / 2
     return _bull(a) and _body(a) >= _span(a) * 0.45 and _body(b) <= _body(a) * 0.45 and _bear(c) and _px(c, "close") < mid
+
+
+def _morning_doji(a: dict, b: dict, c: dict) -> bool:
+    return _doji(b) and _morning(a, b, c)
+
+
+def _evening_doji(a: dict, b: dict, c: dict) -> bool:
+    return _doji(b) and _evening(a, b, c)
+
+
+def _three_outside_up(a: dict, b: dict, c: dict) -> bool:
+    return _bull_engulf(a, b) and _bull(c) and _px(c, "close") > _px(b, "close")
+
+
+def _three_outside_down(a: dict, b: dict, c: dict) -> bool:
+    return _bear_engulf(a, b) and _bear(c) and _px(c, "close") < _px(b, "close")
+
+
+def _near_high(bar: dict) -> bool:
+    return _px(bar, "close") >= _px(bar, "high") - _span(bar) * 0.3 and _body(bar) >= _span(bar) * 0.5
+
+
+def _near_low(bar: dict) -> bool:
+    return _px(bar, "close") <= _px(bar, "low") + _span(bar) * 0.3 and _body(bar) >= _span(bar) * 0.5
+
+
+def _opens_inside(prev: dict, cur: dict) -> bool:
+    low = min(_px(prev, "open"), _px(prev, "close"))
+    high = max(_px(prev, "open"), _px(prev, "close"))
+    return low <= _px(cur, "open") <= high
+
+
+def _three_white_soldiers(a: dict, b: dict, c: dict) -> bool:
+    if not (_bull(a) and _bull(b) and _bull(c)):
+        return False
+    if not (_px(b, "close") > _px(a, "close") and _px(c, "close") > _px(b, "close")):
+        return False
+    return _opens_inside(a, b) and _opens_inside(b, c) and _near_high(a) and _near_high(b) and _near_high(c)
+
+
+def _three_black_crows(a: dict, b: dict, c: dict) -> bool:
+    if not (_bear(a) and _bear(b) and _bear(c)):
+        return False
+    if not (_px(b, "close") < _px(a, "close") and _px(c, "close") < _px(b, "close")):
+        return False
+    return _opens_inside(a, b) and _opens_inside(b, c) and _near_low(a) and _near_low(b) and _near_low(c)
 
 
 def _inside_break_up(mother: dict, inside: dict, brk: dict) -> bool:
@@ -418,48 +568,68 @@ _BULL_READ = {
     "bullish engulfing",
     "hammer",
     "morning star",
+    "morning doji star",
+    "three outside up",
+    "three white soldiers",
     "inside bar break up",
     "strong bullish candle",
-    "bullish liquidity sweep",
     "double bottom",
+    "head and shoulders bottom",
 }
 _BEAR_READ = {
     "bearish engulfing",
     "shooting star",
     "evening star",
+    "evening doji star",
+    "three outside down",
+    "three black crows",
     "inside bar break down",
     "strong bearish candle",
-    "bearish liquidity sweep",
     "double top",
+    "head and shoulders top",
 }
 _LONG_REVERSAL = {
     "bullish engulfing",
     "hammer",
     "morning star",
-    "bullish liquidity sweep",
-    "double bottom",
+    "morning doji star",
+    "three outside up",
+    "three white soldiers",
 }
 _SHORT_REVERSAL = {
     "bearish engulfing",
     "shooting star",
     "evening star",
-    "bearish liquidity sweep",
+    "evening doji star",
+    "three outside down",
+    "three black crows",
+}
+_THREE_BAR = {
+    "morning star",
+    "evening star",
+    "morning doji star",
+    "evening doji star",
+    "three outside up",
+    "three outside down",
+    "three white soldiers",
+    "three black crows",
+}
+_STRUCTURE_ENTRY = {
+    "double bottom",
     "double top",
+    "head and shoulders bottom",
+    "head and shoulders top",
 }
 
 
-def _candle_read(closed: list[dict], sweep: str) -> tuple[str, str]:
-    """Bullish and bearish reads of the latest closed candle, including a sweep."""
+def _candle_read(closed: list[dict], sweep: str = "") -> tuple[str, str]:
+    """Bullish and bearish reads of the latest closed candle. A sweep is not a signal."""
     bull = _pattern(closed, "LONG")
     bear = _pattern(closed, "SHORT")
     if not bull and len(closed) >= 2 and _strong_bull(closed[-2], closed[-1]):
         bull = "strong bullish candle"
     if not bear and len(closed) >= 2 and _strong_bear(closed[-2], closed[-1]):
         bear = "strong bearish candle"
-    if not bull and sweep == "bullish liquidity sweep":
-        bull = sweep
-    if not bear and sweep == "bearish liquidity sweep":
-        bear = sweep
     return bull, bear
 
 
@@ -468,29 +638,41 @@ def _pattern(closed: list[dict], side: str) -> str:
         return ""
     cur, prev, older = closed[-1], closed[-2], closed[-3]
     if side == "LONG":
+        if _three_white_soldiers(older, prev, cur):
+            return "three white soldiers"
+        if _three_outside_up(older, prev, cur):
+            return "three outside up"
+        if _morning_doji(older, prev, cur):
+            return "morning doji star"
+        if _morning(older, prev, cur):
+            return "morning star"
         if _bull_engulf(prev, cur):
             return "bullish engulfing"
         if _hammer(cur):
             return "hammer"
-        if _morning(older, prev, cur):
-            return "morning star"
         if _inside_break_up(older, prev, cur):
             return "inside bar break up"
         return ""
+    if _three_black_crows(older, prev, cur):
+        return "three black crows"
+    if _three_outside_down(older, prev, cur):
+        return "three outside down"
+    if _evening_doji(older, prev, cur):
+        return "evening doji star"
+    if _evening(older, prev, cur):
+        return "evening star"
     if _bear_engulf(prev, cur):
         return "bearish engulfing"
     if _star(cur):
         return "shooting star"
-    if _evening(older, prev, cur):
-        return "evening star"
     if _inside_break_down(older, prev, cur):
         return "inside bar break down"
     return ""
 
 
 def _pattern_span(pattern: str) -> int:
-    """Morning and evening stars finish on the third candle. Other reversals finish on the signal candle."""
-    return 3 if pattern in {"morning star", "evening star"} else 1
+    """Three-candle patterns finish on the third candle. Other reversals finish on the signal candle."""
+    return 3 if pattern in _THREE_BAR else 1
 
 
 def _turned_at_high(closed: list[dict], span: int = 1) -> bool:
@@ -622,7 +804,16 @@ def analyze(
         trend_1h = _read(bars_1h)["trend"]
     chart_side = _chart_side(closed, trend)
     where = _where(_px(last, "close"), support, resistance)
-    if chart_side == "RANGE" or where == "between levels":
+    # Down chart: only an up signal. Up chart: only a down signal.
+    # A confirmed neckline break may finish away from the level. A candle still needs the level.
+    structure_pat, structure_extreme = ("", 0.0)
+    # The confirmation candle can flip the latest read. The side comes from the candles before it.
+    prior_side = _chart_side(closed[:-1], trend) if len(closed) > 8 else chart_side
+    if prior_side == "DOWN":
+        structure_pat, structure_extreme = _structure_signal(closed, view["highs"], view["lows"], "LONG")
+    elif prior_side == "UP":
+        structure_pat, structure_extreme = _structure_signal(closed, view["highs"], view["lows"], "SHORT")
+    if (chart_side == "RANGE" or where == "between levels") and not structure_pat:
         waited = _wait(
             symbol,
             f"No trade. Confusion zone. 15m {trend}. Price is {where}. Waiting for a clear move into support or resistance.",
@@ -633,30 +824,25 @@ def analyze(
         )
         waited.trend_1h = trend_1h
         return waited
-    # Down chart: only an up signal at support. Up chart: only a down signal at resistance.
-    # A continuation in the same direction is not a trade.
+    # A continuation in the same direction is not a trade. A sweep alone is not a trade.
     long_ok = chart_side == "DOWN" and bool(support) and not view["broke_low"] and _tagged_support(last, support)
     short_ok = chart_side == "UP" and bool(resistance) and not view["broke_high"] and _tagged_resistance(last, resistance)
-    long_pat = _pattern(closed, "LONG") if long_ok else ""
-    short_pat = _pattern(closed, "SHORT") if short_ok else ""
-    if not long_pat and long_ok and view["sweep"] == "bullish liquidity sweep":
-        long_pat = view["sweep"]
-    if not short_pat and short_ok and view["sweep"] == "bearish liquidity sweep":
-        short_pat = view["sweep"]
-    if not long_pat and long_ok and view["double_bottom"] and _bull(last):
-        long_pat = "double bottom"
-    if not short_pat and short_ok and view["double_top"] and _bear(last):
-        short_pat = "double top"
+    long_pat = structure_pat if prior_side == "DOWN" else ""
+    short_pat = structure_pat if prior_side == "UP" else ""
+    if not long_pat and long_ok:
+        long_pat = _pattern(closed, "LONG")
+    if not short_pat and short_ok:
+        short_pat = _pattern(closed, "SHORT")
     if long_pat in {"inside bar break up", "inside bar break down"}:
         long_pat = ""
     if short_pat in {"inside bar break up", "inside bar break down"}:
         short_pat = ""
 
     # The closed candle decides the side. A bullish read cannot open a short, and a bearish read cannot open a long.
-    bull_read, bear_read = _candle_read(closed, view["sweep"])
-    if long_pat and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
+    bull_read, bear_read = _candle_read(closed)
+    if long_pat and long_pat not in _STRUCTURE_ENTRY and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
         long_pat = ""
-    if short_pat and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
+    if short_pat and short_pat not in _STRUCTURE_ENTRY and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
         short_pat = ""
     # Reversal candles only trade at the turn. A shooting star after the drop is not a new short.
     late_reversal = ""
@@ -679,11 +865,11 @@ def analyze(
             return waited
     if not long_pat and not short_pat:
         where = _where(_px(last, "close"), support, resistance)
-        extra = view["event"] or view["sweep"]
+        extra = view["event"]
         if not extra and view["double_bottom"] and where == "support":
-            extra = "double bottom"
+            extra = "double bottom is not confirmed"
         elif not extra and view["double_top"] and where == "resistance":
-            extra = "double top"
+            extra = "double top is not confirmed"
         if late_reversal:
             note = f" {late_reversal} is not at the turn of the move."
         else:
@@ -703,8 +889,13 @@ def analyze(
     side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
     level = support if side == "LONG" else resistance
+    if pattern in _STRUCTURE_ENTRY and structure_extreme:
+        level = _px(last, "close")
     if side == "LONG":
-        anchor = min(_px(last, "low"), level) if level else _px(last, "low")
+        if pattern in _STRUCTURE_ENTRY and structure_extreme:
+            anchor = structure_extreme
+        else:
+            anchor = min(_px(last, "low"), level) if level else _px(last, "low")
         stop = anchor * (1 - BUFFER)
         if live <= stop:
             held = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
@@ -714,7 +905,10 @@ def analyze(
             held.take = float(_next_target("LONG", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
             return held
     else:
-        anchor = max(_px(last, "high"), level) if level else _px(last, "high")
+        if pattern in _STRUCTURE_ENTRY and structure_extreme:
+            anchor = structure_extreme
+        else:
+            anchor = max(_px(last, "high"), level) if level else _px(last, "high")
         stop = anchor * (1 + BUFFER)
         if live >= stop:
             held = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
@@ -730,7 +924,7 @@ def analyze(
 
     # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004
-    if abs(live - level) / live > hold:
+    if pattern not in _STRUCTURE_ENTRY and abs(live - level) / live > hold:
         left = "support" if side == "LONG" else "resistance"
         if pattern == "break and retest":
             left = "the retest level"
@@ -864,6 +1058,8 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time:
         "event": view["event"],
         "sweep": view["sweep"],
         "double": "double bottom" if view["double_bottom"] else "double top" if view["double_top"] else "",
+        "structure": _structure_signal(view["closed"], view["highs"], view["lows"], "LONG")[0]
+        or _structure_signal(view["closed"], view["highs"], view["lows"], "SHORT")[0],
         "pattern": pattern,
         "trendline": _trendline(view["lows"] if view["trend"] != "DOWN" else view["highs"], int(bars[-1]["time"])),
         "plan": plan,
