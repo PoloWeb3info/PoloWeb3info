@@ -1,6 +1,8 @@
 """Daily VWAP cross on the last closed 15m candle.
 
 The 15m close must finish at least 0.10% beyond VWAP. A forming candle is ignored.
+The same closed candle must also have a Stochastic cross: %K 15, smooth 4, %D 4.
+Long needs smoothed %K to cross above %D. Short needs the opposite cross.
 Stop uses 15m ATR, 1.5 times, target 1R.
 """
 
@@ -8,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trend_bot.indicators import atr
+from trend_bot.indicators import atr, stochastic
 
 RR = 1.0
 MIN_SL_PCT = 0.0035
@@ -173,9 +175,9 @@ def _cross_signal(symbol: str, bars: list[dict], price: float, atr_v: float | No
         return _wait(symbol, "Stop wider than 1.25% — skip", price, float(vwap_now), float(atr_v))
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 15m close · target 1R"
+        "Daily VWAP cross up · 15m close · Stoch cross · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 15m close · target 1R"
+        else "Daily VWAP cross down · 15m close · Stoch cross · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -210,6 +212,21 @@ def with_live_price(bars: list[dict], price: float) -> list[dict]:
     return out
 
 
+def stoch_cross(bars: list[dict], side: str) -> bool:
+    """True when the last closed bar has the Stochastic cross for this side."""
+    if len(bars) < 22 or side not in {"LONG", "SHORT"}:
+        return False
+    high = [float(b["high"]) for b in bars]
+    low = [float(b["low"]) for b in bars]
+    close = [float(b["close"]) for b in bars]
+    k, d = stochastic(high, low, close, 15, 4, 4)
+    if k[-1] is None or d[-1] is None or k[-2] is None or d[-2] is None:
+        return False
+    if side == "LONG":
+        return k[-2] <= d[-2] and k[-1] > d[-1]
+    return k[-2] >= d[-2] and k[-1] < d[-1]
+
+
 def _still_beyond(side: str, price: float, vwap: float | None) -> bool:
     if price <= 0 or vwap is None or vwap <= 0:
         return False
@@ -226,9 +243,9 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
         return _wait(symbol, "Stop wider than 1.25% — skip", price, vwap, atr_v)
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 15m close · target 1R"
+        "Daily VWAP cross up · 15m close · Stoch cross · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 15m close · target 1R"
+        else "Daily VWAP cross down · 15m close · Stoch cross · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -278,6 +295,14 @@ def analyze(
         )
         if _still_beyond(side, live_price, float(vwap_now)):
             if done.side in {"LONG", "SHORT"}:
+                if not stoch_cross(closed, done.side):
+                    return _wait(
+                        symbol,
+                        "15m VWAP close, but Stochastic %K did not cross %D on that candle.",
+                        live_price,
+                        float(vwap_now),
+                        float(atr_v),
+                    )
                 return _from_current(symbol, done.side, live_price, float(atr_v), float(vwap_now))
             if "1.25%" in done.reason:
                 return _wait(symbol, done.reason, live_price, float(vwap_now), float(atr_v))

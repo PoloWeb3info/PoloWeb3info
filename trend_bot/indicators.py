@@ -34,6 +34,38 @@ def atr(high: list[float], low: list[float], close: list[float], period: int = 1
     return out
 
 
+def sma(values: list[float | None], period: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    if period < 1:
+        return out
+    for i in range(period - 1, len(values)):
+        window = values[i - period + 1 : i + 1]
+        if any(v is None for v in window):
+            continue
+        out[i] = sum(float(v) for v in window) / period
+    return out
+
+
+def stochastic(
+    high: list[float],
+    low: list[float],
+    close: list[float],
+    length: int = 15,
+    k_smooth: int = 4,
+    d_smooth: int = 4,
+) -> tuple[list[float | None], list[float | None]]:
+    """TradingView Stochastic: SMA-smoothed %K and %D."""
+    raw: list[float | None] = [None] * len(close)
+    for i in range(length - 1, len(close)):
+        highest = max(high[i - length + 1 : i + 1])
+        lowest = min(low[i - length + 1 : i + 1])
+        span = highest - lowest
+        raw[i] = 0.0 if span <= 0 else 100.0 * (close[i] - lowest) / span
+    k = sma(raw, k_smooth)
+    d = sma(k, d_smooth)
+    return k, d
+
+
 def supertrend(
     high: list[float],
     low: list[float],
