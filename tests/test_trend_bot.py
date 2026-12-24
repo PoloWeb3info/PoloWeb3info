@@ -635,6 +635,7 @@ def test_opposite_signal_closes_the_open_trade_and_follows():
     assert "should_reverse" in source
     assert "should_leave" in source
     assert 'close_symbol(s["symbol"], "SIGNAL")' in source
+    assert "seen >= 2" in source
 
 
 def test_fibonacci_retracement_sits_inside_the_last_swing():

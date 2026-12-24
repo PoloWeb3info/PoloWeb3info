@@ -53,6 +53,7 @@ class Engine:
         self.thread: threading.Thread | None = None
         self.last_scan_at = 0
         self.last_error = ""
+        self._away: dict[str, int] = {}
         self.api_ok = False
         self.universe: list[dict] = []
         self.signals: list[dict] = []
@@ -178,11 +179,18 @@ class Engine:
                         self.book.reverse_trade(s)
                     except Exception as exc:
                         self.last_error = str(exc)
+                elif held and side == held:
+                    self._away.pop(s["symbol"], None)
                 elif should_leave(held, side):
-                    try:
-                        self.book.close_symbol(s["symbol"], "SIGNAL")
-                    except Exception as exc:
-                        self.last_error = str(exc)
+                    seen = self._away.get(s["symbol"], 0) + 1
+                    self._away[s["symbol"]] = seen
+                    # One WAIT scan can be price stepping off the level. Close only if the next scan is still off the side.
+                    if seen >= 2:
+                        try:
+                            self.book.close_symbol(s["symbol"], "SIGNAL")
+                            self._away.pop(s["symbol"], None)
+                        except Exception as exc:
+                            self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
