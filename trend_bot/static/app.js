@@ -285,9 +285,15 @@ async function loadChart(symbol, fit) {
     const readName = viewTf === "15m" ? "15m trade read" : "Chart " + viewTf + " · trade read and levels stay on 15m";
     const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
     const level = `Level  support ${px(sig.support)} · resistance ${px(sig.resistance)}`;
-    const trigger = sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet";
+    const entryPattern = sig.entry_pattern || pos && pos.pattern || "";
+    const entryTf = sig.entry_tf || pos && pos.pattern_tf || "";
+    const entryTime = Number(sig.entry_pattern_time || pos && pos.pattern_time || 0);
+    const entryClock = entryTime ? new Date(entryTime * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dhaka" }) : "";
+    const trigger = entryPattern
+      ? `Entry  ${entryPattern}${entryTf ? " · " + entryTf : ""}${entryClock ? " candle " + entryClock : ""}`
+      : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet");
     if (pos) {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\nOpen ${pos.side}   entry ${px(pos.entry)}   SL ${px(pos.stop)}   TP ${px(pos.take)}\n${sig.reason || ""}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\nOpen ${pos.side}   entry ${px(pos.entry)}   SL ${px(pos.stop)}   TP ${px(pos.take)}\n${pos.reason || sig.reason || ""}`;
     } else if ((sig.side === "LONG" || sig.side === "SHORT") && sig.entry_ok === false) {
       $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${sig.side} stays   SL ${px(sig.stop)}   TP ${px(sig.take)}   new entry waits\n${sig.reason || ""}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {

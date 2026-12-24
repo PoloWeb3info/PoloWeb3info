@@ -395,6 +395,9 @@ class LiveBook:
             "opened_at": int(time.time()),
             "mark": fill_px,
             "reason": signal.get("reason") or "",
+            "pattern": signal.get("pattern") or "",
+            "pattern_time": int(signal.get("pattern_time") or 0),
+            "pattern_tf": signal.get("pattern_tf") or "15m",
             "live": True,
         }
         with self.lock:

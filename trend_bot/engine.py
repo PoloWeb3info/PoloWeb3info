@@ -12,6 +12,22 @@ from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.strategy import analyze, chart_overlays
 
+_ENTRY_PATTERNS = (
+    "bearish engulfing",
+    "bullish engulfing",
+    "shooting star",
+    "hammer",
+    "evening star",
+    "morning star",
+    "inside bar break down",
+    "inside bar break up",
+    "bearish liquidity sweep",
+    "bullish liquidity sweep",
+    "double top",
+    "double bottom",
+    "break and retest",
+)
+
 
 def signal_volume(signal: dict) -> float:
     return float(signal.get("quote_volume") or 0)
@@ -32,6 +48,25 @@ def should_leave(held: str | None, signal_side: str | None) -> bool:
 
 def flip_ready(opposite_since: float, now: float, wait: int = FLIP_WAIT_SEC) -> bool:
     return opposite_since > 0 and now - opposite_since >= wait
+
+
+def entry_pattern(reason: str) -> str:
+    """Pattern named in the reason that opened the trade."""
+    text = reason or ""
+    for name in _ENTRY_PATTERNS:
+        if name in text:
+            return name
+    return ""
+
+
+def entry_candle(opened_at: float, reason: str) -> tuple[str, int]:
+    """Timeframe and open time of the closed candle that opened the trade."""
+    step = 300 if "· 5m " in (reason or "") else 900
+    opened = int(opened_at or 0)
+    if opened <= 0:
+        return ("5m" if step == 300 else "15m", 0)
+    closed_open = opened - (opened % step) - step
+    return ("5m" if step == 300 else "15m", closed_open)
 
 
 def trend_supports(side: str | None, trend_15m: str | None, trend_1h: str | None) -> bool | None:
@@ -126,7 +161,10 @@ class Engine:
         b15 = self.api.klines(sym, "15m", 250, max_age=8)
         b1h = self.api.klines(sym, "1h", 99, max_age=30)
         sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
-        return {**row, **sig.as_dict()}
+        out = {**row, **sig.as_dict()}
+        out["pattern_time"] = int(b15[-2]["time"]) if len(b15) >= 2 else 0
+        out["pattern_tf"] = "15m"
+        return out
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
         seen = {row["symbol"] for row in uni}
@@ -299,13 +337,33 @@ class Engine:
         trade = analyze(symbol, b15, live_px or None, b1h)
         live = trade.as_dict()
         pattern_time = int(b15[-2]["time"]) if len(b15) >= 2 else 0
-        ov = chart_overlays(bars, trade, pattern_time)
+        pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
+        entry_name = ""
+        entry_tf = "15m"
+        entry_time = 0
+        if pos:
+            entry_name = str(pos.get("pattern") or "") or entry_pattern(str(pos.get("reason") or ""))
+            entry_tf, guessed = entry_candle(float(pos.get("opened_at") or 0), str(pos.get("reason") or ""))
+            entry_time = int(pos.get("pattern_time") or 0) or guessed
+            if pos.get("pattern_tf"):
+                entry_tf = str(pos.get("pattern_tf"))
+        overlay_sig = trade
+        if entry_name:
+            overlay_sig = analyze(symbol, b15, live_px or None, b1h)
+            overlay_sig.pattern = entry_name
+            if pos and pos.get("side") in {"LONG", "SHORT"}:
+                overlay_sig.side = str(pos.get("side"))
+            pattern_time = entry_time or pattern_time
+        ov = chart_overlays(bars, overlay_sig if entry_name else trade, pattern_time)
         sig = {**cached, **live, "symbol": symbol}
+        if entry_name:
+            sig["entry_pattern"] = entry_name
+            sig["entry_pattern_time"] = entry_time
+            sig["entry_tf"] = entry_tf
         if cached.get("old_signal") and live.get("side") == cached.get("side"):
             sig["old_signal"] = True
             sig["blocked"] = True
             sig["reason"] = "Old signal. Trade only when a new signal appears."
-        pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         if pos and should_reverse(pos.get("side"), live.get("side")):
             started = float(pos.get("opposite_since") or 0)
             live["flip_wait"] = max(0, int(FLIP_WAIT_SEC - (time.time() - started))) if started else FLIP_WAIT_SEC

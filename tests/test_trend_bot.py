@@ -755,6 +755,29 @@ def test_open_trade_exits_only_when_trend_flips():
     assert should_exit_trend("SHORT", "—", "DOWN") is False
 
 
+def test_open_trade_chart_keeps_the_entry_pattern():
+    from trend_bot.engine import entry_candle, entry_pattern
+    from trend_bot.strategy import Signal, chart_overlays
+
+    reason = "SHORT · bias 1h RANGE · 15m RANGE · 5m DOWN · break and retest rejected the broken low · SL beyond the swing high · TP support"
+    assert entry_pattern(reason) == "break and retest"
+    opened = 1_798_142_706  # 02:05:06, after the 02:00 five-minute candle closed
+    tf, candle = entry_candle(opened, reason)
+    assert tf == "5m"
+    assert candle == opened - (opened % 300) - 300
+
+    bars = _support_hammer_bars()
+    waiting = analyze("BTCUSDT", bars, 99.08)
+    waiting.side = "WAIT"
+    waiting.pattern = ""
+    blank = chart_overlays(bars, waiting)
+    assert blank["pattern"] == ""
+    held = Signal(**{**waiting.__dict__, "side": "SHORT", "pattern": "break and retest"})
+    shown = chart_overlays(bars, held, int(bars[-3]["time"]))
+    marks = [mark for mark in shown["markers"] if mark["text"] == "break and retest"]
+    assert marks and marks[0]["time"] == int(bars[-3]["time"])
+
+
 def test_new_trades_require_20m_quote_volume():
     from trend_bot.live import MIN_TRADE_QUOTE_VOLUME
 
