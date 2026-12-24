@@ -308,6 +308,22 @@ def _strong_bear(prev: dict, cur: dict) -> bool:
     return _bear(cur) and _body(cur) / span >= 0.6 and _px(cur, "close") <= _px(cur, "low") + span * 0.25 and (_bull(prev) or _px(cur, "close") < _px(prev, "low"))
 
 
+def opposite_reversal(side: str, bars: list[dict], opened_at: int, step: int = 300) -> str:
+    """Opposite reversal on a candle that closed after the trade opened. The forming candle is ignored."""
+    if side not in {"LONG", "SHORT"} or opened_at <= 0 or len(bars) < 4:
+        return ""
+    closed = bars[:-1]
+    want = "LONG" if side == "SHORT" else "SHORT"
+    for i in range(2, len(closed)):
+        bar = closed[i]
+        if int(bar.get("time") or 0) + step <= opened_at:
+            continue
+        name = _pattern(closed[: i + 1], want)
+        if name:
+            return name
+    return ""
+
+
 def _pattern(closed: list[dict], side: str) -> str:
     if len(closed) < 3:
         return ""

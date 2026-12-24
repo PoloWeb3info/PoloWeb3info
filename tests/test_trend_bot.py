@@ -611,6 +611,22 @@ def test_trade_priority_prefers_higher_volume():
     assert [row["symbol"] for row in ordered] == ["HIGHUSDT", "MIDUSDT", "LOWUSDT"]
 
 
+def test_opposite_5m_reversal_after_entry_closes_the_short():
+    from trend_bot.strategy import opposite_reversal
+
+    bars = [
+        _bar(1000, 10.2, 10.3, 10.0, 10.1),
+        _bar(1300, 10.1, 10.15, 9.9, 9.95),
+        _bar(1600, 9.94, 10.25, 9.93, 10.22),
+        _bar(1900, 10.22, 10.24, 10.18, 10.2),
+    ]
+    assert opposite_reversal("SHORT", bars, 1600) == "bullish engulfing"
+    assert opposite_reversal("SHORT", bars, 1900) == ""
+    assert opposite_reversal("LONG", bars, 1600) == ""
+    forming_only = bars[:-1] + [_bar(1900, 10.22, 10.4, 10.2, 10.38)]
+    assert opposite_reversal("SHORT", forming_only, 1900) == ""
+
+
 def test_reverse_only_when_signal_is_opposite():
     from trend_bot.engine import should_reverse
 

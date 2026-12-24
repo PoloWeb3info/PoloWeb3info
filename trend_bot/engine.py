@@ -10,7 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import analyze, chart_overlays
+from trend_bot.strategy import analyze, chart_overlays, opposite_reversal
 
 
 def signal_volume(signal: dict) -> float:
@@ -182,6 +182,18 @@ class Engine:
                             self.book.close_symbol(s["symbol"], "REVERSE")
                     except Exception as exc:
                         self.last_error = str(exc)
+            # A closed 5m reversal against the open side ends the trade. It does not open the other side by itself.
+            for pos in self.book.snapshot().get("open") or []:
+                if pos.get("legacy"):
+                    continue
+                symbol = str(pos.get("symbol") or "")
+                try:
+                    bars = self.api.klines(symbol, "5m", 36, max_age=8)
+                    pattern = opposite_reversal(str(pos.get("side") or ""), bars, int(pos.get("opened_at") or 0))
+                    if pattern:
+                        self.book.close_symbol(symbol, "PATTERN")
+                except Exception as exc:
+                    self.last_error = f"{symbol}: {exc}"
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
@@ -212,7 +224,7 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Open trade. It stays until the opposite signal, SL, or TP."
+                s["hold_reason"] = "Open trade. It closes on an opposite 5m reversal candle, the opposite signal, SL, or TP."
             signal_side = str(s.get("side") or "")
             if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
