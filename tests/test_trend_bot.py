@@ -22,6 +22,19 @@ def _trend_bars(n, start, step, t0=1_700_000_000, dt=900):
     return bars
 
 
+def test_chart_overlays_include_stochastic_lines():
+    from trend_bot.strategy import chart_overlays
+
+    bars = _vwap_cross_bars("up")
+    ov = chart_overlays(bars)
+    assert ov["vwap"]
+    assert ov["stoch_k"]
+    assert ov["stoch_d"]
+    assert ov["stoch_k"][-1]["time"] == bars[-1]["time"]
+    assert 0 <= ov["stoch_k"][-1]["value"] <= 100
+    assert 0 <= ov["stoch_d"][-1]["value"] <= 100
+
+
 def test_stochastic_cross_uses_smoothed_k_and_d():
     from trend_bot.indicators import stochastic
     from trend_bot.strategy import stoch_cross

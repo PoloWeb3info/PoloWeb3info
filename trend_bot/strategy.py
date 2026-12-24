@@ -326,8 +326,9 @@ def analyze(
 
 
 def chart_overlays(bars: list[dict]) -> dict:
+    empty = {"vwap": [], "stoch_k": [], "stoch_d": [], "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
     if len(bars) < 2:
-        return {"vwap": [], "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
+        return empty
     times = [int(b["time"]) for b in bars]
     values = session_vwap(bars)
     vwap = []
@@ -335,4 +336,14 @@ def chart_overlays(bars: list[dict]) -> dict:
         if value is None:
             continue
         vwap.append({"time": stamp, "value": round(float(value), 8)})
-    return {"vwap": vwap, "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
+    high = [float(b["high"]) for b in bars]
+    low = [float(b["low"]) for b in bars]
+    close = [float(b["close"]) for b in bars]
+    k_vals, d_vals = stochastic(high, low, close, 15, 4, 4)
+    stoch_k, stoch_d = [], []
+    for stamp, k_val, d_val in zip(times, k_vals, d_vals):
+        if k_val is not None:
+            stoch_k.append({"time": stamp, "value": round(float(k_val), 4)})
+        if d_val is not None:
+            stoch_d.append({"time": stamp, "value": round(float(d_val), 4)})
+    return {"vwap": vwap, "stoch_k": stoch_k, "stoch_d": stoch_d, "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
