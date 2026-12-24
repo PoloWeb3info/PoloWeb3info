@@ -447,31 +447,42 @@ def _pattern(closed: list[dict], side: str) -> str:
     return ""
 
 
-def _turned_at_high(closed: list[dict]) -> bool:
-    """A short reversal is valid only at the high of the rise, not after price already fell."""
-    if len(closed) < 8:
+def _pattern_span(pattern: str) -> int:
+    """Morning and evening stars finish on the third candle. Other reversals finish on the signal candle."""
+    return 3 if pattern in {"morning star", "evening star"} else 1
+
+
+def _turned_at_high(closed: list[dict], span: int = 1) -> bool:
+    """A short reversal is valid only while the pattern itself is the high of the rise."""
+    if len(closed) < 8 or span < 1 or span > 3:
         return False
     window = closed[-8:]
-    recent = window[-3:]
+    recent = window[-span:]
+    before = window[:-span]
+    if not before:
+        return False
     peak = max(_px(bar, "high") for bar in window)
     recent_peak = max(_px(bar, "high") for bar in recent)
     if recent_peak < peak * (1 - NEAR):
         return False
-    floor = min(_px(bar, "low") for bar in window[:-1])
+    floor = min(_px(bar, "low") for bar in before)
     return floor <= recent_peak * (1 - NEAR)
 
 
-def _turned_at_low(closed: list[dict]) -> bool:
-    """A long reversal is valid only at the low of the drop, not after price already rose."""
-    if len(closed) < 8:
+def _turned_at_low(closed: list[dict], span: int = 1) -> bool:
+    """A long reversal is valid only while the pattern itself is the low of the drop."""
+    if len(closed) < 8 or span < 1 or span > 3:
         return False
     window = closed[-8:]
-    recent = window[-3:]
+    recent = window[-span:]
+    before = window[:-span]
+    if not before:
+        return False
     floor = min(_px(bar, "low") for bar in window)
     recent_floor = min(_px(bar, "low") for bar in recent)
     if recent_floor > floor * (1 + NEAR):
         return False
-    peak = max(_px(bar, "high") for bar in window[:-1])
+    peak = max(_px(bar, "high") for bar in before)
     return peak >= recent_floor * (1 + NEAR)
 
 
@@ -603,10 +614,10 @@ def analyze(
         short_pat = ""
     # Reversal candles only trade at the turn. A shooting star after the drop is not a new short.
     late_reversal = ""
-    if long_pat in _LONG_REVERSAL and not _turned_at_low(closed):
+    if long_pat in _LONG_REVERSAL and not _turned_at_low(closed, _pattern_span(long_pat)):
         late_reversal = long_pat
         long_pat = ""
-    if short_pat in _SHORT_REVERSAL and not _turned_at_high(closed):
+    if short_pat in _SHORT_REVERSAL and not _turned_at_high(closed, _pattern_span(short_pat)):
         late_reversal = short_pat
         short_pat = ""
 

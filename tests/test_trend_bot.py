@@ -655,6 +655,9 @@ def test_shooting_star_after_the_drop_is_not_a_short():
     ]
     assert _turned_at_high(topped) is True
     assert _turned_at_low(topped) is False
+    after_high = topped[:-1] + [_bar(3400, 10.28, 10.3, 10.05, 10.08)]
+    assert _turned_at_high(after_high) is False
+    assert _turned_at_high(after_high, 3) is True
 
 
 def test_strong_candle_alone_is_not_an_entry_pattern():

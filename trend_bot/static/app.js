@@ -88,6 +88,7 @@ function scanNow(held, signal) {
   if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
   if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
   if (reason.indexOf("too close") >= 0) return "WAIT · tight";
+  if (reason.indexOf("not at the turn") >= 0) return "WAIT · not at the turn";
   if (reason.indexOf("left ") >= 0) return "WAIT · left the level";
   return "WAIT";
 }
