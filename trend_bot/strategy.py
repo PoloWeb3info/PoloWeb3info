@@ -306,6 +306,47 @@ def _range_too_close(support: float, resistance: float, price: float) -> bool:
     return bool(support and resistance and price and (resistance - support) / price < MIN_RANGE)
 
 
+def _chart_side(closed: list[dict], trend: str) -> str:
+    """UP or DOWN from the 15m structure, or from the latest closed move when structure is a range."""
+    if trend in {"UP", "DOWN"}:
+        return trend
+    if len(closed) < 8:
+        return "RANGE"
+    start = _px(closed[-8], "close")
+    end = _px(closed[-1], "close")
+    if start <= 0:
+        return "RANGE"
+    change = (end - start) / start
+    if change <= -0.004:
+        return "DOWN"
+    if change >= 0.004:
+        return "UP"
+    return "RANGE"
+
+
+def _structure_problem(closed: list[dict], highs: list[dict], lows: list[dict], support: float, resistance: float, price: float) -> str:
+    """Empty when the 15m chart has a readable swing structure. Otherwise the reason to stay out."""
+    if len(highs) < 2 or len(lows) < 2:
+        return "No trade. Chart structure is not clear."
+    if not support or not resistance:
+        return "No trade. Support or resistance is missing."
+    if _range_too_close(support, resistance, price):
+        return "No trade. Support and resistance are too close."
+    window = closed[-12:] if len(closed) >= 12 else closed
+    if len(window) >= 8:
+        span = max(_px(bar, "high") for bar in window) - min(_px(bar, "low") for bar in window)
+        net = abs(_px(window[-1], "close") - _px(window[0], "close"))
+        overlaps = 0
+        for prev, cur in zip(window, window[1:]):
+            if _px(cur, "high") <= _px(prev, "high") and _px(cur, "low") >= _px(prev, "low"):
+                overlaps += 1
+            elif min(_px(cur, "high"), _px(prev, "high")) - max(_px(cur, "low"), _px(prev, "low")) > 0.7 * min(_span(cur), _span(prev)):
+                overlaps += 1
+        if span > 0 and net / span < 0.22 and overlaps >= 6:
+            return "No trade. Chart structure is messy."
+    return ""
+
+
 def _where(live: float, support: float, resistance: float) -> str:
     hold = 0.004
     if support and support * (1 - NEAR) <= live <= support * (1 + hold):
@@ -558,7 +599,7 @@ def analyze(
     bars_1h: list[dict] | None = None,
     bars_filter_15m: list[dict] | None = None,
 ) -> Signal:
-    """Read the latest closed 15m candle. 1h only blocks a side that fights it."""
+    """Read the latest closed 15m candle. A down chart looks only for an up signal, and an up chart looks only for a down signal."""
     if len(bars_15m) < MIN_CLOSED + 1:
         return _wait(symbol, "Not enough candles yet")
 
@@ -571,16 +612,31 @@ def analyze(
     resistance = view["resistance"]
     if trend == "—" or len(closed) < MIN_CLOSED or (not support and not resistance):
         return _wait(symbol, "No trade. Waiting for swing structure.", live, trend, support, resistance)
-    if _range_too_close(support, resistance, live):
-        return _wait(symbol, "No trade. Support and resistance are too close.", live, trend, support, resistance)
+    problem = _structure_problem(closed, view["highs"], view["lows"], support, resistance, live)
+    if problem:
+        return _wait(symbol, problem, live, trend, support, resistance)
 
     last = closed[-1]
     trend_1h = "—"
     if bars_1h and len(bars_1h) >= 12:
         trend_1h = _read(bars_1h)["trend"]
-    # The latest closed 15m candle decides LONG or SHORT. Live price only decides whether a new entry can open.
-    long_ok = bool(support) and trend in {"UP", "RANGE"} and not view["broke_low"] and _tagged_support(last, support)
-    short_ok = bool(resistance) and trend in {"DOWN", "RANGE"} and not view["broke_high"] and _tagged_resistance(last, resistance)
+    chart_side = _chart_side(closed, trend)
+    where = _where(_px(last, "close"), support, resistance)
+    if chart_side == "RANGE" or where == "between levels":
+        waited = _wait(
+            symbol,
+            f"No trade. Confusion zone. 15m {trend}. Price is {where}. Waiting for a clear move into support or resistance.",
+            live,
+            trend,
+            support,
+            resistance,
+        )
+        waited.trend_1h = trend_1h
+        return waited
+    # Down chart: only an up signal at support. Up chart: only a down signal at resistance.
+    # A continuation in the same direction is not a trade.
+    long_ok = chart_side == "DOWN" and bool(support) and not view["broke_low"] and _tagged_support(last, support)
+    short_ok = chart_side == "UP" and bool(resistance) and not view["broke_high"] and _tagged_resistance(last, resistance)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
     short_pat = _pattern(closed, "SHORT") if short_ok else ""
     if not long_pat and long_ok and view["sweep"] == "bullish liquidity sweep":
@@ -591,23 +647,16 @@ def analyze(
         long_pat = "double bottom"
     if not short_pat and short_ok and view["double_top"] and _bear(last):
         short_pat = "double top"
-    broken_high = _retest_level(closed, view["highs"], "LONG")
-    broken_low = _retest_level(closed, view["lows"], "SHORT")
-    # A retest is a trend continuation. In a range, only a rejection at the edge is a trade.
-    if not long_pat and trend == "UP" and not view["broke_low"] and broken_high:
-        long_pat = "break and retest"
-    if not short_pat and trend == "DOWN" and not view["broke_high"] and broken_low:
-        short_pat = "break and retest"
+    if long_pat in {"inside bar break up", "inside bar break down"}:
+        long_pat = ""
+    if short_pat in {"inside bar break up", "inside bar break down"}:
+        short_pat = ""
 
     # The closed candle decides the side. A bullish read cannot open a short, and a bearish read cannot open a long.
     bull_read, bear_read = _candle_read(closed, view["sweep"])
     if long_pat and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
         long_pat = ""
     if short_pat and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
-        short_pat = ""
-    if long_pat == "break and retest" and _bear(last) and bull_read not in _BULL_READ:
-        long_pat = ""
-    if short_pat == "break and retest" and _bull(last) and bear_read not in _BEAR_READ:
         short_pat = ""
     # Reversal candles only trade at the turn. A shooting star after the drop is not a new short.
     late_reversal = ""
@@ -639,9 +688,10 @@ def analyze(
             note = f" {late_reversal} is not at the turn of the move."
         else:
             note = f" {extra}." if extra else ""
+        seek = "up signal at support" if chart_side == "DOWN" else "down signal at resistance"
         waited = _wait(
             symbol,
-            f"No trade. 15m {trend}. 1h {trend_1h}. Price is {where}.{note} Waiting for a rejection at the level.",
+            f"No trade. 15m {trend}. Chart is {chart_side}. Price is {where}.{note} Looking only for an {seek}.",
             live,
             trend,
             support,
@@ -652,19 +702,7 @@ def analyze(
 
     side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
-    if side == "LONG" and trend_1h == "DOWN":
-        waited = _wait(symbol, "No trade. 15m long setup, but 1h structure is down.", live, trend, support, resistance, pattern)
-        waited.trend_15m = trend
-        waited.trend_1h = trend_1h
-        return waited
-    if side == "SHORT" and trend_1h == "UP":
-        waited = _wait(symbol, "No trade. 15m short setup, but 1h structure is up.", live, trend, support, resistance, pattern)
-        waited.trend_15m = trend
-        waited.trend_1h = trend_1h
-        return waited
     level = support if side == "LONG" else resistance
-    if pattern == "break and retest":
-        level = broken_high if side == "LONG" else broken_low
     if side == "LONG":
         anchor = min(_px(last, "low"), level) if level else _px(last, "low")
         stop = anchor * (1 - BUFFER)
@@ -741,10 +779,7 @@ def analyze(
         return held
 
     rr = round(abs(take - live) / abs(live - stop), 2)
-    if pattern == "break and retest":
-        level_name = "the broken high" if side == "LONG" else "the broken low"
-    else:
-        level_name = "support" if side == "LONG" else "resistance"
+    level_name = "support" if side == "LONG" else "resistance"
     stop_label = "swing low" if side == "LONG" else "swing high"
     take_label = "resistance" if side == "LONG" else "support"
     reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"

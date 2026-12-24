@@ -279,15 +279,30 @@ def test_fifteen_minute_candle_is_the_trade_read():
     assert "· 5m " not in sig.reason
 
 
-def test_one_hour_downtrend_blocks_a_long():
+def test_one_hour_downtrend_does_not_block_a_fifteen_minute_up_signal():
     from trend_bot.strategy import _read
 
     bars = _support_hammer_bars()
     hours = _hour_downtrend()
     assert _read(hours)["trend"] == "DOWN"
     sig = analyze("BTCUSDT", bars, 99.08, hours)
+    assert sig.side == "LONG", sig.reason
+    assert sig.pattern == "hammer"
+
+
+def test_down_chart_does_not_open_another_short():
+    bars = _support_hammer_bars()
+    bars[-2] = _bar(bars[-2]["time"], 99.2, 99.3, 98.7, 98.8)
+    sig = analyze("BTCUSDT", bars, 98.8)
+    assert sig.side != "SHORT", sig.reason
+
+
+def test_price_between_levels_is_a_confusion_zone():
+    bars = _support_hammer_bars()
+    bars[-2] = _bar(bars[-2]["time"], 101.4, 101.6, 101.2, 101.5)
+    sig = analyze("BTCUSDT", bars, 101.5)
     assert sig.side == "WAIT"
-    assert "1h" in sig.reason
+    assert "Confusion zone" in sig.reason or "between" in sig.reason or "Looking only" in sig.reason
 
 
 def test_long_waits_once_price_leaves_support():
