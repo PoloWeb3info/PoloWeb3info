@@ -31,7 +31,8 @@ if ! grep -q '^ADMIN_PASSWORD=' "$ENV_FILE" 2>/dev/null; then
   if [[ -f /opt/spot-ta-bot/.env.ta ]] && grep -q '^ADMIN_PASSWORD=' /opt/spot-ta-bot/.env.ta; then
     grep '^ADMIN_PASSWORD=' /opt/spot-ta-bot/.env.ta >> "$ENV_FILE"
   else
-    echo "ADMIN_PASSWORD=changeme" >> "$ENV_FILE"
+    echo "ADMIN_PASSWORD is required in $ENV_FILE (refusing default password)" >&2
+    exit 1
   fi
 fi
 grep -q '^DASHBOARD_HOST=' "$ENV_FILE" || echo "DASHBOARD_HOST=0.0.0.0" >> "$ENV_FILE"

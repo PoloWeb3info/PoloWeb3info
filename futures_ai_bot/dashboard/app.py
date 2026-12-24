@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 from futures_ai_bot.dashboard.auth import (
     SessionStore,
     load_dashboard_password,
+    password_configured,
     password_matches,
     session_cookie_name,
 )
@@ -28,6 +30,7 @@ from futures_ai_bot.dashboard.secrets_store import (
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SESSIONS = SessionStore()
 COOKIE = session_cookie_name()
+log = logging.getLogger("futures_ai_bot.dashboard")
 
 
 class LoginBody(BaseModel):
@@ -68,8 +71,25 @@ def create_app() -> FastAPI:
         if not _authed(request):
             raise HTTPException(status_code=401, detail="unauthorized")
 
+    def _cookie_secure(request: Request) -> bool:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "")
+        return proto.split(",")[0].strip().lower() == "https"
+
+    def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+        response.set_cookie(
+            COOKIE,
+            token,
+            httponly=True,
+            samesite="lax",
+            secure=_cookie_secure(request),
+            max_age=SESSIONS.ttl_sec,
+            path="/",
+        )
+
     @app.on_event("startup")
     async def _startup() -> None:
+        if not password_configured():
+            log.warning("Dashboard password is not configured; login is disabled")
         HUB.ensure_consumed_loaded()
         HUB.seed_candles()
         try:
@@ -120,24 +140,23 @@ def create_app() -> FastAPI:
         return {"ok": True, "service": "futures-ai-dashboard", "deploy": False, "version": "0.8.1"}
 
     @app.post("/api/login")
-    async def login(body: LoginBody, response: Response) -> dict[str, Any]:
-        if not password_matches(body.password):
+    async def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
+        if not password_configured() or not password_matches(body.password):
             raise HTTPException(status_code=401, detail="invalid_password")
         token = SESSIONS.create()
-        response.set_cookie(
-            COOKIE,
-            token,
-            httponly=True,
-            samesite="lax",
-            max_age=SESSIONS.ttl_sec,
-            path="/",
-        )
-        return {"ok": True, "auth": True, "token": token}
+        _set_session_cookie(response, request, token)
+        return {"ok": True, "auth": True}
 
     @app.post("/api/logout")
     async def logout(request: Request, response: Response) -> dict[str, Any]:
         SESSIONS.revoke(request.cookies.get(COOKIE))
-        response.delete_cookie(COOKIE, path="/")
+        response.delete_cookie(
+            COOKIE,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=_cookie_secure(request),
+        )
         return {"ok": True}
 
     @app.get("/api/session")
@@ -146,17 +165,8 @@ def create_app() -> FastAPI:
         authed = SESSIONS.valid(cookie)
         out: dict[str, Any] = {"ok": True, "authenticated": authed}
         if authed and cookie:
-            # Reuse durable signed cookie as WS token (survives process restart)
-            out["token"] = cookie
             # Refresh cookie expiry without rotating the token (avoids WS race)
-            response.set_cookie(
-                COOKIE,
-                cookie,
-                httponly=True,
-                samesite="lax",
-                max_age=SESSIONS.ttl_sec,
-                path="/",
-            )
+            _set_session_cookie(response, request, cookie)
         return out
 
     @app.get("/api/state")
@@ -301,10 +311,8 @@ def create_app() -> FastAPI:
     @app.websocket("/ws")
     async def ws_endpoint(websocket: WebSocket) -> None:
         cookie = websocket.cookies.get(COOKIE)
-        query = websocket.query_params.get("token")
-        token = cookie if SESSIONS.valid(cookie) else (query if SESSIONS.valid(query) else None)
-        if not token:
-            # Reject before accept → client should refresh session / re-login
+        if not SESSIONS.valid(cookie):
+            # Cookie-only WS auth. Query tokens are ignored.
             await websocket.close(code=4401)
             return
         await websocket.accept()

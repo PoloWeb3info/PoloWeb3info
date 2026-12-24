@@ -30,17 +30,53 @@ def test_password_from_admin_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert password_matches("wrong") is False
 
 
+def test_missing_password_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("CONTROL_PANEL_PASSWORD", raising=False)
+    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    assert load_dashboard_password() is None
+    assert password_matches("changeme") is False
+    assert password_matches("") is False
+    app = create_app()
+    with TestClient(app) as c:
+        res = c.post("/api/login", json={"password": "changeme"})
+        assert res.status_code == 401
+        assert c.get("/api/state").status_code == 401
+
+
 def test_login_and_state(client: TestClient) -> None:
     bad = client.post("/api/login", json={"password": "nope"})
     assert bad.status_code == 401
     ok = client.post("/api/login", json={"password": "test-admin-secret"})
     assert ok.status_code == 200
+    assert "token" not in ok.json()
+    cookie = ok.headers.get("set-cookie", "")
+    assert "fab_session=" in cookie
+    assert "httponly" in cookie.lower()
+    assert "samesite=lax" in cookie.lower()
+    assert "secure" not in cookie.lower()
+    sess = client.get("/api/session")
+    assert sess.status_code == 200
+    assert sess.json().get("authenticated") is True
+    assert "token" not in sess.json()
     st = client.get("/api/state")
     assert st.status_code == 200
     body = st.json()
     assert body["type"] == "state"
     assert "controls" in body
     assert "chart" in body
+
+
+def test_login_cookie_secure_on_https(client: TestClient) -> None:
+    ok = client.post(
+        "/api/login",
+        json={"password": "test-admin-secret"},
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert ok.status_code == 200
+    cookie = ok.headers.get("set-cookie", "")
+    assert "secure" in cookie.lower()
+    assert "token" not in ok.json()
 
 
 def test_controls_start_amount_margin_leverage(client: TestClient) -> None:
@@ -70,6 +106,26 @@ def test_websocket_sends_state(client: TestClient) -> None:
         msg = ws.receive_json()
         assert msg["type"] == "state"
         assert "last_price" in msg
+
+
+def test_websocket_rejects_query_token(client: TestClient) -> None:
+    ok = client.post("/api/login", json={"password": "test-admin-secret"})
+    token = ok.cookies.get("fab_session")
+    assert token
+    connected = False
+    try:
+        with TestClient(create_app()).websocket_connect(f"/ws?token={token}"):
+            connected = True
+    except Exception:
+        connected = False
+    assert connected is False
+    connected = False
+    try:
+        with TestClient(create_app()).websocket_connect("/ws"):
+            connected = True
+    except Exception:
+        connected = False
+    assert connected is False
 
 
 def test_hub_place_trade_has_sl_tp() -> None:

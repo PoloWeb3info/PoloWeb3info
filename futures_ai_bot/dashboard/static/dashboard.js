@@ -1,5 +1,12 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const esc = (v) =>
+    String(v ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   const loginView = $("login-view");
   const appView = $("app-view");
   let ws = null;
@@ -260,7 +267,7 @@
 
   function reasonChip(code) {
     const m = reasonMeta(code);
-    return `<span class="reason-chip ${m.cls}"><span class="reason-ico">${m.icon}</span>${m.text}</span>`;
+    return `<span class="reason-chip ${esc(m.cls)}"><span class="reason-ico">${esc(m.icon)}</span>${esc(m.text)}</span>`;
   }
 
   function sideBadge(side) {
@@ -536,16 +543,16 @@
             const rows = buckets.get(code) || [];
             const chips = rows
               .map((r) => {
-                const tip = r.extra ? ` title="${String(r.extra).replace(/"/g, "&quot;")}"` : "";
-                return `<button type="button" class="gate-pair" data-pair="${r.sym}"${tip}>${shortPair(r.sym)}${
-                  r.extra ? `<span class="gate-extra">${r.extra}</span>` : ""
+                const tip = r.extra ? ` title="${esc(r.extra)}"` : "";
+                return `<button type="button" class="gate-pair" data-pair="${esc(r.sym)}"${tip}>${esc(shortPair(r.sym))}${
+                  r.extra ? `<span class="gate-extra">${esc(r.extra)}</span>` : ""
                 }</button>`;
               })
               .join("");
-            return `<tr class="gate-row ${meta.cls}${code === "waiting_cool_down" ? " cool-row" : ""}">
-              <td><code>${meta.label}</code></td>
+            return `<tr class="gate-row ${esc(meta.cls)}${code === "waiting_cool_down" ? " cool-row" : ""}">
+              <td><code>${esc(meta.label)}</code></td>
               <td class="gate-count">${rows.length}</td>
-              <td><div class="gate-mean">${meta.mean}</div><div class="gate-pairs">${chips || "—"}</div></td>
+              <td><div class="gate-mean">${esc(meta.mean)}</div><div class="gate-pairs">${chips || "—"}</div></td>
             </tr>`;
           })
           .join("")}
@@ -578,9 +585,9 @@
           : coolWait
             ? `❄${side || ""}`
             : a.bias || "…";
-        const tip = coolBits ? ` title="${String(coolBits).replace(/"/g, "&quot;")}"` : "";
-        return `<button type="button" class="status-chip ${cls} pair-chip" data-pair="${sym}"${tip}>
-          <span class="dot"></span>${sym.replace("USDT", "")} ${label}
+        const tip = coolBits ? ` title="${esc(coolBits)}"` : "";
+        return `<button type="button" class="status-chip ${esc(cls)} pair-chip" data-pair="${esc(sym)}"${tip}>
+          <span class="dot"></span>${esc(String(sym).replace("USDT", ""))} ${esc(label)}
         </button>`;
       })
       .join("");
@@ -599,7 +606,7 @@
     el.innerHTML = pairs
       .map(
         (sym) =>
-          `<button type="button" data-pair="${sym}" class="${sym === cur ? "active" : ""}">${sym.replace("USDT", "")}</button>`
+          `<button type="button" data-pair="${esc(sym)}" class="${sym === cur ? "active" : ""}">${esc(String(sym).replace("USDT", ""))}</button>`
       )
       .join("");
     el.querySelectorAll("button[data-pair]").forEach((btn) => {
@@ -759,11 +766,11 @@
         ? "Lead Wallet · need Lead API key"
         : `${a.wallet_label || (live ? "Lead Wallet" : "Wallet")} ${bal != null ? fmtNum(bal, 2) : "—"} USDT`;
     el.innerHTML = `
-      <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${armedHint}</span>
-      <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${startHint}</span>
-      <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${sigHint}</span>
+      <span class="status-chip ${live ? "on" : "warn"}"><span class="dot"></span>${esc(armedHint)}</span>
+      <span class="status-chip ${started ? "on" : "off"}"><span class="dot"></span>${esc(startHint)}</span>
+      <span class="status-chip ${d.ok ? "on" : "warn"}"><span class="dot"></span>${esc(sigHint)}</span>
       <span class="status-chip on"><span class="dot"></span>Fixed 0.8% SL / 1.5% TP · flip on reverse</span>
-      <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${walletChip}</span>
+      <span class="status-chip ${live && lead.checked && !lead.is_lead_trader ? "warn" : ""}"><span class="dot"></span>${esc(walletChip)}</span>
     `;
     renderPairStrip();
   }
@@ -815,31 +822,31 @@
       <div class="top">
         <div class="badge-row">${place ? sideBadge(d.side) : `<span class="badge badge-wait"><span class="icon-pause"></span> NO TRADE</span>`}
           <span class="badge badge-score">Score ${fmtNum(d.score, 0)}</span>
-          <span class="badge badge-ok">${a.symbol || ""}</span>
+          <span class="badge badge-ok">${esc(a.symbol || "")}</span>
         </div>
-        <span class="muted">${fmtTime(a.ts)}</span>
+        <span class="muted">${esc(fmtTime(a.ts))}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">⏱</span>${armPill}</span>
-        <span class="meta-pill"><span class="reason-ico">R</span>Reg ${tri.regression_bias || reg.bias || "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">⏱</span>${esc(armPill)}</span>
+        <span class="meta-pill"><span class="reason-ico">R</span>Reg ${esc(tri.regression_bias || reg.bias || "—")}</span>
         <span class="meta-pill"><span class="reason-ico">r</span>${fmtNum(reg.pearson_r, 2)}</span>
-        <span class="meta-pill"><span class="reason-ico">1h</span>${a.regression_tf || "1h"}</span>
-        <span class="meta-pill"><span class="reason-ico">${confirmTf}</span>${confirmTf} ${confirmHit}</span>
-        <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${stochMove}</span>
-        <span class="meta-pill"><span class="reason-ico">S</span>${a.stochastic_tf || st.timeframe || "30m"} K ${stochK}</span>
+        <span class="meta-pill"><span class="reason-ico">1h</span>${esc(a.regression_tf || "1h")}</span>
+        <span class="meta-pill"><span class="reason-ico">${esc(confirmTf)}</span>${esc(confirmTf)} ${esc(confirmHit)}</span>
+        <span class="meta-pill"><span class="reason-ico">S</span>Stoch ${esc(stochMove)}</span>
+        <span class="meta-pill"><span class="reason-ico">S</span>${esc(a.stochastic_tf || st.timeframe || "30m")} K ${esc(stochK)}</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">↕</span>Break ${hitLabel}</span>
-        <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${counts.buy ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${counts.sell ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${counts.reg_down ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">↑</span>Up ${counts.reg_up ?? 0}</span>
-        <span class="meta-pill"><span class="reason-ico">═</span>BO ${counts.reg_base_breakout ?? 0}/BD ${counts.reg_base_breakdown ?? 0}</span>
+        <span class="meta-pill"><span class="reason-ico">↕</span>Break ${esc(hitLabel)}</span>
+        <span class="meta-pill"><span class="reason-ico">▲</span>Buy ${esc(counts.buy ?? 0)}</span>
+        <span class="meta-pill"><span class="reason-ico">▼</span>Sell ${esc(counts.sell ?? 0)}</span>
+        <span class="meta-pill"><span class="reason-ico">↓</span>Dn ${esc(counts.reg_down ?? 0)}</span>
+        <span class="meta-pill"><span class="reason-ico">↑</span>Up ${esc(counts.reg_up ?? 0)}</span>
+        <span class="meta-pill"><span class="reason-ico">═</span>BO ${esc(counts.reg_base_breakout ?? 0)}/BD ${esc(counts.reg_base_breakdown ?? 0)}</span>
         <span class="meta-pill"><span class="reason-ico">═</span>Touch→next off</span>
       </div>
       <div class="meta-row">
-        <span class="meta-pill"><span class="reason-ico">TF</span>${(a.signal_timeframes || ["1h", "30m"]).join(" + ")}</span>
-        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${a.volume_ratio ?? "—"}</span>
+        <span class="meta-pill"><span class="reason-ico">TF</span>${esc((a.signal_timeframes || ["1h", "30m"]).join(" + "))}</span>
+        <span class="meta-pill"><span class="reason-ico">V</span>Vol ${esc(a.volume_ratio ?? "—")}</span>
         <span class="meta-pill"><span class="reason-ico">$</span>${fmtNum(a.mark, 2)}</span>
       </div>
       <div class="reason-line">${reasonChip(a.mtf_reason || "regression_arm_stoch")} ${place ? reasonChip(d.reason || "reg_arm_confirmed") : ""}</div>
@@ -855,22 +862,22 @@
           `${se.r_multiple != null ? ` · ${fmtNum(se.r_multiple, 2)}R` : ""}` +
           `${se.risk_usd != null ? ` · risk≈$${fmtNum(se.risk_usd, 3)}` : ""}` +
           `${se.clamped ? " · clamped" : ""}` +
-          `${se.tp_source ? ` · ${se.tp_source}` : ""}</div>`
+          `${se.tp_source ? ` · ${esc(se.tp_source)}` : ""}</div>`
         : se && se.reason
-          ? `<div class="muted">Smart SL/TP skip: ${se.reason}${
+          ? `<div class="muted">Smart SL/TP skip: ${esc(se.reason)}${
               se.metrics && se.metrics.clamp_ratio != null
                 ? ` · clamp_ratio=${fmtNum(se.metrics.clamp_ratio, 2)}`
                 : ""
             }</div>`
           : "";
     whyEl.innerHTML = `<div class="signal-card ${place ? "place" : "wait"}">
-      <div class="top"><strong class="why-title ${place ? "ok" : "no"}">${place ? "✓" : "✕"} ${whyTitle}</strong></div>
+      <div class="top"><strong class="why-title ${place ? "ok" : "no"}">${place ? "✓" : "✕"} ${esc(whyTitle)}</strong></div>
       <div class="reason-line">${reasonChip(d.reason)}</div>
-      <div class="muted">${detail}</div>
+      <div class="muted">${esc(detail)}</div>
       ${smartLine}
       <div class="reject-row"><span class="muted">Rejects:</span> ${rejects}</div>
     </div>`;
-    banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${whyText}${detail ? " — " + detail : ""}`;
+    banner.innerHTML = `<span class="banner-ico">${place ? "✓" : "⏸"}</span><b>${place ? "PLACE" : "WAIT"}:</b> ${esc(whyText)}${detail ? " — " + esc(detail) : ""}`;
     banner.className = "why-banner " + (place ? "ok" : "no");
   }
 
@@ -881,10 +888,10 @@
         .reverse()
         .map(
           (s) => `<div class="signal-card">
-        <div class="top"><div class="badge-row">${sideBadge(s.side)} <span class="badge badge-score">${s.score ?? "—"}</span> <span class="badge badge-ok">${s.symbol || ""}</span></div>
-          <span class="muted">${s.when || fmtTime(s.ts)}</span></div>
-        <div class="reason-line">${reasonChip(s.reason)} ${s.structure ? `<span class="meta-pill">${s.structure}</span>` : ""}</div>
-        <div class="muted">${s.why || ""} ${s.tf ? "· " + s.tf : ""}</div>
+        <div class="top"><div class="badge-row">${sideBadge(s.side)} <span class="badge badge-score">${esc(s.score ?? "—")}</span> <span class="badge badge-ok">${esc(s.symbol || "")}</span></div>
+          <span class="muted">${esc(s.when || fmtTime(s.ts))}</span></div>
+        <div class="reason-line">${reasonChip(s.reason)} ${s.structure ? `<span class="meta-pill">${esc(s.structure)}</span>` : ""}</div>
+        <div class="muted">${esc(s.why || "")} ${s.tf ? "· " + esc(s.tf) : ""}</div>
       </div>`
         )
         .join("") || `<div class="muted">No signals yet — press Start when ready</div>`;
@@ -900,8 +907,8 @@
           const actN = t.notional_usdt;
           const reqM = t.requested_margin_usdt;
           return `<div class="signal-card place">
-        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${t.mode || "paper"}</span>
-          <span class="muted">${t.margin_type || ""} ${t.leverage || ""}x · ${t.symbol}</span></div></div>
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">${esc(t.mode || "paper")}</span>
+          <span class="muted">${esc(t.margin_type || "")} ${esc(t.leverage || "")}x · ${esc(t.symbol)}</span></div></div>
         <div class="levels">
           <span class="lvl entry">Entry px ${fmtNum(t.entry_price, 4)}</span>
           <span class="lvl sl">🛡 SL ${fmtNum(t.sl, 4)}</span>
@@ -917,11 +924,11 @@
           <span class="meta-pill">Margin used $${fmtNum(t.margin_usdt, 2)}</span>
           ${bumped ? `<span class="meta-pill bump">Set $${fmtNum(reqM, 2)} → min size raised from $${fmtNum(reqN, 2)}</span>` : ""}
         </div>
-        <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${t.why}</span>` : ""}</div>
-        <div class="muted">${t.when || fmtTime(t.opened_at)} · score ${t.score}</div>
+        <div class="reason-line">${reasonChip(t.reason)} ${t.why ? `<span class="muted">— ${esc(t.why)}</span>` : ""}</div>
+        <div class="muted">${esc(t.when || fmtTime(t.opened_at))} · score ${esc(t.score)}</div>
       </div>`;
         })
-        .join("") || `<div class="muted">No open trades on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No open trades on ${esc(chartSymbol())}</div>`;
   }
 
   function updateSizeHint() {
@@ -950,7 +957,7 @@
     }
     const needMargin = shown / lev;
     if (shown > planned * 1.01) {
-      el.innerHTML = `You set <b>$${fmtNum(margin, 2)}</b> margin × ${lev}x = <b>$${fmtNum(planned, 2)}</b> size.<br>Exchange min for ${sym} raises entry size to ~<b>$${fmtNum(shown, 2)}</b> (needs ~$${fmtNum(needMargin, 2)} margin). <b>Entry</b> below = price, not this amount.`;
+      el.innerHTML = `You set <b>$${fmtNum(margin, 2)}</b> margin × ${lev}x = <b>$${fmtNum(planned, 2)}</b> size.<br>Exchange min for ${esc(sym)} raises entry size to ~<b>$${fmtNum(shown, 2)}</b> (needs ~$${fmtNum(needMargin, 2)} margin). <b>Entry</b> below = price, not this amount.`;
     } else {
       el.innerHTML = `Entry size ≈ <b>$${fmtNum(shown, 2)}</b> ($${fmtNum(margin, 2)} × ${lev}x). <b>Entry</b> in trade card = price, not USDT amount.`;
     }
@@ -962,12 +969,12 @@
       scoped
         .map(
           (t) => `<div class="signal-card place">
-        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${t.symbol}</span></div></div>
+        <div class="top"><div class="badge-row">${sideBadge(t.side)} <span class="badge badge-ok">EXCHANGE</span> <span class="muted">${esc(t.symbol)}</span></div></div>
         <div>Size ${fmtNum(t.size, 6)} · Entry ${fmtNum(t.entry_price, 4)} · Mark ${fmtNum(t.mark_price, 4)}</div>
-        <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${t.leverage || ""}x</div>
+        <div class="muted">uPnL ${fmtNum(t.unrealized_pnl, 4)} · Liq ${fmtNum(t.liquidation_price, 4)} · ${esc(t.leverage || "")}x</div>
       </div>`
         )
-        .join("") || `<div class="muted">No live exchange position on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No live exchange position on ${esc(chartSymbol())}</div>`;
   }
 
   function renderOrders(rows) {
@@ -981,12 +988,12 @@
           const label = isSl ? "🛡 SL" : isTp ? "◎ TP" : o.type || "ORDER";
           const cls = isSl ? "sl" : isTp ? "tp" : "ok";
           return `<div class="signal-card">
-        <div class="top"><div class="badge-row">${sideBadge(o.side)} <span class="badge badge-${cls === "ok" ? "ok" : cls === "sl" ? "short" : "long"}">${label}</span>
-          <span class="muted">${o.kind || ""} ${o.symbol || ""}</span></div></div>
-        <div class="muted">Trigger ${o.price ?? "—"} · Qty ${o.orig_qty ?? "—"} · ${o.status || ""}</div>
+        <div class="top"><div class="badge-row">${sideBadge(o.side)} <span class="badge badge-${cls === "ok" ? "ok" : cls === "sl" ? "short" : "long"}">${esc(label)}</span>
+          <span class="muted">${esc(o.kind || "")} ${esc(o.symbol || "")}</span></div></div>
+        <div class="muted">Trigger ${esc(o.price ?? "—")} · Qty ${esc(o.orig_qty ?? "—")} · ${esc(o.status || "")}</div>
       </div>`;
         })
-        .join("") || `<div class="muted">No open SL/TP on ${chartSymbol()}</div>`;
+        .join("") || `<div class="muted">No open SL/TP on ${esc(chartSymbol())}</div>`;
   }
 
   function renderActivity(acts, closed) {
@@ -997,16 +1004,16 @@
       .forEach((t) => {
       items.push({
         ts: t.closed_at,
-        html: `<div class="signal-card"><div class="top">${sideBadge(t.side)} <span class="badge badge-wait">CLOSED ${t.exit_reason || ""}</span>
-          <span class="muted">${t.symbol || ""}</span></div>
-          <div class="muted">exit ${fmtNum(t.exit_price, 4)} · ${fmtTime(t.closed_at)}</div></div>`,
+        html: `<div class="signal-card"><div class="top">${sideBadge(t.side)} <span class="badge badge-wait">CLOSED ${esc(t.exit_reason || "")}</span>
+          <span class="muted">${esc(t.symbol || "")}</span></div>
+          <div class="muted">exit ${fmtNum(t.exit_price, 4)} · ${esc(fmtTime(t.closed_at))}</div></div>`,
       });
     });
     (acts || []).slice().reverse().forEach((a) => {
       items.push({
         ts: a.ts,
-        html: `<div class="signal-card"><div class="top"><span class="badge badge-ok">${a.level || "info"}</span><span class="muted">${fmtTime(a.ts)}</span></div>
-          <div class="reason-line">${a.text || ""}</div></div>`,
+        html: `<div class="signal-card"><div class="top"><span class="badge badge-ok">${esc(a.level || "info")}</span><span class="muted">${esc(fmtTime(a.ts))}</span></div>
+          <div class="reason-line">${esc(a.text || "")}</div></div>`,
       });
     });
     items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
@@ -2033,16 +2040,12 @@
 
   let wsFailCount = 0;
 
-  async function refreshWsToken() {
+  async function sessionReady() {
     try {
       const s = await api("/api/session");
-      if (s && s.authenticated && s.token) {
-        sessionStorage.setItem("fab_token", s.token);
-        return s.token;
-      }
+      return !!(s && s.authenticated);
     } catch (_) {}
-    sessionStorage.removeItem("fab_token");
-    return "";
+    return false;
   }
 
   async function connectWs() {
@@ -2061,12 +2064,9 @@
       }
     } catch (_) {}
 
-    // After restart, refresh durable cookie/token before reconnect (stops 403 loops)
-    let token = sessionStorage.getItem("fab_token") || "";
-    if (wsFailCount > 0 || !token) {
-      token = await refreshWsToken();
-    }
-    if (!token) {
+    // Cookie-only WS: refresh session before reconnect so a restart doesn't 403-loop
+    const authed = await sessionReady();
+    if (!authed) {
       const pill = $("conn");
       pill.textContent = "WS offline";
       pill.classList.add("off");
@@ -2076,8 +2076,7 @@
     }
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const q = `?token=${encodeURIComponent(token)}`;
-    ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
     const pill = $("conn");
     ws.onopen = () => {
       wsFailCount = 0;
@@ -2128,7 +2127,6 @@
     try {
       await api("/api/logout", { method: "POST", body: "{}" });
     } catch (_) {}
-    sessionStorage.removeItem("fab_token");
     wsFailCount = 0;
     if (wsRetryTimer) {
       clearTimeout(wsRetryTimer);
@@ -2249,7 +2247,6 @@
       method: "POST",
       body: JSON.stringify({ password }),
     });
-    if (login.token) sessionStorage.setItem("fab_token", login.token);
     showApp(true);
     connectWs();
     const st = await api("/api/state");
@@ -2285,7 +2282,6 @@
     : api("/api/session")
         .then((s) => {
           if (s.authenticated) {
-            if (s.token) sessionStorage.setItem("fab_token", s.token);
             showApp(true);
             connectWs();
             return api("/api/state").then((st) => {
@@ -2294,7 +2290,6 @@
               renderPairTabs(st?.controls?.symbol || "BTCUSDT");
             });
           }
-          sessionStorage.removeItem("fab_token");
           showApp(false);
         })
         .catch(() => showApp(false));

@@ -9,26 +9,44 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
+# Used only when no dashboard password and no DASHBOARD_SESSION_SECRET are set.
+# Process-local so sessions die with the process; login still fails closed.
+_RUNTIME_SESSION_SECRET = secrets.token_hex(32)
 
-def load_dashboard_password() -> str:
-    """Prefer ADMIN_PASSWORD (spot-ta), then CONTROL_PANEL_PASSWORD, then DASHBOARD_PASSWORD."""
+
+def load_dashboard_password() -> str | None:
+    """Prefer ADMIN_PASSWORD (spot-ta), then CONTROL_PANEL_PASSWORD, then DASHBOARD_PASSWORD.
+
+    Returns None when no password is configured. Callers must fail closed.
+    """
     for key in ("ADMIN_PASSWORD", "CONTROL_PANEL_PASSWORD", "DASHBOARD_PASSWORD"):
         raw = os.getenv(key)
         if raw is not None and str(raw).strip():
             return str(raw).strip()
-    return "changeme"
+    return None
+
+
+def password_configured() -> bool:
+    return bool(load_dashboard_password())
 
 
 def password_matches(provided: str, expected: str | None = None) -> bool:
     exp = expected if expected is not None else load_dashboard_password()
-    return hmac.compare_digest(str(provided or ""), str(exp))
+    if not exp:
+        return False
+    provided_s = str(provided or "")
+    exp_s = str(exp)
+    if len(provided_s) != len(exp_s):
+        hmac.compare_digest(exp_s, exp_s)
+        return False
+    return hmac.compare_digest(provided_s, exp_s)
 
 
 def _session_secret() -> bytes:
-    """Stable across process restarts so WS tokens survive dashboard restarts."""
+    """Stable across process restarts so signed cookies survive dashboard restarts."""
     raw = (os.getenv("DASHBOARD_SESSION_SECRET") or "").strip()
     if not raw:
-        raw = load_dashboard_password()
+        raw = load_dashboard_password() or _RUNTIME_SESSION_SECRET
     return hashlib.sha256(f"fab-session-v1:{raw}".encode("utf-8")).digest()
 
 
