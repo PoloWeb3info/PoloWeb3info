@@ -160,7 +160,7 @@ class Engine:
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
             # Open trades, including ones from the previous analysis, stay until
-            # their own exchange SL or TP. A new VWAP cross does not close them.
+            # their own exchange SL or TP. Turning analysis off does not close them.
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
