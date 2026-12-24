@@ -181,11 +181,14 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
     addPriceLine(ov.prev_low, "#38bdf8", "Prev day low", false);
   }
   if (trendSeries) trendSeries.setData(ov.trendline || []);
+  const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   (ov.fib && ov.fib.levels || []).forEach((level) => {
     if (![0.382, 0.5, 0.618, 0.786, 1.272, 1.618].includes(level.ratio)) return;
-    addPriceLine(level.price, "#e8b86d", "Fib " + level.ratio, level.ratio === 0.5 || level.ratio === 0.618);
+    const crowded = nearPrice(level.price, ov.support) || nearPrice(level.price, ov.resistance)
+      || (plan && (nearPrice(level.price, plan.entry) || nearPrice(level.price, plan.stop) || nearPrice(level.price, plan.take)));
+    const title = crowded ? "" : "Fib " + level.ratio;
+    addPriceLine(level.price, "#e8b86d", title, !crowded && (level.ratio === 0.5 || level.ratio === 0.618));
   });
-  const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   if (plan) {
     addPriceLine(plan.entry, "#e8eefc", "Entry");
     addPriceLine(plan.stop, "#ff6b7a", "SL");
