@@ -190,6 +190,34 @@ def test_fib_stop_uses_786_until_price_is_past_it():
     assert stop < 100.0
 
 
+def test_fib_target_is_the_swing_high_then_the_extension():
+    from trend_bot.strategy import fib_take, fibonacci
+
+    fib = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
+    take, name = fib_take("LONG", 104.0, 102.0, fib)
+    assert name == "swing high"
+    assert take == 110.0
+    take, name = fib_take("LONG", 109.6, 108.8, fib)
+    assert name == "1.272"
+    assert take > 110.0
+    take, name = fib_take("SHORT", 106.0, 108.0, fib)
+    assert name == "swing low"
+    assert take == 100.0
+
+
+def test_fib_stop_follows_the_swing_that_matches_the_trade():
+    from trend_bot.strategy import fib_stop, fibonacci
+
+    down = fibonacci([{"price": 110.0, "index": 10}], [{"price": 100.0, "index": 20}])
+    stop, name = fib_stop("LONG", 101.2, down, 100.8)
+    assert name == "swing low"
+    assert stop < 100.0
+    up = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
+    stop, name = fib_stop("SHORT", 108.8, up, 109.2)
+    assert name == "swing high"
+    assert stop > 110.0
+
+
 def test_forming_hammer_does_not_enter_before_the_candle_closes():
     bars = _support_hammer_bars()
     closed_hammer = bars[-2]
