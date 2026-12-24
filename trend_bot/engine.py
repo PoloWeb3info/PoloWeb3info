@@ -10,20 +10,28 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import analyze, chart_overlays, opposite_reversal
+from trend_bot.strategy import analyze, chart_overlays
 
 
 def signal_volume(signal: dict) -> float:
     return float(signal.get("quote_volume") or 0)
 
 
+FLIP_WAIT_SEC = 120
+
+
 def should_reverse(held: str | None, signal_side: str | None) -> bool:
+    """True only when the chart signal is the opposite LONG or SHORT. WAIT is not a change."""
     return held in {"LONG", "SHORT"} and signal_side in {"LONG", "SHORT"} and signal_side != held
 
 
 def should_leave(held: str | None, signal_side: str | None) -> bool:
-    """Close when the live signal is no longer on the open side."""
-    return held in {"LONG", "SHORT"} and signal_side == "WAIT"
+    """WAIT does not close an open trade and is not a signal change."""
+    return False
+
+
+def flip_ready(opposite_since: float, now: float, wait: int = FLIP_WAIT_SEC) -> bool:
+    return opposite_since > 0 and now - opposite_since >= wait
 
 
 def trend_supports(side: str | None, trend_15m: str | None, trend_1h: str | None) -> bool | None:
@@ -172,33 +180,32 @@ class Engine:
                 self.book.adopt_missing(signals)
             except Exception as exc:
                 self.last_error = str(exc)
-            open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
-            # Live price leaving the level does not cancel LONG or SHORT. Only the opposite side reverses.
+            open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
+            now = time.time()
+            # WAIT is not a signal change. An opposite LONG or SHORT must still be there after 2 minutes.
             for s in signals:
                 if s.get("stale"):
                     continue
-                held = open_side.get(s["symbol"])
+                pos = open_pos.get(s["symbol"])
+                if not pos or pos.get("legacy"):
+                    s["flip_wait"] = 0
+                    continue
                 side = str(s.get("side") or "")
-                if should_reverse(held, side):
+                if should_reverse(pos.get("side"), side):
                     try:
-                        if s.get("entry_ok", True):
-                            self.book.reverse_trade(s)
-                        else:
-                            self.book.close_symbol(s["symbol"], "REVERSE")
+                        started = self.book.mark_opposite(s["symbol"], now)
+                        left = max(0, int(FLIP_WAIT_SEC - (now - started)))
+                        s["flip_wait"] = left
+                        if flip_ready(started, now):
+                            self.book.close_symbol(s["symbol"], "SIGNAL")
                     except Exception as exc:
                         self.last_error = str(exc)
-            # A closed 5m reversal against the open side ends the trade. It does not open the other side by itself.
-            for pos in self.book.snapshot().get("open") or []:
-                if pos.get("legacy"):
-                    continue
-                symbol = str(pos.get("symbol") or "")
-                try:
-                    bars = self.api.klines(symbol, "5m", 36, max_age=8)
-                    pattern = opposite_reversal(str(pos.get("side") or ""), bars, int(pos.get("opened_at") or 0))
-                    if pattern:
-                        self.book.close_symbol(symbol, "PATTERN")
-                except Exception as exc:
-                    self.last_error = f"{symbol}: {exc}"
+                else:
+                    try:
+                        self.book.clear_opposite(s["symbol"])
+                    except Exception as exc:
+                        self.last_error = str(exc)
+                    s["flip_wait"] = 0
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
             ready = [
                 s for s in signals
@@ -229,12 +236,13 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Open trade. It closes on an opposite 5m reversal candle, the opposite signal, SL, or TP."
+                s["hold_reason"] = "Open trade. WAIT is not a change. An opposite LONG or SHORT closes it only after 2 minutes. SL and TP still close it."
             signal_side = str(s.get("side") or "")
-            if not side and self.book.blocked_same_side(s["symbol"], signal_side):
+            held = held_now.get(s["symbol"])
+            if not held and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
                 s["reason"] = "Closed already. Waiting for a fresh signal."
-            elif not side and signal_side in {"LONG", "SHORT"} and not s.get("fresh") and not s.get("stale"):
+            elif not held and signal_side in {"LONG", "SHORT"} and not s.get("fresh") and not s.get("stale"):
                 s["blocked"] = True
                 s["old_signal"] = True
                 s["reason"] = "Old signal. Trade only when a new signal appears."
@@ -286,6 +294,11 @@ class Engine:
             sig["blocked"] = True
             sig["reason"] = "Old signal. Trade only when a new signal appears."
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
+        if pos and should_reverse(pos.get("side"), live.get("side")):
+            started = float(pos.get("opposite_since") or 0)
+            live["flip_wait"] = max(0, int(FLIP_WAIT_SEC - (time.time() - started))) if started else FLIP_WAIT_SEC
+        else:
+            live["flip_wait"] = 0
         return {
             "symbol": symbol,
             "interval": interval,

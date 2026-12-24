@@ -495,6 +495,28 @@ class LiveBook:
                 self.state["open"].append(pos)
                 self.save()
 
+    def mark_opposite(self, symbol: str, now: float) -> float:
+        """Remember when the chart signal first turned against this open trade."""
+        with self.lock:
+            pos = next((p for p in self.state["open"] if p.get("symbol") == symbol), None)
+            if not pos:
+                return now
+            started = float(pos.get("opposite_since") or 0)
+            if started > 0:
+                return started
+            pos["opposite_since"] = now
+            self.save()
+            return now
+
+    def clear_opposite(self, symbol: str) -> None:
+        """WAIT or the same side is not a signal change, so the 2 minute wait resets."""
+        with self.lock:
+            pos = next((p for p in self.state["open"] if p.get("symbol") == symbol), None)
+            if not pos or not pos.get("opposite_since"):
+                return
+            pos.pop("opposite_since", None)
+            self.save()
+
     def reverse_trade(self, signal: dict) -> dict | None:
         symbol = str(signal.get("symbol") or "")
         side = str(signal.get("side") or "")

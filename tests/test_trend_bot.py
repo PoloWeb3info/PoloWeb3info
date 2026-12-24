@@ -599,54 +599,56 @@ def test_trade_priority_prefers_higher_volume():
     assert [row["symbol"] for row in ordered] == ["HIGHUSDT", "MIDUSDT", "LOWUSDT"]
 
 
-def test_opposite_5m_reversal_after_entry_closes_the_short():
-    from trend_bot.strategy import opposite_reversal
+def test_bullish_candle_read_blocks_a_short_retest():
+    from trend_bot.strategy import _candle_read, _hammer
 
-    bars = [
-        _bar(1000, 10.2, 10.3, 10.0, 10.1),
-        _bar(1300, 10.1, 10.15, 9.9, 9.95),
-        _bar(1600, 9.94, 10.25, 9.93, 10.22),
-        _bar(1900, 10.22, 10.24, 10.18, 10.2),
-    ]
-    assert opposite_reversal("SHORT", bars, 1600) == "bullish engulfing"
-    assert opposite_reversal("SHORT", bars, 1900) == ""
-    assert opposite_reversal("LONG", bars, 1600) == ""
-    weak = [
-        _bar(1000, 10.0, 10.1, 9.9, 10.05),
-        _bar(1300, 10.05, 10.08, 10.0, 10.02),
-        _bar(1600, 10.04, 10.12, 10.03, 10.08),
-        _bar(1900, 10.18, 10.2, 10.16, 10.19),
-    ]
-    assert opposite_reversal("SHORT", weak, 1600) == ""
+    hammer = _bar(1600, 10.05, 10.06, 9.70, 10.02)
+    prev = _bar(1300, 10.20, 10.22, 10.00, 10.04)
+    older = _bar(1000, 10.30, 10.32, 10.18, 10.20)
+    assert _hammer(hammer)
+    bull, bear = _candle_read([older, prev, hammer], "")
+    assert bull == "hammer"
+    assert bear == ""
 
 
-def test_reverse_only_when_signal_is_opposite():
-    from trend_bot.engine import should_reverse
+def test_opposite_signal_waits_two_minutes_and_wait_is_not_a_change():
+    from trend_bot.engine import FLIP_WAIT_SEC, flip_ready, should_leave, should_reverse
 
+    assert FLIP_WAIT_SEC == 120
     assert should_reverse("LONG", "SHORT") is True
     assert should_reverse("SHORT", "LONG") is True
     assert should_reverse("LONG", "LONG") is False
     assert should_reverse("SHORT", "WAIT") is False
-    assert should_reverse(None, "SHORT") is False
+    assert should_reverse("LONG", "WAIT") is False
+    assert should_leave("SHORT", "WAIT") is False
+    assert flip_ready(1000, 1119) is False
+    assert flip_ready(1000, 1120) is True
+    assert flip_ready(0, 2000) is False
 
 
-def test_trade_closes_when_the_signal_leaves_its_side():
+def test_trade_does_not_close_on_wait_or_a_pattern_alone():
     from pathlib import Path
 
     source = Path("trend_bot/engine.py").read_text()
     assert "should_leave" in source
-    assert 'close_symbol(s["symbol"], "SIGNAL")' not in source
-    assert "seen >= 2" not in source
+    assert "FLIP_WAIT_SEC" in source
+    assert 'close_symbol(s["symbol"], "SIGNAL")' in source
+    assert 'close_symbol(symbol, "PATTERN")' not in source
+    assert "reverse_trade" not in source
+    assert "opposite_reversal" not in source
 
 
-def test_opposite_signal_closes_the_open_trade_and_follows():
-    from pathlib import Path
+def test_opposite_wait_resets_when_the_signal_returns(tmp_path):
+    from trend_bot.live import LiveBook
 
-    source = Path("trend_bot/engine.py").read_text()
-    assert "reverse_trade" in source
-    assert "should_reverse" in source
-    assert "entry_ok" in source
-    assert 'close_symbol(s["symbol"], "REVERSE")' in source
+    book = LiveBook(tmp_path / "live.json")
+    book.state["open"] = [{"symbol": "ARBUSDT", "side": "SHORT", "entry": 1, "qty": 1, "mark": 1}]
+    started = book.mark_opposite("ARBUSDT", 1000)
+    assert started == 1000
+    assert book.mark_opposite("ARBUSDT", 1060) == 1000
+    book.clear_opposite("ARBUSDT")
+    assert "opposite_since" not in book.state["open"][0]
+    assert book.mark_opposite("ARBUSDT", 1200) == 1200
 
 
 def test_open_trade_exits_only_when_trend_flips():

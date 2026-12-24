@@ -79,7 +79,11 @@ function scanNow(held, signal) {
   const side = String((signal && signal.side) || "WAIT");
   const reason = String((signal && signal.reason) || "");
   if (side === held.side) return "Still " + held.side;
-  if (side === "LONG" || side === "SHORT") return side;
+  if (side === "LONG" || side === "SHORT") {
+    const started = Number(held.opposite_since || 0);
+    const left = started ? Math.max(0, 120 - Math.floor(Date.now() / 1000 - started)) : Number(signal.flip_wait || 0);
+    return left > 0 ? side + " · wait " + left + "s" : side;
+  }
   if (reason.indexOf("1h structure") >= 0) return "WAIT · 1h blocks";
   if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
   if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
@@ -261,7 +265,7 @@ async function loadChart(symbol, fit) {
     const reason = sig.reason || viewTf;
     const pos = data.position;
     const head = pos
-      ? "Open " + pos.side + " · scan " + (sig.side || "WAIT")
+      ? "Open " + pos.side + " · scan " + scanNow(pos, sig)
       : (reason.startsWith(sig.side || "") ? reason : ((sig.side || "WAIT") + " · " + reason));
     $("chartSig").textContent = head + " · " + viewTf + " · live 1s";
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");

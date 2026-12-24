@@ -368,25 +368,35 @@ def _strong_bear(prev: dict, cur: dict) -> bool:
     return _bear(cur) and _body(cur) / span >= 0.6 and _px(cur, "close") <= _px(cur, "low") + span * 0.25 and (_bull(prev) or _px(cur, "close") < _px(prev, "low"))
 
 
-_REVERSAL_EXIT = {
-    "LONG": {"bearish engulfing", "shooting star", "evening star"},
-    "SHORT": {"bullish engulfing", "hammer", "morning star"},
+_BULL_READ = {
+    "bullish engulfing",
+    "hammer",
+    "morning star",
+    "inside bar break up",
+    "strong bullish candle",
+    "bullish liquidity sweep",
+    "double bottom",
+}
+_BEAR_READ = {
+    "bearish engulfing",
+    "shooting star",
+    "evening star",
+    "inside bar break down",
+    "strong bearish candle",
+    "bearish liquidity sweep",
+    "double top",
 }
 
 
-def opposite_reversal(side: str, bars: list[dict], opened_at: int, step: int = 300) -> str:
-    """Close only when the latest closed 5m candle is a clear opposite reversal."""
-    if side not in {"LONG", "SHORT"} or opened_at <= 0 or len(bars) < 4:
-        return ""
-    closed = bars[:-1]
-    last = closed[-1]
-    if int(last.get("time") or 0) + step <= opened_at:
-        return ""
-    want = "LONG" if side == "SHORT" else "SHORT"
-    name = _pattern(closed, want)
-    if name in _REVERSAL_EXIT[side]:
-        return name
-    return ""
+def _candle_read(closed: list[dict], sweep: str) -> tuple[str, str]:
+    """Bullish and bearish reads of the latest closed candle, including a sweep."""
+    bull = _pattern(closed, "LONG")
+    bear = _pattern(closed, "SHORT")
+    if not bull and sweep == "bullish liquidity sweep":
+        bull = sweep
+    if not bear and sweep == "bearish liquidity sweep":
+        bear = sweep
+    return bull, bear
 
 
 def _pattern(closed: list[dict], side: str) -> str:
@@ -501,7 +511,7 @@ def analyze(
     trend = view["trend"]
     support = view["support"]
     resistance = view["resistance"]
-    if trend == "—" or not support or not resistance or len(closed) < MIN_CLOSED:
+    if trend == "—" or len(closed) < MIN_CLOSED or (not support and not resistance):
         return _wait(symbol, "Waiting for swing structure", live, trend, support, resistance)
 
     last = closed[-1]
@@ -512,8 +522,8 @@ def analyze(
     if bars_filter_15m and len(bars_filter_15m) >= 12:
         trend_filter_15m = _read(bars_filter_15m)["trend"]
     # The latest closed 5m candle decides LONG or SHORT. Live price only decides whether a new entry can open.
-    long_ok = trend in {"UP", "RANGE"} and not view["broke_low"] and _tagged_support(last, support)
-    short_ok = trend in {"DOWN", "RANGE"} and not view["broke_high"] and _tagged_resistance(last, resistance)
+    long_ok = bool(support) and trend in {"UP", "RANGE"} and not view["broke_low"] and _tagged_support(last, support)
+    short_ok = bool(resistance) and trend in {"DOWN", "RANGE"} and not view["broke_high"] and _tagged_resistance(last, resistance)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
     short_pat = _pattern(closed, "SHORT") if short_ok else ""
     if not long_pat and long_ok and view["sweep"] == "bullish liquidity sweep":
@@ -530,6 +540,17 @@ def analyze(
         long_pat = "break and retest"
     if not short_pat and trend in {"DOWN", "RANGE"} and not view["broke_high"] and broken_low:
         short_pat = "break and retest"
+
+    # The closed candle decides the side. A bullish read cannot open a short, and a bearish read cannot open a long.
+    bull_read, bear_read = _candle_read(closed, view["sweep"])
+    if long_pat and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
+        long_pat = ""
+    if short_pat and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
+        short_pat = ""
+    if long_pat == "break and retest" and _bear(last) and bull_read not in _BULL_READ:
+        long_pat = ""
+    if short_pat == "break and retest" and _bull(last) and bear_read not in _BEAR_READ:
+        short_pat = ""
 
     if long_pat and short_pat:
         # One candle can wick both levels. The close decides which rejection held.
@@ -700,13 +721,17 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
     swings = swings[-8:]
     pattern = ""
     pattern_time = 0
-    if view["closed"]:
-        long_pat = _pattern(view["closed"], "LONG")
-        short_pat = _pattern(view["closed"], "SHORT")
+    if signal and signal.pattern:
+        pattern = signal.pattern
+        pattern_time = int(view["closed"][-1]["time"]) if view["closed"] else 0
+    elif view["closed"]:
+        long_pat, short_pat = _candle_read(view["closed"], view["sweep"])
         if long_pat and not short_pat:
             pattern = long_pat
         elif short_pat and not long_pat:
             pattern = short_pat
+        elif long_pat and short_pat:
+            pattern = long_pat if _bull(view["closed"][-1]) else short_pat
         pattern_time = int(view["closed"][-1]["time"])
     markers = []
     for swing in swings[-12:]:
@@ -718,11 +743,12 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
             "text": "H" if swing["kind"] == "high" else "L",
         })
     if pattern and pattern_time:
+        bullish = pattern in _BULL_READ or (pattern == "break and retest" and signal is not None and signal.side == "LONG")
         markers.append({
             "time": pattern_time,
-            "position": "belowBar" if "bull" in pattern or pattern in {"hammer", "morning star", "inside bar break up", "doji confirmation up", "strong bullish candle"} else "aboveBar",
-            "color": "#3dd68c" if pattern in {"bullish engulfing", "hammer", "morning star", "inside bar break up", "doji confirmation up", "strong bullish candle"} else "#ff6b7a",
-            "shape": "arrowUp" if pattern in {"bullish engulfing", "hammer", "morning star", "inside bar break up", "doji confirmation up", "strong bullish candle"} else "arrowDown",
+            "position": "belowBar" if bullish else "aboveBar",
+            "color": "#3dd68c" if bullish else "#ff6b7a",
+            "shape": "arrowUp" if bullish else "arrowDown",
             "text": pattern,
         })
     plan = None
