@@ -186,7 +186,7 @@ def test_fib_stop_uses_786_until_price_is_past_it():
     assert name == "0.786"
     assert stop < 102.14
     stop, name = fib_stop("LONG", 101.2, fib, 100.8)
-    assert name == "1.0"
+    assert name == "swing low"
     assert stop < 100.0
 
 
@@ -203,6 +203,9 @@ def test_fib_target_is_the_swing_high_then_the_extension():
     take, name = fib_take("SHORT", 106.0, 108.0, fib)
     assert name == "swing low"
     assert take == 100.0
+    take, name = fib_take("LONG", 111.4, 110.6, fib)
+    assert name in {"1.272", "1.618", "2.0", "2.618"}
+    assert take > 111.4
 
 
 def test_fib_stop_follows_the_swing_that_matches_the_trade():
@@ -212,10 +215,16 @@ def test_fib_stop_follows_the_swing_that_matches_the_trade():
     stop, name = fib_stop("LONG", 101.2, down, 100.8)
     assert name == "swing low"
     assert stop < 100.0
+    stop, name = fib_stop("LONG", 108.4, down, 108.0)
+    assert name == "0.786"
+    assert stop < 107.86
     up = fibonacci([{"price": 110.0, "index": 20}], [{"price": 100.0, "index": 10}])
     stop, name = fib_stop("SHORT", 108.8, up, 109.2)
     assert name == "swing high"
     assert stop > 110.0
+    stop, name = fib_stop("SHORT", 101.6, up, 102.0)
+    assert name == "0.786"
+    assert stop > 102.14
 
 
 def test_forming_hammer_does_not_enter_before_the_candle_closes():

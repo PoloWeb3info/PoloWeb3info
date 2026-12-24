@@ -182,7 +182,7 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
   }
   if (trendSeries) trendSeries.setData(ov.trendline || []);
   (ov.fib && ov.fib.levels || []).forEach((level) => {
-    if (![0.382, 0.5, 0.618, 0.786, 1.272].includes(level.ratio)) return;
+    if (![0.382, 0.5, 0.618, 0.786, 1.272, 1.618].includes(level.ratio)) return;
     addPriceLine(level.price, "#e8b86d", "Fib " + level.ratio, level.ratio === 0.5 || level.ratio === 0.618);
   });
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);

@@ -375,7 +375,7 @@ def _next_target(side: str, entry: float, stop: float, highs: list[dict], lows: 
     return None
 
 
-FIB_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.272)
+FIB_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.272, 1.618)
 
 
 def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
@@ -405,53 +405,52 @@ def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
 
 def fib_stop(side: str, entry: float, fib: dict, candle_extreme: float) -> tuple[float, str]:
     """Long stop sits beyond fib 0.786, or beyond the swing low if price is already past it."""
-    if not fib.get("levels") or entry <= 0:
+    if not fib.get("levels") or entry <= 0 or not fib.get("high") or not fib.get("low"):
         return 0.0, ""
-    direction = fib.get("direction") or ""
     deep = _fib_price(fib, 0.786)
     if side == "LONG":
-        # Up swing: 1.0 is the low. Down swing: 0.0 is the low.
-        swing_low = _fib_price(fib, 1.0) if direction != "down" else _fib_price(fib, 0.0)
-        if swing_low <= 0 or entry <= swing_low:
+        swing_low = float(fib["low"])
+        if swing_low <= 0 or entry <= swing_low or deep <= 0:
             return 0.0, ""
-        if direction == "down":
-            level, name = swing_low, "swing low"
+        if entry > deep:
+            level, name = deep, "0.786"
         else:
-            level, name = (deep, "0.786") if entry > deep else (swing_low, "1.0")
+            level, name = swing_low, "swing low"
         stop = min(level, candle_extreme) * (1 - BUFFER)
         return (stop, name) if 0 < stop < entry else (0.0, "")
-    swing_high = _fib_price(fib, 1.0) if direction != "up" else _fib_price(fib, 0.0)
-    if swing_high <= 0 or entry >= swing_high:
+    swing_high = float(fib["high"])
+    if swing_high <= 0 or entry >= swing_high or deep <= 0:
         return 0.0, ""
-    if direction == "up":
-        level, name = swing_high, "swing high"
+    if entry < deep:
+        level, name = deep, "0.786"
     else:
-        level, name = (deep, "0.786") if entry < deep else (swing_high, "1.0")
+        level, name = swing_high, "swing high"
     stop = max(level, candle_extreme) * (1 + BUFFER)
     return (stop, name) if stop > entry else (0.0, "")
 
 
 def fib_take(side: str, entry: float, stop: float, fib: dict) -> tuple[float | None, str]:
-    """Long targets the swing high. If price is already there, target the 1.272 extension."""
+    """Long targets the swing high. If price is already there, keep going on fib extensions."""
     risk = abs(entry - stop)
     if not fib.get("levels") or risk <= 0 or not fib.get("high") or not fib.get("low"):
         return None, ""
     span = float(fib["high"]) - float(fib["low"])
+    extensions = ((0.272, "1.272"), (0.618, "1.618"), (1.0, "2.0"), (1.618, "2.618"))
     if side == "LONG":
         swing = float(fib["high"])
-        if swing - entry >= risk:
+        if swing > entry and swing - entry >= risk:
             return swing, "swing high"
-        for extra, name in ((0.272, "1.272"), (0.618, "1.618")):
+        for extra, name in extensions:
             extension = swing + span * extra
-            if extension - entry >= risk:
+            if extension > entry and extension - entry >= risk:
                 return extension, name
         return None, ""
     swing = float(fib["low"])
-    if entry - swing >= risk:
+    if swing < entry and entry - swing >= risk:
         return swing, "swing low"
-    for extra, name in ((0.272, "1.272"), (0.618, "1.618")):
+    for extra, name in extensions:
         extension = swing - span * extra
-        if extension > 0 and entry - extension >= risk:
+        if extension > 0 and extension < entry and entry - extension >= risk:
             return extension, name
     return None, ""
 
@@ -642,8 +641,9 @@ def analyze(
 
     rr = round(abs(take - live) / abs(live - stop), 2)
     level_name = "support" if side == "LONG" else "resistance"
-    stop_label = f"fib {fib_name}" if fib_name in {"0.786", "1.0"} else fib_name
-    reason = f"{side} · {trend} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond {stop_label} · TP {take_name}"
+    stop_label = f"fib {fib_name}" if fib_name else "swing"
+    take_label = take_name if take_name == "next level" else f"fib {take_name}"
+    reason = f"{side} · {trend} · 1h {trend_1h} · {pattern} at {level_name} · SL beyond {stop_label} · TP {take_label}"
     return Signal(
         symbol=symbol,
         side=side,
