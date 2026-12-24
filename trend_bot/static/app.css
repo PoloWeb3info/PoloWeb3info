@@ -232,6 +232,7 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 td.short, td.long { font-variant-numeric: tabular-nums; }
 #sigHead th { white-space: nowrap; }
 .table-wrap td:last-child { max-width: 420px; }
+.scan-now { white-space: nowrap; font-weight: 700; }
 #openPnl.long, #posPnl.long { color: var(--green); }
 #openPnl.short, #posPnl.short { color: var(--red); }
 #tab-positions h2 { margin: 0 0 12px; font-size: 18px; }

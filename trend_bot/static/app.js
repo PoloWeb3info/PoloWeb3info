@@ -41,7 +41,8 @@ function money(n) {
 function pnlMoney(n) {
   const v = Number(n || 0);
   const sign = v > 0 ? "+" : v < 0 ? "-" : "";
-  return sign + "$" + Math.abs(v).toFixed(3);
+  const digits = Math.abs(v) > 0 && Math.abs(v) < 0.01 ? 4 : 3;
+  return sign + "$" + Math.abs(v).toFixed(digits);
 }
 
 function pnlClass(n) {
@@ -77,9 +78,13 @@ function signalKind(s, held) {
 function scanNow(held, signal) {
   const side = String((signal && signal.side) || "WAIT");
   const reason = String((signal && signal.reason) || "");
-  if (side === held.side) return "Scan still " + held.side;
-  if (side === "LONG" || side === "SHORT") return "Scan " + side + (reason ? " · " + reason : "");
-  return reason ? "Scan WAIT · " + reason : "Scan WAIT";
+  if (side === held.side) return "Still " + held.side;
+  if (side === "LONG" || side === "SHORT") return side;
+  if (reason.indexOf("1h structure") >= 0) return "WAIT · 1h blocks";
+  if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
+  if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
+  if (reason.indexOf("left ") >= 0) return "WAIT · left the level";
+  return "WAIT";
 }
 
 function setSignalHead(live) {
@@ -182,8 +187,9 @@ function nearPrice(a, b) {
 function drawChartAnalysis(overlays, sig, pos, bars) {
   clearPriceLines();
   const ov = overlays || {};
-  addPriceLine(ov.support, "#6ea8ff", "Support");
-  addPriceLine(ov.resistance, "#f0c14b", "Resistance");
+  const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
+  addPriceLine(ov.support, "#6ea8ff", "Support", !plan);
+  addPriceLine(ov.resistance, "#f0c14b", "Resistance", !plan);
   if (!nearPrice(ov.day_high, ov.resistance) && !nearPrice(ov.day_high, ov.support)) {
     addPriceLine(ov.day_high, "#94a3b8", "Day high", false);
   }
@@ -197,7 +203,6 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
     addPriceLine(ov.prev_low, "#38bdf8", "Prev day low", false);
   }
   if (trendSeries) trendSeries.setData(ov.trendline || []);
-  const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   if (plan) {
     addPriceLine(plan.entry, "#e8eefc", "Entry");
     addPriceLine(plan.stop, "#ff6b7a", "SL");
@@ -254,10 +259,12 @@ async function loadChart(symbol, fit) {
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     const reason = sig.reason || viewTf;
-    const head = reason.startsWith(sig.side || "") ? reason : ((sig.side || "WAIT") + " · " + reason);
-    $("chartSig").textContent = head + " · " + viewTf + " · live 1s";
-    $("chartSig").className = sig.old_signal ? "old-why" : "muted";
     const pos = data.position;
+    const head = pos
+      ? "Open " + pos.side + " · scan " + (sig.side || "WAIT")
+      : (reason.startsWith(sig.side || "") ? reason : ((sig.side || "WAIT") + " · " + reason));
+    $("chartSig").textContent = head + " · " + viewTf + " · live 1s";
+    $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
     drawChartAnalysis(ov, sig, pos, bars);
     const trend = ov.trend || sig.trend_15m || "—";
@@ -370,8 +377,9 @@ function render(state) {
       tr.children[6].className = pnlClass(held.unrealized);
       tr.children[6].textContent = pnlMoney(held.unrealized);
       const scanSide = String(s.side || "WAIT");
-      tr.children[7].className = scanSide === held.side ? "muted" : sideClass(scanSide);
+      tr.children[7].className = "scan-now " + (scanSide === held.side ? "muted" : sideClass(scanSide));
       tr.children[7].textContent = scanNow(held, s);
+      tr.children[7].title = s.reason || "";
       return;
     }
     const pct = Number(s.change_pct || 0);
