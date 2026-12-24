@@ -447,6 +447,19 @@ def test_open_trade_resets_stop_and_target_from_fill(tmp_path):
     assert ("TAKE_PROFIT_MARKET", 101.20) in client.protect
 
 
+def test_long_entry_needs_the_close_back_above_support():
+    from trend_bot.strategy import _tagged_support, _tagged_resistance
+
+    held = _bar(1000, 99.2, 99.3, 98.9, 99.1)
+    slipped = _bar(1000, 99.2, 99.3, 98.9, 98.95)
+    assert _tagged_support(held, 99.0) is True
+    assert _tagged_support(slipped, 99.0) is False
+    rejected = _bar(1000, 100.8, 101.1, 100.7, 100.9)
+    pushed = _bar(1000, 100.8, 101.1, 100.7, 101.05)
+    assert _tagged_resistance(rejected, 101.0) is True
+    assert _tagged_resistance(pushed, 101.0) is False
+
+
 def test_paper_book_hits_take_profit_near_two_r(tmp_path):
     book = PaperBook(tmp_path / "paper.json", capital=300, risk_pct=0.5, leverage=3)
     opened = book.open_trade(
@@ -728,18 +741,20 @@ def test_opposite_signal_closes_now_and_wait_is_not_a_change():
     assert should_reverse("SHORT", "WAIT") is False
     assert should_reverse("LONG", "WAIT") is False
     assert should_leave("SHORT", "WAIT") is False
-    assert should_close_move("LONG", close=98.9, support=99.0) is True
+    assert should_close_move("LONG", close=98.9, support=99.0) is False
+    assert should_close_move("LONG", close=98.7, support=99.0) is True
     assert should_close_move("LONG", close=99.2, support=99.0) is False
     assert should_close_move("LONG", broke_low=True) is True
     assert should_close_move("LONG", close=101.0, resistance=100.0, broke_high=True) is False
-    assert should_close_move("SHORT", close=100.2, resistance=100.0) is True
+    assert should_close_move("SHORT", close=100.2, resistance=100.0) is False
+    assert should_close_move("SHORT", close=100.3, resistance=100.0) is True
     assert should_close_move("SHORT", close=99.8, resistance=100.0) is False
     assert should_close_move("SHORT", broke_high=True) is True
     assert should_close_move("SHORT", close=98.0, support=99.0, broke_low=True) is False
     assert close_reason("LONG", "SHORT") == "SIGNAL"
-    assert close_reason("LONG", "WAIT", close=98.9, support=99.0) == "MOVE"
-    assert close_reason("LONG", "WAIT", close=99.2, support=99.0) == ""
-    assert close_reason("SHORT", "WAIT", close=100.2, resistance=100.0) == "MOVE"
+    assert close_reason("LONG", "WAIT", close=98.7, support=99.0) == "MOVE"
+    assert close_reason("LONG", "WAIT", close=98.9, support=99.0) == ""
+    assert close_reason("SHORT", "WAIT", close=100.3, resistance=100.0) == "MOVE"
     assert flip_ready(1000, 1000) is True
     assert flip_ready(0, 2000) is False
 

@@ -710,11 +710,13 @@ def _turned_at_low(closed: list[dict], span: int = 1) -> bool:
 
 
 def _tagged_support(bar: dict, support: float) -> bool:
-    return _px(bar, "low") <= support * (1 + NEAR) and _px(bar, "close") >= support * (1 - NEAR)
+    """The wick may reach support. The close must finish back at or above it."""
+    return _px(bar, "low") <= support * (1 + NEAR) and _px(bar, "close") >= support
 
 
 def _tagged_resistance(bar: dict, resistance: float) -> bool:
-    return _px(bar, "high") >= resistance * (1 - NEAR) and _px(bar, "close") <= resistance * (1 + NEAR)
+    """The wick may reach resistance. The close must finish back at or below it."""
+    return _px(bar, "high") >= resistance * (1 - NEAR) and _px(bar, "close") <= resistance
 
 
 def _next_target(side: str, entry: float, stop: float, highs: list[dict], lows: list[dict], day_high: float, day_low: float) -> float | None:

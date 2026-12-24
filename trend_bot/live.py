@@ -398,6 +398,8 @@ class LiveBook:
             "pattern": signal.get("pattern") or "",
             "pattern_time": int(signal.get("pattern_time") or 0),
             "pattern_tf": signal.get("pattern_tf") or "15m",
+            "support": float(signal.get("support") or 0),
+            "resistance": float(signal.get("resistance") or 0),
             "live": True,
         }
         with self.lock:

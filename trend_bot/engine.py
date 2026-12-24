@@ -10,7 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import _read, analyze, chart_overlays
+from trend_bot.strategy import NEAR, _read, analyze, chart_overlays
 
 _ENTRY_PATTERNS = (
     "morning doji star",
@@ -62,11 +62,11 @@ def should_close_move(
     broke_low: bool = False,
     broke_high: bool = False,
 ) -> bool:
-    """A closed 15m close through support or resistance is a movement change. A wick alone is not."""
+    """A close inside the level's noise band is still at the level. A wick alone is not a break."""
     if held == "LONG":
-        return bool(broke_low or (support and close and close < support))
+        return bool(broke_low or (support and close and close < support * (1 - NEAR)))
     if held == "SHORT":
-        return bool(broke_high or (resistance and close and close > resistance))
+        return bool(broke_high or (resistance and close and close > resistance * (1 + NEAR)))
     return False
 
 
@@ -278,8 +278,8 @@ class Engine:
                     pos.get("side"),
                     side,
                     float(s.get("closed_close") or 0),
-                    float(s.get("support") or 0),
-                    float(s.get("resistance") or 0),
+                    float(pos.get("support") or s.get("support") or 0),
+                    float(pos.get("resistance") or s.get("resistance") or 0),
                     bool(s.get("broke_low")),
                     bool(s.get("broke_high")),
                 )
