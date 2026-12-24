@@ -1,8 +1,8 @@
 """Daily VWAP cross on the last closed 15m candle.
 
 The 15m close must finish at least 0.10% beyond VWAP. A forming candle is ignored.
-The same closed candle must also have a Stochastic cross: %K 15, smooth 4, %D 4.
-Long needs smoothed %K to cross above %D. Short needs the opposite cross.
+The same closed candle must also agree with the Supertrend and EMA analysis:
+15m Supertrend, price and EMA50 versus EMA200, 1h EMA50, and an EMA21 pullback or breakout.
 Stop uses 15m ATR, 1.5 times, target 1R.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trend_bot.indicators import atr, stochastic
+from trend_bot.indicators import atr, ema, supertrend
 
 RR = 1.0
 MIN_SL_PCT = 0.0035
@@ -175,9 +175,9 @@ def _cross_signal(symbol: str, bars: list[dict], price: float, atr_v: float | No
         return _wait(symbol, "Stop wider than 1.25% — skip", price, float(vwap_now), float(atr_v))
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 15m close · Stoch cross · target 1R"
+        "Daily VWAP cross up · 15m close · EMA analysis · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 15m close · Stoch cross · target 1R"
+        else "Daily VWAP cross down · 15m close · EMA analysis · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -212,19 +212,75 @@ def with_live_price(bars: list[dict], price: float) -> list[dict]:
     return out
 
 
-def stoch_cross(bars: list[dict], side: str) -> bool:
-    """True when the last closed bar has the Stochastic cross for this side."""
-    if len(bars) < 22 or side not in {"LONG", "SHORT"}:
-        return False
-    high = [float(b["high"]) for b in bars]
-    low = [float(b["low"]) for b in bars]
-    close = [float(b["close"]) for b in bars]
-    k, d = stochastic(high, low, close, 15, 4, 4)
-    if k[-1] is None or d[-1] is None or k[-2] is None or d[-2] is None:
-        return False
-    if side == "LONG":
-        return k[-2] <= d[-2] and k[-1] > d[-1]
-    return k[-2] >= d[-2] and k[-1] < d[-1]
+def ema_setup(bars_15m: list[dict], bars_1h: list[dict]) -> dict:
+    """Previous Supertrend + EMA analysis on closed candles. side is LONG, SHORT, or None."""
+    empty = {
+        "side": None,
+        "reason": "EMA analysis is not ready",
+        "trend_15m": "—",
+        "trend_1h": "—",
+        "supertrend": 0.0,
+        "ema21": 0.0,
+        "ema50": 0.0,
+        "ema200": 0.0,
+    }
+    if len(bars_15m) < 210 or len(bars_1h) < 55:
+        return empty
+    high = [float(b["high"]) for b in bars_15m]
+    low = [float(b["low"]) for b in bars_15m]
+    close = [float(b["close"]) for b in bars_15m]
+    close_1h = [float(b["close"]) for b in bars_1h]
+    e21 = ema(close, 21)
+    e50 = ema(close, 50)
+    e200 = ema(close, 200)
+    e50_1h = ema(close_1h, 50)
+    atrs = atr(high, low, close, 14)
+    st_line, st_dir = supertrend(high, low, close, 10, 3.0)
+    i = len(close) - 1
+    j = len(close_1h) - 1
+    needed = [e21[i], e50[i], e200[i], atrs[i], st_line[i], e50_1h[j]]
+    if any(v is None for v in needed) or st_dir[i] == 0:
+        return empty
+    price = close[i]
+    ema21_v = float(e21[i])
+    ema50_v = float(e50[i])
+    ema200_v = float(e200[i])
+    atr_v = float(atrs[i])
+    trend_1h = "UP" if close_1h[j] > float(e50_1h[j]) else "DOWN"
+    trend_15m = "UP" if st_dir[i] == 1 else "DOWN"
+    out = {
+        "side": None,
+        "reason": "Trend not aligned (15m Supertrend + EMA + 1h EMA50)",
+        "trend_15m": trend_15m,
+        "trend_1h": trend_1h,
+        "supertrend": float(st_line[i]),
+        "ema21": ema21_v,
+        "ema50": ema50_v,
+        "ema200": ema200_v,
+    }
+    long_ok = st_dir[i] == 1 and price > ema200_v and ema50_v > ema200_v and trend_1h == "UP"
+    short_ok = st_dir[i] == -1 and price < ema200_v and ema50_v < ema200_v and trend_1h == "DOWN"
+    if not long_ok and not short_ok:
+        return out
+    window = range(max(0, i - 2), i + 1)
+    if long_ok:
+        touched = any(low[k] <= ema21_v * 1.002 for k in window)
+        pullback = touched and price >= ema21_v
+        prior_high = max(high[k] for k in range(max(0, i - 20), i)) if i > 0 else price
+        breakout = i >= 20 and price > prior_high and price >= ema21_v
+        if pullback or breakout:
+            out["side"] = "LONG"
+            out["reason"] = "Supertrend UP + EMA21 pullback or breakout"
+        else:
+            out["reason"] = "Uptrend aligned, waiting for EMA21 pullback"
+        return out
+    touched = any(high[k] >= ema21_v * 0.998 for k in window)
+    if touched and price <= ema21_v:
+        out["side"] = "SHORT"
+        out["reason"] = "Supertrend DOWN + EMA21 bounce"
+    else:
+        out["reason"] = "Downtrend aligned, waiting for EMA21 bounce"
+    return out
 
 
 def _still_beyond(side: str, price: float, vwap: float | None) -> bool:
@@ -237,15 +293,15 @@ def _still_beyond(side: str, price: float, vwap: float | None) -> bool:
     return price < vwap
 
 
-def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: float) -> Signal:
+def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: float, setup: dict) -> Signal:
     levels = _levels(price, atr_v, side)
     if not levels:
         return _wait(symbol, "Stop wider than 1.25% — skip", price, vwap, atr_v)
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 15m close · Stoch cross · target 1R"
+        "Daily VWAP cross up · 15m close · EMA analysis · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 15m close · Stoch cross · target 1R"
+        else "Daily VWAP cross down · 15m close · EMA analysis · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -256,12 +312,12 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
         take=take,
         sl_pct=sl_pct,
         rr=RR,
-        trend_15m="UP" if side == "LONG" else "DOWN",
-        trend_1h="—",
-        supertrend=0.0,
-        ema21=0.0,
-        ema50=0.0,
-        ema200=0.0,
+        trend_15m=str(setup.get("trend_15m") or ("UP" if side == "LONG" else "DOWN")),
+        trend_1h=str(setup.get("trend_1h") or "—"),
+        supertrend=float(setup.get("supertrend") or 0),
+        ema21=float(setup.get("ema21") or 0),
+        ema50=float(setup.get("ema50") or 0),
+        ema200=float(setup.get("ema200") or 0),
         atr=atr_v,
         vwap=vwap,
     )
@@ -271,14 +327,16 @@ def analyze(
     symbol: str,
     bars_15m: list[dict],
     current_price: float | None = None,
+    bars_1h: list[dict] | None = None,
 ) -> Signal:
     """Enter only after a 15m candle closes at least 0.10% beyond daily VWAP."""
-    if len(bars_15m) < 41:
+    if len(bars_15m) < 211:
         return _wait(symbol, "Not enough candles yet")
 
     forming = bars_15m[-1]
     closed = bars_15m[:-1]
-    if len(closed) < 40:
+    closed_1h = (bars_1h or [])[:-1]
+    if len(closed) < 210:
         return _wait(symbol, "Waiting for a closed 15m candle")
 
     atr_v = _atr_value(closed)
@@ -295,15 +353,23 @@ def analyze(
         )
         if _still_beyond(side, live_price, float(vwap_now)):
             if done.side in {"LONG", "SHORT"}:
-                if not stoch_cross(closed, done.side):
-                    return _wait(
+                setup = ema_setup(closed, closed_1h)
+                if setup.get("side") != done.side:
+                    waited = _wait(
                         symbol,
-                        "15m VWAP close, but Stochastic %K did not cross %D on that candle.",
+                        "15m VWAP close, but EMA analysis is not on the same side. " + str(setup.get("reason") or ""),
                         live_price,
                         float(vwap_now),
                         float(atr_v),
                     )
-                return _from_current(symbol, done.side, live_price, float(atr_v), float(vwap_now))
+                    waited.trend_15m = str(setup.get("trend_15m") or waited.trend_15m)
+                    waited.trend_1h = str(setup.get("trend_1h") or "—")
+                    waited.supertrend = float(setup.get("supertrend") or 0)
+                    waited.ema21 = float(setup.get("ema21") or 0)
+                    waited.ema50 = float(setup.get("ema50") or 0)
+                    waited.ema200 = float(setup.get("ema200") or 0)
+                    return waited
+                return _from_current(symbol, done.side, live_price, float(atr_v), float(vwap_now), setup)
             if "1.25%" in done.reason:
                 return _wait(symbol, done.reason, live_price, float(vwap_now), float(atr_v))
         if done.side in {"LONG", "SHORT"} or "1.25%" in done.reason or "under 0.10%" in done.reason:
@@ -325,25 +391,28 @@ def analyze(
     return _wait(symbol, "Waiting for a 15m close across daily VWAP.", live_price, vwap_show)
 
 
-def chart_overlays(bars: list[dict]) -> dict:
-    empty = {"vwap": [], "stoch_k": [], "stoch_d": [], "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
-    if len(bars) < 2:
-        return empty
-    times = [int(b["time"]) for b in bars]
-    values = session_vwap(bars)
-    vwap = []
+def _series(times: list[int], values: list[float | None]) -> list[dict]:
+    out = []
     for stamp, value in zip(times, values):
         if value is None:
             continue
-        vwap.append({"time": stamp, "value": round(float(value), 8)})
+        out.append({"time": stamp, "value": round(float(value), 8)})
+    return out
+
+
+def chart_overlays(bars: list[dict]) -> dict:
+    empty = {"vwap": [], "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
+    if len(bars) < 2:
+        return empty
+    times = [int(b["time"]) for b in bars]
     high = [float(b["high"]) for b in bars]
     low = [float(b["low"]) for b in bars]
     close = [float(b["close"]) for b in bars]
-    k_vals, d_vals = stochastic(high, low, close, 15, 4, 4)
-    stoch_k, stoch_d = [], []
-    for stamp, k_val, d_val in zip(times, k_vals, d_vals):
-        if k_val is not None:
-            stoch_k.append({"time": stamp, "value": round(float(k_val), 4)})
-        if d_val is not None:
-            stoch_d.append({"time": stamp, "value": round(float(d_val), 4)})
-    return {"vwap": vwap, "stoch_k": stoch_k, "stoch_d": stoch_d, "ema21": [], "ema50": [], "ema200": [], "supertrend": []}
+    st_line, _ = supertrend(high, low, close, 10, 3.0)
+    return {
+        "vwap": _series(times, session_vwap(bars)),
+        "ema21": _series(times, ema(close, 21)),
+        "ema50": _series(times, ema(close, 50)),
+        "ema200": _series(times, ema(close, 200)),
+        "supertrend": _series(times, st_line),
+    }

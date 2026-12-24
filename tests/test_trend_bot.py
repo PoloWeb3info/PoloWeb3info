@@ -22,44 +22,18 @@ def _trend_bars(n, start, step, t0=1_700_000_000, dt=900):
     return bars
 
 
-def test_chart_overlays_include_stochastic_lines():
+def test_chart_overlays_include_ema_and_supertrend():
     from trend_bot.strategy import chart_overlays
 
     bars = _vwap_cross_bars("up")
     ov = chart_overlays(bars)
     assert ov["vwap"]
-    assert ov["stoch_k"]
-    assert ov["stoch_d"]
-    assert ov["stoch_k"][-1]["time"] == bars[-1]["time"]
-    assert 0 <= ov["stoch_k"][-1]["value"] <= 100
-    assert 0 <= ov["stoch_d"][-1]["value"] <= 100
-
-
-def test_stochastic_cross_uses_smoothed_k_and_d():
-    from trend_bot.indicators import stochastic
-    from trend_bot.strategy import stoch_cross
-
-    # A drop, then a sharp rise, should make smoothed %K cross above %D.
-    bars = []
-    px = 100.0
-    for i in range(30):
-        px -= 0.4
-        bars.append({"high": px + 0.2, "low": px - 0.2, "close": px})
-    for i in range(6):
-        px += 1.5
-        bars.append({"high": px + 0.2, "low": px - 0.2, "close": px})
-    high = [b["high"] for b in bars]
-    low = [b["low"] for b in bars]
-    close = [b["close"] for b in bars]
-    k, d = stochastic(high, low, close, 15, 4, 4)
-    assert k[-1] is not None and d[-1] is not None
-    assert any(
-        k[i - 1] is not None and d[i - 1] is not None and k[i] is not None and d[i] is not None
-        and k[i - 1] <= d[i - 1] and k[i] > d[i]
-        for i in range(1, len(bars))
-    )
-    # The helper only accepts a cross on the last bar.
-    assert stoch_cross(bars, "SHORT") is False
+    assert ov["ema21"]
+    assert ov["ema50"]
+    assert ov["ema200"]
+    assert ov["supertrend"]
+    assert "stoch_k" not in ov
+    assert ov["ema21"][-1]["time"] == bars[-1]["time"]
 
 
 def test_ema_and_supertrend_follow_uptrend():
@@ -83,48 +57,84 @@ def test_rr_target_is_one():
     assert RR == 1.0
 
 
+def _hour_bars(direction="up"):
+    t0 = 1_700_000_000 - (1_700_000_000 % 86400)
+    bars = []
+    px = 80.0 if direction == "up" else 140.0
+    step = 0.35 if direction == "up" else -0.35
+    for i in range(60):
+        o = px
+        c = px + step
+        bars.append({
+            "time": t0 + i * 3600,
+            "open": o,
+            "high": max(o, c) + 0.05,
+            "low": min(o, c) - 0.05,
+            "close": c,
+            "volume": 40,
+        })
+        px = c
+    return bars
+
+
 def _vwap_cross_bars(direction="up"):
-    # 40 closed 15m bars on one UTC day, plus a forming candle that analyze drops.
+    # Enough closed 15m bars for EMA200. Price trends, dips through VWAP, then the
+    # last closed candle crosses back and tags EMA21.
     t0 = 1_700_000_000 - (1_700_000_000 % 86400)
     bars = []
     px = 100.0
-    for i in range(41):
-        drift = -0.04 if direction == "up" else 0.04
+    drift = 0.08 if direction == "up" else -0.08
+    for i in range(230):
         o = px
         c = px + drift
         bars.append({
             "time": t0 + i * 900,
             "open": o,
-            "high": max(o, c) + 0.05,
-            "low": min(o, c) - 0.05,
+            "high": max(o, c) + 0.04,
+            "low": min(o, c) - 0.04,
             "close": c,
             "volume": 10,
         })
         px = c
-    # Last closed 15m candle, index -2, crosses VWAP. Forming candle stays quiet.
+    # The candle before the signal closes through VWAP. The signal candle crosses back.
     if direction == "up":
-        bars[-2]["close"] = bars[-2]["open"] + 1.6
-        bars[-2]["high"] = bars[-2]["close"] + 0.05
-        bars[-2]["low"] = bars[-2]["open"] - 0.05
+        bars[-3]["close"] = bars[-4]["close"] - 2.4
+        bars[-3]["open"] = bars[-4]["close"]
+        bars[-3]["high"] = bars[-3]["open"] + 0.02
+        bars[-3]["low"] = bars[-3]["close"] - 0.02
+        bars[-2]["open"] = bars[-3]["close"]
+        bars[-2]["close"] = bars[-4]["close"] + 0.4
+        bars[-2]["high"] = bars[-2]["close"] + 0.04
+        bars[-2]["low"] = bars[-3]["close"] - 0.02
     else:
-        bars[-2]["close"] = bars[-2]["open"] - 1.6
-        bars[-2]["low"] = bars[-2]["close"] - 0.05
-        bars[-2]["high"] = bars[-2]["open"] + 0.05
+        bars[-3]["close"] = bars[-4]["close"] + 2.4
+        bars[-3]["open"] = bars[-4]["close"]
+        bars[-3]["high"] = bars[-3]["close"] + 0.02
+        bars[-3]["low"] = bars[-3]["open"] - 0.02
+        bars[-2]["open"] = bars[-3]["close"]
+        bars[-2]["close"] = bars[-4]["close"] - 0.4
+        bars[-2]["low"] = bars[-2]["close"] - 0.04
+        bars[-2]["high"] = bars[-3]["close"] + 0.02
     bars[-1]["close"] = bars[-2]["close"]
     bars[-1]["open"] = bars[-2]["close"]
-    bars[-1]["high"] = bars[-1]["close"] + 0.1
-    bars[-1]["low"] = bars[-1]["close"] - 0.1
+    bars[-1]["high"] = bars[-1]["close"] + 0.05
+    bars[-1]["low"] = bars[-1]["close"] - 0.05
     return bars
 
 
+def _analyze(direction, bars=None, price=None):
+    bars = bars if bars is not None else _vwap_cross_bars(direction)
+    return analyze("BTCUSDT", bars, price, _hour_bars(direction))
+
+
 def test_vwap_cross_sets_one_r_target():
-    long_sig = analyze("BTCUSDT", _vwap_cross_bars("up"))
+    long_sig = _analyze("up")
     assert long_sig.side == "LONG"
     assert "VWAP" in long_sig.reason
     assert long_sig.rr == 1.0
     assert abs((long_sig.take - long_sig.entry) - (long_sig.entry - long_sig.stop)) < 1e-9
 
-    short_sig = analyze("BTCUSDT", _vwap_cross_bars("down"))
+    short_sig = _analyze("down")
     assert short_sig.side == "SHORT"
     assert short_sig.rr == 1.0
     assert abs((short_sig.entry - short_sig.take) - (short_sig.stop - short_sig.entry)) < 1e-9
@@ -140,7 +150,7 @@ def test_tiny_vwap_cross_is_ignored():
     bars[-1]["close"] = bars[-2]["close"]
     bars[-1]["high"] = bars[-1]["close"] + 0.01
     bars[-1]["low"] = bars[-1]["close"] - 0.01
-    sig = analyze("BTCUSDT", bars)
+    sig = _analyze("up", bars)
     assert sig.side == "WAIT"
 
 
@@ -154,7 +164,7 @@ def test_forming_15m_candle_does_not_enter_before_close():
     bars[-1]["close"] = bars[-2]["close"] + 1.6
     bars[-1]["high"] = bars[-1]["close"] + 0.05
     bars[-1]["low"] = bars[-1]["open"] - 0.02
-    sig = analyze("BTCUSDT", bars)
+    sig = _analyze("up", bars)
     assert sig.side == "WAIT"
 
 
@@ -168,7 +178,7 @@ def test_closed_cross_does_not_enter_after_price_reverses():
     bars[-1]["close"] = vwap * 0.9995
     bars[-1]["low"] = bars[-1]["close"] - 0.01
     bars[-1]["high"] = bars[-2]["close"]
-    sig = analyze("BTCUSDT", bars)
+    sig = _analyze("up", bars)
     assert sig.side == "WAIT"
 
 
@@ -176,29 +186,17 @@ def test_closed_cross_still_enters_while_price_holds():
     bars = _vwap_cross_bars("up")
     bars[-1]["close"] = bars[-2]["close"] + 0.2
     bars[-1]["high"] = bars[-1]["close"] + 0.05
-    sig = analyze("BTCUSDT", bars)
+    sig = _analyze("up", bars)
     assert sig.side == "LONG"
     assert "15m close" in sig.reason
+    assert "EMA" in sig.reason
 
 
-def test_vwap_cross_waits_without_stochastic_cross():
+def test_vwap_cross_waits_when_ema_analysis_disagrees():
     bars = _vwap_cross_bars("up")
-    # The rise starts early, so the VWAP cross candle is not the Stochastic cross.
-    for i in range(-7, -2):
-        bars[i]["close"] = bars[i]["open"] + 0.8
-        bars[i]["high"] = bars[i]["close"] + 0.05
-        bars[i]["low"] = bars[i]["open"] - 0.05
-    bars[-2]["open"] = bars[-3]["close"]
-    bars[-2]["close"] = bars[-2]["open"] + 1.6
-    bars[-2]["high"] = bars[-2]["close"] + 0.05
-    bars[-2]["low"] = bars[-2]["open"] - 0.05
-    bars[-1]["open"] = bars[-2]["close"]
-    bars[-1]["close"] = bars[-2]["close"]
-    bars[-1]["high"] = bars[-1]["close"] + 0.1
-    bars[-1]["low"] = bars[-1]["close"] - 0.1
-    sig = analyze("BTCUSDT", bars)
+    sig = analyze("BTCUSDT", bars, None, _hour_bars("down"))
     assert sig.side == "WAIT"
-    assert "Stochastic" in sig.reason
+    assert "EMA" in sig.reason
 
 
 def test_15m_close_skips_if_price_already_reversed():
@@ -206,7 +204,7 @@ def test_15m_close_skips_if_price_already_reversed():
 
     bars = _vwap_cross_bars("up")
     vwap = session_vwap(bars)[-1]
-    sig = analyze("BTCUSDT", bars, current_price=vwap * 0.9995)
+    sig = analyze("BTCUSDT", bars, vwap * 0.9995, _hour_bars("up"))
     assert sig.side == "WAIT"
 
 
@@ -228,7 +226,7 @@ def test_wide_vwap_stop_is_skipped():
     for bar in bars:
         bar["high"] = bar["close"] + 8
         bar["low"] = bar["close"] - 8
-    sig = analyze("BTCUSDT", bars)
+    sig = _analyze("up", bars)
     assert sig.side == "WAIT"
     assert "1.25%" in sig.reason
 

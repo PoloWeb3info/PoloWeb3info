@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries, stSeries, emaSeries, ema50Series, ema200Series, stochKSeries, stochDSeries;
+let chart, candleSeries, stSeries, spSeries, emaSeries, ema50Series, ema200Series;
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -120,22 +120,11 @@ function ensureChart() {
   });
   const quiet = { priceLineVisible: false, lastValueVisible: false };
   stSeries = chart.addLineSeries({ color: "#f0c14b", lineWidth: 2, ...quiet });
+  spSeries = chart.addLineSeries({ color: "#fb7185", lineWidth: 1, ...quiet });
   emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1, ...quiet });
   ema50Series = chart.addLineSeries({ color: "#c084fc", lineWidth: 1, ...quiet });
   ema200Series = chart.addLineSeries({ color: "#94a3b8", lineWidth: 1, ...quiet });
-  stochKSeries = chart.addLineSeries({
-    color: "#6ea8ff", lineWidth: 1, priceScaleId: "stoch",
-    priceLineVisible: false, lastValueVisible: true,
-  });
-  stochDSeries = chart.addLineSeries({
-    color: "#f0c14b", lineWidth: 1, priceScaleId: "stoch",
-    priceLineVisible: false, lastValueVisible: true,
-  });
-  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.06, bottom: 0.28 } });
-  chart.priceScale("stoch").applyOptions({
-    scaleMargins: { top: 0.76, bottom: 0.02 },
-    borderVisible: false,
-  });
+  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
 }
 
 function signalMarkerTime(bars, pos) {
@@ -185,11 +174,10 @@ async function loadChart(symbol, fit) {
   if (switched) {
     candleSeries.setData([]);
     stSeries.setData([]);
+    spSeries.setData([]);
     emaSeries.setData([]);
     ema50Series.setData([]);
     ema200Series.setData([]);
-    stochKSeries.setData([]);
-    stochDSeries.setData([]);
     candleSeries.setMarkers([]);
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
@@ -203,18 +191,17 @@ async function loadChart(symbol, fit) {
     const fmt = priceFormat(bars);
     candleSeries.applyOptions({ priceFormat: fmt });
     stSeries.applyOptions({ priceFormat: fmt });
+    spSeries.applyOptions({ priceFormat: fmt });
     emaSeries.applyOptions({ priceFormat: fmt });
     ema50Series.applyOptions({ priceFormat: fmt });
     ema200Series.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
     stSeries.setData((data.overlays && data.overlays.vwap) || []);
-    emaSeries.setData([]);
-    ema50Series.setData([]);
-    ema200Series.setData([]);
-    stochKSeries.setData((data.overlays && data.overlays.stoch_k) || []);
-    stochDSeries.setData((data.overlays && data.overlays.stoch_d) || []);
+    spSeries.setData((data.overlays && data.overlays.supertrend) || []);
+    emaSeries.setData((data.overlays && data.overlays.ema21) || []);
+    ema50Series.setData((data.overlays && data.overlays.ema50) || []);
+    ema200Series.setData((data.overlays && data.overlays.ema200) || []);
     chart.priceScale("right").applyOptions({ autoScale: true });
-    chart.priceScale("stoch").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
     $("chartSig").className = sig.old_signal ? "old-why" : "muted";

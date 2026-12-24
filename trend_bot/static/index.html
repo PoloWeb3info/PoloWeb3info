@@ -12,7 +12,7 @@
   <div id="login" class="login">
     <p class="eyebrow">Live mode</p>
     <h1>Trend Bot</h1>
-    <p class="sub">Daily VWAP cross · 15m close 0.10% · Stoch cross · target 1R · Binance Futures</p>
+    <p class="sub">Daily VWAP cross · 15m close 0.10% · EMA analysis · target 1R · Binance Futures</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Log in</button>
@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Daily VWAP cross · entry after the 15m candle closes at least 0.10% past VWAP · same candle needs Stochastic %K 15/4 to cross %D 4 · stop and target reset from the fill · target 1R · top 50 gainers and top 50 losers · 20M+ volume · open trades stay until their own SL or TP · $3 margin · 10x · max 10.</p>
+    <p class="note" id="liveNote">Daily VWAP cross · entry after the 15m candle closes at least 0.10% past VWAP · same candle needs Supertrend and EMA analysis on the same side · stop and target reset from the fill · target 1R · top 50 gainers and top 50 losers · 20M+ volume · open trades stay until their own SL or TP · $3 margin · 10x · max 10.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -92,8 +92,10 @@
           <div id="chart"></div>
           <div class="chart-legend">
             <span class="lg-st">VWAP</span>
-            <span class="lg-k">Stoch %K</span>
-            <span class="lg-d">Stoch %D</span>
+            <span class="lg-sp">Supertrend</span>
+            <span class="lg-e21">EMA21</span>
+            <span class="lg-e50">EMA50</span>
+            <span class="lg-e200">EMA200</span>
             <span class="lg-arrow">Signal arrow</span>
           </div>
           <div id="levels" class="levels"></div>
@@ -134,6 +136,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/app.js?v=39"></script>
 </body>
 </html>
