@@ -610,12 +610,24 @@ def test_reverse_only_when_signal_is_opposite():
     assert should_reverse(None, "SHORT") is False
 
 
+def test_trade_closes_when_the_signal_leaves_its_side():
+    from trend_bot.engine import should_leave
+
+    assert should_leave("LONG", "WAIT") is True
+    assert should_leave("SHORT", "WAIT") is True
+    assert should_leave("LONG", "LONG") is False
+    assert should_leave("LONG", "SHORT") is False
+    assert should_leave(None, "WAIT") is False
+
+
 def test_opposite_signal_closes_the_open_trade_and_follows():
     from pathlib import Path
 
     source = Path("trend_bot/engine.py").read_text()
     assert "reverse_trade" in source
     assert "should_reverse" in source
+    assert "should_leave" in source
+    assert 'close_symbol(s["symbol"], "SIGNAL")' in source
 
 
 def test_fibonacci_retracement_sits_inside_the_last_swing():

@@ -21,6 +21,11 @@ def should_reverse(held: str | None, signal_side: str | None) -> bool:
     return held in {"LONG", "SHORT"} and signal_side in {"LONG", "SHORT"} and signal_side != held
 
 
+def should_leave(held: str | None, signal_side: str | None) -> bool:
+    """Close when the live signal is no longer on the open side."""
+    return held in {"LONG", "SHORT"} and signal_side == "WAIT"
+
+
 def trend_supports(side: str | None, trend_15m: str | None, trend_1h: str | None) -> bool | None:
     """True when both timeframes still match the open side. None means the trend is unknown."""
     if side not in {"LONG", "SHORT"}:
@@ -161,13 +166,20 @@ class Engine:
             s["fresh"] = bool(seeded and not s.get("stale") and self.book.is_new_signal(s["symbol"], side))
         if self.book.ready() and self.auto_trade:
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
-            # An opposite live signal closes the open trade and follows the new side.
+            # Leave when the signal is no longer on the open side. An opposite signal also opens the new side.
             for s in signals:
                 if s.get("stale"):
                     continue
-                if should_reverse(open_side.get(s["symbol"]), str(s.get("side") or "")):
+                held = open_side.get(s["symbol"])
+                side = str(s.get("side") or "")
+                if should_reverse(held, side):
                     try:
                         self.book.reverse_trade(s)
+                    except Exception as exc:
+                        self.last_error = str(exc)
+                elif should_leave(held, side):
+                    try:
+                        self.book.close_symbol(s["symbol"], "SIGNAL")
                     except Exception as exc:
                         self.last_error = str(exc)
             open_side = {p["symbol"]: p["side"] for p in self.book.snapshot().get("open") or []}
@@ -199,7 +211,7 @@ class Engine:
                 s["hold_reason"] = "Old analysis trade. Stays until its own SL or TP."
             else:
                 s["hold"] = "HOLD"
-                s["hold_reason"] = "Open trade. An opposite signal closes it and follows the new side."
+                s["hold_reason"] = "Open trade. It closes when the signal leaves this side. An opposite signal is followed."
             signal_side = str(s.get("side") or "")
             if not side and self.book.blocked_same_side(s["symbol"], signal_side):
                 s["blocked"] = True
