@@ -391,6 +391,20 @@ _BEAR_READ = {
     "bearish liquidity sweep",
     "double top",
 }
+_LONG_REVERSAL = {
+    "bullish engulfing",
+    "hammer",
+    "morning star",
+    "bullish liquidity sweep",
+    "double bottom",
+}
+_SHORT_REVERSAL = {
+    "bearish engulfing",
+    "shooting star",
+    "evening star",
+    "bearish liquidity sweep",
+    "double top",
+}
 
 
 def _candle_read(closed: list[dict], sweep: str) -> tuple[str, str]:
@@ -431,6 +445,34 @@ def _pattern(closed: list[dict], side: str) -> str:
     if _inside_break_down(older, prev, cur):
         return "inside bar break down"
     return ""
+
+
+def _turned_at_high(closed: list[dict]) -> bool:
+    """A short reversal is valid only at the high of the rise, not after price already fell."""
+    if len(closed) < 8:
+        return False
+    window = closed[-8:]
+    recent = window[-3:]
+    peak = max(_px(bar, "high") for bar in window)
+    recent_peak = max(_px(bar, "high") for bar in recent)
+    if recent_peak < peak * (1 - NEAR):
+        return False
+    floor = min(_px(bar, "low") for bar in window[:-1])
+    return floor <= recent_peak * (1 - NEAR)
+
+
+def _turned_at_low(closed: list[dict]) -> bool:
+    """A long reversal is valid only at the low of the drop, not after price already rose."""
+    if len(closed) < 8:
+        return False
+    window = closed[-8:]
+    recent = window[-3:]
+    floor = min(_px(bar, "low") for bar in window)
+    recent_floor = min(_px(bar, "low") for bar in recent)
+    if recent_floor > floor * (1 + NEAR):
+        return False
+    peak = max(_px(bar, "high") for bar in window[:-1])
+    return peak >= recent_floor * (1 + NEAR)
 
 
 def _tagged_support(bar: dict, support: float) -> bool:
@@ -559,6 +601,14 @@ def analyze(
         long_pat = ""
     if short_pat == "break and retest" and _bull(last) and bear_read not in _BEAR_READ:
         short_pat = ""
+    # Reversal candles only trade at the turn. A shooting star after the drop is not a new short.
+    late_reversal = ""
+    if long_pat in _LONG_REVERSAL and not _turned_at_low(closed):
+        late_reversal = long_pat
+        long_pat = ""
+    if short_pat in _SHORT_REVERSAL and not _turned_at_high(closed):
+        late_reversal = short_pat
+        short_pat = ""
 
     if long_pat and short_pat:
         # One candle can wick both levels. The close decides which rejection held.
@@ -577,7 +627,10 @@ def analyze(
             extra = "double bottom"
         elif not extra and view["double_top"] and where == "resistance":
             extra = "double top"
-        note = f" {extra}." if extra else ""
+        if late_reversal:
+            note = f" {late_reversal} is not at the turn of the move."
+        else:
+            note = f" {extra}." if extra else ""
         waited = _wait(
             symbol,
             f"No trade. 5m {trend}. 1h {trend_1h}. Price is {where}.{note} Waiting for a rejection at the level.",

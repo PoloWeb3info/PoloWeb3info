@@ -629,6 +629,34 @@ def test_trade_priority_prefers_higher_volume():
     assert [row["symbol"] for row in ordered] == ["HIGHUSDT", "MIDUSDT", "LOWUSDT"]
 
 
+def test_shooting_star_after_the_drop_is_not_a_short():
+    from trend_bot.strategy import _turned_at_high, _turned_at_low
+
+    dropped = [
+        _bar(1000, 10.4, 10.5, 10.3, 10.35),
+        _bar(1300, 10.35, 10.4, 10.1, 10.15),
+        _bar(1600, 10.15, 10.2, 9.9, 9.95),
+        _bar(1900, 9.95, 10.0, 9.8, 9.85),
+        _bar(2200, 9.85, 9.9, 9.7, 9.75),
+        _bar(2500, 9.75, 9.82, 9.68, 9.72),
+        _bar(2800, 9.72, 9.8, 9.66, 9.7),
+        _bar(3100, 9.7, 9.78, 9.64, 9.66),
+    ]
+    assert _turned_at_high(dropped) is False
+    topped = [
+        _bar(1000, 9.6, 9.7, 9.55, 9.65),
+        _bar(1300, 9.65, 9.8, 9.6, 9.75),
+        _bar(1600, 9.75, 9.9, 9.7, 9.85),
+        _bar(1900, 9.85, 10.0, 9.8, 9.95),
+        _bar(2200, 9.95, 10.1, 9.9, 10.05),
+        _bar(2500, 10.05, 10.2, 10.0, 10.15),
+        _bar(2800, 10.15, 10.35, 10.1, 10.3),
+        _bar(3100, 10.3, 10.5, 10.22, 10.28),
+    ]
+    assert _turned_at_high(topped) is True
+    assert _turned_at_low(topped) is False
+
+
 def test_strong_candle_alone_is_not_an_entry_pattern():
     from trend_bot.strategy import _candle_read, _pattern
 
