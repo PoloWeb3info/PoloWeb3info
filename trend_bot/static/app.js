@@ -140,16 +140,21 @@ function clearPriceLines() {
   priceLines = [];
 }
 
-function addPriceLine(price, color, title) {
+function addPriceLine(price, color, title, label) {
   if (!price || price <= 0) return;
   priceLines.push(candleSeries.createPriceLine({
     price,
     color,
     lineWidth: 1,
     lineStyle: 2,
-    axisLabelVisible: true,
+    axisLabelVisible: label !== false,
     title,
   }));
+}
+
+function nearPrice(a, b) {
+  if (!a || !b) return false;
+  return Math.abs(a - b) / b < 0.0008;
 }
 
 function drawChartAnalysis(overlays, sig, pos, bars) {
@@ -157,8 +162,12 @@ function drawChartAnalysis(overlays, sig, pos, bars) {
   const ov = overlays || {};
   addPriceLine(ov.support, "#6ea8ff", "Support");
   addPriceLine(ov.resistance, "#f0c14b", "Resistance");
-  addPriceLine(ov.day_high, "#94a3b8", "Day high");
-  addPriceLine(ov.day_low, "#94a3b8", "Day low");
+  if (!nearPrice(ov.day_high, ov.resistance) && !nearPrice(ov.day_high, ov.support)) {
+    addPriceLine(ov.day_high, "#94a3b8", "Day high", false);
+  }
+  if (!nearPrice(ov.day_low, ov.support) && !nearPrice(ov.day_low, ov.resistance)) {
+    addPriceLine(ov.day_low, "#94a3b8", "Day low", false);
+  }
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   if (plan) {
     addPriceLine(plan.entry, "#e8eefc", "Entry");
@@ -214,7 +223,9 @@ async function loadChart(symbol, fit) {
     candleSeries.setData(bars);
     chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
-    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
+    const reason = sig.reason || viewTf;
+    const head = reason.startsWith(sig.side || "") ? reason : ((sig.side || "WAIT") + " · " + reason);
+    $("chartSig").textContent = head + " · " + viewTf + " · live 1s";
     $("chartSig").className = sig.old_signal ? "old-why" : "muted";
     const pos = data.position;
     const ov = data.overlays || {};
@@ -225,7 +236,7 @@ async function loadChart(symbol, fit) {
     if (pos) {
       $("levels").textContent = `${analysis}\nOpen ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `${analysis}\nSetup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
+      $("levels").textContent = `${analysis}\n15m setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
     } else {
       $("levels").textContent = `${analysis}\n${sig.reason || "No setup"}`;
     }

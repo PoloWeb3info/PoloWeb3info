@@ -183,6 +183,13 @@ def test_forming_hammer_does_not_enter_before_the_candle_closes():
     assert sig.side == "WAIT"
 
 
+def test_long_waits_once_price_leaves_support():
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 101.2)
+    assert sig.side == "WAIT"
+    assert "left support" in sig.reason
+
+
 def test_pattern_away_from_the_level_does_not_trade():
     bars = _support_hammer_bars()
     bars[-2] = _bar(bars[-2]["time"], 102.0, 102.2, 101.4, 102.1)

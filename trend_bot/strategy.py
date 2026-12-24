@@ -359,6 +359,13 @@ def analyze(
         if live >= stop:
             return _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
 
+    # Stay with the level. A candle that already left support or resistance is not an entry.
+    hold = 0.004
+    if side == "LONG" and abs(live - support) / live > hold:
+        return _wait(symbol, "Price left support. Waiting for the next touch.", live, trend, support, resistance, pattern)
+    if side == "SHORT" and abs(live - resistance) / live > hold:
+        return _wait(symbol, "Price left resistance. Waiting for the next touch.", live, trend, support, resistance, pattern)
+
     sl_pct = abs(live - stop) / live if live else 0.0
     if sl_pct <= 0 or sl_pct > MAX_SL:
         return _wait(symbol, "Stop wider than 1.25%. Skip.", live, trend, support, resistance, pattern)
@@ -402,6 +409,7 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None) -> dict:
     view = _read(bars)
     swings = [{"time": s["time"], "price": round(s["price"], 8), "kind": s["kind"]} for s in (view["highs"] + view["lows"])]
     swings.sort(key=lambda s: s["time"])
+    swings = swings[-8:]
     pattern = ""
     pattern_time = 0
     if view["closed"]:
