@@ -35,7 +35,7 @@ def test_ema_and_supertrend_follow_uptrend():
 
 
 def test_wait_without_enough_candles():
-    sig = analyze("BTCUSDT", _trend_bars(20, 100, 0.2), _trend_bars(20, 100, 0.4, dt=3600))
+    sig = analyze("BTCUSDT", _trend_bars(20, 100, 0.2))
     assert sig.side == "WAIT"
 
 
@@ -44,7 +44,7 @@ def test_rr_target_is_one():
 
 
 def _vwap_cross_bars(direction="up"):
-    # 40 closed 5m bars on one UTC day, plus a forming candle that analyze drops.
+    # 40 closed 15m bars on one UTC day, plus a forming candle that analyze drops.
     t0 = 1_700_000_000 - (1_700_000_000 % 86400)
     bars = []
     px = 100.0
@@ -53,7 +53,7 @@ def _vwap_cross_bars(direction="up"):
         o = px
         c = px + drift
         bars.append({
-            "time": t0 + i * 300,
+            "time": t0 + i * 900,
             "open": o,
             "high": max(o, c) + 0.05,
             "low": min(o, c) - 0.05,
@@ -61,7 +61,7 @@ def _vwap_cross_bars(direction="up"):
             "volume": 10,
         })
         px = c
-    # Last closed 5m candle, index -2, crosses VWAP. Forming candle stays quiet.
+    # Last closed 15m candle, index -2, crosses VWAP. Forming candle stays quiet.
     if direction == "up":
         bars[-2]["close"] = bars[-2]["open"] + 1.6
         bars[-2]["high"] = bars[-2]["close"] + 0.05
@@ -104,7 +104,7 @@ def test_tiny_vwap_cross_is_ignored():
     assert sig.side == "WAIT"
 
 
-def test_forming_5m_candle_does_not_enter_before_close():
+def test_forming_15m_candle_does_not_enter_before_close():
     bars = _vwap_cross_bars("up")
     # The last closed candle has not crossed yet. The forming candle has.
     bars[-2]["close"] = bars[-2]["open"] - 0.04
@@ -138,10 +138,10 @@ def test_closed_cross_still_enters_while_price_holds():
     bars[-1]["high"] = bars[-1]["close"] + 0.05
     sig = analyze("BTCUSDT", bars)
     assert sig.side == "LONG"
-    assert "5m close" in sig.reason
+    assert "15m close" in sig.reason
 
 
-def test_5m_close_skips_if_price_already_reversed():
+def test_15m_close_skips_if_price_already_reversed():
     from trend_bot.strategy import session_vwap
 
     bars = _vwap_cross_bars("up")
