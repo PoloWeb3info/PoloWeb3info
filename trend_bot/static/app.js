@@ -236,8 +236,10 @@ async function loadChart(symbol, fit) {
   if (chartBusy) {
     chartQueued = { symbol, fit: !!fit };
     $("chartSym").innerHTML = pairHtml(symbol);
-    $("chartSig").textContent = "Loading · " + timeframe;
-    $("levels").textContent = "Loading " + symbol + " · " + timeframe;
+    if (chartFitted !== symbol + ":" + timeframe) {
+      $("chartSig").textContent = "Loading · " + timeframe;
+      $("levels").textContent = "Loading " + symbol + " · " + timeframe;
+    }
     return;
   }
   chartBusy = true;
