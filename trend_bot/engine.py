@@ -107,7 +107,7 @@ class Engine:
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]
-        # Signal on the closed 15m candle. A forming candle cannot open a trade.
+        # EMA uses closed candles. Live price can confirm VWAP before the candle closes.
         b15 = self.api.klines(sym, "15m", 250, max_age=20)
         b1h = self.api.klines(sym, "1h", 99, max_age=30)
         sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
@@ -275,7 +275,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Daily VWAP cross 0.10% + EMA",
+            "strategy": "EMA signal + VWAP confirm",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,

@@ -330,7 +330,7 @@ function render(state) {
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
     box.className = "cards";
-    box.innerHTML = '<div class="card">No open live positions. Bot waits for a daily VWAP cross.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Bot waits for an EMA signal confirmed by VWAP.</div>';
   } else {
     box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {

@@ -182,6 +182,10 @@ class LiveBook:
                 self.state.update(json.loads(self.path.read_text(encoding="utf-8")))
             except Exception:
                 pass
+        # A rule change must record the current board once before any new order.
+        if self.state.get("signal_rule") != "ema_signal_vwap_touch":
+            self.state["signal_seen_ready"] = False
+            self.state["signal_rule"] = "ema_signal_vwap_touch"
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -494,7 +498,7 @@ class LiveBook:
         return bool(self.state.get("signal_seen_ready"))
 
     def is_new_signal(self, symbol: str, side: str) -> bool:
-        """True while this side is still inside the 15m candle where it first appeared."""
+        """True while this side is still inside the 15 minutes after it first appeared."""
         if side not in {"LONG", "SHORT"}:
             return False
         if not self.state.get("signal_seen_ready"):
@@ -511,7 +515,7 @@ class LiveBook:
             seeding = not self.state.get("signal_seen_ready")
             seen = dict(self.state.get("signal_seen") or {})
             windows = dict(self.state.get("signal_new") or {})
-            until = (int(time.time()) // 900 + 1) * 900
+            until = int(time.time()) + 900
             for row in rows:
                 if row.get("stale"):
                     continue

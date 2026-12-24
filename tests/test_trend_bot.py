@@ -154,18 +154,17 @@ def test_tiny_vwap_cross_is_ignored():
     assert sig.side == "WAIT"
 
 
-def test_forming_15m_candle_does_not_enter_before_close():
+def test_live_price_can_confirm_vwap_before_the_candle_closes():
+    from trend_bot.strategy import session_vwap
+
     bars = _vwap_cross_bars("up")
-    # The last closed candle has not crossed yet. The forming candle has.
-    bars[-2]["close"] = bars[-2]["open"] - 0.04
-    bars[-2]["high"] = bars[-2]["open"] + 0.02
-    bars[-2]["low"] = bars[-2]["close"] - 0.02
-    bars[-1]["open"] = bars[-2]["close"]
-    bars[-1]["close"] = bars[-2]["close"] + 1.6
-    bars[-1]["high"] = bars[-1]["close"] + 0.05
-    bars[-1]["low"] = bars[-1]["open"] - 0.02
-    sig = _analyze("up", bars)
-    assert sig.side == "WAIT"
+    vwap = session_vwap(bars)[-1]
+    waiting = _analyze("up", bars, vwap)
+    assert waiting.side == "WAIT"
+    assert "VWAP" in waiting.reason
+    touched = _analyze("up", bars, vwap * 1.004)
+    assert touched.side == "LONG", touched.reason
+    assert "VWAP confirm" in touched.reason
 
 
 def test_closed_cross_does_not_enter_after_price_reverses():
@@ -188,8 +187,8 @@ def test_closed_cross_still_enters_while_price_holds():
     bars[-1]["high"] = bars[-1]["close"] + 0.05
     sig = _analyze("up", bars)
     assert sig.side == "LONG"
-    assert "15m close" in sig.reason
-    assert "EMA" in sig.reason
+    assert "EMA signal" in sig.reason
+    assert "VWAP confirm" in sig.reason
 
 
 def test_vwap_cross_waits_when_ema_analysis_disagrees():
@@ -470,6 +469,7 @@ def test_only_a_new_signal_can_open(tmp_path):
     assert book.is_new_signal("HOMEUSDT", "LONG") is True
     book.remember_signals([{"symbol": "HOMEUSDT", "side": "LONG"}])
     assert book.is_new_signal("HOMEUSDT", "LONG") is True
+    assert book.state["signal_new"]["HOMEUSDT"]["until"] > 0
     book.state["signal_new"]["HOMEUSDT"]["until"] = 0
     assert book.is_new_signal("HOMEUSDT", "LONG") is False
     book.remember_signals([{"symbol": "HOMEUSDT", "side": "WAIT"}])
@@ -479,6 +479,11 @@ def test_only_a_new_signal_can_open(tmp_path):
     assert fresh.is_new_signal("SKYAIUSDT", "LONG") is False
     fresh.remember_signals([{"symbol": "SKYAIUSDT", "side": "LONG"}])
     assert fresh.is_new_signal("SKYAIUSDT", "LONG") is False
+    fresh.state["signal_rule"] = "old"
+    fresh.save()
+    again = LiveBook(tmp_path / "fresh.json")
+    assert again.state["signal_seen_ready"] is False
+    assert again.is_new_signal("SKYAIUSDT", "LONG") is False
 
 
 def test_trade_priority_prefers_higher_volume():

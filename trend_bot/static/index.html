@@ -12,7 +12,7 @@
   <div id="login" class="login">
     <p class="eyebrow">Live mode</p>
     <h1>Trend Bot</h1>
-    <p class="sub">Daily VWAP cross · 15m close 0.10% · EMA analysis · target 1R · Binance Futures</p>
+    <p class="sub">EMA signal · VWAP confirm 0.10% · enter on the price touch · target 1R · Binance Futures</p>
     <input id="user" placeholder="admin" autocomplete="username" />
     <input id="pass" type="password" placeholder="password" autocomplete="current-password" />
     <button id="loginBtn">Log in</button>
@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Daily VWAP cross · entry after the 15m candle closes at least 0.10% past VWAP · same candle needs Supertrend and EMA analysis on the same side · stop and target reset from the fill · target 1R · top 50 gainers and top 50 losers · 20M+ volume · open trades stay until their own SL or TP · $3 margin · 10x · max 10.</p>
+    <p class="note" id="liveNote">EMA signal from closed 15m Supertrend and EMA analysis · VWAP confirms when price is at least 0.10% beyond it · entry as soon as that price is touched · stop and target reset from the fill · target 1R · top 50 gainers and top 50 losers · 20M+ volume · open trades stay until their own SL or TP · $3 margin · 10x · max 10.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -136,6 +136,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=41"></script>
+  <script src="/static/app.js?v=42"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
-"""Daily VWAP cross on the last closed 15m candle.
+"""EMA analysis gives the signal. Live price confirms it against daily VWAP.
 
-The 15m close must finish at least 0.10% beyond VWAP. A forming candle is ignored.
-The same closed candle must also agree with the Supertrend and EMA analysis:
-15m Supertrend, price and EMA50 versus EMA200, 1h EMA50, and an EMA21 pullback or breakout.
+The EMA signal uses closed 15m candles: Supertrend, price and EMA50 versus EMA200,
+1h EMA50, and an EMA21 pullback or breakout. A trade can open as soon as price is
+at least 0.10% beyond VWAP on that same side. It does not wait for a 15m or 5m close.
 Stop uses 15m ATR, 1.5 times, target 1R.
 """
 
@@ -149,56 +149,6 @@ def _atr_value(bars: list[dict]) -> float | None:
     return values[-1] if values else None
 
 
-def _cross_signal(symbol: str, bars: list[dict], price: float, atr_v: float | None) -> Signal | None:
-    """Return a VWAP signal for this closed-candle price, or None when it is not a cross."""
-    if len(bars) < 30:
-        return None
-    close = [float(b["close"]) for b in bars]
-    vwaps = session_vwap(bars)
-    i = len(bars) - 1
-    vwap_now = vwaps[i]
-    if vwap_now is None or atr_v is None or i < 1:
-        return None
-    vwap_prev = vwaps[i - 1]
-    same_day = int(bars[i]["time"]) // 86400 == int(bars[i - 1]["time"]) // 86400
-    prev_close = close[i - 1]
-    crossed_up = bool(same_day and vwap_prev is not None and prev_close <= vwap_prev and price > vwap_now)
-    crossed_dn = bool(same_day and vwap_prev is not None and prev_close >= vwap_prev and price < vwap_now)
-    far_enough = bool(price > 0 and abs(price - float(vwap_now)) / price >= MIN_CROSS_PCT)
-    if not crossed_up and not crossed_dn:
-        return None
-    if not far_enough:
-        return _wait(symbol, "VWAP cross is under 0.10%. Waiting for a clearer move.", price, float(vwap_now), float(atr_v))
-    side = "LONG" if crossed_up else "SHORT"
-    levels = _levels(price, float(atr_v), side)
-    if not levels:
-        return _wait(symbol, "Stop wider than 1.25% — skip", price, float(vwap_now), float(atr_v))
-    stop, take, sl_pct = levels
-    reason = (
-        "Daily VWAP cross up · 15m close · EMA analysis · target 1R"
-        if side == "LONG"
-        else "Daily VWAP cross down · 15m close · EMA analysis · target 1R"
-    )
-    return Signal(
-        symbol=symbol,
-        side=side,
-        reason=reason,
-        entry=price,
-        stop=stop,
-        take=take,
-        sl_pct=sl_pct,
-        rr=RR,
-        trend_15m="UP" if side == "LONG" else "DOWN",
-        trend_1h="—",
-        supertrend=0.0,
-        ema21=0.0,
-        ema50=0.0,
-        ema200=0.0,
-        atr=float(atr_v),
-        vwap=float(vwap_now),
-    )
-
-
 def with_live_price(bars: list[dict], price: float) -> list[dict]:
     """Put the latest trade price on the forming candle. Cached klines can be stale."""
     if not bars or price <= 0:
@@ -299,9 +249,9 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
         return _wait(symbol, "Stop wider than 1.25% — skip", price, vwap, atr_v)
     stop, take, sl_pct = levels
     reason = (
-        "Daily VWAP cross up · 15m close · EMA analysis · target 1R"
+        "EMA signal long · VWAP confirm · target 1R"
         if side == "LONG"
-        else "Daily VWAP cross down · 15m close · EMA analysis · target 1R"
+        else "EMA signal short · VWAP confirm · target 1R"
     )
     return Signal(
         symbol=symbol,
@@ -323,72 +273,59 @@ def _from_current(symbol: str, side: str, price: float, atr_v: float, vwap: floa
     )
 
 
+def _with_setup(sig: Signal, setup: dict) -> Signal:
+    sig.trend_15m = str(setup.get("trend_15m") or sig.trend_15m)
+    sig.trend_1h = str(setup.get("trend_1h") or "—")
+    sig.supertrend = float(setup.get("supertrend") or 0)
+    sig.ema21 = float(setup.get("ema21") or 0)
+    sig.ema50 = float(setup.get("ema50") or 0)
+    sig.ema200 = float(setup.get("ema200") or 0)
+    return sig
+
+
 def analyze(
     symbol: str,
     bars_15m: list[dict],
     current_price: float | None = None,
     bars_1h: list[dict] | None = None,
 ) -> Signal:
-    """Enter only after a 15m candle closes at least 0.10% beyond daily VWAP."""
+    """EMA gives the signal. Enter as soon as live price confirms 0.10% beyond VWAP."""
     if len(bars_15m) < 211:
         return _wait(symbol, "Not enough candles yet")
 
     forming = bars_15m[-1]
-    closed = bars_15m[:-1]
+    live_price = float(current_price) if current_price and current_price > 0 else float(forming["close"])
+    bars = with_live_price(bars_15m, live_price)
+    closed = bars[:-1]
     closed_1h = (bars_1h or [])[:-1]
     if len(closed) < 210:
         return _wait(symbol, "Waiting for a closed 15m candle")
 
+    setup = ema_setup(closed, closed_1h)
     atr_v = _atr_value(closed)
-    price_close = float(closed[-1]["close"])
-    done = _cross_signal(symbol, closed, price_close, atr_v)
-    live_price = float(current_price) if current_price and current_price > 0 else float(forming["close"])
-    vwaps = session_vwap(bars_15m)
-    vwap_now = vwaps[-1]
-
-    # The close is the signal. If price has already reversed before the order, skip it.
-    if done is not None and vwap_now and atr_v:
-        side = done.side if done.side in {"LONG", "SHORT"} else (
-            "LONG" if price_close > float(done.vwap or 0) else "SHORT"
+    vwaps = session_vwap(bars)
+    vwap_now = float(vwaps[-1] or 0.0)
+    side = setup.get("side")
+    if side not in {"LONG", "SHORT"}:
+        return _with_setup(
+            _wait(symbol, str(setup.get("reason") or "EMA analysis is not ready"), live_price, vwap_now, float(atr_v or 0)),
+            setup,
         )
-        if _still_beyond(side, live_price, float(vwap_now)):
-            if done.side in {"LONG", "SHORT"}:
-                setup = ema_setup(closed, closed_1h)
-                if setup.get("side") != done.side:
-                    waited = _wait(
-                        symbol,
-                        "15m VWAP close, but EMA analysis is not on the same side. " + str(setup.get("reason") or ""),
-                        live_price,
-                        float(vwap_now),
-                        float(atr_v),
-                    )
-                    waited.trend_15m = str(setup.get("trend_15m") or waited.trend_15m)
-                    waited.trend_1h = str(setup.get("trend_1h") or "—")
-                    waited.supertrend = float(setup.get("supertrend") or 0)
-                    waited.ema21 = float(setup.get("ema21") or 0)
-                    waited.ema50 = float(setup.get("ema50") or 0)
-                    waited.ema200 = float(setup.get("ema200") or 0)
-                    return waited
-                return _from_current(symbol, done.side, live_price, float(atr_v), float(vwap_now), setup)
-            if "1.25%" in done.reason:
-                return _wait(symbol, done.reason, live_price, float(vwap_now), float(atr_v))
-        if done.side in {"LONG", "SHORT"} or "1.25%" in done.reason or "under 0.10%" in done.reason:
-            return _wait(
+    if not vwap_now or not atr_v:
+        return _with_setup(_wait(symbol, "VWAP is not ready", live_price, vwap_now, float(atr_v or 0)), setup)
+    if not _still_beyond(side, live_price, vwap_now):
+        return _with_setup(
+            _wait(
                 symbol,
-                "15m close crossed VWAP, but price is no longer 0.10% beyond it.",
+                "EMA signal is ready. Waiting for price to confirm 0.10% beyond VWAP.",
                 live_price,
-                float(vwap_now or 0),
-                float(atr_v or 0),
-            )
-
-    if done is not None and done.side == "WAIT":
-        return done
-    vwap_show = float(vwap_now or 0.0)
-    if live_price > vwap_show > 0:
-        return _wait(symbol, "Price is above daily VWAP. Waiting for a new 15m close.", live_price, vwap_show)
-    if vwap_show > 0 and live_price < vwap_show:
-        return _wait(symbol, "Price is below daily VWAP. Waiting for a new 15m close.", live_price, vwap_show)
-    return _wait(symbol, "Waiting for a 15m close across daily VWAP.", live_price, vwap_show)
+                vwap_now,
+                float(atr_v),
+            ),
+            setup,
+        )
+    decided = _from_current(symbol, side, live_price, float(atr_v), vwap_now, setup)
+    return decided
 
 
 def _series(times: list[int], values: list[float | None]) -> list[dict]:
