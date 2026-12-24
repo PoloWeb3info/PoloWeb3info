@@ -225,6 +225,9 @@ def test_fib_stop_follows_the_swing_that_matches_the_trade():
     stop, name = fib_stop("SHORT", 101.6, up, 102.0)
     assert name == "0.786"
     assert stop > 102.14
+    prices = [level["price"] for level in down["levels"] if level["ratio"] == 1.272]
+    assert 112.72 in prices
+    assert 97.28 in prices
 
 
 def test_forming_hammer_does_not_enter_before_the_candle_closes():

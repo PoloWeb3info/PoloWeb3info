@@ -375,7 +375,7 @@ def _next_target(side: str, entry: float, stop: float, highs: list[dict], lows: 
     return None
 
 
-FIB_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.272, 1.618)
+FIB_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
 
 
 def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
@@ -393,13 +393,12 @@ def fibonacci(highs: list[dict], lows: list[dict]) -> dict:
     up = int(swing_high["index"]) > int(swing_low["index"])
     levels = []
     for ratio in FIB_RATIOS:
-        if ratio <= 1:
-            price = high - span * ratio if up else low + span * ratio
-        elif up:
-            price = high + span * (ratio - 1)
-        else:
-            price = low - span * (ratio - 1)
+        price = high - span * ratio if up else low + span * ratio
         levels.append({"ratio": ratio, "price": round(price, 8)})
+    # Extensions sit beyond both ends, so a long target above the high is still a fib line.
+    for extra, ratio in ((0.272, 1.272), (0.618, 1.618)):
+        levels.append({"ratio": ratio, "price": round(high + span * extra, 8)})
+        levels.append({"ratio": ratio, "price": round(low - span * extra, 8)})
     return {"direction": "up" if up else "down", "levels": levels, "high": high, "low": low}
 
 
