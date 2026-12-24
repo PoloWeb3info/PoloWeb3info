@@ -469,7 +469,7 @@ class LiveBook:
                 if symbol in open_syms or symbol in blocks:
                     continue
                 side = trade.get("side")
-                if side in {"LONG", "SHORT"}:
+                if side in {"LONG", "SHORT"} and trade.get("why") != "SIGNAL":
                     blocks[symbol] = {
                         "side": side,
                         "closed_at": trade.get("closed_at"),
@@ -534,7 +534,18 @@ class LiveBook:
             self.state["signal_seen_ready"] = True
             self.save()
 
+    def drop_signal_blocks(self) -> None:
+        """A SIGNAL close means the setup ended. The next LONG or SHORT may open again."""
+        with self.lock:
+            blocks = self.state.setdefault("reentry_block", {})
+            kept = {symbol: block for symbol, block in blocks.items() if block.get("why") != "SIGNAL"}
+            if kept != blocks:
+                self.state["reentry_block"] = kept
+                self.save()
+
     def _block_reentry(self, pos: dict, why: str) -> None:
+        if why == "SIGNAL":
+            return
         blocks = self.state.setdefault("reentry_block", {})
         blocks[pos["symbol"]] = {
             "side": pos.get("side"),

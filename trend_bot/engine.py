@@ -91,6 +91,7 @@ class Engine:
             return
         self.running = True
         self.book.seed_reentry_blocks()
+        self.book.drop_signal_blocks()
         self.thread = threading.Thread(target=self._loop, name="trend-bot", daemon=True)
         self.thread.start()
 

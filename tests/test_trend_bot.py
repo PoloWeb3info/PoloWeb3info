@@ -558,6 +558,13 @@ def test_closed_signal_cannot_reenter_until_setup_resets(tmp_path):
     book.note_signal("ADAUSDT", "LONG")
     assert book.blocked_same_side("ADAUSDT", "SHORT") is False
 
+    book.state["open"] = [{"symbol": "BNBUSDT", "side": "LONG", "entry": 1, "qty": 1, "mark": 1}]
+    book._block_reentry(book.state["open"][0], "SIGNAL")
+    assert book.blocked_same_side("BNBUSDT", "LONG") is False
+    book.state["reentry_block"]["BNBUSDT"] = {"side": "LONG", "why": "SIGNAL"}
+    book.drop_signal_blocks()
+    assert book.blocked_same_side("BNBUSDT", "LONG") is False
+
 
 def test_only_a_new_signal_can_open(tmp_path):
     from trend_bot.live import LiveBook
