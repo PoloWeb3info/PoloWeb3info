@@ -1220,6 +1220,68 @@ def test_forming_candle_still_does_not_open_when_the_close_would_be_away():
     assert sig.entry_ok is False
 
 
+def test_nearby_noise_low_is_not_the_support():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    clear = _read(bars)["support"]
+    # A small pivot just above the held swing. Later highs stay inside 0.5%.
+    bars[-6] = _bar(bars[-6]["time"], 99.10, 99.16, 98.96, 99.04)
+    bars[-5] = _bar(bars[-5]["time"], 99.04, 99.12, 99.00, 99.06)
+    bars[-4] = _bar(bars[-4]["time"], 99.06, 99.14, 99.01, 99.08)
+    bars[-3] = _bar(bars[-3]["time"], 99.08, 99.15, 99.00, 99.05)
+    view = _read(bars)
+    assert view["support"] == clear
+    assert view["support_note"] == "swing low held"
+    assert view["support"] < 98.96
+
+
+def test_swing_price_never_left_is_not_a_level():
+    from trend_bot.strategy import _read, _swing_held
+
+    bars = _support_hammer_bars()
+    view = _read(bars)
+    quiet = {"index": len(view["closed"]) - 4, "price": view["closed"][-4]["low"]}
+    # Flatten the last candles so the recent low was never left by 0.5%.
+    for bar in view["closed"][-3:]:
+        bar["high"] = quiet["price"] * 1.002
+        bar["low"] = quiet["price"]
+        bar["close"] = quiet["price"] * 1.001
+    assert _swing_held(view["closed"], quiet, "low") is False
+
+
+def test_unclear_level_skips_the_trade():
+    bars = _support_hammer_bars()
+    # Remove the held swing by closing through every prior swing low, then leave only a noise low.
+    for bar in bars[:-1]:
+        if bar["low"] < 98.9:
+            bar["low"] = 99.4
+            if bar["close"] < 99.4:
+                bar["close"] = 99.5
+            if bar["open"] < 99.4:
+                bar["open"] = 99.5
+    bars[-2] = _bar(bars[-2]["time"], 99.6, 99.7, 99.45, 99.55)
+    bars[-1] = _bar(bars[-1]["time"], 99.55, 99.62, 99.5, 99.58)
+    sig = analyze("BTCUSDT", bars, 99.58)
+    assert sig.side == "WAIT", sig.reason
+    assert "Level is unclear" in sig.reason
+    assert sig.support_note == "not a clear swing"
+    assert sig.entry_ok is False
+
+
+def test_chart_and_signal_show_why_the_level_is_held():
+    from trend_bot.strategy import chart_overlays
+
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 99.04)
+    assert sig.side == "LONG", sig.reason
+    assert sig.support_note == "swing low held"
+    assert "swing low held" in sig.reason
+    ov = chart_overlays(bars, sig)
+    assert ov["support_note"] == "swing low held"
+    assert ov["resistance_note"] == "swing high held"
+
+
 def test_swing_close_keeps_the_fifteen_minute_rules():
     from pathlib import Path
 

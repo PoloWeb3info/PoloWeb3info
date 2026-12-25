@@ -3,6 +3,7 @@
 Closed 15m candles set the swing structure, support, resistance, confusion zone, and direction.
 A closed 5m or 15m candle may confirm the entry. A forming candle does not create or close a signal.
 A new entry is skipped when that confirmation close is already outside the 0.25% level band.
+A trade level is a clear swing that price left by at least 0.5% and has not closed through. A nearby noise high or low is not a level.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ class Signal:
     size_scale: float = 1.0
     support: float = 0.0
     resistance: float = 0.0
+    support_note: str = ""
+    resistance_note: str = ""
     pattern: str = ""
     pattern_tf: str = "15m"
     pattern_time: int = 0
@@ -67,6 +70,8 @@ class Signal:
             "vwap": round(self.vwap, 8),
             "support": round(self.support, 8),
             "resistance": round(self.resistance, 8),
+            "support_note": self.support_note,
+            "resistance_note": self.resistance_note,
             "pattern": self.pattern,
             "pattern_tf": self.pattern_tf,
             "pattern_time": self.pattern_time,
@@ -368,30 +373,49 @@ def _retest_level(closed: list[dict], swings: list[dict], side: str) -> float:
     return 0.0
 
 
+def _swing_held(closed: list[dict], swing: dict, kind: str) -> bool:
+    """A level is respected only after price left the swing and no later close broke it."""
+    index = int(swing.get("index") or 0)
+    level = float(swing.get("price") or 0)
+    after = closed[index + 1 :]
+    if level <= 0 or not after:
+        return False
+    if kind == "low":
+        if any(_px(bar, "close") < level * (1 - NEAR) for bar in after):
+            return False
+        return any(_px(bar, "high") >= level * (1 + MIN_RANGE) for bar in after)
+    if any(_px(bar, "close") > level * (1 + NEAR) for bar in after):
+        return False
+    return any(_px(bar, "low") <= level * (1 - MIN_RANGE) for bar in after)
+
+
 def _active_levels(
     close: float,
     highs: list[dict],
     lows: list[dict],
-    day_high: float,
-    day_low: float,
-    prev_high: float,
-    prev_low: float,
-) -> tuple[float, float]:
-    """Nearest swing still in front of price. A broken swing is no longer the level."""
-    supports = [float(low["price"]) for low in lows if float(low["price"]) <= close * (1 + NEAR)]
-    resistances = [float(high["price"]) for high in highs if float(high["price"]) >= close * (1 - NEAR)]
+    closed: list[dict],
+) -> tuple[float, float, str, str]:
+    """Nearest clear swing still in front of price. A noise pivot is not the level."""
+    supports = [
+        float(low["price"])
+        for low in lows
+        if float(low["price"]) <= close * (1 + NEAR) and _swing_held(closed, low, "low")
+    ]
+    resistances = [
+        float(high["price"])
+        for high in highs
+        if float(high["price"]) >= close * (1 - NEAR) and _swing_held(closed, high, "high")
+    ]
     support = max(supports) if supports else 0.0
     resistance = min(resistances) if resistances else 0.0
-    if not support:
-        support = next((level for level in (day_low, prev_low) if 0 < level <= close * (1 + NEAR)), 0.0)
-    if not resistance:
-        resistance = next((level for level in (day_high, prev_high) if level >= close * (1 - NEAR)), 0.0)
     if support and resistance and support >= resistance:
         if abs(close - support) <= abs(resistance - close):
             resistance = 0.0
         else:
             support = 0.0
-    return support, resistance
+    support_note = "swing low held" if support else "not a clear swing"
+    resistance_note = "swing high held" if resistance else "not a clear swing"
+    return support, resistance, support_note, resistance_note
 
 
 def _trendline(points: list[dict], last_time: int) -> list[dict]:
@@ -437,7 +461,10 @@ def _structure_problem(closed: list[dict], highs: list[dict], lows: list[dict], 
     if len(highs) < 2 or len(lows) < 2:
         return "No trade. Chart structure is not clear."
     if not support or not resistance:
-        return "No trade. Support or resistance is missing."
+        missing = "Support" if not support else "Resistance"
+        if not support and not resistance:
+            missing = "Support and resistance"
+        return f"No trade. Level is unclear. {missing} is not a clear swing that price has respected."
     if _range_too_close(support, resistance, price):
         return "No trade. Support and resistance are too close."
     window = closed[-12:] if len(closed) >= 12 else closed
@@ -800,7 +827,7 @@ def _read(bars: list[dict]) -> dict:
     trend = _trend(highs, lows, close or None)
     day_high, day_low = _day_levels(bars)
     prev_high, prev_low = _prev_day_levels(bars)
-    support, resistance = _active_levels(close, highs, lows, day_high, day_low, prev_high, prev_low)
+    support, resistance, support_note, resistance_note = _active_levels(close, highs, lows, closed)
     event = _structure_event(closed, highs, lows, trend)
     sweep = _sweep(closed[-1], support, resistance) if closed else ""
     broke_low = bool(lows and close and close < lows[-1]["price"])
@@ -814,6 +841,8 @@ def _read(bars: list[dict]) -> dict:
         "trend": trend,
         "support": support,
         "resistance": resistance,
+        "support_note": support_note,
+        "resistance_note": resistance_note,
         "day_high": day_high,
         "day_low": day_low,
         "prev_high": prev_high,
@@ -828,6 +857,23 @@ def _read(bars: list[dict]) -> dict:
 
 
 def analyze(
+    symbol: str,
+    bars_15m: list[dict],
+    current_price: float | None = None,
+    bars_1h: list[dict] | None = None,
+    bars_filter_15m: list[dict] | None = None,
+    bars_5m: list[dict] | None = None,
+) -> Signal:
+    """Read the closed 15m chart. A 5m or 15m closed candle may confirm the entry. One is enough."""
+    sig = _analyze_chart(symbol, bars_15m, current_price, bars_1h, bars_filter_15m, bars_5m)
+    if len(bars_15m) >= MIN_CLOSED + 1:
+        view = _read(bars_15m)
+        sig.support_note = str(view.get("support_note") or "")
+        sig.resistance_note = str(view.get("resistance_note") or "")
+    return sig
+
+
+def _analyze_chart(
     symbol: str,
     bars_15m: list[dict],
     current_price: float | None = None,
@@ -1080,7 +1126,8 @@ def analyze(
     level_name = "support" if side == "LONG" else "resistance"
     stop_label = "swing low" if side == "LONG" else "swing high"
     take_label = "resistance" if side == "LONG" else "support"
-    reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {confirm_tf} {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"
+    level_note = view["support_note"] if side == "LONG" else view["resistance_note"]
+    reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {confirm_tf} {pattern} rejected {level_name} · {level_name} {level_note} · SL beyond the {stop_label} · TP {take_label}"
     return Signal(
         symbol=symbol,
         side=side,
@@ -1121,7 +1168,7 @@ def _marker_time(bars: list[dict], pattern_time: int) -> int:
 
 def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time: int = 0) -> dict:
     if len(bars) < WING * 2 + 3:
-        return {"swings": [], "support": 0, "resistance": 0, "day_high": 0, "day_low": 0, "trend": "—", "pattern": "", "markers": []}
+        return {"swings": [], "support": 0, "resistance": 0, "support_note": "", "resistance_note": "", "day_high": 0, "day_low": 0, "trend": "—", "pattern": "", "markers": []}
     view = _read(bars)
     swings = [{"time": s["time"], "price": round(s["price"], 8), "kind": s["kind"]} for s in (view["highs"] + view["lows"])]
     swings.sort(key=lambda s: s["time"])
@@ -1156,6 +1203,8 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time:
         "swings": swings,
         "support": round(signal.support if signal else view["support"], 8),
         "resistance": round(signal.resistance if signal else view["resistance"], 8),
+        "support_note": (signal.support_note if signal and signal.support_note else view.get("support_note") or ""),
+        "resistance_note": (signal.resistance_note if signal and signal.resistance_note else view.get("resistance_note") or ""),
         "day_high": round(view["day_high"], 8),
         "day_low": round(view["day_low"], 8),
         "prev_high": round(view["prev_high"], 8),

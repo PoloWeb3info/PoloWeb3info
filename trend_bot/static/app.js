@@ -86,6 +86,7 @@ function scanNow(held, signal) {
   if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
   if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
   if (reason.indexOf("too close") >= 0) return "WAIT · tight";
+  if (reason.indexOf("Level is unclear") >= 0) return "WAIT · level unclear";
   if (reason.indexOf("not at the turn") >= 0) return "WAIT · not at the turn";
   if (reason.indexOf("left ") >= 0) return "WAIT · left the level";
   return "WAIT";
@@ -196,8 +197,8 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
   const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
   addPriceLine(price, "#7dd3fc", "Price", true, true);
-  addPriceLine(ov.support, "#6ea8ff", "Support", !plan);
-  addPriceLine(ov.resistance, "#f0c14b", "Resistance", !plan);
+  addPriceLine(ov.support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", !plan);
+  addPriceLine(ov.resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", !plan);
   if (!nearPrice(ov.day_high, ov.resistance) && !nearPrice(ov.day_high, ov.support)) {
     addPriceLine(ov.day_high, "#94a3b8", "Day high", false);
   }
@@ -313,7 +314,7 @@ async function loadChart(symbol, fit) {
     drawChartAnalysis(ov, sig, pos, bars, data.price);
     const readName = viewTf === "15m" ? "15m trade read" : "Chart " + viewTf + " · trade read and levels stay on 15m";
     const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
-    const level = `Level  support ${px(sig.support)} · resistance ${px(sig.resistance)}`;
+    const level = `Level  support ${px(sig.support)} · ${sig.support_note || ov.support_note || "unclear"} · resistance ${px(sig.resistance)} · ${sig.resistance_note || ov.resistance_note || "unclear"}`;
     const entryPattern = sig.entry_pattern || pos && pos.pattern || "";
     const entryTf = sig.entry_tf || pos && pos.pattern_tf || "";
     const entryTime = Number(sig.entry_pattern_time || pos && pos.pattern_time || 0);
