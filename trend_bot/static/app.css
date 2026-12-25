@@ -147,6 +147,28 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .chart-head { align-items: center; }
 .chart-head .pair { font-size: 15px; }
 #chart { height: 420px; }
+.chart-stage { position: relative; }
+.chart-plan {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  width: min(292px, calc(100% - 78px));
+  padding: 8px 10px;
+  border: 1px solid #2a3a5c;
+  border-radius: 8px;
+  background: rgba(8, 14, 28, 0.88);
+  color: #e8eefc;
+  font-size: 12px;
+  line-height: 1.35;
+  pointer-events: none;
+}
+.chart-plan .plan-title { font-weight: 700; margin-bottom: 4px; }
+.chart-plan .plan-row { display: flex; justify-content: space-between; gap: 8px; }
+.chart-plan .pass { color: #3dd68c; font-weight: 700; }
+.chart-plan .fail { color: #ff6b7a; font-weight: 700; }
+.chart-plan .wait { color: #f0c14b; font-weight: 700; }
+.chart-plan .plan-reason { margin-top: 6px; color: #c9d4ee; }
 .chart-head, .levels { padding: 10px 12px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .tf { display: flex; gap: 4px; }
 .tf button {
@@ -157,7 +179,7 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
   font-weight: 700;
 }
 .tf button.active { background: #1b2740; color: var(--text); }
-.levels { color: var(--muted); font-size: 13px; }
+.levels { color: var(--muted); font-size: 13px; display: block; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px 0; font-size: 11px; font-weight: 700; }
 .lg-st { color: #f0c14b; }
 .lg-sp { color: #fb7185; }

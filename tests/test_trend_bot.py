@@ -1515,6 +1515,23 @@ def test_failed_chart_plan_waits_even_when_a_hammer_is_present():
     assert any(step["state"] == "fail" for step in sig.plan_steps)
 
 
+def test_chart_shows_the_plan_panel_and_hides_trade_lines():
+    from pathlib import Path
+
+    script = Path("trend_bot/static/app.js").read_text()
+    page = Path("trend_bot/static/index.html").read_text()
+    assert 'id="chartPlan"' in page
+    assert "app.js?v=83" in page
+    assert "renderChartPlan" in script
+    assert 'addPriceLine(plan.entry' not in script
+    assert 'addPriceLine(plan.stop' not in script
+    assert 'addPriceLine(plan.take' not in script
+    assert '"SL"' not in script
+    assert '"TP"' not in script
+    assert "lg-sl" not in page
+    assert "lg-tp" not in page
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

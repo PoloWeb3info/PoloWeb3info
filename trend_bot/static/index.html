@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=23" />
+  <link rel="stylesheet" href="/static/app.css?v=24" />
 </head>
 <body>
   <div id="login" class="login">
@@ -89,7 +89,10 @@
             </div>
             <span id="chartSig" class="muted">15m · live 1s</span>
           </div>
-          <div id="chart"></div>
+          <div class="chart-stage">
+            <div id="chart"></div>
+            <div id="chartPlan" class="chart-plan" aria-live="polite"></div>
+          </div>
           <div class="chart-legend">
             <span class="lg-sup">Support</span>
             <span class="lg-res">Resistance</span>
@@ -98,8 +101,6 @@
             <span class="lg-tl">Trendline</span>
             <span class="lg-swing">Swing H / L</span>
             <span class="lg-pat">Pattern · engulf · star · soldiers</span>
-            <span class="lg-sl">SL</span>
-            <span class="lg-tp">TP</span>
           </div>
           <div id="levels" class="levels"></div>
         </div>
@@ -139,6 +140,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=82"></script>
+  <script src="/static/app.js?v=83"></script>
 </body>
 </html>

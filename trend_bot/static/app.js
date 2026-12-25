@@ -202,14 +202,48 @@ function nearPrice(a, b) {
   return Math.abs(a - b) / b < 0.0008;
 }
 
+const PLAN_STEPS = [
+  [1, "structure"],
+  [2, "level"],
+  [3, "level state"],
+  [4, "rejection"],
+  [5, "location"],
+  [6, "stop"],
+  [7, "target"],
+];
+
+function planState(step) {
+  const state = String((step && step.state) || "wait").toLowerCase();
+  if (state === "pass") return "PASS";
+  if (state === "fail") return "FAIL";
+  return "WAIT";
+}
+
+function renderChartPlan(sig, overlays) {
+  const box = $("chartPlan");
+  if (!box) return;
+  const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
+  const byNumber = {};
+  steps.forEach((step) => {
+    if (step && step.n) byNumber[step.n] = step;
+  });
+  const rows = PLAN_STEPS.map(([number, name]) => {
+    const step = byNumber[number];
+    const state = planState(step);
+    const klass = state === "PASS" ? "pass" : state === "FAIL" ? "fail" : "wait";
+    return `<div class="plan-row"><span>${number} ${name}</span><span class="${klass}">${state}</span></div>`;
+  }).join("");
+  const reason = String((sig && sig.reason) || "No trade");
+  box.innerHTML = `<div class="plan-title">Chart plan</div>${rows}<div class="plan-reason">${reason.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]))}</div>`;
+}
+
 function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
   clearPriceLines();
   const ov = overlays || {};
-  const plan = pos || ov.plan || (sig.side === "LONG" || sig.side === "SHORT" ? sig : null);
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
   addPriceLine(price, "#7dd3fc", "Price", true, true);
-  addPriceLine(ov.support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", !plan);
-  addPriceLine(ov.resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", !plan);
+  addPriceLine(ov.support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", true);
+  addPriceLine(ov.resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", true);
   if (!nearPrice(ov.day_high, ov.resistance) && !nearPrice(ov.day_high, ov.support)) {
     addPriceLine(ov.day_high, "#94a3b8", "Day high", false);
   }
@@ -223,11 +257,7 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
     addPriceLine(ov.prev_low, "#38bdf8", "Prev day low", false);
   }
   if (trendSeries) trendSeries.setData(ov.trendline || []);
-  if (plan) {
-    addPriceLine(plan.entry, "#e8eefc", "Entry");
-    addPriceLine(plan.stop, "#ff6b7a", "SL");
-    addPriceLine(plan.take, "#3dd68c", "TP");
-  }
+  // Entry, SL, and TP stay on the trade table. The chart keeps support, resistance, and price.
   const shortMark = {
     "break and retest": "retest",
     "bearish liquidity sweep": "sweep",
@@ -323,6 +353,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
     drawChartAnalysis(ov, sig, pos, bars, data.price);
+    renderChartPlan(sig, ov);
     const readName = viewTf === "15m" ? "15m trade read" : "Chart " + viewTf + " · trade read and levels stay on 15m";
     const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
     const level = `Level  support ${px(sig.support)} · ${sig.support_note || ov.support_note || "unclear"} · resistance ${px(sig.resistance)} · ${sig.resistance_note || ov.resistance_note || "unclear"}`;
@@ -339,9 +370,9 @@ async function loadChart(symbol, fit) {
     }).join("\n");
     const planBlock = planSteps ? `\n${planSteps}` : "";
     if (pos) {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\nOpen ${pos.side}   entry ${px(pos.entry)}   SL ${px(pos.stop)}   TP ${px(pos.take)}\n${pos.reason || sig.reason || ""}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${pos.reason || sig.reason || ""}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\nPlan  ${sig.side}   entry ${px(sig.entry)}   SL ${px(sig.stop)}   TP ${px(sig.take)}   R:R ${sig.rr}\n${sig.reason || ""}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${sig.reason || ""}`;
     } else {
       $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${sig.reason || "No trade"}`;
     }
