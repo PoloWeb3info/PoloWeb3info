@@ -148,6 +148,9 @@ class BinanceSigned:
 
     def close_protect(self, symbol: str, side: str, stop: str, kind: str) -> dict:
         # Binance USD-M conditional SL/TP now live on the Algo Order API.
+        # TP uses the last traded price so a mark spike alone cannot close it.
+        # SL stays on mark price.
+        working = "CONTRACT_PRICE" if kind == "TAKE_PROFIT_MARKET" else "MARK_PRICE"
         return self._request(
             "POST",
             "/fapi/v1/algoOrder",
@@ -158,9 +161,27 @@ class BinanceSigned:
                 "type": kind,
                 "triggerPrice": stop,
                 "closePosition": "true",
-                "workingType": "MARK_PRICE",
+                "workingType": working,
             },
         )
+
+    def trade_fees(self, symbol: str, start_ms: int) -> float | None:
+        try:
+            rows = self._request(
+                "GET",
+                "/fapi/v1/userTrades",
+                {"symbol": symbol, "startTime": start_ms, "limit": 100},
+            )
+        except Exception:
+            return None
+        if not isinstance(rows, list):
+            return None
+        total = 0.0
+        for row in rows:
+            if str(row.get("commissionAsset") or "USDT") != "USDT":
+                return None
+            total += abs(float(row.get("commission") or 0))
+        return total
 
     def cancel_all(self, symbol: str) -> None:
         try:
@@ -194,10 +215,11 @@ class LiveBook:
         self.lock = threading.Lock()
         self.client: BinanceSigned | None = None
         self.entry_guard = None
+        self.order_lock = threading.Lock()
         self.last_error = ""
         self.wallet = 0.0
         self.available = 0.0
-        self.state = {"open": [], "closed": [], "reentry_block": {}, "signal_seen": {}, "pending_setups": {}, "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
+        self.state = {"open": [], "closed": [], "reentry_block": {}, "signal_seen": {}, "pending_setups": {}, "consumed_setups": [], "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
             try:
@@ -209,6 +231,8 @@ class LiveBook:
             self.state["signal_seen_ready"] = False
             self.state["signal_rule"] = "chart_structure"
         self.state.setdefault("pending_setups", {})
+        self.state.setdefault("consumed_setups", [])
+        self._seed_consumed_setups()
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -253,6 +277,7 @@ class LiveBook:
         self.wallet = float(acct.get("totalWalletBalance") or 0)
         self.available = float(acct.get("availableBalance") or 0)
         live_rows = {str(r.get("symbol")): r for r in self.client.positions()}
+        gone = []
         with self.lock:
             self._roll_day(self.wallet)
             still = []
@@ -261,8 +286,9 @@ class LiveBook:
                 if not row:
                     px = float(pos.get("mark") or pos["entry"])
                     still_closed = self._close_locked(pos, px, "EXCHANGE")
-                    self.state["closed"].append(still_closed)
+                    self._remember_closed(still_closed)
                     self._block_reentry(pos, "EXCHANGE")
+                    gone.append(pos)
                     continue
                 amt = float(row.get("positionAmt") or 0)
                 exchange_entry = float(row.get("entryPrice") or 0)
@@ -281,6 +307,8 @@ class LiveBook:
             self.state["open"] = still
             self.state["closed"] = self.state["closed"][-400:]
             self.save()
+        for pos in gone:
+            self.consume_setup(pos)
 
     def sync_marks(self) -> bool:
         """Refresh mark price and unrealized PnL. False means a full sync should close or adopt positions."""
@@ -311,6 +339,9 @@ class LiveBook:
         symbol = str(setup.get("symbol") or "")
         if not symbol:
             return False
+        if self.setup_consumed(setup):
+            self.last_error = f"{symbol}: setup already used, waiting for a new confirmation or level"
+            return False
         with self.lock:
             pending = self.state.setdefault("pending_setups", {})
             if symbol in pending:
@@ -330,16 +361,23 @@ class LiveBook:
         if why:
             self.last_error = f"{symbol}: pending setup cancelled, {why}"
 
-    def _close_zone_fill(self, symbol: str, close_side: str, qty_s: str, why: str) -> bool:
+    def _close_zone_fill(self, symbol: str, close_side: str, qty_s: str, why: str) -> dict | None:
         try:
-            self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+            return self.client.market_order(symbol, close_side, qty_s, reduce_only=True) or {}
         except Exception as exc:
             self.last_error = f"{symbol}: {why} and close failed ({exc})"
-            return False
-        self.last_error = f"{symbol}: {why}, position closed"
-        return True
+            return None
 
     def open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0, replace: bool = False) -> dict | None:
+        if not self.order_lock.acquire(blocking=False):
+            self.last_error = f"{signal.get('symbol')}: another entry is already being sent"
+            return None
+        try:
+            return self._open_trade(signal, max_open, daily_loss_pct, replace)
+        finally:
+            self.order_lock.release()
+
+    def _open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0, replace: bool = False) -> dict | None:
         max_open = self.max_open if max_open is None else max_open
         if not self.client:
             self.last_error = "Add Binance API key and secret first"
@@ -373,7 +411,7 @@ class LiveBook:
         if quote_volume < MIN_TRADE_QUOTE_VOLUME:
             self.last_error = f"{symbol}: 24h volume below 20M, trade skipped"
             return None
-        if self.blocked_same_side(symbol, side):
+        if self.blocked_same_side(symbol, side) or self.setup_consumed(signal):
             self.last_error = f"{symbol}: waiting for a fresh signal after the last close"
             return None
         if self.client:
@@ -447,45 +485,43 @@ class LiveBook:
                 take_s = _floor_step(take, filters["tick"])
             zone_low = float(signal.get("zone_low") or 0)
             zone_high = float(signal.get("zone_high") or 0)
-            if zone_low > 0 and zone_high >= zone_low:
-                if not price_in_zone(entry, zone_low, zone_high):
-                    self.last_error = f"{symbol}: price left the entry zone, order not sent"
-                    return None
-                limit_px = _floor_step(zone_high, filters["tick"]) if side == "LONG" else _ceil_step(zone_low, filters["tick"])
-                if not price_in_zone(float(limit_px), zone_low, zone_high):
-                    self.last_error = f"{symbol}: zone limit price is outside the entry zone, order not sent"
-                    return None
-                filled = self.client.limit_ioc(symbol, order_side, qty_s, limit_px)
-                filled_qty = float(filled.get("executedQty") or 0)
-                if filled_qty <= 0:
-                    self.last_error = f"{symbol}: zone limit order did not fill"
-                    return None
-                qty_s = _floor_step(filled_qty, filters["step"])
-                if float(qty_s) <= 0:
-                    self._close_zone_fill(symbol, close_side, format(filled_qty, "f"), "zone fill was below the quantity step")
-                    return None
-            else:
-                filled = self.client.market_order(symbol, order_side, qty_s)
+            if zone_low <= 0 or zone_high < zone_low:
+                self.last_error = f"{symbol}: entry zone missing, order not sent"
+                return None
+            if not price_in_zone(entry, zone_low, zone_high):
+                self.last_error = f"{symbol}: price left the entry zone, order not sent"
+                return None
+            limit_px = _floor_step(zone_high, filters["tick"]) if side == "LONG" else _ceil_step(zone_low, filters["tick"])
+            if not price_in_zone(float(limit_px), zone_low, zone_high):
+                self.last_error = f"{symbol}: zone limit price is outside the entry zone, order not sent"
+                return None
+            opened_ms = int(time.time() * 1000) - 5_000
+            filled = self.client.limit_ioc(symbol, order_side, qty_s, limit_px)
+            filled_qty = float(filled.get("executedQty") or 0)
+            if filled_qty <= 0:
+                self.last_error = f"{symbol}: zone limit order did not fill"
+                return None
+            qty_s = _floor_step(filled_qty, filters["step"])
             fill_px = float(filled.get("avgPrice") or 0)
             if fill_px <= 0:
                 executed = float(filled.get("executedQty") or 0)
                 quote = float(filled.get("cumQuote") or 0)
                 if executed > 0 and quote > 0:
                     fill_px = quote / executed
+            if float(qty_s) <= 0:
+                self._reject_filled_entry(signal, close_side, format(filled_qty, "f"), fill_px or entry, "zone fill was below the quantity step", opened_ms)
+                return None
             if fill_px <= 0:
-                if zone_low > 0 and zone_high >= zone_low:
-                    self._close_zone_fill(symbol, close_side, qty_s, "zone fill price missing")
-                    return None
-                fill_px = entry
-            if zone_low > 0 and zone_high >= zone_low and not price_in_zone(fill_px, zone_low, zone_high):
-                self._close_zone_fill(symbol, close_side, qty_s, "fill left the entry zone")
+                self._reject_filled_entry(signal, close_side, qty_s, entry, "zone fill price missing", opened_ms)
+                return None
+            if not price_in_zone(fill_px, zone_low, zone_high):
+                self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill left the entry zone", opened_ms)
                 return None
             planned_pct = abs(entry - stop) / entry
             # Keep the planned stop distance, but measure it from the real fill.
             # A fill already through the old stop or target is closed at once.
             if not fill_still_open(side, fill_px, stop, take):
-                self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
-                self.last_error = f"{symbol}: fill already through the planned stop or target, position closed"
+                self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill already through the planned stop or target", opened_ms)
                 return None
             stop, take = levels_from_fill(side, fill_px, planned_pct, float(signal.get("rr") or 1.0))
             stop_s = _floor_step(stop, filters["tick"])
@@ -496,11 +532,14 @@ class LiveBook:
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
             except Exception as exc:
                 self.client.cancel_all(symbol)
+                opened_ms = int(time.time() * 1000) - 60_000
                 try:
-                    self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+                    closed_fill = self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
                 except Exception as close_exc:
+                    self.consume_setup(signal)
                     self.last_error = f"{symbol}: protective order failed and close failed ({exc}; {close_exc})"
                     return None
+                self._record_protect_flatten(signal, fill_px, closed_fill, qty_s, stop_s, take_s, str(exc), opened_ms)
                 self.last_error = f"{symbol}: protective order failed, position closed ({exc})"
                 return None
         except Exception as exc:
@@ -531,6 +570,7 @@ class LiveBook:
         with self.lock:
             self.state["open"].append(pos)
             self.save()
+        self.consume_setup(signal)
         return pos
 
     def close_symbol(self, symbol: str, why: str = "MANUAL") -> dict | None:
@@ -565,9 +605,10 @@ class LiveBook:
         with self.lock:
             rec = self._close_locked(pos, px, why)
             self.state["open"] = [p for p in self.state["open"] if p["symbol"] != symbol]
-            self.state["closed"].append(rec)
+            self._remember_closed(rec)
             self._block_reentry(pos, why)
             self.save()
+        self.consume_setup(pos)
         return rec
 
     def adopt_missing(self, signals: list[dict]) -> None:
@@ -667,6 +708,7 @@ class LiveBook:
         if not closed:
             self.last_error = f"{symbol}: reverse stopped because the open trade did not close"
             return None
+        # A reverse may open only through the same zone-only entry path.
         opened = self.open_trade(signal, replace=True)
         if not opened:
             self.last_error = f"{symbol}: closed the old trade, but the reverse entry failed ({self.last_error})"
@@ -697,6 +739,201 @@ class LiveBook:
             self.state["reentry_block"] = blocks
             self.state["reentry_seeded"] = True
             self.save()
+
+    def _held_level(self, row: dict) -> float:
+        side = str(row.get("side") or "")
+        if side == "LONG":
+            return float(row.get("support") or 0)
+        if side == "SHORT":
+            return float(row.get("resistance") or 0)
+        return 0.0
+
+    def _same_level(self, left: float, right: float) -> bool:
+        if left <= 0 or right <= 0:
+            return False
+        return abs(left - right) <= max(abs(left), abs(right)) * 1e-8
+
+    def _seed_consumed_setups(self) -> None:
+        known = {
+            (
+                str(row.get("symbol") or ""),
+                str(row.get("side") or ""),
+                int(row.get("pattern_time") or 0),
+                float(row.get("level") or 0),
+            )
+            for row in self.state.get("consumed_setups") or []
+        }
+        changed = False
+        for trade in list(self.state.get("closed") or []) + list(self.state.get("open") or []):
+            key = self._consumed_row(trade)
+            if not key:
+                continue
+            stamp = (key["symbol"], key["side"], key["pattern_time"], key["level"])
+            if stamp in known:
+                continue
+            self.state.setdefault("consumed_setups", []).append(key)
+            known.add(stamp)
+            changed = True
+        if changed:
+            self.save()
+
+    def _consumed_row(self, row: dict) -> dict | None:
+        symbol = str(row.get("symbol") or "")
+        side = str(row.get("side") or "")
+        pattern_time = int(row.get("pattern_time") or 0)
+        level = self._held_level(row)
+        if not symbol or side not in {"LONG", "SHORT"} or pattern_time <= 0 or level <= 0:
+            return None
+        return {"symbol": symbol, "side": side, "pattern_time": pattern_time, "level": level}
+
+    def setup_consumed(self, signal: dict) -> bool:
+        key = self._consumed_row(signal)
+        if not key:
+            return False
+        for row in self.state.get("consumed_setups") or []:
+            if (
+                row.get("symbol") == key["symbol"]
+                and row.get("side") == key["side"]
+                and int(row.get("pattern_time") or 0) == key["pattern_time"]
+                and self._same_level(float(row.get("level") or 0), key["level"])
+            ):
+                return True
+        return False
+
+    def consume_setup(self, signal: dict) -> None:
+        key = self._consumed_row(signal)
+        if not key or self.setup_consumed(signal):
+            return
+        with self.lock:
+            self.state.setdefault("consumed_setups", []).append(key)
+            pending = self.state.setdefault("pending_setups", {})
+            pending.pop(key["symbol"], None)
+            self.state["consumed_setups"] = self.state["consumed_setups"][-400:]
+            self.save()
+
+    def _record_protect_flatten(
+        self,
+        signal: dict,
+        fill_px: float,
+        closed_fill: dict,
+        qty_s: str,
+        stop_s: str,
+        take_s: str,
+        cause: str,
+        opened_ms: int,
+    ) -> None:
+        symbol = str(signal.get("symbol") or "")
+        side = str(signal.get("side") or "")
+        qty = float(qty_s)
+        exit_px = float((closed_fill or {}).get("avgPrice") or 0) or fill_px
+        fees = None
+        if hasattr(self.client, "trade_fees"):
+            fees = self.client.trade_fees(symbol, opened_ms)
+        fee_source = "exchange"
+        if fees is None:
+            fees = (qty * fill_px * FEE_RATE) + (qty * exit_px * FEE_RATE)
+            fee_source = "estimated"
+        gross = (exit_px - fill_px) * qty if side == "LONG" else (fill_px - exit_px) * qty
+        pnl = gross - float(fees)
+        rec = {
+            "id": f"{symbol}-protect-{int(time.time())}",
+            "symbol": symbol,
+            "side": side,
+            "entry": fill_px,
+            "exit": exit_px,
+            "stop": float(stop_s),
+            "take": float(take_s),
+            "qty": qty,
+            "why": "PROTECT",
+            "cause": cause,
+            "fees": round(float(fees), 8),
+            "fee_source": fee_source,
+            "pnl": round(pnl, 4),
+            "pattern_time": int(signal.get("pattern_time") or 0),
+            "pattern_tf": signal.get("pattern_tf") or "15m",
+            "support": float(signal.get("support") or 0),
+            "resistance": float(signal.get("resistance") or 0),
+            "opened_at": int(time.time()),
+            "closed_at": int(time.time()),
+            "reason": signal.get("reason") or "",
+            "live": True,
+        }
+        with self.lock:
+            self._remember_closed(rec)
+            self.save()
+        self.consume_setup(signal)
+        self._block_reentry(rec, "PROTECT")
+
+    def _reject_filled_entry(self, signal: dict, close_side: str, qty_s: str, fill_px: float, why: str, opened_ms: int) -> None:
+        symbol = str(signal.get("symbol") or "")
+        closed_fill = self._close_zone_fill(symbol, close_side, qty_s, why)
+        if closed_fill is None:
+            self.consume_setup(signal)
+            return
+        self._record_entry_flatten(signal, fill_px, closed_fill, qty_s, why, opened_ms)
+        self.last_error = f"{symbol}: {why}, position closed"
+
+    def _record_entry_flatten(self, signal: dict, fill_px: float, closed_fill: dict, qty_s: str, why: str, opened_ms: int) -> None:
+        symbol = str(signal.get("symbol") or "")
+        side = str(signal.get("side") or "")
+        qty = float(qty_s)
+        exit_px = float((closed_fill or {}).get("avgPrice") or 0) or fill_px
+        fees = None
+        if hasattr(self.client, "trade_fees"):
+            fees = self.client.trade_fees(symbol, opened_ms)
+        fee_source = "exchange"
+        if fees is None:
+            fees = (qty * fill_px * FEE_RATE) + (qty * exit_px * FEE_RATE)
+            fee_source = "estimated"
+        gross = (exit_px - fill_px) * qty if side == "LONG" else (fill_px - exit_px) * qty
+        rec = {
+            "id": f"{symbol}-zone-{int(time.time())}",
+            "symbol": symbol,
+            "side": side,
+            "entry": fill_px,
+            "exit": exit_px,
+            "stop": float(signal.get("stop") or 0),
+            "take": float(signal.get("take") or 0),
+            "qty": qty,
+            "why": "ZONE",
+            "cause": why,
+            "fees": round(float(fees), 8),
+            "fee_source": fee_source,
+            "pnl": round(gross - float(fees), 4),
+            "pattern_time": int(signal.get("pattern_time") or 0),
+            "pattern_tf": signal.get("pattern_tf") or "15m",
+            "support": float(signal.get("support") or 0),
+            "resistance": float(signal.get("resistance") or 0),
+            "opened_at": int(time.time()),
+            "closed_at": int(time.time()),
+            "reason": signal.get("reason") or "",
+            "live": True,
+        }
+        with self.lock:
+            self._remember_closed(rec)
+            self.save()
+        self.consume_setup(signal)
+        self._block_reentry(rec, "ZONE")
+
+    def _remember_closed(self, rec: dict) -> None:
+        closed = self.state.setdefault("closed", [])
+        trade_id = rec.get("id")
+        if trade_id and any(row.get("id") == trade_id for row in closed):
+            return
+        closed.append(rec)
+        self.state["closed"] = closed[-400:]
+
+    def _unique_closed(self, rows: list[dict]) -> list[dict]:
+        seen = set()
+        unique = []
+        for row in rows:
+            trade_id = row.get("id")
+            if trade_id:
+                if trade_id in seen:
+                    continue
+                seen.add(trade_id)
+            unique.append(row)
+        return unique
 
     def blocked_same_side(self, symbol: str, side: str) -> bool:
         block = (self.state.get("reentry_block") or {}).get(symbol) or {}
@@ -788,7 +1025,7 @@ class LiveBook:
         }
 
     def stats(self) -> dict:
-        closed = list(self.state.get("closed") or [])
+        closed = self._unique_closed(list(self.state.get("closed") or []))
         wins = [t for t in closed if float(t.get("pnl") or 0) > 0]
         losses = [t for t in closed if float(t.get("pnl") or 0) <= 0]
         gp = sum(float(t["pnl"]) for t in wins)
@@ -810,7 +1047,7 @@ class LiveBook:
         unreal = 0.0
         with self.lock:
             opens = list(self.state["open"])
-            closed = list(self.state["closed"][-50:])
+            closed = self._unique_closed(list(self.state["closed"]))[-50:]
         for pos in opens:
             unreal += float(pos.get("unrealized") or 0)
         equity = self.wallet if self.client else 0.0

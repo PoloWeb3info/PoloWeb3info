@@ -593,7 +593,12 @@ function render(state) {
 
   const hist = $("histRows");
   hist.innerHTML = "";
+  const seenClosed = new Set();
   (state.closed || []).slice().reverse().forEach((t) => {
+    if (t.id) {
+      if (seenClosed.has(t.id)) return;
+      seenClosed.add(t.id);
+    }
     const tr = document.createElement("tr");
     const pnl = Number(t.pnl || 0);
     tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>

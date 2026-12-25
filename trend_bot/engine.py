@@ -186,6 +186,7 @@ class Engine:
         self.book = LiveBook(data_dir / "live.json")
         self.api = BinancePublic()
         self.lock = threading.Lock()
+        self.scan_lock = threading.Lock()
         self.running = False
         self.thread: threading.Thread | None = None
         self.last_scan_at = 0
@@ -263,6 +264,9 @@ class Engine:
         return None
 
     def _arm_setup(self, signal: dict) -> None:
+        if self.book.setup_consumed(signal):
+            self.last_error = f"{signal.get('symbol')}: setup already used, waiting for a new confirmation or level"
+            return
         candle = self._confirm_candle(signal)
         if not candle:
             self.last_error = f"{signal.get('symbol')}: confirmation candle missing, setup not armed"
@@ -335,6 +339,9 @@ class Engine:
         for symbol, setup in list(self.book.pending_setups().items()):
             if symbol in open_side:
                 self.book.drop_setup(symbol)
+                continue
+            if self.book.setup_consumed(setup):
+                self.book.drop_setup(symbol, "setup already used")
                 continue
             why = self._setup_cancel_reason(setup, by_symbol.get(symbol), now)
             if why:
@@ -485,6 +492,14 @@ class Engine:
         return uni + extra
 
     def scan(self) -> None:
+        if not self.scan_lock.acquire(blocking=False):
+            return
+        try:
+            self._scan()
+        finally:
+            self.scan_lock.release()
+
+    def _scan(self) -> None:
         if self.book.ready():
             try:
                 self._sync_book(force=True)
@@ -580,6 +595,7 @@ class Engine:
                 and s["symbol"] not in self.book.pending_setups()
                 and not s.get("stale")
                 and not self.book.blocked_same_side(s["symbol"], s["side"])
+                and not self.book.setup_consumed(s)
             ]
             ready.sort(key=signal_volume, reverse=True)
             for s in ready:

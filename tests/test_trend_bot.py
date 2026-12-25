@@ -419,8 +419,11 @@ def test_open_trade_resets_stop_and_target_from_fill(tmp_path):
         def set_leverage(self, symbol, leverage):
             return None
 
+        def limit_ioc(self, symbol, side, qty, price):
+            return {"avgPrice": "100.2", "executedQty": qty}
+
         def market_order(self, *args, **kwargs):
-            return {"avgPrice": "100.2"}
+            raise AssertionError("new entry must not use a market order")
 
         def close_protect(self, symbol, side, price, kind):
             self.protect.append((kind, float(price)))
@@ -439,6 +442,8 @@ def test_open_trade_resets_stop_and_target_from_fill(tmp_path):
             "take": 101.0,
             "rr": 1.0,
             "quote_volume": 50_000_000,
+            "zone_low": 99.9,
+            "zone_high": 100.3,
             "reason": "Daily VWAP cross up · target 1R",
         }
     )
@@ -791,14 +796,15 @@ def test_opposite_close_can_open_the_new_side_on_the_same_scan(tmp_path):
         def cancel_all(self, symbol):
             return None
 
-        def market_order(self, symbol, side, qty, reduce_only=False):
+        def limit_ioc(self, symbol, side, qty, price):
             qty = float(qty)
-            if reduce_only:
-                self.amt = 0.0
-            elif side == "BUY":
-                self.amt = qty
-            else:
-                self.amt = -qty
+            self.amt = qty if side == "BUY" else -qty
+            return {"avgPrice": "100.0", "executedQty": qty}
+
+        def market_order(self, symbol, side, qty, reduce_only=False):
+            if not reduce_only:
+                raise AssertionError("new entry must not use a market order")
+            self.amt = 0.0
             return {"avgPrice": "100.0"}
 
         def close_protect(self, symbol, side, price, kind):
@@ -816,6 +822,8 @@ def test_opposite_close_can_open_the_new_side_on_the_same_scan(tmp_path):
         "take": 102.0,
         "rr": 1.0,
         "quote_volume": 50_000_000,
+        "zone_low": 99.9,
+        "zone_high": 100.1,
         "reason": "LONG · hammer rejected support",
         "pattern": "hammer",
     })
@@ -833,6 +841,8 @@ def test_opposite_close_can_open_the_new_side_on_the_same_scan(tmp_path):
         "take": 98.0,
         "rr": 1.0,
         "quote_volume": 50_000_000,
+        "zone_low": 99.9,
+        "zone_high": 100.1,
         "reason": "SHORT · bearish engulfing rejected resistance",
         "pattern": "bearish engulfing",
     })
@@ -1523,7 +1533,7 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=83" in page
+    assert "app.js?v=84" in page
     assert "app.css?v=25" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
@@ -1614,9 +1624,12 @@ def test_order_recheck_uses_the_fresh_price_and_stop(tmp_path):
         def set_leverage(self, symbol, leverage):
             return None
 
-        def market_order(self, symbol, side, qty, reduce_only=False):
+        def limit_ioc(self, symbol, side, qty, price):
             self.qty = qty
-            return {"avgPrice": "100.4"}
+            return {"avgPrice": "100.4", "executedQty": qty}
+
+        def market_order(self, symbol, side, qty, reduce_only=False):
+            raise AssertionError("new entry must not use a market order")
 
         def close_protect(self, symbol, side, price, kind):
             self.protect.append((kind, float(price)))
@@ -1642,6 +1655,8 @@ def test_order_recheck_uses_the_fresh_price_and_stop(tmp_path):
             "take": 101.0,
             "rr": 1.0,
             "quote_volume": 50_000_000,
+            "zone_low": 100.3,
+            "zone_high": 100.5,
             "reason": "plan passed",
         }
     )
@@ -1804,6 +1819,12 @@ class _ZoneClient:
     def close_protect(self, symbol, side, price, kind):
         self.protect.append(kind)
 
+    def cancel_all(self, symbol):
+        return None
+
+    def trade_fees(self, symbol, start_ms):
+        return 0.02
+
 
 def _zone_signal(entry=100.2):
     return {
@@ -1816,6 +1837,10 @@ def _zone_signal(entry=100.2):
         "quote_volume": 50_000_000,
         "zone_low": 100.0,
         "zone_high": 100.25,
+        "support": 100.0,
+        "resistance": 104.0,
+        "pattern_time": 1_000,
+        "pattern_tf": "15m",
         "reason": "plan passed",
     }
 
@@ -2098,3 +2123,213 @@ def test_floor_step_and_key_mask(tmp_path):
     assert pub["configured"] is True
     assert "SECRET" not in str(pub)
     assert pub["api_key_masked"].startswith("ABCD")
+
+
+def test_missing_zone_cannot_open_a_market_entry(tmp_path):
+    client = _ZoneClient()
+    book = _zone_book(tmp_path, client)
+    signal = _zone_signal(100.2)
+    signal.pop("zone_low")
+    signal.pop("zone_high")
+    assert book.open_trade(signal) is None
+    assert client.limits == []
+    assert client.closes == []
+    assert "entry zone missing" in book.last_error
+    assert book.open_trade(signal, replace=True) is None
+    assert client.limits == []
+
+
+def test_outside_zone_fill_is_journaled_and_the_setup_is_consumed(tmp_path):
+    client = _ZoneClient(fill="100.4", executed="0.3")
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    closed = book.snapshot()["closed"]
+    assert len(closed) == 1
+    assert closed[0]["why"] == "ZONE"
+    assert closed[0]["cause"] == "fill left the entry zone"
+    assert closed[0]["fees"] == 0.02
+    assert book.setup_consumed(_zone_signal(100.2)) is True
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert len(client.limits) == 1
+
+
+def test_missing_fill_price_journals_and_does_not_retry(tmp_path):
+    client = _ZoneClient(fill="0", executed="0.3")
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    closed = book.snapshot()["closed"]
+    assert closed[0]["cause"] == "zone fill price missing"
+    assert book.setup_consumed(_zone_signal()) is True
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert len(client.limits) == 1
+
+
+def test_actual_fill_on_the_zone_edge_is_kept_and_just_outside_is_closed(tmp_path):
+    edge = _ZoneClient(fill="100.25", executed="0.299")
+    book = _zone_book(tmp_path, edge)
+    opened = book.open_trade(_zone_signal(100.25))
+    assert opened is not None
+    assert opened["entry"] == 100.25
+
+    outside = _ZoneClient(fill="100.2500001", executed="0.3")
+    book = _zone_book(tmp_path / "out", outside)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert outside.closes == [("SELL", True)]
+    assert book.snapshot()["open"] == []
+
+
+def test_consumed_setup_stays_blocked_after_wait_and_restart(tmp_path):
+    from trend_bot.live import LiveBook
+
+    path = tmp_path / "live.json"
+    client = _ZoneClient(fill="100.2", executed="0.299")
+    book = _zone_book(tmp_path, client)
+    book.path = path
+    opened = book.open_trade(_zone_signal(100.2))
+    assert opened is not None
+    book.note_signal("BTCUSDT", "WAIT")
+    assert book.setup_consumed(_zone_signal(100.2)) is True
+    restarted = LiveBook(path)
+    assert restarted.setup_consumed(_zone_signal(100.2)) is True
+    fresh = _zone_signal(100.2)
+    fresh["pattern_time"] = 2_000
+    assert restarted.setup_consumed(fresh) is False
+    moved = _zone_signal(100.2)
+    moved["support"] = 100.4
+    assert restarted.setup_consumed(moved) is False
+    assert restarted.save_setup({**_zone_signal(100.2), "expires_at": 4_000_000_000}) is False
+
+
+def test_pending_setup_is_dropped_when_the_same_setup_is_consumed(tmp_path):
+    from trend_bot.engine import Engine
+
+    client = _ZoneClient()
+    book = _zone_book(tmp_path, client)
+    book.consume_setup(_zone_signal())
+    book.state["pending_setups"]["BTCUSDT"] = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "support": 100.0,
+        "resistance": 104.0,
+        "pattern_time": 1_000,
+        "zone_low": 100.0,
+        "zone_high": 100.25,
+        "expires_at": 4_000_000_000,
+    }
+    engine = Engine.__new__(Engine)
+    engine.book = book
+    engine.last_error = ""
+    engine._review_setups([{"symbol": "BTCUSDT", "side": "WAIT", "close_side": "WAIT", "price": 100.2, "closed_close": 100.2}], {})
+    assert book.pending_setups() == {}
+
+
+def test_protective_failure_is_journaled_with_fees(tmp_path):
+    client = _ZoneClient(fill="100.2", executed="0.3")
+
+    def boom(symbol, side, price, kind):
+        raise RuntimeError("protect rejected")
+
+    client.close_protect = boom
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    closed = book.snapshot()["closed"]
+    assert len(closed) == 1
+    assert closed[0]["why"] == "PROTECT"
+    assert "protect rejected" in closed[0]["cause"]
+    assert closed[0]["fees"] == 0.02
+    assert closed[0]["fee_source"] == "exchange"
+    assert book.snapshot()["open"] == []
+    assert book.setup_consumed(_zone_signal()) is True
+
+
+def test_take_profit_uses_contract_price_and_stop_stays_on_mark():
+    from trend_bot.live import BinanceSigned
+
+    client = BinanceSigned.__new__(BinanceSigned)
+    sent = []
+
+    def capture(method, path, params):
+        sent.append(params)
+        return {}
+
+    client._request = capture
+    client.close_protect("WLFIUSDT", "SELL", "0.006649", "TAKE_PROFIT_MARKET")
+    client.close_protect("WLFIUSDT", "SELL", "0.006608", "STOP_MARKET")
+    assert sent[0]["workingType"] == "CONTRACT_PRICE"
+    assert sent[1]["workingType"] == "MARK_PRICE"
+
+
+def test_duplicate_close_rows_are_not_counted_twice(tmp_path):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json")
+    row = {"id": "DOTUSDT-1798221609", "symbol": "DOTUSDT", "side": "LONG", "pnl": -0.2, "r_multiple": -1, "why": "EXCHANGE"}
+    book.state["closed"] = [row, {**row, "why": "MOVE"}, {"id": "OTHER-1", "symbol": "ADAUSDT", "pnl": 0.1, "r_multiple": 1}]
+    stats = book.stats()
+    assert stats["trades"] == 2
+    assert stats["realized"] == -0.1
+    shown = book.snapshot()["closed"]
+    assert [item["id"] for item in shown] == ["DOTUSDT-1798221609", "OTHER-1"]
+    book._remember_closed(row)
+    assert len(book.state["closed"]) == 3
+
+
+def test_concurrent_entries_send_only_one_order(tmp_path):
+    import threading
+
+    client = _ZoneClient(fill="100.2", executed="0.299")
+    started = threading.Event()
+    release = threading.Event()
+    original = client.limit_ioc
+
+    def slow(symbol, side, qty, price):
+        started.set()
+        release.wait(2)
+        return original(symbol, side, qty, price)
+
+    client.limit_ioc = slow
+    book = _zone_book(tmp_path, client)
+    results = []
+
+    def run():
+        results.append(book.open_trade(_zone_signal(100.2)))
+
+    first = threading.Thread(target=run)
+    first.start()
+    assert started.wait(2)
+    second = book.open_trade(_zone_signal(100.2))
+    release.set()
+    first.join(2)
+    assert second is None
+    assert sum(1 for item in results if item) == 1
+    assert len(client.limits) == 1
+
+
+def test_overlapping_scan_is_skipped(tmp_path):
+    import threading
+    from trend_bot.engine import Engine
+
+    engine = Engine.__new__(Engine)
+    engine.scan_lock = threading.Lock()
+    engine.calls = 0
+
+    def slow():
+        engine.calls += 1
+
+    engine._scan = slow
+    engine.scan_lock.acquire()
+    engine.scan()
+    engine.scan_lock.release()
+    assert engine.calls == 0
+    engine.scan()
+    assert engine.calls == 1
+
+
+def test_wlfi_replay_fill_was_outside_the_collapsed_zone():
+    from trend_bot.strategy import entry_zone, price_in_zone
+
+    zone = entry_zone("LONG", 0.00662, 0.006658, 0.006613, 0.006640)
+    assert zone == (0.00662, 0.00662)
+    assert price_in_zone(0.006627, zone[0], zone[1]) is False
+    assert price_in_zone(0.006624, zone[0], zone[1]) is False
+    assert price_in_zone(0.00662, zone[0], zone[1]) is True
