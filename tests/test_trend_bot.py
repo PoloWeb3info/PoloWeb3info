@@ -1532,6 +1532,152 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert "lg-tp" not in page
 
 
+def test_order_recheck_aborts_when_the_current_price_fails_the_plan(tmp_path):
+    from trend_bot.live import LiveBook
+
+    class FakeClient:
+        def __init__(self):
+            self.orders = 0
+
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            return []
+
+        def filters(self, symbol):
+            return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            return None
+
+        def set_leverage(self, symbol, leverage):
+            return None
+
+        def market_order(self, *args, **kwargs):
+            self.orders += 1
+            return {"avgPrice": "100.2"}
+
+        def close_protect(self, symbol, side, price, kind):
+            return None
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=8)
+    client = FakeClient()
+    book.client = client
+    book.wallet = 100
+    book.available = 100
+    book.entry_guard = lambda signal: None
+    opened = book.open_trade(
+        {
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "entry": 100.0,
+            "stop": 99.0,
+            "take": 101.0,
+            "rr": 1.0,
+            "quote_volume": 50_000_000,
+            "reason": "plan passed",
+        }
+    )
+    assert opened is None
+    assert client.orders == 0
+    assert "entry aborted" in book.last_error
+
+
+def test_order_recheck_uses_the_fresh_price_and_stop(tmp_path):
+    from trend_bot.live import LiveBook
+
+    class FakeClient:
+        def __init__(self):
+            self.protect = []
+            self.qty = None
+
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def positions(self):
+            return []
+
+        def filters(self, symbol):
+            return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            return None
+
+        def set_leverage(self, symbol, leverage):
+            return None
+
+        def market_order(self, symbol, side, qty, reduce_only=False):
+            self.qty = qty
+            return {"avgPrice": "100.4"}
+
+        def close_protect(self, symbol, side, price, kind):
+            self.protect.append((kind, float(price)))
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=8)
+    client = FakeClient()
+    book.client = client
+    book.wallet = 100
+    book.available = 100
+
+    def guard(signal):
+        fresh = dict(signal)
+        fresh.update({"entry": 100.4, "stop": 99.4, "take": 101.4, "entry_ok": True, "side": "LONG", "rr": 1.0})
+        return fresh
+
+    book.entry_guard = guard
+    opened = book.open_trade(
+        {
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "entry": 100.0,
+            "stop": 99.0,
+            "take": 101.0,
+            "rr": 1.0,
+            "quote_volume": 50_000_000,
+            "reason": "plan passed",
+        }
+    )
+    assert opened is not None
+    assert opened["entry"] == 100.4
+    # Fresh plan stop is 1.0 below 100.4, rebuilt from the fill.
+    assert opened["stop"] == 99.4
+    assert opened["take"] == 101.4
+
+
+def test_confirm_entry_reruns_the_chart_plan_on_the_executable_price():
+    from trend_bot.engine import Engine
+
+    bars = _support_hammer_bars()
+    passed = analyze("BTCUSDT", bars, 99.08)
+    assert passed.side == "LONG", passed.reason
+
+    class FakeApi:
+        def __init__(self, price):
+            self.price = price
+
+        def last_price(self, symbol):
+            return self.price
+
+        def klines(self, symbol, interval, limit=250, max_age=None):
+            if interval == "5m":
+                return []
+            if interval == "1h":
+                return _hour_bars("down")
+            return bars
+
+    engine = Engine.__new__(Engine)
+    engine.api = FakeApi(99.08)
+    engine.last_error = ""
+    checked = engine.confirm_entry({"symbol": "BTCUSDT", "side": "LONG", "quote_volume": 50_000_000})
+    assert checked is not None
+    assert checked["entry"] == 99.08
+    assert checked["side"] == "LONG"
+
+    engine.api = FakeApi(97.4)
+    assert engine.confirm_entry({"symbol": "BTCUSDT", "side": "LONG", "quote_volume": 50_000_000}) is None
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

@@ -187,6 +187,7 @@ class Engine:
         self._sync_at = 0.0
         self._marks_at = 0.0
         self._chart_cache: dict[tuple[str, str], dict] = {}
+        self.book.entry_guard = self.confirm_entry
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -236,6 +237,34 @@ class Engine:
             except Exception as exc:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
+
+    def confirm_entry(self, signal: dict) -> dict | None:
+        """Re-run the chart plan on the current executable price. None means do not send the order."""
+        symbol = str(signal.get("symbol") or "")
+        side = str(signal.get("side") or "")
+        if not symbol or side not in {"LONG", "SHORT"}:
+            return None
+        price = float(self.api.last_price(symbol) or 0)
+        if price <= 0:
+            return None
+        b15 = self.api.klines(symbol, "15m", 250, max_age=2)
+        b1h = self.api.klines(symbol, "1h", 99, max_age=30)
+        b5 = self.api.klines(symbol, "5m", 250, max_age=2)
+        fresh = analyze(symbol, b15, price, b1h, bars_5m=b5)
+        if fresh.side != side or not fresh.entry_ok or fresh.stop <= 0 or fresh.take <= 0:
+            return None
+        level = float(fresh.support or 0) if side == "LONG" else float(fresh.resistance or 0)
+        if side == "LONG" and (level <= 0 or price < level):
+            return None
+        if side == "SHORT" and (level <= 0 or price > level):
+            return None
+        checked = dict(signal)
+        checked.update(fresh.as_dict())
+        checked["entry"] = price
+        checked["price"] = price
+        checked["quote_volume"] = signal.get("quote_volume")
+        checked["size_scale"] = signal.get("size_scale", fresh.size_scale)
+        return checked
 
     def _analyze_row(self, row: dict) -> dict:
         sym = row["symbol"]

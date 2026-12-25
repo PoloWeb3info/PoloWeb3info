@@ -172,6 +172,7 @@ class LiveBook:
         self.max_open = max_open
         self.lock = threading.Lock()
         self.client: BinanceSigned | None = None
+        self.entry_guard = None
         self.last_error = ""
         self.wallet = 0.0
         self.available = 0.0
@@ -352,6 +353,40 @@ class LiveBook:
         try:
             self.client.set_isolated(symbol)
             self.client.set_leverage(symbol, int(self.leverage))
+            # Recheck the chart plan on the executable price immediately before the order.
+            if self.entry_guard:
+                try:
+                    checked = self.entry_guard(signal)
+                except Exception as exc:
+                    self.last_error = f"{symbol}: entry recheck failed ({exc})"
+                    return None
+                if not checked or str(checked.get("side") or "") != side or not checked.get("entry_ok", True):
+                    self.last_error = f"{symbol}: chart plan failed at the current price, entry aborted"
+                    return None
+                signal = checked
+                entry = float(signal.get("entry") or 0)
+                stop = float(signal.get("stop") or 0)
+                take = float(signal.get("take") or 0)
+                if entry <= 0 or stop <= 0 or take <= 0 or abs(entry - stop) <= 0:
+                    self.last_error = f"{symbol}: chart plan failed at the current price, entry aborted"
+                    return None
+                qty = notional / entry
+                qty_s = _floor_step(qty, filters["step"])
+                if float(qty_s) < float(filters["min_qty"]):
+                    qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
+                if float(qty_s) * entry < float(filters["min_notional"]):
+                    need = float(filters["min_notional"]) / entry
+                    qty_s = _floor_step(need + float(filters["step"]), filters["step"])
+                actual_notional = float(qty_s) * entry
+                if reduced_long and actual_notional > notional * 1.02:
+                    self.last_error = f"{symbol}: reduced long size is below Binance minimum"
+                    return None
+                if actual_notional > notional * 1.35:
+                    self.last_error = f"{symbol}: Binance minimum size is above $3 x {int(self.leverage)}"
+                    return None
+                risk_usdt = abs(entry - stop) * float(qty_s)
+                stop_s = _floor_step(stop, filters["tick"])
+                take_s = _floor_step(take, filters["tick"])
             filled = self.client.market_order(symbol, order_side, qty_s)
             fill_px = float(filled.get("avgPrice") or 0) or entry
             planned_pct = abs(entry - stop) / entry
