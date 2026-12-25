@@ -51,7 +51,7 @@ def _support_hammer_bars():
     bars.append(_bar(t, px, px + 1.0, px - 0.04, px - 0.02))
     t, px = t + 900, px - 0.02
     t, px = _walk(bars, t, px, 99.05, 6)
-    bars.append(_bar(t, 98.96, 99.04, 98.55, 99.02))
+    bars.append(_bar(t, 98.96, 99.04, 98.28, 99.02))
     t += 900
     bars.append(_bar(t, 99.02, 99.06, 98.98, 99.04))
     return bars
@@ -186,7 +186,7 @@ def test_hammer_at_support_sets_chart_stop_and_target():
     assert (sig.take - sig.entry) + 1e-9 >= (sig.entry - sig.stop)
     assert "SL beyond the swing low" in sig.reason
     assert "fib" not in sig.reason
-    assert sig.stop < 98.55
+    assert sig.stop < 98.28
     assert sig.support < sig.entry < sig.resistance
 
 
@@ -987,7 +987,7 @@ def _five_minute_hammer(support, stamp):
     return bars
 
 
-def _invert_bars(bars, mid=110):
+def _invert_bars(bars, mid=200):
     return [_bar(bar["time"], mid - bar["open"], mid - bar["low"], mid - bar["high"], mid - bar["close"]) for bar in bars]
 
 
@@ -1148,10 +1148,15 @@ def _resistance_star_bars(close_gap):
     from trend_bot.strategy import _read
 
     up = _invert_bars(_support_hammer_bars())
+    # The inverted close can sit on the swing high. Place the shooting star under the held resistance.
+    resistance = _read(up)["resistance"] or 101.20
+    close = resistance - close_gap
+    up[-2] = _bar(up[-2]["time"], close + 0.10, resistance + 0.90, close - 0.15, close)
+    up[-1] = _bar(up[-1]["time"], close, close + 0.04, close - 0.05, close - 0.02)
     resistance = _read(up)["resistance"]
     close = resistance - close_gap
-    up[-2] = _bar(up[-2]["time"], close + 0.01, resistance + 0.08, close - 0.02, close)
-    up[-1] = _bar(up[-1]["time"], close, close + 0.02, close - 0.03, close - 0.01)
+    up[-2] = _bar(up[-2]["time"], close + 0.10, resistance + 0.90, close - 0.15, close)
+    up[-1] = _bar(up[-1]["time"], close, close + 0.04, close - 0.05, close - 0.02)
     return up, _read(up)["resistance"]
 
 
@@ -1188,7 +1193,9 @@ def test_confirmation_close_inside_the_level_band_can_still_enter():
     support = _read(bars)["support"]
     close = bars[-2]["close"]
     assert (close - support) / support <= NEAR
-    sig = analyze("BTCUSDT", bars, support + 0.05)
+    live = bars[-2]["close"]
+    assert live > support
+    sig = analyze("BTCUSDT", bars, live)
     assert sig.side == "LONG", sig.reason
     assert sig.entry_ok is True
     assert "0.25% level band" not in sig.reason
@@ -1290,6 +1297,118 @@ def test_swing_close_keeps_the_fifteen_minute_rules():
     assert 'why = "SWING"' in source
     assert 'side = str(s.get("close_side") or "WAIT")' in source
     assert "close_reason" in source
+
+
+def _held_high_chart(close):
+    """Two held swing highs. The last close is set by the caller."""
+    bars = []
+    t = 1_700_006_400
+    px = 100.0
+    for _ in range(16):
+        bars.append(_bar(t, px, px + 0.15, px - 0.15, px + 0.05))
+        t += 900
+        px += 0.05
+    # First swing high, then price leaves it by more than 0.5%.
+    bars.append(_bar(t, 101.0, 102.40, 100.90, 101.10))
+    t += 900
+    for price in (100.6, 100.2, 99.8, 99.5, 99.3, 99.2):
+        bars.append(_bar(t, price + 0.1, price + 0.2, price - 0.1, price))
+        t += 900
+    # Higher swing high, then price leaves it and returns.
+    bars.append(_bar(t, 100.4, 103.10, 100.3, 100.5))
+    t += 900
+    for price in (100.1, 99.7, 99.4, 99.2, 99.0, 98.9):
+        bars.append(_bar(t, price + 0.1, price + 0.2, price - 0.1, price))
+        t += 900
+    for price in (99.2, 99.6, 100.0, 100.4, 100.8, 101.2, 101.6, 102.0):
+        bars.append(_bar(t, price - 0.1, price + 0.1, price - 0.2, price))
+        t += 900
+    bars.append(_bar(t, close, close + 0.08, close - 0.08, close))
+    t += 900
+    bars.append(_bar(t, close, close + 0.04, close - 0.04, close))
+    return bars
+
+
+def test_resistance_already_closed_above_uses_the_higher_held_swing():
+    from trend_bot.strategy import _read
+
+    bars = _held_high_chart(102.55)
+    view = _read(bars)
+    assert bars[-2]["close"] > 102.40
+    assert view["resistance"] == 103.10
+    assert view["resistance_note"] == "swing high held"
+
+
+def test_resistance_already_closed_above_is_unclear_without_a_higher_swing():
+    from trend_bot.strategy import _read
+
+    bars = _held_high_chart(103.25)
+    view = _read(bars)
+    assert bars[-2]["close"] > 103.10
+    assert view["resistance"] == 0.0
+    assert view["resistance_note"] == "not a clear swing"
+
+
+def test_support_already_closed_below_uses_the_lower_held_swing():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    support = _read(bars)["support"]
+    # Close through the nearest support, but not through a lower held swing if one remains.
+    bars[-2] = _bar(bars[-2]["time"], support - 0.02, support + 0.04, support - 0.08, support - 0.05)
+    view = _read(bars)
+    assert view["support"] == 0.0 or view["support"] < bars[-2]["close"]
+    if view["support"]:
+        assert view["support"] < support
+    else:
+        assert view["support_note"] == "not a clear swing"
+
+
+def test_stop_inside_normal_fifteen_minute_noise_does_not_open():
+    from trend_bot.strategy import _normal_15m_noise, _read
+
+    bars = _support_hammer_bars()
+    # Pull the signal low up so the chart stop stays beyond the swing but inside recent 15m noise.
+    support = _read(bars)["support"]
+    bars[-2] = _bar(bars[-2]["time"], 98.96, 99.04, 98.70, 99.02)
+    sig = analyze("BTCUSDT", bars, 99.02)
+    noise = _normal_15m_noise(bars[:-1])
+    assert sig.side == "LONG", sig.reason
+    assert sig.stop < 98.70
+    assert sig.stop < support or sig.stop < 98.70
+    assert sig.entry_ok is False
+    assert "normal 15m noise" in sig.reason
+    assert noise > 0
+    assert abs(sig.entry - sig.stop) / sig.entry < noise
+
+
+def test_stop_beyond_normal_fifteen_minute_noise_can_still_open():
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 99.08)
+    assert sig.side == "LONG", sig.reason
+    assert sig.entry_ok is True
+    assert sig.stop < 98.28
+
+
+def test_short_does_not_fill_after_price_moves_back_through_resistance():
+    bars, resistance = _resistance_star_bars(0.02)
+    assert bars[-2]["close"] < resistance
+    sig = analyze("BTCUSDT", bars, resistance + 0.01)
+    assert sig.side == "SHORT", sig.reason
+    assert sig.entry_ok is False
+    assert "moved back through resistance" in sig.reason
+
+
+def test_long_does_not_fill_after_price_moves_back_through_support():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    support = _read(bars)["support"]
+    assert bars[-2]["close"] > support
+    sig = analyze("BTCUSDT", bars, support - 0.02)
+    assert sig.side == "LONG", sig.reason
+    assert sig.entry_ok is False
+    assert "moved back through support" in sig.reason
 
 
 def test_floor_step_and_key_mask(tmp_path):

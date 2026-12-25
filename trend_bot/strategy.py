@@ -4,6 +4,8 @@ Closed 15m candles set the swing structure, support, resistance, confusion zone,
 A closed 5m or 15m candle may confirm the entry. A forming candle does not create or close a signal.
 A new entry is skipped when that confirmation close is already outside the 0.25% level band.
 A trade level is a clear swing that price left by at least 0.5% and has not closed through. A nearby noise high or low is not a level.
+Resistance must still be above the last closed 15m close. Support must still be below it. If that close is already through the nearest swing, use the next held swing, or skip when that level is unclear.
+A new entry is skipped when the chart stop is inside normal 15m noise, or when live price has already moved back through the level after the confirmation close.
 """
 
 from __future__ import annotations
@@ -373,6 +375,21 @@ def _retest_level(closed: list[dict], swings: list[dict], side: str) -> float:
     return 0.0
 
 
+def _normal_15m_noise(closed: list[dict]) -> float:
+    """Half the median high-low range of the last 8 closed 15m candles."""
+    recent = closed[-8:]
+    ranges = []
+    for bar in recent:
+        close = _px(bar, "close")
+        if close > 0:
+            ranges.append((_px(bar, "high") - _px(bar, "low")) / close)
+    if len(ranges) < 8:
+        return 0.0
+    ranges.sort()
+    median = (ranges[3] + ranges[4]) / 2
+    return median / 2
+
+
 def _swing_held(closed: list[dict], swing: dict, kind: str) -> bool:
     """A level is respected only after price left the swing and no later close broke it."""
     index = int(swing.get("index") or 0)
@@ -395,16 +412,20 @@ def _active_levels(
     lows: list[dict],
     closed: list[dict],
 ) -> tuple[float, float, str, str]:
-    """Nearest clear swing still in front of price. A noise pivot is not the level."""
+    """Nearest clear swing still in front of the last closed 15m close. A noise pivot is not the level.
+
+    A resistance the last closed candle already closed above is not used. The next higher held swing is used when it is clear.
+    A support the last closed candle already closed below is not used. The next lower held swing is used when it is clear.
+    """
     supports = [
         float(low["price"])
         for low in lows
-        if float(low["price"]) <= close * (1 + NEAR) and _swing_held(closed, low, "low")
+        if float(low["price"]) < close and _swing_held(closed, low, "low")
     ]
     resistances = [
         float(high["price"])
         for high in highs
-        if float(high["price"]) >= close * (1 - NEAR) and _swing_held(closed, high, "high")
+        if float(high["price"]) > close and _swing_held(closed, high, "high")
     ]
     support = max(supports) if supports else 0.0
     resistance = min(resistances) if resistances else 0.0
@@ -1066,6 +1087,45 @@ def _analyze_chart(
             held.pattern_time = int(confirm_bar["time"])
             return held
 
+    # After the confirmation close, do not fill if price has already moved back through the level.
+    if pattern not in _STRUCTURE_ENTRY and level:
+        if side == "SHORT" and live > level:
+            held = _wait(
+                symbol,
+                "SHORT stays. Price already moved back through resistance. New entry skipped.",
+                live,
+                trend,
+                support,
+                resistance,
+                pattern,
+            )
+            held.side = side
+            held.close_side = close_side
+            held.trend_1h = trend_1h
+            held.stop = stop
+            held.take = float(take or 0)
+            held.pattern_tf = confirm_tf
+            held.pattern_time = int(confirm_bar["time"])
+            return held
+        if side == "LONG" and live < level:
+            held = _wait(
+                symbol,
+                "LONG stays. Price already moved back through support. New entry skipped.",
+                live,
+                trend,
+                support,
+                resistance,
+                pattern,
+            )
+            held.side = side
+            held.close_side = close_side
+            held.trend_1h = trend_1h
+            held.stop = stop
+            held.take = float(take or 0)
+            held.pattern_tf = confirm_tf
+            held.pattern_time = int(confirm_bar["time"])
+            return held
+
     # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004
     if pattern not in _STRUCTURE_ENTRY and abs(live - level) / live > hold:
@@ -1083,6 +1143,16 @@ def _analyze_chart(
     sl_pct = abs(live - stop) / live if live else 0.0
     if sl_pct <= 0 or sl_pct < MIN_SL:
         held = _wait(symbol, f"{side} stays. Stop is inside the candle noise. New entry skipped.", live, trend, support, resistance, pattern)
+        held.side = side
+        held.close_side = close_side
+        held.trend_1h = trend_1h
+        held.stop = stop
+        held.take = float(take or 0)
+        return held
+    # Keep the stop beyond the swing and the signal candle. Do not open when that stop is inside normal 15m noise.
+    noise = _normal_15m_noise(closed)
+    if noise and sl_pct < noise:
+        held = _wait(symbol, f"{side} stays. Stop is inside normal 15m noise. New entry skipped.", live, trend, support, resistance, pattern)
         held.side = side
         held.close_side = close_side
         held.trend_1h = trend_1h
