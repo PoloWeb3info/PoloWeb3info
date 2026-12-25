@@ -8,6 +8,7 @@ Resistance must still be above the last closed 15m close. Support must still be 
 A new entry is skipped when the chart stop is inside normal 15m noise, or when live price has already moved back through the level after the confirmation close.
 A hammer or other bullish reversal is not a long if the last closed candle is below support, or support has already been closed through. A long needs a close back at or above support.
 A shooting star or other bearish reversal is not a short if the last closed candle is above resistance, or resistance has already been closed through. A short needs a close back at or below resistance.
+A new entry follows the chart plan in order: closed 15m structure, a clear held level, whether that level is held, broken, or reclaimed, rejection at the level, entry location, the stop, then room to the next structure. A candle pattern may confirm only after those steps pass. A hammer, shooting star, or a bullish or bearish candle never creates a signal by itself.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ class Signal:
     pattern_time: int = 0
     close_side: str = "WAIT"
     entry_ok: bool = True
+    plan_steps: list | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -81,6 +83,7 @@ class Signal:
             "pattern_time": self.pattern_time,
             "close_side": self.close_side,
             "entry_ok": self.entry_ok,
+            "plan_steps": list(self.plan_steps or []),
         }
 
 
@@ -795,6 +798,44 @@ def _resistance_broken(closed: list[dict], resistance: float, live: float = 0.0)
     return bool(live and live > resistance)
 
 
+def _plan_step(number: int, name: str, state: str, detail: str) -> dict:
+    return {"n": number, "name": name, "state": state, "detail": detail}
+
+
+def _plan_text(steps: list[dict]) -> str:
+    return "Plan: " + " · ".join(f"{step['n']} {step['name']} {step['state']}" for step in steps)
+
+
+def _with_plan(sig: Signal, steps: list[dict]) -> Signal:
+    sig.plan_steps = steps
+    text = _plan_text(steps)
+    if text not in sig.reason:
+        sig.reason = f"{sig.reason} · {text}" if sig.reason else text
+    return sig
+
+
+def _level_state(closed: list[dict], level: float, side: str, live: float) -> str:
+    """held, reclaimed, or broken. A close back on the correct side reclaims a level that was closed through."""
+    if not closed or level <= 0:
+        return "unclear"
+    last = _px(closed[-1], "close")
+    if side == "LONG":
+        if last < level or (live and live < level):
+            return "broken"
+        earlier = any(_px(bar, "close") < level for bar in closed[-7:-1])
+        return "reclaimed" if earlier else "held"
+    if last > level or (live and live > level):
+        return "broken"
+    earlier = any(_px(bar, "close") > level for bar in closed[-7:-1])
+    return "reclaimed" if earlier else "held"
+
+
+def _rejected_level(bar: dict, side: str, support: float, resistance: float) -> bool:
+    if side == "LONG":
+        return bool(support) and _tagged_support(bar, support)
+    return bool(resistance) and _tagged_resistance(bar, resistance)
+
+
 def _confirm_candle(
     closed: list[dict],
     chart_side: str,
@@ -905,7 +946,7 @@ def analyze(
     bars_filter_15m: list[dict] | None = None,
     bars_5m: list[dict] | None = None,
 ) -> Signal:
-    """Read the closed 15m chart. A 5m or 15m closed candle may confirm the entry. One is enough."""
+    """Read the closed 15m chart plan. A 5m or 15m closed candle may confirm only after that plan passes."""
     sig = _analyze_chart(symbol, bars_15m, current_price, bars_1h, bars_filter_15m, bars_5m)
     if len(bars_15m) >= MIN_CLOSED + 1:
         view = _read(bars_15m)
@@ -922,9 +963,15 @@ def _analyze_chart(
     bars_filter_15m: list[dict] | None = None,
     bars_5m: list[dict] | None = None,
 ) -> Signal:
-    """Read the closed 15m chart. A 5m or 15m closed candle may confirm the entry. One is enough."""
+    """Read the closed 15m chart plan first. A closed 5m or 15m pattern may confirm only after the plan passes."""
+    steps: list[dict] = []
+
+    def done(sig: Signal) -> Signal:
+        return _with_plan(sig, steps)
+
     if len(bars_15m) < MIN_CLOSED + 1:
-        return _wait(symbol, "Not enough candles yet")
+        steps.append(_plan_step(1, "structure", "fail", "not enough closed 15m candles"))
+        return done(_wait(symbol, "Not enough candles yet"))
 
     forming = bars_15m[-1]
     live = float(current_price) if current_price and current_price > 0 else _px(forming, "close")
@@ -934,10 +981,13 @@ def _analyze_chart(
     support = view["support"]
     resistance = view["resistance"]
     if trend == "—" or len(closed) < MIN_CLOSED or (not support and not resistance):
-        return _wait(symbol, "No trade. Waiting for swing structure.", live, trend, support, resistance)
+        steps.append(_plan_step(1, "structure", "fail", "swing structure is not ready"))
+        return done(_wait(symbol, "No trade. Waiting for swing structure.", live, trend, support, resistance))
     problem = _structure_problem(closed, view["highs"], view["lows"], support, resistance, live)
     if problem:
-        return _wait(symbol, problem, live, trend, support, resistance)
+        step_no = 2 if "Level is unclear" in problem else 1
+        steps.append(_plan_step(step_no, "level" if step_no == 2 else "structure", "fail", problem))
+        return done(_wait(symbol, problem, live, trend, support, resistance))
 
     last = closed[-1]
     trend_1h = "—"
@@ -945,317 +995,183 @@ def _analyze_chart(
         trend_1h = _read(bars_1h)["trend"]
     chart_side = _chart_side(closed, trend)
     where = _where(_px(last, "close"), support, resistance)
-    # Down chart: only an up signal. Up chart: only a down signal.
-    # A confirmed neckline break may finish away from the level. A candle still needs the level.
+
+    # Close uses the closed 15m pattern only. Entry still waits for the chart plan.
     structure_pat, structure_extreme = ("", 0.0)
-    # The confirmation candle can flip the latest read. The side comes from the candles before it.
     prior_side = _chart_side(closed[:-1], trend) if len(closed) > 8 else chart_side
     if prior_side == "DOWN":
         structure_pat, structure_extreme = _structure_signal(closed, view["highs"], view["lows"], "LONG")
     elif prior_side == "UP":
         structure_pat, structure_extreme = _structure_signal(closed, view["highs"], view["lows"], "SHORT")
-    if (chart_side == "RANGE" or where == "between levels") and not structure_pat:
-        waited = _wait(
-            symbol,
-            f"No trade. Confusion zone. 15m {trend}. Price is {where}. Waiting for a clear move into support or resistance.",
-            live,
-            trend,
-            support,
-            resistance,
-        )
-        waited.trend_1h = trend_1h
-        return waited
-    # A continuation in the same direction is not a trade. A sweep alone is not a trade.
-    long_ok = chart_side == "DOWN" and bool(support) and not view["broke_low"] and _tagged_support(last, support)
-    short_ok = chart_side == "UP" and bool(resistance) and not view["broke_high"] and _tagged_resistance(last, resistance)
-    long_pat = structure_pat if prior_side == "DOWN" else ""
-    short_pat = structure_pat if prior_side == "UP" else ""
-    if not long_pat and long_ok:
-        long_pat = _pattern(closed, "LONG")
-    if not short_pat and short_ok:
-        short_pat = _pattern(closed, "SHORT")
-    if long_pat in {"inside bar break up", "inside bar break down"}:
-        long_pat = ""
-    if short_pat in {"inside bar break up", "inside bar break down"}:
-        short_pat = ""
-
-    # The closed candle decides the side. A bullish read cannot open a short, and a bearish read cannot open a long.
+    close_long = structure_pat if prior_side == "DOWN" else ""
+    close_short = structure_pat if prior_side == "UP" else ""
+    if not close_long and chart_side == "DOWN" and support and not view["broke_low"] and _tagged_support(last, support) and not _support_broken(closed, support):
+        close_long = _pattern(closed, "LONG")
+    if not close_short and chart_side == "UP" and resistance and not view["broke_high"] and _tagged_resistance(last, resistance) and not _resistance_broken(closed, resistance):
+        close_short = _pattern(closed, "SHORT")
+    if close_long in {"inside bar break up", "inside bar break down"}:
+        close_long = ""
+    if close_short in {"inside bar break up", "inside bar break down"}:
+        close_short = ""
     bull_read, bear_read = _candle_read(closed)
-    if long_pat and long_pat not in _STRUCTURE_ENTRY and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
-        long_pat = ""
-    if short_pat and short_pat not in _STRUCTURE_ENTRY and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
-        short_pat = ""
-    # Reversal candles only trade at the turn. A shooting star after the drop is not a new short.
-    late_reversal = ""
-    if long_pat in _LONG_REVERSAL and not _turned_at_low(closed, _pattern_span(long_pat)):
-        late_reversal = long_pat
-        long_pat = ""
-    if short_pat in _SHORT_REVERSAL and not _turned_at_high(closed, _pattern_span(short_pat)):
-        late_reversal = short_pat
-        short_pat = ""
+    if close_long and close_long not in _STRUCTURE_ENTRY and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
+        close_long = ""
+    if close_short and close_short not in _STRUCTURE_ENTRY and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
+        close_short = ""
+    if close_long in _LONG_REVERSAL and not _turned_at_low(closed, _pattern_span(close_long)):
+        close_long = ""
+    if close_short in _SHORT_REVERSAL and not _turned_at_high(closed, _pattern_span(close_short)):
+        close_short = ""
+    close_side = "LONG" if close_long else "SHORT" if close_short else "WAIT"
 
-    if long_pat and short_pat:
-        # One candle can wick both levels. The close decides which rejection held.
-        if _bull(last) and _px(last, "close") >= support:
-            short_pat = ""
-        elif _bear(last) and _px(last, "close") <= resistance:
-            long_pat = ""
-        else:
-            waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
-            waited.trend_1h = trend_1h
-            return waited
-    # Close uses this 15m read only. A later 5m confirmation must not become the close signal.
-    close_side = "LONG" if long_pat else "SHORT" if short_pat else "WAIT"
+    def wait_plan(reason: str) -> Signal:
+        waited = _wait(symbol, reason, live, trend, support, resistance)
+        waited.trend_1h = trend_1h
+        waited.close_side = close_side
+        return done(waited)
+
+    # 1. Closed 15m structure and direction.
+    if chart_side not in {"UP", "DOWN"}:
+        steps.append(_plan_step(1, "structure", "fail", f"15m {trend}, chart {chart_side}"))
+        return wait_plan(
+            f"No trade. Plan step 1 failed. Confusion zone. 15m {trend}. Price is {where}. Waiting for a clear move into support or resistance."
+        )
+    steps.append(_plan_step(1, "structure", "pass", f"15m {trend}, chart {chart_side}"))
+
+    side = "LONG" if chart_side == "DOWN" else "SHORT"
+    level = support if side == "LONG" else resistance
+    level_note = view["support_note"] if side == "LONG" else view["resistance_note"]
+    level_name = "support" if side == "LONG" else "resistance"
+
+    # 2. Clear held support or resistance.
+    held_note = "swing low held" if side == "LONG" else "swing high held"
+    if not level or level_note != held_note:
+        steps.append(_plan_step(2, "level", "fail", f"{level_name} is not a clear held swing"))
+        return wait_plan(f"No trade. Plan step 2 failed. Level is unclear. {level_name.capitalize()} is not a clear swing that price has respected.")
+    steps.append(_plan_step(2, "level", "pass", f"{level_name} {level_note}"))
+
+    # 3. Held, broken, or reclaimed.
+    state = _level_state(closed, level, side, live)
+    if state == "broken":
+        steps.append(_plan_step(3, "level state", "fail", f"{level_name} broken"))
+        if side == "LONG":
+            return wait_plan("No trade. Plan step 3 failed. Support is broken. A long needs a close back at or above support.")
+        return wait_plan("No trade. Plan step 3 failed. Resistance is broken. A short needs a close back at or below resistance.")
+    steps.append(_plan_step(3, "level state", "pass", f"{level_name} {state}"))
+
+    # A confirmed neckline break is a chart pattern, not a candle. It still needs the earlier plan steps.
+    structure_ready = bool(structure_pat) and (
+        (side == "LONG" and prior_side == "DOWN") or (side == "SHORT" and prior_side == "UP")
+    )
+
+    # 4. Rejection at the level. The candle name is not read yet.
+    closed_5m = bars_5m[:-1] if bars_5m and len(bars_5m) >= 2 else []
+    rejected_15 = _rejected_level(last, side, support, resistance)
+    rejected_5 = bool(closed_5m) and _rejected_level(closed_5m[-1], side, support, resistance)
+    if where == "between levels" and not structure_ready:
+        steps.append(_plan_step(4, "rejection", "fail", "price is between levels"))
+        return wait_plan(
+            f"No trade. Plan step 4 failed. Confusion zone. 15m {trend}. Price is {where}. Waiting for a clear move into support or resistance."
+        )
+    if not rejected_15 and not rejected_5 and not structure_ready:
+        steps.append(_plan_step(4, "rejection", "fail", f"no rejection at {level_name}"))
+        seek = "an up signal at support" if side == "LONG" else "a down signal at resistance"
+        return wait_plan(f"No trade. Plan step 4 failed. 15m {trend}. Chart is {chart_side}. Price is {where}. No rejection at {level_name}. Looking only for {seek}.")
+    steps.append(_plan_step(4, "rejection", "pass", f"{level_name} rejected"))
+
+    # 5. Entry location still near the level and on the correct side.
+    hold = 0.004
+    wrong_side = (side == "LONG" and live < level) or (side == "SHORT" and live > level)
+    away = abs(live - level) / live if live else 1.0
+    if not structure_ready and (wrong_side or away > hold):
+        steps.append(_plan_step(5, "location", "fail", f"live price is not at {level_name}"))
+        return wait_plan(f"No trade. Plan step 5 failed. Price left {level_name}. New entry waits for the next touch.")
+    # Pattern confirmation only after the chart plan steps above. One closed candle is enough.
+    long_pat = close_long if side == "LONG" else ""
+    short_pat = close_short if side == "SHORT" else ""
     confirm_tf = "15m"
     confirm_bar = last
-    # One closed confirmation is enough. A 5m candle still has to match the 15m direction and level.
-    where_15 = _where(_px(last, "close"), support, resistance)
-    # A 5m reversal can confirm only while the 15m close is still back at the level.
-    # A close below support, or above resistance, is a break. The reversal after that break is not a trade.
-    level_ready = where_15 == "support" if chart_side == "DOWN" else where_15 == "resistance"
-    if chart_side == "DOWN" and _support_broken(closed, support):
-        level_ready = False
-    if chart_side == "UP" and _resistance_broken(closed, resistance):
-        level_ready = False
-    if not long_pat and not short_pat and level_ready and bars_5m and len(bars_5m) >= 10:
-        closed_5m = bars_5m[:-1]
+    late_reversal = ""
+    if not long_pat and not short_pat and bars_5m and len(bars_5m) >= 10 and where == ("support" if side == "LONG" else "resistance"):
         side_5m, pat_5m = _confirm_candle(closed_5m, chart_side, support, resistance, view["broke_low"], view["broke_high"])
         if side_5m == "LONG" and (_support_broken(closed, support) or _support_broken(closed_5m, support)):
             side_5m, pat_5m = "", ""
         if side_5m == "SHORT" and (_resistance_broken(closed, resistance) or _resistance_broken(closed_5m, resistance)):
             side_5m, pat_5m = "", ""
-        if side_5m and pat_5m:
+        if side_5m == side and pat_5m:
             confirm_tf = "5m"
             confirm_bar = closed_5m[-1]
-            if side_5m == "LONG":
+            if side == "LONG":
                 long_pat = pat_5m
             else:
                 short_pat = pat_5m
     if not long_pat and not short_pat:
-        where = _where(_px(last, "close"), support, resistance)
-        extra = view["event"]
-        if not extra and view["double_bottom"] and where == "support":
-            extra = "double bottom is not confirmed"
-        elif not extra and view["double_top"] and where == "resistance":
-            extra = "double top is not confirmed"
-        if late_reversal:
-            note = f" {late_reversal} is not at the turn of the move."
-        else:
-            note = f" {extra}." if extra else ""
-        seek = "an up signal at support" if chart_side == "DOWN" else "a down signal at resistance"
-        waited = _wait(
-            symbol,
-            f"No trade. 15m {trend}. Chart is {chart_side}. Price is {where}.{note} Looking only for {seek}.",
-            live,
-            trend,
-            support,
-            resistance,
-        )
-        waited.trend_1h = trend_1h
-        return waited
+        if close_long in _LONG_REVERSAL or close_short in _SHORT_REVERSAL:
+            late_reversal = close_long or close_short
+        note = f" {late_reversal} is not at the turn of the move." if late_reversal else ""
+        steps.append(_plan_step(8, "confirmation", "wait", "no closed pattern yet"))
+        seek = "an up signal at support" if side == "LONG" else "a down signal at resistance"
+        return wait_plan(f"No trade. Chart plan is ready. Waiting for a closed pattern to confirm.{note} Looking only for {seek}.")
 
-    side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
-    level = support if side == "LONG" else resistance
-    confirm_closed = bars_5m[:-1] if confirm_tf == "5m" and bars_5m else closed
-    if pattern not in _STRUCTURE_ENTRY and side == "LONG" and support and (
-        _support_broken(closed, support, live) or _support_broken(confirm_closed, support, live) or _px(confirm_bar, "close") < support
-    ):
-        waited = _wait(
-            symbol,
-            "No trade. Support is broken. A long needs a close back at or above support.",
-            live,
-            trend,
-            support,
-            resistance,
-        )
-        waited.trend_1h = trend_1h
-        return waited
-    if pattern not in _STRUCTURE_ENTRY and side == "SHORT" and resistance and (
-        _resistance_broken(closed, resistance, live) or _resistance_broken(confirm_closed, resistance, live) or _px(confirm_bar, "close") > resistance
-    ):
-        waited = _wait(
-            symbol,
-            "No trade. Resistance is broken. A short needs a close back at or below resistance.",
-            live,
-            trend,
-            support,
-            resistance,
-        )
-        waited.trend_1h = trend_1h
-        return waited
     if pattern in _STRUCTURE_ENTRY and structure_extreme:
         level = _px(last, "close")
-    if side == "LONG":
-        if pattern in _STRUCTURE_ENTRY and structure_extreme:
-            anchor = structure_extreme
-        else:
-            anchor = min(_px(confirm_bar, "low"), level) if level else _px(confirm_bar, "low")
-        stop = anchor * (1 - BUFFER)
-        if live <= stop:
-            held = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
-            held.side = "LONG"
-            held.close_side = close_side
-            held.trend_1h = trend_1h
-            held.stop = stop
-            held.take = float(_next_target("LONG", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
-            return held
-    else:
-        if pattern in _STRUCTURE_ENTRY and structure_extreme:
-            anchor = structure_extreme
-        else:
-            anchor = max(_px(confirm_bar, "high"), level) if level else _px(confirm_bar, "high")
-        stop = anchor * (1 + BUFFER)
-        if live >= stop:
-            held = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
-            held.side = "SHORT"
-            held.close_side = close_side
-            held.trend_1h = trend_1h
-            held.stop = stop
-            held.take = float(_next_target("SHORT", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
-            return held
 
+    # Confirmation close must still be near the level. A later return does not reopen an old close.
+    if pattern not in _STRUCTURE_ENTRY and level:
+        confirm_close = _px(confirm_bar, "close")
+        confirm_away = abs(confirm_close - level) / level
+        if confirm_away > NEAR:
+            steps.append(_plan_step(5, "location", "fail", f"confirmation close left {level_name}"))
+            return wait_plan(
+                f"No trade. Plan step 5 failed. Confirmation close left {level_name} by {confirm_away * 100:.3f}%, outside the 0.25% level band. New entry waits for the next touch."
+            )
+    steps.append(_plan_step(5, "location", "pass", f"entry is at {level_name}"))
+
+    # 6. Stop beyond the swing and the signal candle, outside normal 15m noise.
+    if side == "LONG":
+        anchor = structure_extreme if pattern in _STRUCTURE_ENTRY and structure_extreme else min(_px(confirm_bar, "low"), level)
+        stop = anchor * (1 - BUFFER)
+    else:
+        anchor = structure_extreme if pattern in _STRUCTURE_ENTRY and structure_extreme else max(_px(confirm_bar, "high"), level)
+        stop = anchor * (1 + BUFFER)
+    sl_pct = abs(live - stop) / live if live else 0.0
+    noise = _normal_15m_noise(closed)
+    if (side == "LONG" and live <= stop) or (side == "SHORT" and live >= stop) or sl_pct <= 0 or sl_pct < MIN_SL or (noise and sl_pct < noise) or sl_pct > MAX_SL:
+        detail = "stop is not beyond the swing and outside normal 15m noise"
+        if sl_pct > MAX_SL:
+            detail = "stop wider than 1.25%"
+        elif noise and sl_pct < noise:
+            detail = "stop is inside normal 15m noise"
+        elif sl_pct < MIN_SL:
+            detail = "stop is inside the candle noise"
+        steps.append(_plan_step(6, "stop", "fail", detail))
+        waited = wait_plan(f"No trade. Plan step 6 failed. {detail.capitalize()}. New entry skipped.")
+        waited.stop = stop
+        return waited
+    steps.append(_plan_step(6, "stop", "pass", "stop beyond the swing and the signal candle"))
+
+    # 7. Enough room to the next structure level.
     take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
     if take is None:
         take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
-
-    # Do not chase a confirmation that already closed outside the band that holds a trade.
-    # That band is NEAR, 0.25% of the level. A later return to the level is not this entry.
-    if pattern not in _STRUCTURE_ENTRY and level:
-        confirm_close = _px(confirm_bar, "close")
-        away = abs(confirm_close - level) / level
-        if away > NEAR:
-            left = "support" if side == "LONG" else "resistance"
-            held = _wait(
-                symbol,
-                f"{side} stays. Confirmation close left {left} by {away * 100:.3f}%, outside the 0.25% level band. New entry waits for the next touch.",
-                live,
-                trend,
-                support,
-                resistance,
-                pattern,
-            )
-            held.side = side
-            held.close_side = close_side
-            held.trend_1h = trend_1h
-            held.stop = stop
-            held.take = float(take or 0)
-            held.pattern_tf = confirm_tf
-            held.pattern_time = int(confirm_bar["time"])
-            return held
-
-    # After the confirmation close, do not fill if price has already moved back through the level.
-    if pattern not in _STRUCTURE_ENTRY and level:
-        if side == "SHORT" and live > level:
-            held = _wait(
-                symbol,
-                "SHORT stays. Price already moved back through resistance. New entry skipped.",
-                live,
-                trend,
-                support,
-                resistance,
-                pattern,
-            )
-            held.side = side
-            held.close_side = close_side
-            held.trend_1h = trend_1h
-            held.stop = stop
-            held.take = float(take or 0)
-            held.pattern_tf = confirm_tf
-            held.pattern_time = int(confirm_bar["time"])
-            return held
-        if side == "LONG" and live < level:
-            held = _wait(
-                symbol,
-                "LONG stays. Price already moved back through support. New entry skipped.",
-                live,
-                trend,
-                support,
-                resistance,
-                pattern,
-            )
-            held.side = side
-            held.close_side = close_side
-            held.trend_1h = trend_1h
-            held.stop = stop
-            held.take = float(take or 0)
-            held.pattern_tf = confirm_tf
-            held.pattern_time = int(confirm_bar["time"])
-            return held
-
-    # Stay with the level that created the setup. A move away from it is not an entry.
-    hold = 0.004
-    if pattern not in _STRUCTURE_ENTRY and abs(live - level) / live > hold:
-        left = "support" if side == "LONG" else "resistance"
-        if pattern == "break and retest":
-            left = "the retest level"
-        held = _wait(symbol, f"{side} stays. Price left {left}. New entry waits for the next touch.", live, trend, support, resistance, pattern)
-        held.side = side
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        held.take = float(take or 0)
-        return held
-
-    sl_pct = abs(live - stop) / live if live else 0.0
-    if sl_pct <= 0 or sl_pct < MIN_SL:
-        held = _wait(symbol, f"{side} stays. Stop is inside the candle noise. New entry skipped.", live, trend, support, resistance, pattern)
-        held.side = side
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        held.take = float(take or 0)
-        return held
-    # Keep the stop beyond the swing and the signal candle. Do not open when that stop is inside normal 15m noise.
-    noise = _normal_15m_noise(closed)
-    if noise and sl_pct < noise:
-        held = _wait(symbol, f"{side} stays. Stop is inside normal 15m noise. New entry skipped.", live, trend, support, resistance, pattern)
-        held.side = side
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        held.take = float(take or 0)
-        return held
-    if sl_pct > MAX_SL:
-        held = _wait(symbol, f"{side} stays. Stop wider than 1.25%. New entry skipped.", live, trend, support, resistance, pattern)
-        held.side = side
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        held.take = float(take or 0)
-        return held
-
-    if take is None:
-        held = _wait(symbol, f"{side} stays. Next level is closer than 1R. New entry skipped.", live, trend, support, resistance, pattern)
-        held.side = side
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        return held
-    if side == "LONG" and live >= take:
-        held = _wait(symbol, "LONG stays. Price already reached the long target.", live, trend, support, resistance, pattern)
-        held.side = "LONG"
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        held.take = take
-        return held
-    if side == "SHORT" and live <= take:
-        held = _wait(symbol, "SHORT stays. Price already reached the short target.", live, trend, support, resistance, pattern)
-        held.side = "SHORT"
-        held.close_side = close_side
-        held.trend_1h = trend_1h
-        held.stop = stop
-        held.take = take
-        return held
+    if take is None or (side == "LONG" and live >= take) or (side == "SHORT" and live <= take):
+        steps.append(_plan_step(7, "target", "fail", "next structure level is closer than 1R"))
+        waited = wait_plan("No trade. Plan step 7 failed. Next level is closer than 1R. New entry skipped.")
+        waited.stop = stop
+        waited.take = float(take or 0)
+        return waited
+    steps.append(_plan_step(7, "target", "pass", "room to the next structure level"))
+    steps.append(_plan_step(8, "confirmation", "pass", f"{confirm_tf} {pattern}"))
 
     rr = round(abs(take - live) / abs(live - stop), 2)
-    level_name = "support" if side == "LONG" else "resistance"
     stop_label = "swing low" if side == "LONG" else "swing high"
     take_label = "resistance" if side == "LONG" else "support"
-    level_note = view["support_note"] if side == "LONG" else view["resistance_note"]
-    reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {confirm_tf} {pattern} rejected {level_name} · {level_name} {level_note} · SL beyond the {stop_label} · TP {take_label}"
-    return Signal(
+    reason = (
+        f"{side} · plan passed · bias 1h {trend_1h} · 15m {trend} · {confirm_tf} {pattern} confirmed {level_name} "
+        f"· {level_name} {level_note} · SL beyond the {stop_label} · TP {take_label}"
+    )
+    sig = Signal(
         symbol=symbol,
         side=side,
         reason=reason,
@@ -1279,6 +1195,8 @@ def _analyze_chart(
         close_side=close_side,
         entry_ok=True,
     )
+    return done(sig)
+
 
 
 def _marker_time(bars: list[dict], pattern_time: int) -> int:
@@ -1346,5 +1264,6 @@ def chart_overlays(bars: list[dict], signal: Signal | None = None, pattern_time:
         "pattern": pattern,
         "trendline": _trendline(view["lows"] if view["trend"] != "DOWN" else view["highs"], int(bars[-1]["time"])),
         "plan": plan,
+        "plan_steps": list(signal.plan_steps or []) if signal else [],
         "markers": markers,
     }

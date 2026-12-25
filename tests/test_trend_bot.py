@@ -310,9 +310,10 @@ def test_price_between_levels_is_a_confusion_zone():
 def test_long_waits_once_price_leaves_support():
     bars = _support_hammer_bars()
     sig = analyze("BTCUSDT", bars, 101.2)
-    assert sig.side == "LONG"
+    assert sig.side == "WAIT"
     assert sig.entry_ok is False
     assert "left support" in sig.reason
+    assert "LONG stays" not in sig.reason
 
 
 def test_pattern_away_from_the_level_does_not_trade():
@@ -343,9 +344,10 @@ def test_wide_chart_stop_is_skipped():
     bars = _support_hammer_bars()
     bars[-2]["low"] = 90.0
     sig = analyze("BTCUSDT", bars, 99.08)
-    assert sig.side == "LONG"
+    assert sig.side == "WAIT"
     assert sig.entry_ok is False
     assert "1.25%" in sig.reason
+    assert "LONG stays" not in sig.reason
 
 
 def test_legacy_strategy_backup_still_loads():
@@ -1139,11 +1141,12 @@ def test_long_does_not_chase_a_confirmation_close_away_from_support():
     close = support * (1 + NEAR) + 0.08
     bars[-2] = _bar(bars[-2]["time"], support + 0.16, close + 0.02, support - 0.25, close)
     sig = analyze("BTCUSDT", bars, support + 0.05)
-    assert sig.side == "LONG", sig.reason
+    assert sig.side == "WAIT", sig.reason
     assert sig.entry_ok is False
     assert "Confirmation close left support" in sig.reason
     assert "0.25% level band" in sig.reason
     assert sig.close_side == "LONG"
+    assert "LONG stays" not in sig.reason
 
 
 def _resistance_star_bars(close_gap):
@@ -1169,11 +1172,12 @@ def test_short_does_not_chase_a_confirmation_close_away_from_resistance():
     close = resistance * (1 - NEAR) - 0.01
     bars[-2] = _bar(bars[-2]["time"], close + 0.01, resistance + 0.08, close - 0.02, close)
     sig = analyze("BTCUSDT", bars, resistance - 0.02)
-    assert sig.side == "SHORT", sig.reason
+    assert sig.side == "WAIT", sig.reason
     assert sig.entry_ok is False
     assert "Confirmation close left resistance" in sig.reason
     assert "0.25% level band" in sig.reason
     assert sig.close_side == "SHORT"
+    assert "SHORT stays" not in sig.reason
 
 
 def test_short_confirmation_close_inside_the_level_band_can_still_enter():
@@ -1212,11 +1216,11 @@ def test_five_minute_confirmation_close_away_from_support_does_not_chase():
     close = support * (1 + NEAR) + 0.08
     bars_5m[-2] = _bar(bars_5m[-2]["time"], support + 0.16, close + 0.02, support - 0.40, close)
     sig = analyze("BTCUSDT", bars, support + 0.05, bars_5m=bars_5m)
-    assert sig.side == "LONG", sig.reason
-    assert sig.pattern_tf == "5m"
+    assert sig.side == "WAIT", sig.reason
     assert sig.entry_ok is False
     assert "Confirmation close left support" in sig.reason
     assert sig.close_side == "WAIT"
+    assert "LONG stays" not in sig.reason
 
 
 def test_forming_candle_still_does_not_open_when_the_close_would_be_away():
@@ -1375,11 +1379,12 @@ def test_stop_inside_normal_fifteen_minute_noise_does_not_open():
     bars[-2] = _bar(bars[-2]["time"], 98.96, 99.04, 98.70, 99.02)
     sig = analyze("BTCUSDT", bars, 99.02)
     noise = _normal_15m_noise(bars[:-1])
-    assert sig.side == "LONG", sig.reason
+    assert sig.side == "WAIT", sig.reason
     assert sig.stop < 98.70
     assert sig.stop < support or sig.stop < 98.70
     assert sig.entry_ok is False
     assert "normal 15m noise" in sig.reason
+    assert "LONG stays" not in sig.reason
     assert noise > 0
     assert abs(sig.entry - sig.stop) / sig.entry < noise
 
@@ -1449,7 +1454,7 @@ def test_live_price_below_support_does_not_keep_a_long_setup():
     bars = _plain_support_bars()
     support = _read(bars)["support"]
     bars_5m = _five_minute_hammer(support, bars[-2]["time"])
-    held = analyze("BTCUSDT", bars, support + 0.08, bars_5m=bars_5m)
+    held = analyze("BTCUSDT", bars, 99.08, bars_5m=bars_5m)
     assert held.side == "LONG", held.reason
     sig = analyze("BTCUSDT", bars, support - 0.02, bars_5m=bars_5m)
     assert sig.side != "LONG", sig.reason
@@ -1473,6 +1478,41 @@ def test_short_needs_a_close_back_at_or_below_resistance():
     assert sig.side != "SHORT", sig.reason
     assert sig.entry_ok is False
     assert "SHORT stays" not in sig.reason
+
+
+def test_candle_alone_does_not_create_a_signal():
+    bars = _support_hammer_bars()
+    # A hammer shape away from the held support is only a candle. The chart plan has not passed.
+    bars[-2] = _bar(bars[-2]["time"], 101.4, 101.5, 100.6, 101.35)
+    sig = analyze("BTCUSDT", bars, 101.35)
+    assert sig.side == "WAIT", sig.reason
+    assert sig.entry_ok is False
+    assert sig.pattern == ""
+    assert "Plan:" in sig.reason
+
+
+def test_chart_plan_steps_are_shown_before_a_pattern_can_confirm():
+    from trend_bot.strategy import chart_overlays
+
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 99.08)
+    assert sig.side == "LONG", sig.reason
+    assert "plan passed" in sig.reason
+    names = [step["name"] for step in sig.plan_steps]
+    assert names[:7] == ["structure", "level", "level state", "rejection", "location", "stop", "target"]
+    assert all(step["state"] == "pass" for step in sig.plan_steps)
+    assert sig.plan_steps[-1]["name"] == "confirmation"
+    ov = chart_overlays(bars, sig)
+    assert ov["plan_steps"] == sig.plan_steps
+
+
+def test_failed_chart_plan_waits_even_when_a_hammer_is_present():
+    bars = _support_hammer_bars()
+    sig = analyze("BTCUSDT", bars, 97.4)
+    assert sig.side == "WAIT", sig.reason
+    assert "Support is broken" in sig.reason
+    assert "Plan:" in sig.reason
+    assert any(step["state"] == "fail" for step in sig.plan_steps)
 
 
 def test_floor_step_and_key_mask(tmp_path):

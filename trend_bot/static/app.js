@@ -89,6 +89,13 @@ function scanNow(held, signal) {
   if (reason.indexOf("Level is unclear") >= 0) return "WAIT · level unclear";
   if (reason.indexOf("Support is broken") >= 0) return "WAIT · support broken";
   if (reason.indexOf("Resistance is broken") >= 0) return "WAIT · resistance broken";
+  if (reason.indexOf("Plan step 1 failed") >= 0) return "WAIT · structure";
+  if (reason.indexOf("Plan step 2 failed") >= 0) return "WAIT · level unclear";
+  if (reason.indexOf("Plan step 4 failed") >= 0) return "WAIT · no rejection";
+  if (reason.indexOf("Plan step 5 failed") >= 0) return "WAIT · left the level";
+  if (reason.indexOf("Plan step 6 failed") >= 0) return "WAIT · stop";
+  if (reason.indexOf("Plan step 7 failed") >= 0) return "WAIT · target";
+  if (reason.indexOf("Waiting for a closed pattern") >= 0) return "WAIT · confirm";
   if (reason.indexOf("not at the turn") >= 0) return "WAIT · not at the turn";
   if (reason.indexOf("moved back through") >= 0) return "WAIT · back through level";
   if (reason.indexOf("normal 15m noise") >= 0) return "WAIT · stop inside noise";
@@ -326,14 +333,17 @@ async function loadChart(symbol, fit) {
     const trigger = entryPattern
       ? `Entry  ${entryPattern}${entryTf ? " · " + entryTf : ""}${entryClock ? " candle " + entryClock : ""}`
       : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet");
+    const planSteps = (sig.plan_steps || ov.plan_steps || []).map((step) => {
+      const detail = step.detail ? " · " + step.detail : "";
+      return `${step.n} ${step.name}  ${step.state}${detail}`;
+    }).join("\n");
+    const planBlock = planSteps ? `\n${planSteps}` : "";
     if (pos) {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\nOpen ${pos.side}   entry ${px(pos.entry)}   SL ${px(pos.stop)}   TP ${px(pos.take)}\n${pos.reason || sig.reason || ""}`;
-    } else if ((sig.side === "LONG" || sig.side === "SHORT") && sig.entry_ok === false) {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${sig.side} stays   SL ${px(sig.stop)}   TP ${px(sig.take)}   new entry waits\n${sig.reason || ""}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\nOpen ${pos.side}   entry ${px(pos.entry)}   SL ${px(pos.stop)}   TP ${px(pos.take)}\n${pos.reason || sig.reason || ""}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\nPlan  ${sig.side}   entry ${px(sig.entry)}   SL ${px(sig.stop)}   TP ${px(sig.take)}   R:R ${sig.rr}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\nPlan  ${sig.side}   entry ${px(sig.entry)}   SL ${px(sig.stop)}   TP ${px(sig.take)}   R:R ${sig.rr}\n${sig.reason || ""}`;
     } else {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${sig.reason || "No trade"}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${sig.reason || "No trade"}`;
     }
     if (fit || switched) {
       const scale = chart.timeScale();
