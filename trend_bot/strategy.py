@@ -6,6 +6,8 @@ A new entry is skipped when that confirmation close is already outside the 0.25%
 A trade level is a clear swing that price left by at least 0.5% and has not closed through. A nearby noise high or low is not a level.
 Resistance must still be above the last closed 15m close. Support must still be below it. If that close is already through the nearest swing, use the next held swing, or skip when that level is unclear.
 A new entry is skipped when the chart stop is inside normal 15m noise, or when live price has already moved back through the level after the confirmation close.
+A hammer or other bullish reversal is not a long if the last closed candle is below support, or support has already been closed through. A long needs a close back at or above support.
+A shooting star or other bearish reversal is not a short if the last closed candle is above resistance, or resistance has already been closed through. A short needs a close back at or below resistance.
 """
 
 from __future__ import annotations
@@ -775,6 +777,24 @@ def _tagged_resistance(bar: dict, resistance: float) -> bool:
     return _px(bar, "high") >= resistance * (1 - NEAR) and _px(bar, "close") <= resistance
 
 
+def _support_broken(closed: list[dict], support: float, live: float = 0.0) -> bool:
+    """Support is broken while the last close is still below it. A later close back above reclaims it."""
+    if not closed or support <= 0:
+        return False
+    if _px(closed[-1], "close") < support:
+        return True
+    return bool(live and live < support)
+
+
+def _resistance_broken(closed: list[dict], resistance: float, live: float = 0.0) -> bool:
+    """Resistance is broken while the last close is still above it. A later close back below reclaims it."""
+    if not closed or resistance <= 0:
+        return False
+    if _px(closed[-1], "close") > resistance:
+        return True
+    return bool(live and live > resistance)
+
+
 def _confirm_candle(
     closed: list[dict],
     chart_side: str,
@@ -787,8 +807,8 @@ def _confirm_candle(
     if len(closed) < 8:
         return "", ""
     last = closed[-1]
-    long_ok = chart_side == "DOWN" and bool(support) and not broke_low and _tagged_support(last, support)
-    short_ok = chart_side == "UP" and bool(resistance) and not broke_high and _tagged_resistance(last, resistance)
+    long_ok = chart_side == "DOWN" and bool(support) and not broke_low and _tagged_support(last, support) and not _support_broken(closed, support)
+    short_ok = chart_side == "UP" and bool(resistance) and not broke_high and _tagged_resistance(last, resistance) and not _resistance_broken(closed, resistance)
     long_pat = _pattern(closed, "LONG") if long_ok else ""
     short_pat = _pattern(closed, "SHORT") if short_ok else ""
     if long_pat in {"inside bar break up", "inside bar break down"}:
@@ -990,10 +1010,20 @@ def _analyze_chart(
     confirm_bar = last
     # One closed confirmation is enough. A 5m candle still has to match the 15m direction and level.
     where_15 = _where(_px(last, "close"), support, resistance)
-    level_ready = where_15 in {"support", "below support"} if chart_side == "DOWN" else where_15 in {"resistance", "above resistance"}
+    # A 5m reversal can confirm only while the 15m close is still back at the level.
+    # A close below support, or above resistance, is a break. The reversal after that break is not a trade.
+    level_ready = where_15 == "support" if chart_side == "DOWN" else where_15 == "resistance"
+    if chart_side == "DOWN" and _support_broken(closed, support):
+        level_ready = False
+    if chart_side == "UP" and _resistance_broken(closed, resistance):
+        level_ready = False
     if not long_pat and not short_pat and level_ready and bars_5m and len(bars_5m) >= 10:
         closed_5m = bars_5m[:-1]
         side_5m, pat_5m = _confirm_candle(closed_5m, chart_side, support, resistance, view["broke_low"], view["broke_high"])
+        if side_5m == "LONG" and (_support_broken(closed, support) or _support_broken(closed_5m, support)):
+            side_5m, pat_5m = "", ""
+        if side_5m == "SHORT" and (_resistance_broken(closed, resistance) or _resistance_broken(closed_5m, resistance)):
+            side_5m, pat_5m = "", ""
         if side_5m and pat_5m:
             confirm_tf = "5m"
             confirm_bar = closed_5m[-1]
@@ -1027,6 +1057,33 @@ def _analyze_chart(
     side = "LONG" if long_pat else "SHORT"
     pattern = long_pat or short_pat
     level = support if side == "LONG" else resistance
+    confirm_closed = bars_5m[:-1] if confirm_tf == "5m" and bars_5m else closed
+    if pattern not in _STRUCTURE_ENTRY and side == "LONG" and support and (
+        _support_broken(closed, support, live) or _support_broken(confirm_closed, support, live) or _px(confirm_bar, "close") < support
+    ):
+        waited = _wait(
+            symbol,
+            "No trade. Support is broken. A long needs a close back at or above support.",
+            live,
+            trend,
+            support,
+            resistance,
+        )
+        waited.trend_1h = trend_1h
+        return waited
+    if pattern not in _STRUCTURE_ENTRY and side == "SHORT" and resistance and (
+        _resistance_broken(closed, resistance, live) or _resistance_broken(confirm_closed, resistance, live) or _px(confirm_bar, "close") > resistance
+    ):
+        waited = _wait(
+            symbol,
+            "No trade. Resistance is broken. A short needs a close back at or below resistance.",
+            live,
+            trend,
+            support,
+            resistance,
+        )
+        waited.trend_1h = trend_1h
+        return waited
     if pattern in _STRUCTURE_ENTRY and structure_extreme:
         level = _px(last, "close")
     if side == "LONG":

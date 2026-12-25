@@ -87,6 +87,8 @@ function scanNow(held, signal) {
   if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
   if (reason.indexOf("too close") >= 0) return "WAIT · tight";
   if (reason.indexOf("Level is unclear") >= 0) return "WAIT · level unclear";
+  if (reason.indexOf("Support is broken") >= 0) return "WAIT · support broken";
+  if (reason.indexOf("Resistance is broken") >= 0) return "WAIT · resistance broken";
   if (reason.indexOf("not at the turn") >= 0) return "WAIT · not at the turn";
   if (reason.indexOf("moved back through") >= 0) return "WAIT · back through level";
   if (reason.indexOf("normal 15m noise") >= 0) return "WAIT · stop inside noise";

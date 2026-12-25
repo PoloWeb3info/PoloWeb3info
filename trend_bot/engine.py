@@ -514,7 +514,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Chart structure on closed 15m, clear swing levels only, confirmation on a closed 5m or 15m candle, no chase outside the 0.25% level band, no fill after price moves back through the level, stop beyond normal 15m noise, profit close on a closed 5m swing break",
+            "strategy": "Chart structure on closed 15m, clear swing levels only, confirmation on a closed 5m or 15m candle, no chase outside the 0.25% level band, no fill after price moves back through the level, no reversal after a level break until price closes back, stop beyond normal 15m noise, profit close on a closed 5m swing break",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,

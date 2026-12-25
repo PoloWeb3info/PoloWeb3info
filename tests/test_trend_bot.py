@@ -202,9 +202,10 @@ def test_chart_overlays_do_not_draw_fibonacci():
 def test_through_stop_still_keeps_the_target():
     bars = _support_hammer_bars()
     sig = analyze("BTCUSDT", bars, 97.4)
-    assert sig.side == "LONG"
+    assert sig.side == "WAIT"
     assert sig.entry_ok is False
-    assert sig.take > sig.stop
+    assert "Support is broken" in sig.reason
+    assert "LONG stays" not in sig.reason
 
 
 def test_broken_swing_is_no_longer_the_active_level():
@@ -230,9 +231,10 @@ def test_forming_hammer_does_not_enter_before_the_candle_closes():
 def test_price_below_support_is_not_called_at_support():
     bars = _support_hammer_bars()
     sig = analyze("BTCUSDT", bars, 97.4)
-    assert sig.side == "LONG"
+    assert sig.side == "WAIT"
     assert sig.entry_ok is False
-    assert "through the long stop" in sig.reason
+    assert "Support is broken" in sig.reason
+    assert "LONG stays" not in sig.reason
 
 
 def _hour_downtrend():
@@ -1394,9 +1396,10 @@ def test_short_does_not_fill_after_price_moves_back_through_resistance():
     bars, resistance = _resistance_star_bars(0.02)
     assert bars[-2]["close"] < resistance
     sig = analyze("BTCUSDT", bars, resistance + 0.01)
-    assert sig.side == "SHORT", sig.reason
+    assert sig.side == "WAIT", sig.reason
     assert sig.entry_ok is False
-    assert "moved back through resistance" in sig.reason
+    assert "Resistance is broken" in sig.reason
+    assert "SHORT stays" not in sig.reason
 
 
 def test_long_does_not_fill_after_price_moves_back_through_support():
@@ -1406,9 +1409,70 @@ def test_long_does_not_fill_after_price_moves_back_through_support():
     support = _read(bars)["support"]
     assert bars[-2]["close"] > support
     sig = analyze("BTCUSDT", bars, support - 0.02)
-    assert sig.side == "LONG", sig.reason
+    assert sig.side == "WAIT", sig.reason
     assert sig.entry_ok is False
-    assert "moved back through support" in sig.reason
+    assert "Support is broken" in sig.reason
+    assert "LONG stays" not in sig.reason
+
+
+def test_hammer_after_a_close_below_support_is_not_a_long():
+    from trend_bot.strategy import _read
+
+    bars = _plain_support_bars()
+    support = _read(bars)["support"]
+    bars_5m = _five_minute_hammer(support, bars[-2]["time"])
+    # The hammer still has the shape, but its close finished below support.
+    hammer = bars_5m[-2]
+    bars_5m[-2] = _bar(hammer["time"], support - 0.02, support + 0.02, support - 0.40, support - 0.05)
+    sig = analyze("BTCUSDT", bars, support - 0.04, bars_5m=bars_5m)
+    assert sig.side != "LONG", sig.reason
+    assert sig.entry_ok is False
+    assert "LONG stays" not in sig.reason
+    assert sig.pattern != "hammer"
+
+
+def test_long_needs_a_close_back_at_or_above_support():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    support = _read(bars)["support"]
+    bars[-2] = _bar(bars[-2]["time"], support - 0.04, support + 0.02, support - 0.50, support - 0.06)
+    sig = analyze("BTCUSDT", bars, support - 0.03)
+    assert sig.side != "LONG", sig.reason
+    assert sig.entry_ok is False
+    assert "LONG stays" not in sig.reason
+
+
+def test_live_price_below_support_does_not_keep_a_long_setup():
+    from trend_bot.strategy import _read
+
+    bars = _plain_support_bars()
+    support = _read(bars)["support"]
+    bars_5m = _five_minute_hammer(support, bars[-2]["time"])
+    held = analyze("BTCUSDT", bars, support + 0.08, bars_5m=bars_5m)
+    assert held.side == "LONG", held.reason
+    sig = analyze("BTCUSDT", bars, support - 0.02, bars_5m=bars_5m)
+    assert sig.side != "LONG", sig.reason
+    assert sig.entry_ok is False
+    assert "LONG stays" not in sig.reason
+    assert "Support is broken" in sig.reason or sig.side == "WAIT"
+
+
+def test_shooting_star_after_a_close_above_resistance_is_not_a_short():
+    bars, resistance = _resistance_star_bars(0.02)
+    bars[-2] = _bar(bars[-2]["time"], resistance + 0.02, resistance + 0.40, resistance - 0.02, resistance + 0.05)
+    sig = analyze("BTCUSDT", bars, resistance + 0.04)
+    assert sig.side != "SHORT", sig.reason
+    assert sig.entry_ok is False
+    assert "SHORT stays" not in sig.reason
+
+
+def test_short_needs_a_close_back_at_or_below_resistance():
+    bars, resistance = _resistance_star_bars(0.02)
+    sig = analyze("BTCUSDT", bars, resistance + 0.03)
+    assert sig.side != "SHORT", sig.reason
+    assert sig.entry_ok is False
+    assert "SHORT stays" not in sig.reason
 
 
 def test_floor_step_and_key_mask(tmp_path):
