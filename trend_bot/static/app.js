@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
 let chart, candleSeries, trendSeries, priceLines = [];
+let lastZone = null;
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -169,6 +170,7 @@ function sizeChart() {
   if (!chart) return;
   const box = $("chart");
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
+  drawZoneBand(lastZone);
 }
 
 function ensureChart() {
@@ -195,6 +197,7 @@ function ensureChart() {
     lastValueVisible: false,
   });
   chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => drawZoneBand(lastZone));
 }
 
 function signalMarkerTime(bars, pos) {
@@ -268,27 +271,52 @@ function renderChartPlan(sig, overlays) {
   box.innerHTML = `<div class="plan-title">Chart plan</div>${rows}<div class="plan-reason">${reason.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]))}</div>`;
 }
 
-function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
+function pendingForChart(symbol, chartPending) {
+  if (chartPending && chartPending.symbol === symbol && Number(chartPending.zone_low) > 0 && Number(chartPending.zone_high) >= Number(chartPending.zone_low)) {
+    return chartPending;
+  }
+  const rows = latestState && Array.isArray(latestState.pending_setups) ? latestState.pending_setups : [];
+  return rows.find((row) => row && row.symbol === symbol && Number(row.zone_low) > 0 && Number(row.zone_high) >= Number(row.zone_low)) || null;
+}
+
+function drawZoneBand(zone) {
+  lastZone = zone || null;
+  const band = $("zoneBand");
+  const highLabel = $("zoneHighLabel");
+  const lowLabel = $("zoneLowLabel");
+  if (!band || !candleSeries || !zone) {
+    if (band) band.classList.add("hidden");
+    return;
+  }
+  const high = Number(zone.zone_high);
+  const low = Number(zone.zone_low);
+  const yHigh = candleSeries.priceToCoordinate(high);
+  const yLow = candleSeries.priceToCoordinate(low);
+  if (yHigh == null || yLow == null) {
+    band.classList.add("hidden");
+    return;
+  }
+  const top = Math.min(yHigh, yLow);
+  const height = Math.max(2, Math.abs(yLow - yHigh));
+  band.style.top = top + "px";
+  band.style.height = height + "px";
+  band.classList.remove("hidden");
+  if (highLabel) highLabel.textContent = "Zone high " + px(high);
+  if (lowLabel) lowLabel.textContent = "Zone low " + px(low);
+}
+
+function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending) {
   clearPriceLines();
   const ov = overlays || {};
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
   addPriceLine(price, "#7dd3fc", "Price", true, true);
-  addPriceLine(ov.support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", true);
-  addPriceLine(ov.resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", true);
-  if (!nearPrice(ov.day_high, ov.resistance) && !nearPrice(ov.day_high, ov.support)) {
-    addPriceLine(ov.day_high, "#94a3b8", "Day high", false);
-  }
-  if (!nearPrice(ov.day_low, ov.support) && !nearPrice(ov.day_low, ov.resistance)) {
-    addPriceLine(ov.day_low, "#94a3b8", "Day low", false);
-  }
-  if (ov.prev_high && !nearPrice(ov.prev_high, ov.resistance) && !nearPrice(ov.prev_high, ov.day_high)) {
-    addPriceLine(ov.prev_high, "#fb7185", "Prev day high", false);
-  }
-  if (ov.prev_low && !nearPrice(ov.prev_low, ov.support) && !nearPrice(ov.prev_low, ov.day_low)) {
-    addPriceLine(ov.prev_low, "#38bdf8", "Prev day low", false);
-  }
-  if (trendSeries) trendSeries.setData(ov.trendline || []);
-  // Entry, SL, and TP stay on the trade table. The chart keeps support, resistance, and price.
+  const support = pending && Number(pending.support) > 0 ? Number(pending.support) : ov.support;
+  const resistance = pending && Number(pending.resistance) > 0 ? Number(pending.resistance) : ov.resistance;
+  addPriceLine(support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", true);
+  addPriceLine(resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", true);
+  if (trendSeries) trendSeries.setData([]);
+  drawZoneBand(pending);
+  // Entry, SL, and TP stay on the trade table. The chart keeps the used levels, zone, and price.
   const shortMark = {
     "break and retest": "retest",
     "bearish liquidity sweep": "sweep",
@@ -315,11 +343,13 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice) {
   const patternTimes = new Set(
     (ov.markers || []).filter((mark) => mark.text && mark.text !== "H" && mark.text !== "L").map((mark) => mark.time)
   );
+  const confirmName = pending && pending.pattern ? pending.pattern : (pos && pos.pattern) || ((sig.side === "LONG" || sig.side === "SHORT") ? (sig.pattern || ov.pattern || "") : "");
   const markers = (ov.markers || [])
-    .filter((mark) => !((mark.text === "H" || mark.text === "L") && patternTimes.has(mark.time)))
+    .filter((mark) => mark.text && mark.text !== "H" && mark.text !== "L")
+    .filter((mark) => !confirmName || mark.text === confirmName || mark.text === (shortMark[confirmName] || confirmName))
     .map((mark) => ({
       ...mark,
-      text: shortMark[mark.text] || mark.text,
+      text: "reject · " + (shortMark[mark.text] || mark.text),
     }));
   const side = pos ? pos.side : sig.side;
   const time = signalMarkerTime(bars || [], pos);
@@ -360,6 +390,7 @@ async function loadChart(symbol, fit) {
     candleSeries.setMarkers([]);
     if (trendSeries) trendSeries.setData([]);
     clearPriceLines();
+    drawZoneBand(null);
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
@@ -383,10 +414,17 @@ async function loadChart(symbol, fit) {
     $("chartSig").textContent = head + " · " + viewTf + " · live";
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
-    drawChartAnalysis(ov, sig, pos, bars, data.price);
+    const pending = pendingForChart(viewSymbol, data.pending);
+    drawChartAnalysis(ov, sig, pos, bars, data.price, pending);
     renderChartPlan(sig, ov);
     const readName = viewTf === "15m" ? "15m trade read" : "Chart " + viewTf + " · trade read and levels stay on 15m";
-    const bias = `Bias   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
+    const bias = `Structure   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
+    const pendingLine = pending
+      ? `Pending  ${pending.side || ""} · zone ${pendingZoneLabel(pending)} · ${pending.status || "WAITING"} · expires ${dhakaTime(pending.expires_at)} · ${pending.reason || ""}`
+      : "Pending  none";
+    const waitLine = (sig.side === "LONG" || sig.side === "SHORT")
+      ? ""
+      : `WAIT  ${sig.reason || "No trade"}`;
     const level = `Level  support ${px(sig.support)} · ${sig.support_note || ov.support_note || "unclear"} · resistance ${px(sig.resistance)} · ${sig.resistance_note || ov.resistance_note || "unclear"}`;
     const entryPattern = sig.entry_pattern || pos && pos.pattern || "";
     const entryTf = sig.entry_tf || pos && pos.pattern_tf || "";
@@ -401,11 +439,11 @@ async function loadChart(symbol, fit) {
     }).join("\n");
     const planBlock = planSteps ? `\n${planSteps}` : "";
     if (pos) {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${pos.reason || sig.reason || ""}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${pendingLine}${planBlock}\n${pos.reason || sig.reason || ""}`;
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${sig.reason || ""}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${pendingLine}${planBlock}\n${sig.reason || ""}`;
     } else {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}${planBlock}\n${sig.reason || "No trade"}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${pendingLine}\n${waitLine}${planBlock}\n${sig.reason || "No trade"}`;
     }
     if (fit || switched) {
       const scale = chart.timeScale();

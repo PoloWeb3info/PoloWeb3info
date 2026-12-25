@@ -5,11 +5,12 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from pathlib import Path
 
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
-from trend_bot.live import LiveBook, public_pending_setups
+from trend_bot.live import LiveBook, chart_pending_setup, public_pending_setups
 from trend_bot.strategy import (
     MAX_SL,
     MIN_SL,
@@ -699,7 +700,22 @@ class Engine:
             if pos and pos.get("side") in {"LONG", "SHORT"}:
                 overlay_sig.side = str(pos.get("side"))
             pattern_time = entry_time or pattern_time
-        ov = chart_overlays(bars, overlay_sig if entry_name else trade, pattern_time)
+        pending = chart_pending_setup(self.book.pending_setups(), symbol, {**cached, **live, "symbol": symbol, "price": live_px})
+        if pending:
+            pattern_time = int(pending.get("pattern_time") or 0) or pattern_time
+            if pending.get("pattern"):
+                overlay_sig = replace(
+                    trade,
+                    pattern=str(pending.get("pattern") or ""),
+                    side=str(pending.get("side") or trade.side),
+                )
+        ov = chart_overlays(bars, overlay_sig if (entry_name or pending) else trade, pattern_time)
+        if pending:
+            if float(pending.get("support") or 0) > 0:
+                ov["support"] = float(pending["support"])
+            if float(pending.get("resistance") or 0) > 0:
+                ov["resistance"] = float(pending["resistance"])
+            ov["pattern"] = str(pending.get("pattern") or ov.get("pattern") or "")
         sig = {**cached, **live, "symbol": symbol}
         if entry_name:
             sig["entry_pattern"] = entry_name
@@ -717,6 +733,7 @@ class Engine:
             "overlays": ov,
             "signal": sig,
             "position": pos,
+            "pending": pending,
             "price": live_px or (float(bars[-1]["close"]) if bars else 0.0),
             "analyzed_at": int(time.time()),
             "live": True,

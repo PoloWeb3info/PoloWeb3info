@@ -1533,8 +1533,8 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=85" in page
-    assert "app.css?v=26" in page
+    assert "app.js?v=86" in page
+    assert "app.css?v=27" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
     assert "position: absolute" not in css.split(".chart-plan")[1].split(".chart-plan .plan-title")[0]
@@ -2477,3 +2477,82 @@ def test_dashboard_pending_view_escapes_and_does_not_count_as_live():
     assert "escapeHtml(row.symbol)" in pending_fn
     assert "escapeHtml(row.reason" in pending_fn
     assert "LIVE" not in pending_fn
+
+
+def test_chart_pending_zone_matches_engine_setup():
+    from trend_bot.live import chart_pending_setup, public_pending_setups
+
+    setup = {
+        "symbol": "FRAXUSDT",
+        "side": "SHORT",
+        "zone_low": 0.3711,
+        "zone_high": 0.3714,
+        "support": 0.3698,
+        "resistance": 0.3714,
+        "pattern": "shooting star",
+        "pattern_tf": "15m",
+        "pattern_time": 1_798_226_400,
+        "expires_at": 1_798_228_500,
+        "api_secret": "SECRETVALUE",
+    }
+    signal = {"symbol": "FRAXUSDT", "price": 0.3700, "reason": "No trade. Plan step 5 failed."}
+    row = chart_pending_setup({"FRAXUSDT": setup}, "FRAXUSDT", signal, now=1_798_227_000)
+    public = public_pending_setups({"FRAXUSDT": setup}, [signal], now=1_798_227_000)[0]
+    assert row["zone_low"] == public["zone_low"] == 0.3711
+    assert row["zone_high"] == public["zone_high"] == 0.3714
+    assert row["status"] == public["status"] == "WAITING"
+    assert row["expires_at"] == public["expires_at"]
+    assert row["pattern_time"] == public["pattern_time"]
+    assert row["support"] == 0.3698
+    assert row["resistance"] == 0.3714
+    assert "api_secret" not in row
+    assert "SECRETVALUE" not in str(row)
+    assert chart_pending_setup({}, "FRAXUSDT", signal, now=1_798_227_000) is None
+    inside = chart_pending_setup({"FRAXUSDT": setup}, "FRAXUSDT", {"symbol": "FRAXUSDT", "price": 0.3712}, now=1_798_227_000)
+    assert inside["status"] == "IN ZONE"
+    expired = chart_pending_setup({"FRAXUSDT": setup}, "FRAXUSDT", signal, now=1_798_228_500)
+    assert expired["status"] == "EXPIRED"
+
+
+def test_chart_shows_only_used_analysis_and_pending_zone():
+    from pathlib import Path
+
+    script = Path("trend_bot/static/app.js").read_text()
+    page = Path("trend_bot/static/index.html").read_text()
+    css = Path("trend_bot/static/app.css").read_text()
+    source = Path("trend_bot/engine.py").read_text()
+    assert 'id="zoneBand"' in page
+    assert 'id="zoneHighLabel"' in page
+    assert 'id="zoneLowLabel"' in page
+    assert "Entry zone" in page
+    assert "Day high / low" not in page
+    assert "Trendline" not in page
+    assert "Swing H / L" not in page
+    assert 'id="chartPlan"' in page
+    assert page.index('id="chart"') < page.index('id="chartPlan"')
+    assert "function pendingForChart" in script
+    assert "function drawZoneBand" in script
+    assert "zone.zone_low" in script
+    assert "zone.zone_high" in script
+    assert "pendingForChart(viewSymbol, data.pending)" in script
+    assert "Zone high" in script
+    assert "Zone low" in script
+    assert "Structure" in script
+    assert "Pending  " in script
+    assert "WAIT  " in script
+    assert "reject · " in script
+    assert 'mark.text !== "H"' in script
+    assert "Day high" not in script
+    assert "Prev day high" not in script
+    assert "trendSeries.setData(ov.trendline" not in script
+    assert '"SL"' not in script
+    assert '"TP"' not in script
+    assert ".zone-band" in css
+    assert ".chart-stage { grid-template-columns: 1fr; }" in css
+    assert "chart_pending_setup" in source
+    assert '"pending": pending' in source
+    chart_fn = source.split("def _chart_live")[1].split("def state")[0]
+    assert "save_setup" not in chart_fn
+    assert "limit_ioc" not in chart_fn
+    assert "app.js?v=86" in page
+    assert "app.css?v=27" in page

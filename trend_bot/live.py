@@ -61,6 +61,20 @@ def public_pending_setups(pending: dict, signals: list | None = None, now: int |
     return rows
 
 
+def chart_pending_setup(pending: dict, symbol: str, signal: dict | None = None, now: int | None = None) -> dict | None:
+    """Exact pending zone for one chart. Display only; this does not arm or cancel a setup."""
+    setup = (pending or {}).get(symbol)
+    if not setup:
+        return None
+    rows = public_pending_setups({symbol: setup}, [signal] if signal else [], now=now)
+    if not rows:
+        return None
+    row = dict(rows[0])
+    row["support"] = float(setup.get("support") or 0)
+    row["resistance"] = float(setup.get("resistance") or 0)
+    return row
+
+
 def _dec(value: float | str) -> Decimal:
     return Decimal(str(value))
 
