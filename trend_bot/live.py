@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 import httpx
 
 from trend_bot.binance import REST
-from trend_bot.strategy import fill_still_open, levels_from_fill
+from trend_bot.strategy import fill_still_open, levels_from_fill, price_in_zone
 
 FEE_RATE = 0.0004
 MIN_TRADE_QUOTE_VOLUME = 20_000_000
@@ -23,6 +23,13 @@ MIN_TRADE_QUOTE_VOLUME = 20_000_000
 
 def _dec(value: float | str) -> Decimal:
     return Decimal(str(value))
+
+
+def _ceil_step(value: float, step: str) -> str:
+    floored = _floor_step(value, step)
+    if _dec(floored) >= _dec(value):
+        return floored
+    return _floor_step(float(_dec(floored) + _dec(step)), step)
 
 
 def _floor_step(value: float, step: str) -> str:
@@ -114,6 +121,20 @@ class BinanceSigned:
             self._filters[str(row.get("symbol"))] = item
         return self._filters.get(symbol) or {"step": "0.001", "tick": "0.01", "min_qty": 0.0, "min_notional": 5.0}
 
+    def limit_ioc(self, symbol: str, side: str, quantity: str, price: str) -> dict:
+        return self._request(
+            "POST",
+            "/fapi/v1/order",
+            {
+                "symbol": symbol,
+                "side": side,
+                "type": "LIMIT",
+                "timeInForce": "IOC",
+                "quantity": quantity,
+                "price": price,
+            },
+        )
+
     def market_order(self, symbol: str, side: str, quantity: str, reduce_only: bool = False) -> dict:
         params = {
             "symbol": symbol,
@@ -176,7 +197,7 @@ class LiveBook:
         self.last_error = ""
         self.wallet = 0.0
         self.available = 0.0
-        self.state = {"open": [], "closed": [], "reentry_block": {}, "signal_seen": {}, "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
+        self.state = {"open": [], "closed": [], "reentry_block": {}, "signal_seen": {}, "pending_setups": {}, "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
             try:
@@ -187,6 +208,7 @@ class LiveBook:
         if self.state.get("signal_rule") != "chart_structure":
             self.state["signal_seen_ready"] = False
             self.state["signal_rule"] = "chart_structure"
+        self.state.setdefault("pending_setups", {})
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -279,6 +301,42 @@ class LiveBook:
                 pos["mark"] = float(row.get("markPrice") or pos.get("mark") or pos["entry"])
                 pos["qty"] = abs(float(row.get("positionAmt") or 0))
                 pos["unrealized"] = float(row.get("unRealizedProfit") or 0)
+        return True
+
+    def pending_setups(self) -> dict:
+        with self.lock:
+            return dict(self.state.get("pending_setups") or {})
+
+    def save_setup(self, setup: dict) -> bool:
+        symbol = str(setup.get("symbol") or "")
+        if not symbol:
+            return False
+        with self.lock:
+            pending = self.state.setdefault("pending_setups", {})
+            if symbol in pending:
+                return False
+            if any(p.get("symbol") == symbol for p in self.state.get("open") or []):
+                return False
+            pending[symbol] = dict(setup)
+            self.save()
+            return True
+
+    def drop_setup(self, symbol: str, why: str = "") -> None:
+        with self.lock:
+            pending = self.state.setdefault("pending_setups", {})
+            if symbol in pending:
+                pending.pop(symbol, None)
+                self.save()
+        if why:
+            self.last_error = f"{symbol}: pending setup cancelled, {why}"
+
+    def _close_zone_fill(self, symbol: str, close_side: str, qty_s: str, why: str) -> bool:
+        try:
+            self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+        except Exception as exc:
+            self.last_error = f"{symbol}: {why} and close failed ({exc})"
+            return False
+        self.last_error = f"{symbol}: {why}, position closed"
         return True
 
     def open_trade(self, signal: dict, max_open: int | None = None, daily_loss_pct: float = 2.0, replace: bool = False) -> dict | None:
@@ -387,8 +445,41 @@ class LiveBook:
                 risk_usdt = abs(entry - stop) * float(qty_s)
                 stop_s = _floor_step(stop, filters["tick"])
                 take_s = _floor_step(take, filters["tick"])
-            filled = self.client.market_order(symbol, order_side, qty_s)
-            fill_px = float(filled.get("avgPrice") or 0) or entry
+            zone_low = float(signal.get("zone_low") or 0)
+            zone_high = float(signal.get("zone_high") or 0)
+            if zone_low > 0 and zone_high >= zone_low:
+                if not price_in_zone(entry, zone_low, zone_high):
+                    self.last_error = f"{symbol}: price left the entry zone, order not sent"
+                    return None
+                limit_px = _floor_step(zone_high, filters["tick"]) if side == "LONG" else _ceil_step(zone_low, filters["tick"])
+                if not price_in_zone(float(limit_px), zone_low, zone_high):
+                    self.last_error = f"{symbol}: zone limit price is outside the entry zone, order not sent"
+                    return None
+                filled = self.client.limit_ioc(symbol, order_side, qty_s, limit_px)
+                filled_qty = float(filled.get("executedQty") or 0)
+                if filled_qty <= 0:
+                    self.last_error = f"{symbol}: zone limit order did not fill"
+                    return None
+                qty_s = _floor_step(filled_qty, filters["step"])
+                if float(qty_s) <= 0:
+                    self._close_zone_fill(symbol, close_side, format(filled_qty, "f"), "zone fill was below the quantity step")
+                    return None
+            else:
+                filled = self.client.market_order(symbol, order_side, qty_s)
+            fill_px = float(filled.get("avgPrice") or 0)
+            if fill_px <= 0:
+                executed = float(filled.get("executedQty") or 0)
+                quote = float(filled.get("cumQuote") or 0)
+                if executed > 0 and quote > 0:
+                    fill_px = quote / executed
+            if fill_px <= 0:
+                if zone_low > 0 and zone_high >= zone_low:
+                    self._close_zone_fill(symbol, close_side, qty_s, "zone fill price missing")
+                    return None
+                fill_px = entry
+            if zone_low > 0 and zone_high >= zone_low and not price_in_zone(fill_px, zone_low, zone_high):
+                self._close_zone_fill(symbol, close_side, qty_s, "fill left the entry zone")
+                return None
             planned_pct = abs(entry - stop) / entry
             # Keep the planned stop distance, but measure it from the real fill.
             # A fill already through the old stop or target is closed at once.

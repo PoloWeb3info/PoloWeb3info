@@ -18,6 +18,8 @@ from dataclasses import dataclass
 RR = 1.0
 WING = 2
 NEAR = 0.0025
+ZONE_BARS = 6
+ZONE_BAR_SEC = 300
 BUFFER = 0.0004
 MAX_SL = 0.0125
 MIN_SL = 0.0015
@@ -94,6 +96,42 @@ def levels_from_fill(side: str, fill: float, sl_pct: float, rr: float = 1.0) -> 
     if side == "LONG":
         return fill - dist, fill + reward
     return fill + dist, fill - reward
+
+
+def entry_zone(side: str, support: float, resistance: float, confirm_open: float, confirm_close: float) -> tuple[float, float] | None:
+    """LONG zone is held support up to the confirmation body low, capped at 0.25%. SHORT is the mirror."""
+    if side == "LONG":
+        level = float(support or 0)
+        if level <= 0:
+            return None
+        body_low = min(float(confirm_open), float(confirm_close))
+        zone_high = min(level * (1 + NEAR), body_low) if body_low >= level else level
+        if zone_high < level:
+            zone_high = level
+        return level, zone_high
+    if side == "SHORT":
+        level = float(resistance or 0)
+        if level <= 0:
+            return None
+        body_high = max(float(confirm_open), float(confirm_close))
+        zone_low = max(level * (1 - NEAR), body_high) if body_high <= level else level
+        if zone_low > level:
+            zone_low = level
+        return zone_low, level
+    return None
+
+
+def price_in_zone(price: float, zone_low: float, zone_high: float) -> bool:
+    return zone_low > 0 and zone_high >= zone_low and zone_low <= price <= zone_high
+
+
+def zone_confirm_close(pattern_time: int, pattern_tf: str) -> int:
+    step = ZONE_BAR_SEC if pattern_tf == "5m" else 900
+    return int(pattern_time or 0) + step
+
+
+def zone_expires_at(pattern_time: int, pattern_tf: str) -> int:
+    return zone_confirm_close(pattern_time, pattern_tf) + ZONE_BARS * ZONE_BAR_SEC
 
 
 def fill_still_open(side: str, fill: float, stop: float, take: float) -> bool:

@@ -126,7 +126,7 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Chart plan on closed 15m: structure, held level, level state, rejection, location, stop, then target. A closed 5m or 15m pattern confirms only after that plan. The same plan is rechecked on the current price immediately before the order. No chase outside the 0.25% level band. Profit close on a closed 5m swing break",
+        "strategy": "Chart plan on closed 15m: structure, held level, level state, rejection, location, stop, then target. A closed 5m or 15m pattern confirms a pending setup, not an immediate order. The bot waits up to six closed 5m bars for price to enter the level zone, then rechecks stop, noise, target room, volume, and open-trade limits before a limit order. A fill outside the zone is closed. Profit close on a closed 5m swing break",
         "rr_target": 1.0,
     }
 

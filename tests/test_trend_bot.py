@@ -1685,6 +1685,411 @@ def test_confirm_entry_reruns_the_chart_plan_on_the_executable_price():
     assert engine.confirm_entry({"symbol": "BTCUSDT", "side": "LONG", "quote_volume": 50_000_000}) is None
 
 
+def test_entry_zone_uses_exact_support_and_body_boundaries():
+    from trend_bot.strategy import entry_zone, price_in_zone, zone_expires_at
+
+    low, high = entry_zone("LONG", 100.0, 104.0, 100.4, 100.8)
+    assert low == 100.0
+    assert high == 100.25
+    tight_low, tight_high = entry_zone("LONG", 100.0, 104.0, 100.1, 100.2)
+    assert (tight_low, tight_high) == (100.0, 100.1)
+    collapsed = entry_zone("LONG", 100.0, 104.0, 99.8, 100.1)
+    assert collapsed == (100.0, 100.0)
+    assert price_in_zone(100.0, 100.0, 100.25) is True
+    assert price_in_zone(100.25, 100.0, 100.25) is True
+    assert price_in_zone(100.2501, 100.0, 100.25) is False
+    assert price_in_zone(99.999, 100.0, 100.25) is False
+
+    short = entry_zone("SHORT", 96.0, 100.0, 99.7, 99.6)
+    assert short == (99.75, 100.0)
+    short_tight = entry_zone("SHORT", 96.0, 100.0, 99.9, 99.8)
+    assert short_tight == (99.9, 100.0)
+    assert price_in_zone(99.75, 99.75, 100.0) is True
+    assert price_in_zone(99.749, 99.75, 100.0) is False
+    assert zone_expires_at(1_700_000_000, "5m") == 1_700_000_000 + 300 + 6 * 300
+    assert zone_expires_at(1_700_000_000, "15m") == 1_700_000_000 + 900 + 6 * 300
+
+
+def test_pending_setup_survives_restart_and_rejects_a_duplicate(tmp_path):
+    from trend_bot.live import LiveBook
+
+    path = tmp_path / "live.json"
+    book = LiveBook(path)
+    setup = {"symbol": "BTCUSDT", "side": "LONG", "zone_low": 100.0, "zone_high": 100.2, "expires_at": 10}
+    assert book.save_setup(setup) is True
+    assert book.save_setup(setup) is False
+    again = LiveBook(path)
+    pending = again.pending_setups()
+    assert list(pending) == ["BTCUSDT"]
+    assert pending["BTCUSDT"]["zone_high"] == 100.2
+    again.drop_setup("BTCUSDT", "expired")
+    assert LiveBook(path).pending_setups() == {}
+
+
+def test_zone_setup_cancels_on_expiry_break_opposite_and_stale():
+    from trend_bot.engine import Engine
+
+    engine = Engine.__new__(Engine)
+    setup = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "support": 100.0,
+        "resistance": 104.0,
+        "pattern_time": 50,
+        "expires_at": 1_000,
+    }
+    live = {"side": "WAIT", "close_side": "WAIT", "price": 100.4, "closed_close": 100.3, "pattern_time": 50}
+    assert engine._setup_cancel_reason(setup, live, 999) == ""
+    assert engine._setup_cancel_reason(setup, live, 1_000) == "expired"
+    assert engine._setup_cancel_reason(setup, {**live, "price": 99.7}, 900) == "level break"
+    assert engine._setup_cancel_reason(setup, {**live, "closed_close": 99.7}, 900) == "level break"
+    assert engine._setup_cancel_reason(setup, {**live, "close_side": "SHORT"}, 900) == "opposite closed side"
+    assert engine._setup_cancel_reason(setup, {**live, "stale": True}, 900) == "stale setup"
+    assert engine._setup_cancel_reason(setup, None, 900) == "stale setup"
+    changed = {**live, "side": "LONG", "pattern_time": 80}
+    assert engine._setup_cancel_reason(setup, changed, 900) == "changed setup"
+
+
+def _zone_book(tmp_path, client):
+    from trend_bot.live import LiveBook
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=8)
+    book.client = client
+    book.wallet = 100
+    book.available = 100
+    book.entry_guard = lambda signal: signal
+    return book
+
+
+class _ZoneClient:
+    def __init__(self, fill="100.2", executed="0.3", fail=False):
+        self.fill = fill
+        self.executed = executed
+        self.fail = fail
+        self.limits = []
+        self.closes = []
+        self.protect = []
+        self.held = []
+
+    def account(self):
+        return {"totalWalletBalance": 100, "availableBalance": 100}
+
+    def positions(self):
+        return list(self.held)
+
+    def filters(self, symbol):
+        return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+    def set_isolated(self, symbol):
+        return None
+
+    def set_leverage(self, symbol, leverage):
+        return None
+
+    def limit_ioc(self, symbol, side, qty, price):
+        self.limits.append((side, price))
+        if self.fail:
+            raise RuntimeError("order rejected")
+        if float(self.executed or 0) > 0:
+            amt = float(self.executed) if side == "BUY" else -float(self.executed)
+            self.held = [{"symbol": symbol, "positionAmt": amt, "entryPrice": float(self.fill or 0), "markPrice": float(self.fill or 0)}]
+        return {"avgPrice": self.fill, "executedQty": self.executed}
+
+    def market_order(self, symbol, side, qty, reduce_only=False):
+        self.closes.append((side, reduce_only))
+        if reduce_only:
+            self.held = []
+        return {"avgPrice": self.fill}
+
+    def close_protect(self, symbol, side, price, kind):
+        self.protect.append(kind)
+
+
+def _zone_signal(entry=100.2):
+    return {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "entry": entry,
+        "stop": 99.0,
+        "take": 102.0,
+        "rr": 1.0,
+        "quote_volume": 50_000_000,
+        "zone_low": 100.0,
+        "zone_high": 100.25,
+        "reason": "plan passed",
+    }
+
+
+def test_zone_order_does_not_send_when_price_is_outside_the_zone(tmp_path):
+    client = _ZoneClient()
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.3)) is None
+    assert client.limits == []
+    assert book.snapshot()["open"] == []
+
+
+def test_zone_limit_fill_inside_the_zone_opens_once(tmp_path):
+    client = _ZoneClient(fill="100.2", executed="0.299")
+    book = _zone_book(tmp_path, client)
+    opened = book.open_trade(_zone_signal(100.2))
+    assert opened is not None
+    assert opened["entry"] == 100.2
+    assert client.limits == [("BUY", "100.25")]
+    assert "STOP_MARKET" in client.protect
+
+
+def test_zone_fill_outside_the_zone_is_closed_and_not_kept(tmp_path):
+    client = _ZoneClient(fill="100.4", executed="0.3")
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert client.closes == [("SELL", True)]
+    assert book.snapshot()["open"] == []
+    assert "fill left the entry zone" in book.last_error
+
+
+def test_zone_order_failure_leaves_no_open_trade(tmp_path):
+    client = _ZoneClient(fail=True)
+    book = _zone_book(tmp_path, client)
+    book.save_setup({"symbol": "BTCUSDT", "side": "LONG", "zone_low": 100.0, "zone_high": 100.25})
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert book.snapshot()["open"] == []
+    assert "BTCUSDT" in book.pending_setups()
+    assert "order rejected" in book.last_error
+
+
+def test_unfilled_zone_limit_does_not_open(tmp_path):
+    client = _ZoneClient(executed="0")
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert book.snapshot()["open"] == []
+    assert "did not fill" in book.last_error
+
+
+def test_zone_boundaries_volume_and_max_open_are_checked_before_the_order(tmp_path):
+    inside = _ZoneClient(fill="100.25", executed="0.299")
+    book = _zone_book(tmp_path, inside)
+    opened = book.open_trade(_zone_signal(100.25))
+    assert opened is not None
+    assert opened["entry"] == 100.25
+    assert inside.limits == [("BUY", "100.25")]
+
+    low = _ZoneClient(fill="100.0", executed="0.3")
+    book = _zone_book(tmp_path / "low", low)
+    assert book.open_trade(_zone_signal(100.0)) is not None
+    assert low.limits == [("BUY", "100.25")]
+
+    quiet = _ZoneClient()
+    book = _zone_book(tmp_path / "quiet", quiet)
+    thin = _zone_signal(100.2)
+    thin["quote_volume"] = 1_000_000
+    assert book.open_trade(thin) is None
+    assert quiet.limits == []
+
+    full = _ZoneClient()
+    full.held = [
+        {"symbol": f"C{i}USDT", "positionAmt": 1, "entryPrice": 1, "markPrice": 1}
+        for i in range(8)
+    ]
+    book = _zone_book(tmp_path / "full", full)
+    book.state["open"] = [
+        {"symbol": f"C{i}USDT", "side": "LONG", "entry": 1, "qty": 1, "mark": 1}
+        for i in range(8)
+    ]
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert full.limits == []
+
+    again = _ZoneClient()
+    book = _zone_book(tmp_path / "dup", again)
+    assert book.open_trade(_zone_signal(100.2)) is not None
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert len(again.limits) == 1
+
+
+def test_short_zone_limit_stays_on_the_zone_floor(tmp_path):
+    client = _ZoneClient(fill="99.8", executed="0.3")
+    book = _zone_book(tmp_path, client)
+    opened = book.open_trade({
+        "symbol": "BTCUSDT",
+        "side": "SHORT",
+        "entry": 99.8,
+        "stop": 101.0,
+        "take": 98.0,
+        "rr": 1.0,
+        "quote_volume": 50_000_000,
+        "zone_low": 99.75,
+        "zone_high": 100.0,
+        "reason": "plan passed",
+    })
+    assert opened is not None
+    assert client.limits == [("SELL", "99.75")]
+    assert opened["entry"] == 99.8
+
+
+def test_missing_zone_fill_price_closes_the_position(tmp_path):
+    client = _ZoneClient(fill="0", executed="0.3")
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert client.closes == [("SELL", True)]
+    assert book.snapshot()["open"] == []
+    assert "zone fill price missing" in book.last_error
+
+
+def test_zone_fill_close_failure_is_reported(tmp_path):
+    client = _ZoneClient(fill="100.4", executed="0.3")
+
+    def boom(symbol, side, qty, reduce_only=False):
+        raise RuntimeError("close rejected")
+
+    client.market_order = boom
+    book = _zone_book(tmp_path, client)
+    assert book.open_trade(_zone_signal(100.2)) is None
+    assert book.snapshot()["open"] == []
+    assert "close failed" in book.last_error
+
+
+def test_fresh_signal_arms_a_setup_and_waits_for_the_zone(tmp_path):
+    from trend_bot.engine import Engine
+    from trend_bot.live import LiveBook
+
+    class FakeApi:
+        def klines(self, symbol, interval, limit=80, max_age=None):
+            return [{"time": 1_000, "open": 100.4, "high": 100.9, "low": 100.1, "close": 100.8}]
+
+    book = LiveBook(tmp_path / "live.json")
+    engine = Engine.__new__(Engine)
+    engine.api = FakeApi()
+    engine.book = book
+    engine.last_error = ""
+    signal = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "support": 100.0,
+        "resistance": 104.0,
+        "stop": 99.0,
+        "take": 102.0,
+        "rr": 1.0,
+        "pattern": "hammer",
+        "pattern_tf": "15m",
+        "pattern_time": 1_000,
+        "quote_volume": 50_000_000,
+        "reason": "plan passed",
+        "price": 100.4,
+    }
+    engine._arm_setup(signal)
+    pending = book.pending_setups()["BTCUSDT"]
+    assert pending["zone_low"] == 100.0
+    assert pending["zone_high"] == 100.25
+    assert pending["expires_at"] == 1_000 + 900 + 6 * 300
+    engine._arm_setup(signal)
+    assert list(book.pending_setups()) == ["BTCUSDT"]
+
+    calls = []
+
+    def record(order):
+        calls.append(order)
+        return {"symbol": order["symbol"]}
+
+    book.open_trade = record
+    engine._try_zone_entries([{**signal, "price": 100.4, "quote_volume": 50_000_000}])
+    assert calls == []
+    engine._try_zone_entries([{**signal, "price": 100.2, "quote_volume": 1_000_000}])
+    assert calls == []
+    engine._try_zone_entries([{**signal, "price": 100.2, "quote_volume": 50_000_000}])
+    assert len(calls) == 1
+    assert calls[0]["zone_low"] == 100.0
+    assert calls[0]["zone_high"] == 100.25
+    assert "BTCUSDT" not in book.pending_setups()
+
+
+def test_restart_keeps_a_pending_setup_until_it_expires(tmp_path):
+    from trend_bot.engine import Engine
+    from trend_bot.live import LiveBook
+
+    path = tmp_path / "live.json"
+    book = LiveBook(path)
+    book.save_setup({
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "support": 100.0,
+        "resistance": 104.0,
+        "pattern_time": 50,
+        "zone_low": 100.0,
+        "zone_high": 100.25,
+        "expires_at": 4_000_000_000,
+    })
+    engine = Engine.__new__(Engine)
+    engine.book = LiveBook(path)
+    live = {
+        "symbol": "BTCUSDT",
+        "side": "WAIT",
+        "close_side": "WAIT",
+        "price": 100.4,
+        "closed_close": 100.3,
+        "pattern_time": 50,
+        "quote_volume": 50_000_000,
+    }
+    engine._review_setups([live], {})
+    assert "BTCUSDT" in engine.book.pending_setups()
+    engine.book.state["pending_setups"]["BTCUSDT"]["expires_at"] = 1
+    engine.book.save()
+    engine._review_setups([live], {})
+    assert engine.book.pending_setups() == {}
+    assert LiveBook(path).pending_setups() == {}
+
+
+def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
+    from trend_bot.engine import Engine
+    from trend_bot.strategy import _normal_15m_noise, _read
+
+    bars = _support_hammer_bars()
+    passed = analyze("BTCUSDT", bars, 99.08, _hour_bars("down"))
+    assert passed.side == "LONG", passed.reason
+    noise = _normal_15m_noise(_read(bars).get("closed") or [])
+
+    class FakeApi:
+        def __init__(self, price):
+            self.price = price
+
+        def last_price(self, symbol):
+            return self.price
+
+        def klines(self, symbol, interval, limit=250, max_age=None):
+            if interval == "5m":
+                return []
+            if interval == "1h":
+                return _hour_bars("down")
+            return bars
+
+    setup = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "support": passed.support,
+        "resistance": passed.resistance,
+        "stop": passed.stop,
+        "take": passed.take,
+        "zone_low": passed.support,
+        "zone_high": min(passed.support * 1.0025, 98.96),
+        "quote_volume": 50_000_000,
+    }
+    engine = Engine.__new__(Engine)
+    engine.api = FakeApi(99.08)
+    engine.last_error = ""
+    assert engine.confirm_zone_entry(setup) is None
+
+    engine.api = FakeApi(98.90)
+    tight = abs(98.90 - passed.stop) / 98.90
+    assert tight < noise
+    assert engine.confirm_zone_entry(setup) is None
+
+    engine.api = FakeApi(98.94)
+    checked = engine.confirm_zone_entry(setup)
+    assert checked is not None
+    assert checked["entry"] == 98.94
+    assert checked["stop"] == passed.stop
+    assert checked["take"] == passed.take
+    assert checked["zone_high"] == setup["zone_high"]
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")
