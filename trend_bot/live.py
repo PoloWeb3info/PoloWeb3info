@@ -122,7 +122,9 @@ class BinanceSigned:
         return self._filters.get(symbol) or {"step": "0.001", "tick": "0.01", "min_qty": 0.0, "min_notional": 5.0}
 
     def limit_ioc(self, symbol: str, side: str, quantity: str, price: str) -> dict:
-        return self._request(
+        # Default ACK can return executedQty 0 before an IOC fill is visible.
+        # RESULT returns the final FILLED or EXPIRED status for a LIMIT IOC.
+        placed = self._request(
             "POST",
             "/fapi/v1/order",
             {
@@ -132,8 +134,26 @@ class BinanceSigned:
                 "timeInForce": "IOC",
                 "quantity": quantity,
                 "price": price,
+                "newOrderRespType": "RESULT",
             },
         )
+        if float(placed.get("executedQty") or 0) > 0 and float(placed.get("avgPrice") or 0) > 0:
+            return placed
+        order_id = placed.get("orderId")
+        if not order_id:
+            return placed
+        resolved = placed
+        for _ in range(3):
+            time.sleep(0.15)
+            resolved = self._request(
+                "GET",
+                "/fapi/v1/order",
+                {"symbol": symbol, "orderId": order_id},
+            )
+            status = str(resolved.get("status") or "")
+            if float(resolved.get("executedQty") or 0) > 0 or status in {"FILLED", "EXPIRED", "CANCELED", "REJECTED"}:
+                return resolved
+        return resolved
 
     def market_order(self, symbol: str, side: str, quantity: str, reduce_only: bool = False) -> dict:
         params = {

@@ -2115,6 +2115,61 @@ def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
     assert checked["zone_high"] == setup["zone_high"]
 
 
+def test_ioc_ack_without_fill_fields_is_resolved_before_the_zone_check(tmp_path):
+    from trend_bot.live import BinanceSigned, LiveBook
+
+    client = BinanceSigned.__new__(BinanceSigned)
+    calls = []
+
+    def capture(method, path, params):
+        calls.append((method, path, dict(params)))
+        if method == "POST":
+            return {"orderId": 77, "status": "NEW", "executedQty": "0", "avgPrice": "0"}
+        return {"orderId": 77, "status": "EXPIRED", "executedQty": "44", "avgPrice": "0.3714341", "cumQuote": "16.3431"}
+
+    client._request = capture
+    resolved = client.limit_ioc("FRAXUSDT", "SELL", "44", "0.3714")
+    assert calls[0][2]["newOrderRespType"] == "RESULT"
+    assert calls[1][0] == "GET"
+    assert resolved["executedQty"] == "44"
+    assert resolved["avgPrice"] == "0.3714341"
+
+    class AckThenFill(_ZoneClient):
+        def limit_ioc(self, symbol, side, qty, price):
+            self.limits.append((side, price))
+            self.held = [{"symbol": symbol, "positionAmt": -44, "entryPrice": 0.3714341, "markPrice": 0.3714341}]
+            return {"avgPrice": "0.3714341", "executedQty": "44"}
+
+        def filters(self, symbol):
+            return {"step": "1", "tick": "0.0001", "min_qty": 1, "min_notional": 5}
+
+    book = LiveBook(tmp_path / "live.json", leverage=10, margin_usdt=3, max_open=8)
+    fake = AckThenFill(fill="0.3714341", executed="44")
+    book.client = fake
+    book.wallet = 100
+    book.available = 100
+    book.entry_guard = lambda signal: signal
+    signal = {
+        "symbol": "FRAXUSDT",
+        "side": "SHORT",
+        "entry": 0.3714,
+        "stop": 0.3736,
+        "take": 0.3673,
+        "rr": 1.0,
+        "quote_volume": 50_000_000,
+        "zone_low": 0.3714,
+        "zone_high": 0.3714,
+        "support": 0.3568,
+        "resistance": 0.3714,
+        "pattern_time": 1_000,
+        "reason": "plan passed",
+    }
+    assert book.open_trade(signal) is None
+    assert fake.closes == [("BUY", True)]
+    assert book.snapshot()["open"] == []
+    assert book.snapshot()["closed"][0]["cause"] == "fill left the entry zone"
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")
