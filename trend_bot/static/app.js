@@ -297,9 +297,13 @@ function drawZoneBand(zone) {
     return;
   }
   const top = Math.min(yHigh, yLow);
-  const height = Math.max(2, Math.abs(yLow - yHigh));
+  const span = Math.abs(yLow - yHigh);
+  const height = Math.max(2, span);
+  const thin = span < 28;
   band.style.top = top + "px";
   band.style.height = height + "px";
+  band.classList.toggle("thin", thin);
+  band.classList.toggle("thin-below", thin && top < 36);
   band.classList.remove("hidden");
   if (highLabel) highLabel.textContent = "Zone high " + px(high);
   if (lowLabel) lowLabel.textContent = "Zone low " + px(low);
@@ -430,9 +434,14 @@ async function loadChart(symbol, fit) {
     const entryTf = sig.entry_tf || pos && pos.pattern_tf || "";
     const entryTime = Number(sig.entry_pattern_time || pos && pos.pattern_time || 0);
     const entryClock = entryTime ? new Date(entryTime * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dhaka" }) : "";
+    const pendingPattern = pending && pending.pattern ? pending.pattern : "";
+    const pendingTf = pending && pending.pattern_tf ? pending.pattern_tf : "";
+    const pendingClock = pending && pending.pattern_time ? dhakaTime(pending.pattern_time) : "";
     const trigger = entryPattern
       ? `Entry  ${entryPattern}${entryTf ? " · " + entryTf : ""}${entryClock ? " candle " + entryClock : ""}`
-      : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet");
+      : (pendingPattern
+        ? `Confirmation  ${pendingPattern}${pendingTf ? " · " + pendingTf : ""}${pendingClock ? " · " + pendingClock : ""}`
+        : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet"));
     const planSteps = (sig.plan_steps || ov.plan_steps || []).map((step) => {
       const detail = step.detail ? " · " + step.detail : "";
       return `${step.n} ${step.name}  ${step.state}${detail}`;

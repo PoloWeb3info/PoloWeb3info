@@ -1533,8 +1533,8 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=86" in page
-    assert "app.css?v=27" in page
+    assert "app.js?v=87" in page
+    assert "app.css?v=28" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
     assert "position: absolute" not in css.split(".chart-plan")[1].split(".chart-plan .plan-title")[0]
@@ -2537,6 +2537,8 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "pendingForChart(viewSymbol, data.pending)" in script
     assert "Zone high" in script
     assert "Zone low" in script
+    assert "thin-below" in script
+    assert "Confirmation  " in script
     assert "Structure" in script
     assert "Pending  " in script
     assert "WAIT  " in script
@@ -2548,11 +2550,12 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert '"SL"' not in script
     assert '"TP"' not in script
     assert ".zone-band" in css
+    assert ".zone-band.thin .zone-high" in css
     assert ".chart-stage { grid-template-columns: 1fr; }" in css
     assert "chart_pending_setup" in source
     assert '"pending": pending' in source
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=86" in page
-    assert "app.css?v=27" in page
+    assert "app.js?v=87" in page
+    assert "app.css?v=28" in page

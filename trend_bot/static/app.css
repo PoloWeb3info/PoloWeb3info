@@ -168,15 +168,24 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 }
 .zone-label {
   position: absolute;
-  left: 8px;
+  left: 6px;
+  max-width: calc(100% - 108px);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(8, 16, 28, 0.88);
   color: #d7f3ff;
   font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
+  white-space: nowrap;
   text-shadow: 0 1px 2px #08101c;
 }
 .zone-high { top: 2px; }
 .zone-low { bottom: 2px; }
+.zone-band.thin .zone-high { top: auto; bottom: calc(100% + 2px); }
+.zone-band.thin .zone-low { bottom: auto; top: calc(100% + 2px); }
+.zone-band.thin-below .zone-high { bottom: auto; top: calc(100% + 2px); }
+.zone-band.thin-below .zone-low { top: calc(100% + 16px); }
 .lg-zone { color: #7dd3fc; }
 .chart-plan {
   position: static;
