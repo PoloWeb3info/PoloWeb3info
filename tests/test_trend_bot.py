@@ -1080,6 +1080,65 @@ def test_scan_closes_from_the_fifteen_minute_side():
     assert 'side = str(s.get("close_side") or "WAIT")' in source
 
 
+def _swing_bars(rows, t0=1_700_000_000):
+    bars = []
+    for i, (high, low, close) in enumerate(rows):
+        bars.append(_bar(t0 + i * 300, close, high, low, close))
+    return bars
+
+
+def test_closed_five_minute_swing_break_closes_a_profitable_long():
+    from trend_bot.engine import profit_swing_break
+
+    # A swing low needs two candles on each side. The last bar is still forming.
+    rows = [
+        (100.4, 99.8, 100.2),
+        (100.6, 100.0, 100.4),
+        (100.5, 99.6, 99.9),
+        (100.3, 99.7, 100.1),
+        (100.8, 100.1, 100.6),
+        (100.7, 100.2, 100.4),
+        (100.5, 99.4, 99.5),
+        (99.6, 99.3, 99.4),
+    ]
+    bars = _swing_bars(rows)
+    opened = bars[0]["time"]
+    assert profit_swing_break("LONG", 100.0, opened, bars) is True
+    forming = bars[:-1] + [_bar(bars[-1]["time"], 100.4, 100.5, 99.2, 99.3)]
+    forming[-2] = _bar(forming[-2]["time"], 100.4, 100.5, 100.1, 100.3)
+    assert profit_swing_break("LONG", 100.0, opened, forming) is False
+    quiet = _swing_bars([(100.2, 99.9, 100.0)] * 8)
+    assert profit_swing_break("LONG", 100.0, quiet[0]["time"], quiet) is False
+
+
+def test_closed_five_minute_swing_break_closes_a_profitable_short():
+    from trend_bot.engine import profit_swing_break
+
+    rows = [
+        (100.2, 99.6, 99.8),
+        (100.0, 99.4, 99.6),
+        (100.4, 99.5, 100.1),
+        (100.3, 99.7, 99.9),
+        (99.9, 99.2, 99.4),
+        (99.8, 99.3, 99.6),
+        (100.6, 99.5, 100.5),
+        (100.7, 100.4, 100.6),
+    ]
+    bars = _swing_bars(rows)
+    assert profit_swing_break("SHORT", 100.0, bars[0]["time"], bars) is True
+    assert profit_swing_break("SHORT", 100.0, bars[0]["time"], bars[:-1] + [bars[-1]]) is True
+
+
+def test_swing_close_keeps_the_fifteen_minute_rules():
+    from pathlib import Path
+
+    source = Path("trend_bot/engine.py").read_text()
+    assert "profit_swing_break" in source
+    assert 'why = "SWING"' in source
+    assert 'side = str(s.get("close_side") or "WAIT")' in source
+    assert "close_reason" in source
+
+
 def test_floor_step_and_key_mask(tmp_path):
     assert _floor_step(1.239, "0.01") == "1.23"
     store = KeyStore(tmp_path / "keys.json")

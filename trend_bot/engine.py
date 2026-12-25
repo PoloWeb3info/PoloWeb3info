@@ -10,7 +10,7 @@ from pathlib import Path
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
-from trend_bot.strategy import NEAR, _read, analyze, chart_overlays
+from trend_bot.strategy import NEAR, WING, _read, analyze, chart_overlays
 
 _ENTRY_PATTERNS = (
     "morning doji star",
@@ -67,6 +67,46 @@ def should_close_move(
         return bool(broke_low or (support and close and close < support * (1 - NEAR)))
     if held == "SHORT":
         return bool(broke_high or (resistance and close and close > resistance * (1 + NEAR)))
+    return False
+
+
+def _swing_indexes(bars: list[dict], kind: str) -> list[int]:
+    found = []
+    for i in range(WING, len(bars) - WING):
+        window = bars[i - WING : i + WING + 1]
+        if kind == "low" and float(bars[i]["low"]) == min(float(bar["low"]) for bar in window):
+            found.append(i)
+        if kind == "high" and float(bars[i]["high"]) == max(float(bar["high"]) for bar in window):
+            found.append(i)
+    return found
+
+
+def profit_swing_break(side: str | None, entry: float, opened_at: float, bars_5m: list[dict]) -> bool:
+    """After a closed 5m candle trades into profit, a later closed 5m close through the recent confirmed swing closes the trade."""
+    if side not in {"LONG", "SHORT"} or entry <= 0 or len(bars_5m) < WING * 2 + 3:
+        return False
+    closed = bars_5m[:-1]
+    opened = int(opened_at or 0)
+    in_profit = False
+    for i, bar in enumerate(closed):
+        end = int(bar["time"]) + 300
+        if opened and end <= opened:
+            continue
+        if side == "LONG" and float(bar["high"]) > entry:
+            in_profit = True
+        if side == "SHORT" and float(bar["low"]) < entry:
+            in_profit = True
+        if not in_profit:
+            continue
+        confirmed = closed[: i + 1]
+        if side == "LONG":
+            lows = [idx for idx in _swing_indexes(confirmed, "low") if int(confirmed[idx]["time"]) >= opened - 300]
+            if lows and i > lows[-1] and float(bar["close"]) < float(confirmed[lows[-1]]["low"]):
+                return True
+        else:
+            highs = [idx for idx in _swing_indexes(confirmed, "high") if int(confirmed[idx]["time"]) >= opened - 300]
+            if highs and i > highs[-1] and float(bar["close"]) > float(confirmed[highs[-1]]["high"]):
+                return True
     return False
 
 
@@ -293,6 +333,18 @@ class Engine:
                     bool(s.get("broke_low")),
                     bool(s.get("broke_high")),
                 )
+                if not why:
+                    try:
+                        bars_5m = self.api.klines(s["symbol"], "5m", 250, max_age=8)
+                        if profit_swing_break(
+                            pos.get("side"),
+                            float(pos.get("entry") or 0),
+                            float(pos.get("opened_at") or 0),
+                            bars_5m,
+                        ):
+                            why = "SWING"
+                    except Exception as exc:
+                        self.last_error = str(exc)
                 if why:
                     try:
                         self.book.close_symbol(s["symbol"], why)
@@ -462,7 +514,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Chart structure on closed 15m, confirmation on a closed 5m or 15m candle",
+            "strategy": "Chart structure on closed 15m, confirmation on a closed 5m or 15m candle, profit close on a closed 5m swing break",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,
