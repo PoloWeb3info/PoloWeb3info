@@ -201,7 +201,8 @@ class Engine:
         sym = row["symbol"]
         b15 = self.api.klines(sym, "15m", 250, max_age=8)
         b1h = self.api.klines(sym, "1h", 99, max_age=30)
-        b5 = self.api.klines(sym, "5m", 250, max_age=8)
+        # A closed 5m candle is enough. Do not refetch the forming 5m candle on every scan.
+        b5 = self.api.klines(sym, "5m", 250, max_age=30)
         sig = analyze(sym, b15, float(row.get("price") or 0), b1h, bars_5m=b5)
         out = {**row, **sig.as_dict()}
         view = _read(b15) if len(b15) >= 2 else {}
@@ -383,7 +384,7 @@ class Engine:
         bars = self.api.klines(symbol, interval, 250, max_age=2)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=2)
         b1h = bars if interval == "1h" else self.api.klines(symbol, "1h", 99, max_age=30)
-        b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 250, max_age=2)
+        b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 250, max_age=15)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
         live_px = float(cached.get("price") or 0)
         if not live_px:
