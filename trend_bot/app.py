@@ -126,7 +126,7 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Chart structure, confirmed reversal patterns, candle pattern",
+        "strategy": "Chart structure on closed 15m, confirmation on a closed 5m or 15m candle",
         "rr_target": 1.0,
     }
 

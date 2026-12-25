@@ -1,7 +1,7 @@
 """Chart analysis only. No indicators.
 
-Closed candles set the swing structure, support, resistance, and candle pattern.
-The forming candle is watched live and does not create a signal by itself.
+Closed 15m candles set the swing structure, support, resistance, confusion zone, and direction.
+A closed 5m or 15m candle may confirm the entry. A forming candle does not create or close a signal.
 """
 
 from __future__ import annotations
@@ -40,6 +40,9 @@ class Signal:
     support: float = 0.0
     resistance: float = 0.0
     pattern: str = ""
+    pattern_tf: str = "15m"
+    pattern_time: int = 0
+    close_side: str = "WAIT"
     entry_ok: bool = True
 
     def as_dict(self) -> dict:
@@ -64,6 +67,9 @@ class Signal:
             "support": round(self.support, 8),
             "resistance": round(self.resistance, 8),
             "pattern": self.pattern,
+            "pattern_tf": self.pattern_tf,
+            "pattern_time": self.pattern_time,
+            "close_side": self.close_side,
             "entry_ok": self.entry_ok,
         }
 
@@ -104,6 +110,7 @@ def _wait(symbol: str, reason: str, price: float = 0.0, trend: str = "—", supp
         support=support,
         resistance=resistance,
         pattern=pattern,
+        close_side="WAIT",
         entry_ok=False,
     )
 
@@ -719,6 +726,49 @@ def _tagged_resistance(bar: dict, resistance: float) -> bool:
     return _px(bar, "high") >= resistance * (1 - NEAR) and _px(bar, "close") <= resistance
 
 
+def _confirm_candle(
+    closed: list[dict],
+    chart_side: str,
+    support: float,
+    resistance: float,
+    broke_low: bool,
+    broke_high: bool,
+) -> tuple[str, str]:
+    """Return the reversal pattern on the latest closed candle, or empty if it is not at the level and the turn."""
+    if len(closed) < 8:
+        return "", ""
+    last = closed[-1]
+    long_ok = chart_side == "DOWN" and bool(support) and not broke_low and _tagged_support(last, support)
+    short_ok = chart_side == "UP" and bool(resistance) and not broke_high and _tagged_resistance(last, resistance)
+    long_pat = _pattern(closed, "LONG") if long_ok else ""
+    short_pat = _pattern(closed, "SHORT") if short_ok else ""
+    if long_pat in {"inside bar break up", "inside bar break down"}:
+        long_pat = ""
+    if short_pat in {"inside bar break up", "inside bar break down"}:
+        short_pat = ""
+    bull_read, bear_read = _candle_read(closed)
+    if long_pat and bear_read in _BEAR_READ and bull_read not in _BULL_READ:
+        long_pat = ""
+    if short_pat and bull_read in _BULL_READ and bear_read not in _BEAR_READ:
+        short_pat = ""
+    if long_pat in _LONG_REVERSAL and not _turned_at_low(closed, _pattern_span(long_pat)):
+        long_pat = ""
+    if short_pat in _SHORT_REVERSAL and not _turned_at_high(closed, _pattern_span(short_pat)):
+        short_pat = ""
+    if long_pat and short_pat:
+        if _bull(last) and support and _px(last, "close") >= support:
+            short_pat = ""
+        elif _bear(last) and resistance and _px(last, "close") <= resistance:
+            long_pat = ""
+        else:
+            return "", ""
+    if long_pat:
+        return "LONG", long_pat
+    if short_pat:
+        return "SHORT", short_pat
+    return "", ""
+
+
 def _next_target(side: str, entry: float, stop: float, highs: list[dict], lows: list[dict], day_high: float, day_low: float) -> float | None:
     risk = abs(entry - stop)
     if risk <= 0:
@@ -782,8 +832,9 @@ def analyze(
     current_price: float | None = None,
     bars_1h: list[dict] | None = None,
     bars_filter_15m: list[dict] | None = None,
+    bars_5m: list[dict] | None = None,
 ) -> Signal:
-    """Read the latest closed 15m candle. A down chart looks only for an up signal, and an up chart looks only for a down signal."""
+    """Read the closed 15m chart. A 5m or 15m closed candle may confirm the entry. One is enough."""
     if len(bars_15m) < MIN_CLOSED + 1:
         return _wait(symbol, "Not enough candles yet")
 
@@ -865,6 +916,23 @@ def analyze(
             waited = _wait(symbol, "Both sides tagged a level. Waiting for one clear side.", live, trend, support, resistance)
             waited.trend_1h = trend_1h
             return waited
+    # Close uses this 15m read only. A later 5m confirmation must not become the close signal.
+    close_side = "LONG" if long_pat else "SHORT" if short_pat else "WAIT"
+    confirm_tf = "15m"
+    confirm_bar = last
+    # One closed confirmation is enough. A 5m candle still has to match the 15m direction and level.
+    where_15 = _where(_px(last, "close"), support, resistance)
+    level_ready = where_15 in {"support", "below support"} if chart_side == "DOWN" else where_15 in {"resistance", "above resistance"}
+    if not long_pat and not short_pat and level_ready and bars_5m and len(bars_5m) >= 10:
+        closed_5m = bars_5m[:-1]
+        side_5m, pat_5m = _confirm_candle(closed_5m, chart_side, support, resistance, view["broke_low"], view["broke_high"])
+        if side_5m and pat_5m:
+            confirm_tf = "5m"
+            confirm_bar = closed_5m[-1]
+            if side_5m == "LONG":
+                long_pat = pat_5m
+            else:
+                short_pat = pat_5m
     if not long_pat and not short_pat:
         where = _where(_px(last, "close"), support, resistance)
         extra = view["event"]
@@ -897,11 +965,12 @@ def analyze(
         if pattern in _STRUCTURE_ENTRY and structure_extreme:
             anchor = structure_extreme
         else:
-            anchor = min(_px(last, "low"), level) if level else _px(last, "low")
+            anchor = min(_px(confirm_bar, "low"), level) if level else _px(confirm_bar, "low")
         stop = anchor * (1 - BUFFER)
         if live <= stop:
             held = _wait(symbol, "Price is already through the long stop.", live, trend, support, resistance, pattern)
             held.side = "LONG"
+            held.close_side = close_side
             held.trend_1h = trend_1h
             held.stop = stop
             held.take = float(_next_target("LONG", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
@@ -910,11 +979,12 @@ def analyze(
         if pattern in _STRUCTURE_ENTRY and structure_extreme:
             anchor = structure_extreme
         else:
-            anchor = max(_px(last, "high"), level) if level else _px(last, "high")
+            anchor = max(_px(confirm_bar, "high"), level) if level else _px(confirm_bar, "high")
         stop = anchor * (1 + BUFFER)
         if live >= stop:
             held = _wait(symbol, "Price is already through the short stop.", live, trend, support, resistance, pattern)
             held.side = "SHORT"
+            held.close_side = close_side
             held.trend_1h = trend_1h
             held.stop = stop
             held.take = float(_next_target("SHORT", _px(last, "close"), stop, view["highs"], view["lows"], view["day_high"], view["day_low"]) or 0)
@@ -932,6 +1002,7 @@ def analyze(
             left = "the retest level"
         held = _wait(symbol, f"{side} stays. Price left {left}. New entry waits for the next touch.", live, trend, support, resistance, pattern)
         held.side = side
+        held.close_side = close_side
         held.trend_1h = trend_1h
         held.stop = stop
         held.take = float(take or 0)
@@ -941,6 +1012,7 @@ def analyze(
     if sl_pct <= 0 or sl_pct < MIN_SL:
         held = _wait(symbol, f"{side} stays. Stop is inside the candle noise. New entry skipped.", live, trend, support, resistance, pattern)
         held.side = side
+        held.close_side = close_side
         held.trend_1h = trend_1h
         held.stop = stop
         held.take = float(take or 0)
@@ -948,6 +1020,7 @@ def analyze(
     if sl_pct > MAX_SL:
         held = _wait(symbol, f"{side} stays. Stop wider than 1.25%. New entry skipped.", live, trend, support, resistance, pattern)
         held.side = side
+        held.close_side = close_side
         held.trend_1h = trend_1h
         held.stop = stop
         held.take = float(take or 0)
@@ -956,12 +1029,14 @@ def analyze(
     if take is None:
         held = _wait(symbol, f"{side} stays. Next level is closer than 1R. New entry skipped.", live, trend, support, resistance, pattern)
         held.side = side
+        held.close_side = close_side
         held.trend_1h = trend_1h
         held.stop = stop
         return held
     if side == "LONG" and live >= take:
         held = _wait(symbol, "LONG stays. Price already reached the long target.", live, trend, support, resistance, pattern)
         held.side = "LONG"
+        held.close_side = close_side
         held.trend_1h = trend_1h
         held.stop = stop
         held.take = take
@@ -969,6 +1044,7 @@ def analyze(
     if side == "SHORT" and live <= take:
         held = _wait(symbol, "SHORT stays. Price already reached the short target.", live, trend, support, resistance, pattern)
         held.side = "SHORT"
+        held.close_side = close_side
         held.trend_1h = trend_1h
         held.stop = stop
         held.take = take
@@ -978,7 +1054,7 @@ def analyze(
     level_name = "support" if side == "LONG" else "resistance"
     stop_label = "swing low" if side == "LONG" else "swing high"
     take_label = "resistance" if side == "LONG" else "support"
-    reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"
+    reason = f"{side} · bias 1h {trend_1h} · 15m {trend} · {confirm_tf} {pattern} rejected {level_name} · SL beyond the {stop_label} · TP {take_label}"
     return Signal(
         symbol=symbol,
         side=side,
@@ -998,6 +1074,9 @@ def analyze(
         support=support,
         resistance=resistance,
         pattern=pattern,
+        pattern_tf=confirm_tf,
+        pattern_time=int(confirm_bar["time"]),
+        close_side=close_side,
         entry_ok=True,
     )
 

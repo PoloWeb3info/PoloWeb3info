@@ -847,6 +847,7 @@ def test_trade_does_not_close_on_wait_or_a_pattern_alone():
     assert 'close_symbol(s["symbol"], why)' in source
     assert "closed_close" in source
     assert "FLIP_WAIT_SEC = 0" in source
+    assert "close_side" in source
     assert 'close_symbol(symbol, "PATTERN")' not in source
     assert "reverse_trade" not in source
     assert "opposite_reversal" not in source
@@ -963,6 +964,120 @@ def test_double_top_waits_for_the_neckline_close():
     name, extreme = _confirmed_double_top(confirmed, highs, lows)
     assert name == "double top"
     assert extreme == 10.52
+
+
+def _plain_support_bars():
+    bars = _support_hammer_bars()
+    bars[-2] = _bar(bars[-2]["time"], 98.92, 99.18, 98.78, 99.10)
+    bars[-1] = _bar(bars[-1]["time"], 99.10, 99.14, 99.04, 99.08)
+    return bars
+
+
+def _five_minute_hammer(support, stamp):
+    bars = []
+    px = support + 1.6
+    for i in range(12):
+        opened = px
+        close = px - 0.12
+        bars.append(_bar(stamp - (14 - i) * 300, opened, opened + 0.04, close - 0.03, close))
+        px = close
+    bars.append(_bar(stamp + 300, support + 0.22, support + 0.26, support + 0.05, support + 0.08))
+    bars.append(_bar(stamp + 600, support + 0.06, support + 0.12, support - 0.40, support + 0.10))
+    bars.append(_bar(stamp + 900, support + 0.10, support + 0.14, support + 0.06, support + 0.11))
+    return bars
+
+
+def _invert_bars(bars, mid=110):
+    return [_bar(bar["time"], mid - bar["open"], mid - bar["low"], mid - bar["high"], mid - bar["close"]) for bar in bars]
+
+
+def test_closed_five_minute_candle_can_confirm_a_fifteen_minute_long():
+    from trend_bot.engine import close_reason
+    from trend_bot.strategy import _read
+
+    bars = _plain_support_bars()
+    view = _read(bars)
+    quiet = analyze("BTCUSDT", bars, 99.08)
+    assert quiet.side == "WAIT", quiet.reason
+    bars_5m = _five_minute_hammer(view["support"], bars[-2]["time"])
+    sig = analyze("BTCUSDT", bars, 99.08, bars_5m=bars_5m)
+    assert sig.side == "LONG", sig.reason
+    assert sig.pattern == "hammer"
+    assert sig.pattern_tf == "5m"
+    assert sig.entry_ok is True
+    assert "· 5m " in sig.reason
+    assert sig.close_side == "WAIT"
+    assert close_reason("SHORT", sig.close_side, close=99.08, support=view["support"]) == ""
+    assert sig.pattern_time == bars_5m[-2]["time"]
+
+
+def test_forming_five_minute_candle_does_not_open_a_trade():
+    from trend_bot.strategy import _read
+
+    bars = _plain_support_bars()
+    support = _read(bars)["support"]
+    bars_5m = _five_minute_hammer(support, bars[-2]["time"])
+    hammer = bars_5m[-2]
+    bars_5m[-2] = _bar(hammer["time"], support + 0.20, support + 0.24, support + 0.10, support + 0.18)
+    bars_5m[-1] = hammer
+    sig = analyze("BTCUSDT", bars, 99.08, bars_5m=bars_5m)
+    assert sig.side == "WAIT", sig.reason
+    assert sig.entry_ok is False
+
+
+def test_five_minute_candle_away_from_the_fifteen_minute_level_does_not_trade():
+    from trend_bot.strategy import _read
+
+    bars = _plain_support_bars()
+    support = _read(bars)["support"]
+    bars_5m = _five_minute_hammer(support, bars[-2]["time"])
+    bars_5m[-2] = _bar(bars_5m[-2]["time"], support + 1.2, support + 1.25, support + 0.85, support + 1.22)
+    sig = analyze("BTCUSDT", bars, 99.08, bars_5m=bars_5m)
+    assert sig.side == "WAIT", sig.reason
+
+
+def test_five_minute_hammer_does_not_long_an_up_fifteen_minute_chart():
+    from trend_bot.strategy import _chart_side, _read
+
+    up = _invert_bars(_support_hammer_bars())
+    resistance = _read(up)["resistance"]
+    up[-2] = _bar(up[-2]["time"], resistance - 0.08, resistance + 0.01, resistance - 0.16, resistance - 0.02)
+    up[-1] = _bar(up[-1]["time"], resistance - 0.02, resistance + 0.01, resistance - 0.06, resistance - 0.01)
+    view = _read(up)
+    assert _chart_side(view["closed"], view["trend"]) == "UP"
+    bars_5m = _five_minute_hammer(view["support"], up[-2]["time"])
+    sig = analyze("BTCUSDT", up, up[-2]["close"], bars_5m=bars_5m)
+    assert sig.side != "LONG", sig.reason
+
+
+def test_confusion_zone_blocks_a_five_minute_confirmation():
+    from trend_bot.strategy import _read
+
+    bars = _support_hammer_bars()
+    bars[-2] = _bar(bars[-2]["time"], 101.4, 101.6, 101.2, 101.5)
+    bars[-1] = _bar(bars[-1]["time"], 101.5, 101.55, 101.45, 101.5)
+    support = _read(_support_hammer_bars())["support"]
+    sig = analyze("BTCUSDT", bars, 101.5, bars_5m=_five_minute_hammer(support, bars[-2]["time"]))
+    assert sig.side == "WAIT"
+    assert "Confusion zone" in sig.reason
+
+
+def test_fifteen_minute_confirmation_still_works_without_five_minute_bars():
+    sig = analyze("BTCUSDT", _support_hammer_bars(), 99.08)
+    assert sig.side == "LONG", sig.reason
+    assert sig.pattern_tf == "15m"
+    assert sig.close_side == "LONG"
+    assert "· 5m " not in sig.reason
+
+
+def test_scan_closes_from_the_fifteen_minute_side():
+    from pathlib import Path
+
+    source = Path("trend_bot/engine.py").read_text()
+    assert 'klines(sym, "5m"' in source
+    assert "bars_5m=b5" in source
+    assert 'close_side' in source
+    assert 'side = str(s.get("close_side") or "WAIT")' in source
 
 
 def test_floor_step_and_key_mask(tmp_path):

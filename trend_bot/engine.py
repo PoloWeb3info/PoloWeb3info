@@ -201,15 +201,19 @@ class Engine:
         sym = row["symbol"]
         b15 = self.api.klines(sym, "15m", 250, max_age=8)
         b1h = self.api.klines(sym, "1h", 99, max_age=30)
-        sig = analyze(sym, b15, float(row.get("price") or 0), b1h)
+        b5 = self.api.klines(sym, "5m", 250, max_age=8)
+        sig = analyze(sym, b15, float(row.get("price") or 0), b1h, bars_5m=b5)
         out = {**row, **sig.as_dict()}
         view = _read(b15) if len(b15) >= 2 else {}
         closed = (view.get("closed") or [None])[-1]
+        # The close decision uses the closed 15m candle, even when the entry came from 5m.
         out["closed_close"] = float(closed["close"]) if closed else 0.0
         out["broke_low"] = bool(view.get("broke_low"))
         out["broke_high"] = bool(view.get("broke_high"))
-        out["pattern_time"] = int(b15[-2]["time"]) if len(b15) >= 2 else 0
-        out["pattern_tf"] = "15m"
+        if not out.get("pattern_time") and len(b15) >= 2:
+            out["pattern_time"] = int(b15[-2]["time"])
+        out["pattern_tf"] = sig.pattern_tf or "15m"
+        out["close_side"] = sig.close_side or "WAIT"
         return out
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -273,7 +277,8 @@ class Engine:
                 if not pos or pos.get("legacy"):
                     s["flip_wait"] = 0
                     continue
-                side = str(s.get("side") or "")
+                # A 5m opposite print does not close. Only the closed 15m side can flip the trade.
+                side = str(s.get("close_side") or "WAIT")
                 why = close_reason(
                     pos.get("side"),
                     side,
@@ -378,6 +383,7 @@ class Engine:
         bars = self.api.klines(symbol, interval, 250, max_age=2)
         b15 = bars if interval == "15m" else self.api.klines(symbol, "15m", 250, max_age=2)
         b1h = bars if interval == "1h" else self.api.klines(symbol, "1h", 99, max_age=30)
+        b5 = bars if interval == "5m" else self.api.klines(symbol, "5m", 250, max_age=2)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
         live_px = float(cached.get("price") or 0)
         if not live_px:
@@ -385,9 +391,9 @@ class Engine:
                 live_px = float(self.api.last_price(symbol) or 0)
             except Exception:
                 live_px = 0.0
-        trade = analyze(symbol, b15, live_px or None, b1h)
+        trade = analyze(symbol, b15, live_px or None, b1h, bars_5m=b5)
         live = trade.as_dict()
-        pattern_time = int(b15[-2]["time"]) if len(b15) >= 2 else 0
+        pattern_time = int(trade.pattern_time or 0) or (int(b15[-2]["time"]) if len(b15) >= 2 else 0)
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         entry_name = ""
         entry_tf = "15m"
@@ -400,7 +406,7 @@ class Engine:
                 entry_tf = str(pos.get("pattern_tf"))
         overlay_sig = trade
         if entry_name:
-            overlay_sig = analyze(symbol, b15, live_px or None, b1h)
+            overlay_sig = analyze(symbol, b15, live_px or None, b1h, bars_5m=b5)
             overlay_sig.pattern = entry_name
             if pos and pos.get("side") in {"LONG", "SHORT"}:
                 overlay_sig.side = str(pos.get("side"))
@@ -451,7 +457,7 @@ class Engine:
             "mode": "LIVE",
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
-            "strategy": "Chart structure, confirmed reversal patterns, candle pattern",
+            "strategy": "Chart structure on closed 15m, confirmation on a closed 5m or 15m candle",
             "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,
