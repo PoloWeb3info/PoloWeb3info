@@ -1521,8 +1521,15 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     script = Path("trend_bot/static/app.js").read_text()
     page = Path("trend_bot/static/index.html").read_text()
     assert 'id="chartPlan"' in page
+    assert 'class="chart-stage"' in page
+    assert page.index('id="chart"') < page.index('id="chartPlan"')
     assert "app.js?v=83" in page
+    assert "app.css?v=25" in page
     assert "renderChartPlan" in script
+    css = Path("trend_bot/static/app.css").read_text()
+    assert "position: absolute" not in css.split(".chart-plan")[1].split(".chart-plan .plan-title")[0]
+    assert "grid-template-columns: minmax(0, 1fr) 220px" in css
+    assert ".chart-stage { grid-template-columns: 1fr; }" in css
     assert 'addPriceLine(plan.entry' not in script
     assert 'addPriceLine(plan.stop' not in script
     assert 'addPriceLine(plan.take' not in script

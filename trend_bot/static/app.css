@@ -147,21 +147,25 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .chart-head { align-items: center; }
 .chart-head .pair { font-size: 15px; }
 #chart { height: 420px; }
-.chart-stage { position: relative; }
+.chart-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 10px;
+  align-items: stretch;
+  padding: 0 10px;
+}
+.chart-stage #chart { min-width: 0; }
 .chart-plan {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 4;
-  width: min(292px, calc(100% - 78px));
+  position: static;
+  width: auto;
+  min-width: 0;
   padding: 8px 10px;
   border: 1px solid #2a3a5c;
   border-radius: 8px;
-  background: rgba(8, 14, 28, 0.88);
+  background: #08101c;
   color: #e8eefc;
   font-size: 12px;
   line-height: 1.35;
-  pointer-events: none;
 }
 .chart-plan .plan-title { font-weight: 700; margin-bottom: 4px; }
 .chart-plan .plan-row { display: flex; justify-content: space-between; gap: 8px; }
@@ -261,6 +265,7 @@ td.short, td.long { font-variant-numeric: tabular-nums; }
 #tab-positions h2 { margin: 0 0 12px; font-size: 18px; }
 @media (max-width: 960px) {
   .split { grid-template-columns: 1fr; }
+  .chart-stage { grid-template-columns: 1fr; }
   #chart { height: 320px; }
   .pos-head { display: none; }
   .pos-row {
