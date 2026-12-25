@@ -2,6 +2,7 @@
 
 Closed 15m candles set the swing structure, support, resistance, confusion zone, and direction.
 A closed 5m or 15m candle may confirm the entry. A forming candle does not create or close a signal.
+A new entry is skipped when that confirmation close is already outside the 0.25% level band.
 """
 
 from __future__ import annotations
@@ -993,6 +994,31 @@ def analyze(
     take = _next_target(side, live, stop, view["highs"], view["lows"], view["day_high"], view["day_low"])
     if take is None:
         take = _next_target(side, live, stop, view["highs"], view["lows"], view["prev_high"], view["prev_low"])
+
+    # Do not chase a confirmation that already closed outside the band that holds a trade.
+    # That band is NEAR, 0.25% of the level. A later return to the level is not this entry.
+    if pattern not in _STRUCTURE_ENTRY and level:
+        confirm_close = _px(confirm_bar, "close")
+        away = abs(confirm_close - level) / level
+        if away > NEAR:
+            left = "support" if side == "LONG" else "resistance"
+            held = _wait(
+                symbol,
+                f"{side} stays. Confirmation close left {left} by {away * 100:.3f}%, outside the 0.25% level band. New entry waits for the next touch.",
+                live,
+                trend,
+                support,
+                resistance,
+                pattern,
+            )
+            held.side = side
+            held.close_side = close_side
+            held.trend_1h = trend_1h
+            held.stop = stop
+            held.take = float(take or 0)
+            held.pattern_tf = confirm_tf
+            held.pattern_time = int(confirm_bar["time"])
+            return held
 
     # Stay with the level that created the setup. A move away from it is not an entry.
     hold = 0.004

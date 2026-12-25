@@ -51,9 +51,9 @@ def _support_hammer_bars():
     bars.append(_bar(t, px, px + 1.0, px - 0.04, px - 0.02))
     t, px = t + 900, px - 0.02
     t, px = _walk(bars, t, px, 99.05, 6)
-    bars.append(_bar(t, 98.96, 99.12, 98.55, 99.06))
+    bars.append(_bar(t, 98.96, 99.04, 98.55, 99.02))
     t += 900
-    bars.append(_bar(t, 99.06, 99.10, 99.00, 99.08))
+    bars.append(_bar(t, 99.02, 99.06, 98.98, 99.04))
     return bars
 
 
@@ -968,8 +968,8 @@ def test_double_top_waits_for_the_neckline_close():
 
 def _plain_support_bars():
     bars = _support_hammer_bars()
-    bars[-2] = _bar(bars[-2]["time"], 98.92, 99.18, 98.78, 99.10)
-    bars[-1] = _bar(bars[-1]["time"], 99.10, 99.14, 99.04, 99.08)
+    bars[-2] = _bar(bars[-2]["time"], 98.92, 99.18, 98.78, 99.02)
+    bars[-1] = _bar(bars[-1]["time"], 99.02, 99.06, 98.98, 99.04)
     return bars
 
 
@@ -1127,6 +1127,97 @@ def test_closed_five_minute_swing_break_closes_a_profitable_short():
     bars = _swing_bars(rows)
     assert profit_swing_break("SHORT", 100.0, bars[0]["time"], bars) is True
     assert profit_swing_break("SHORT", 100.0, bars[0]["time"], bars[:-1] + [bars[-1]]) is True
+
+
+def test_long_does_not_chase_a_confirmation_close_away_from_support():
+    from trend_bot.strategy import NEAR, _read
+
+    bars = _support_hammer_bars()
+    support = _read(bars)["support"]
+    close = support * (1 + NEAR) + 0.08
+    bars[-2] = _bar(bars[-2]["time"], support + 0.16, close + 0.02, support - 0.25, close)
+    sig = analyze("BTCUSDT", bars, support + 0.05)
+    assert sig.side == "LONG", sig.reason
+    assert sig.entry_ok is False
+    assert "Confirmation close left support" in sig.reason
+    assert "0.25% level band" in sig.reason
+    assert sig.close_side == "LONG"
+
+
+def _resistance_star_bars(close_gap):
+    from trend_bot.strategy import _read
+
+    up = _invert_bars(_support_hammer_bars())
+    resistance = _read(up)["resistance"]
+    close = resistance - close_gap
+    up[-2] = _bar(up[-2]["time"], close + 0.01, resistance + 0.08, close - 0.02, close)
+    up[-1] = _bar(up[-1]["time"], close, close + 0.02, close - 0.03, close - 0.01)
+    return up, _read(up)["resistance"]
+
+
+def test_short_does_not_chase_a_confirmation_close_away_from_resistance():
+    from trend_bot.strategy import NEAR
+
+    bars, resistance = _resistance_star_bars(0.0)
+    close = resistance * (1 - NEAR) - 0.01
+    bars[-2] = _bar(bars[-2]["time"], close + 0.01, resistance + 0.08, close - 0.02, close)
+    sig = analyze("BTCUSDT", bars, resistance - 0.02)
+    assert sig.side == "SHORT", sig.reason
+    assert sig.entry_ok is False
+    assert "Confirmation close left resistance" in sig.reason
+    assert "0.25% level band" in sig.reason
+    assert sig.close_side == "SHORT"
+
+
+def test_short_confirmation_close_inside_the_level_band_can_still_enter():
+    from trend_bot.strategy import NEAR
+
+    bars, resistance = _resistance_star_bars(0.02)
+    close = bars[-2]["close"]
+    assert (resistance - close) / resistance <= NEAR
+    sig = analyze("BTCUSDT", bars, resistance - 0.02)
+    assert sig.side == "SHORT", sig.reason
+    assert sig.entry_ok is True
+    assert "0.25% level band" not in sig.reason
+
+
+def test_confirmation_close_inside_the_level_band_can_still_enter():
+    from trend_bot.strategy import NEAR, _read
+
+    bars = _support_hammer_bars()
+    support = _read(bars)["support"]
+    close = bars[-2]["close"]
+    assert (close - support) / support <= NEAR
+    sig = analyze("BTCUSDT", bars, support + 0.05)
+    assert sig.side == "LONG", sig.reason
+    assert sig.entry_ok is True
+    assert "0.25% level band" not in sig.reason
+
+
+def test_five_minute_confirmation_close_away_from_support_does_not_chase():
+    from trend_bot.strategy import NEAR, _read
+
+    bars = _plain_support_bars()
+    support = _read(bars)["support"]
+    bars_5m = _five_minute_hammer(support, bars[-2]["time"])
+    close = support * (1 + NEAR) + 0.08
+    bars_5m[-2] = _bar(bars_5m[-2]["time"], support + 0.16, close + 0.02, support - 0.40, close)
+    sig = analyze("BTCUSDT", bars, support + 0.05, bars_5m=bars_5m)
+    assert sig.side == "LONG", sig.reason
+    assert sig.pattern_tf == "5m"
+    assert sig.entry_ok is False
+    assert "Confirmation close left support" in sig.reason
+    assert sig.close_side == "WAIT"
+
+
+def test_forming_candle_still_does_not_open_when_the_close_would_be_away():
+    bars = _support_hammer_bars()
+    closed = bars[-2]
+    bars[-2] = _bar(closed["time"], 99.00, 99.04, 98.96, 99.01)
+    bars[-1] = _bar(closed["time"] + 900, 99.20, 99.40, 98.55, 99.36)
+    sig = analyze("BTCUSDT", bars, 99.36)
+    assert sig.side == "WAIT", sig.reason
+    assert sig.entry_ok is False
 
 
 def test_swing_close_keeps_the_fifteen_minute_rules():
