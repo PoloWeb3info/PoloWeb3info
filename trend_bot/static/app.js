@@ -66,6 +66,37 @@ function sideClass(side) {
   return "wait";
 }
 
+function escapeHtml(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+}
+
+function dhakaTime(ts) {
+  const stamp = Number(ts || 0);
+  if (!stamp) return "—";
+  return new Date(stamp * 1000).toLocaleString("en-GB", {
+    timeZone: "Asia/Dhaka",
+    hour12: false,
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function pendingZoneLabel(row) {
+  const low = px(row && row.zone_low);
+  const high = px(row && row.zone_high);
+  if (low === "—" && high === "—") return "—";
+  return low + " – " + high;
+}
+
 function signalKind(s, held) {
   if (held) return "live";
   const reason = String(s.reason || "");
@@ -400,9 +431,38 @@ async function loadChart(symbol, fit) {
   }
 }
 
+function renderPending(state) {
+  const body = $("pendingRows");
+  const count = $("countPending");
+  if (!body || !count) return;
+  const rows = Array.isArray(state.pending_setups) ? state.pending_setups : [];
+  count.textContent = String(rows.length);
+  body.innerHTML = "";
+  if (!rows.length) {
+    const empty = document.createElement("tr");
+    empty.innerHTML = '<td colspan="7">No pending entry zone.</td>';
+    body.appendChild(empty);
+    return;
+  }
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    const pattern = [row.pattern_tf, row.pattern].filter(Boolean).join(" ");
+    const confirm = pattern ? pattern + " · " + dhakaTime(row.pattern_time) : dhakaTime(row.pattern_time);
+    tr.innerHTML = `<td>${escapeHtml(row.symbol)}</td>
+      <td class="${sideClass(row.side)}">${escapeHtml(row.side)}</td>
+      <td>${escapeHtml(pendingZoneLabel(row))}</td>
+      <td>${escapeHtml(confirm)}</td>
+      <td>${escapeHtml(dhakaTime(row.expires_at))}</td>
+      <td>${escapeHtml(row.status || "WAITING")}</td>
+      <td>${escapeHtml(row.reason || "")}</td>`;
+    body.appendChild(tr);
+  });
+}
+
 function render(state) {
   $("eq").textContent = money(state.equity);
   $("openN").textContent = String((state.open || []).length);
+  renderPending(state);
   const openPnl = Number(state.unrealized || 0);
   $("openPnl").textContent = pnlMoney(openPnl);
   $("openPnl").className = pnlClass(openPnl);

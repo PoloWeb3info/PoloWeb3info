@@ -204,6 +204,21 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .lg-tl { color: #c084fc; }
 .lg-fib { color: #e8b86d; }
 .levels { white-space: pre-line; }
+.pending-panel {
+  margin: 12px 20px 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+}
+.pending-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+.pending-panel td { font-size: 12px; }
 .cards { display: grid; gap: 8px; }
 .card { padding: 14px; }
 .pos-board { display: grid; gap: 8px; }

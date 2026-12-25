@@ -1533,8 +1533,8 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=84" in page
-    assert "app.css?v=25" in page
+    assert "app.js?v=85" in page
+    assert "app.css?v=26" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
     assert "position: absolute" not in css.split(".chart-plan")[1].split(".chart-plan .plan-title")[0]
@@ -2388,3 +2388,92 @@ def test_wlfi_replay_fill_was_outside_the_collapsed_zone():
     assert price_in_zone(0.006627, zone[0], zone[1]) is False
     assert price_in_zone(0.006624, zone[0], zone[1]) is False
     assert price_in_zone(0.00662, zone[0], zone[1]) is True
+
+
+def test_pending_setups_are_serialized_without_secrets(tmp_path):
+    from trend_bot.live import LiveBook, public_pending_setups
+
+    book = LiveBook(tmp_path / "live.json")
+    book.state["pending_setups"]["DOGEUSDT"] = {
+        "symbol": "DOGEUSDT",
+        "side": "LONG",
+        "zone_low": 0.04987,
+        "zone_high": 0.04987,
+        "pattern": "bullish engulfing",
+        "pattern_tf": "5m",
+        "pattern_time": 1_798_226_400,
+        "expires_at": 1_798_228_500,
+        "reason": "plan passed",
+        "api_secret": "SECRETVALUE",
+    }
+    rows = public_pending_setups(
+        book.pending_setups(),
+        [{"symbol": "DOGEUSDT", "price": 0.04995, "reason": "No trade. Chart structure is messy."}],
+        now=1_798_227_000,
+    )
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["symbol"] == "DOGEUSDT"
+    assert row["side"] == "LONG"
+    assert row["zone_low"] == 0.04987
+    assert row["zone_high"] == 0.04987
+    assert row["pattern_time"] == 1_798_226_400
+    assert row["expires_at"] == 1_798_228_500
+    assert row["status"] == "WAITING"
+    assert "Waiting for price to enter the entry zone." in row["reason"]
+    assert "Chart structure is messy" in row["reason"]
+    assert "api_secret" not in row
+    assert "SECRETVALUE" not in str(row)
+    snap = book.snapshot()
+    assert snap["pending_count"] == 1
+    assert snap["open"] == []
+    assert snap["pending_setups"][0]["symbol"] == "DOGEUSDT"
+    assert "SECRETVALUE" not in str(snap)
+    assert "api_secret" not in str(snap["pending_setups"])
+
+
+def test_pending_setup_status_covers_zone_expiry_and_empty():
+    from trend_bot.live import public_pending_setups
+
+    setup = {
+        "symbol": "FRAXUSDT",
+        "side": "SHORT",
+        "zone_low": 0.3711,
+        "zone_high": 0.3714,
+        "pattern": "shooting star",
+        "pattern_tf": "15m",
+        "pattern_time": 100,
+        "expires_at": 200,
+    }
+    inside = public_pending_setups({"FRAXUSDT": setup}, [{"symbol": "FRAXUSDT", "price": 0.3712}], now=150)
+    assert inside[0]["status"] == "IN ZONE"
+    expired = public_pending_setups({"FRAXUSDT": setup}, [{"symbol": "FRAXUSDT", "price": 0.3712}], now=200)
+    assert expired[0]["status"] == "EXPIRED"
+    assert expired[0]["reason"].startswith("Pending setup expired.")
+    assert public_pending_setups({}, [], now=150) == []
+
+
+def test_dashboard_pending_view_escapes_and_does_not_count_as_live():
+    from pathlib import Path
+
+    script = Path("trend_bot/static/app.js").read_text()
+    page = Path("trend_bot/static/index.html").read_text()
+    assert 'id="pendingPanel"' in page
+    assert "Pending Entry Zones" in page
+    assert 'id="countPending"' in page
+    assert 'id="pendingRows"' in page
+    assert "not an open trade" in page
+    assert "function renderPending" in script
+    assert "No pending entry zone." in script
+    assert "escapeHtml" in script
+    assert "Asia/Dhaka" in script
+    assert "state.open || []).length" in script
+    assert "pending_setups" in script
+    render = script.split("function render(state)")[1].split("function pickChartSymbol")[0]
+    assert "renderPending(state)" in render
+    assert 'openN").textContent = String((state.open || []).length)' in render
+    assert "countLive" in render
+    pending_fn = script.split("function renderPending")[1].split("function render(state)")[0]
+    assert "escapeHtml(row.symbol)" in pending_fn
+    assert "escapeHtml(row.reason" in pending_fn
+    assert "LIVE" not in pending_fn

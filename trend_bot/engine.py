@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
-from trend_bot.live import LiveBook
+from trend_bot.live import LiveBook, public_pending_setups
 from trend_bot.strategy import (
     MAX_SL,
     MIN_SL,
@@ -764,4 +764,6 @@ class Engine:
             "shorts": shorts,
             "signals": signals,
             **snap,
+            "pending_setups": public_pending_setups(self.book.pending_setups(), signals),
+            "pending_count": len(self.book.pending_setups()),
         }

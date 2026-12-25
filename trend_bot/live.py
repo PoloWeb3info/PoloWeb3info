@@ -21,6 +21,46 @@ FEE_RATE = 0.0004
 MIN_TRADE_QUOTE_VOLUME = 20_000_000
 
 
+def public_pending_setups(pending: dict, signals: list | None = None, now: int | None = None) -> list[dict]:
+    """Dashboard rows for pending entry zones. Pending setups are not open trades."""
+    stamp = int(time.time() if now is None else now)
+    by_symbol = {str(row.get("symbol") or ""): row for row in signals or []}
+    rows = []
+    for symbol, setup in (pending or {}).items():
+        signal = by_symbol.get(str(symbol)) or {}
+        zone_low = float(setup.get("zone_low") or 0)
+        zone_high = float(setup.get("zone_high") or 0)
+        expires_at = int(setup.get("expires_at") or 0)
+        price = float(signal.get("price") or 0)
+        scan_reason = str(signal.get("reason") or "")
+        if expires_at and stamp >= expires_at:
+            status = "EXPIRED"
+            reason = "Pending setup expired."
+        elif price > 0 and price_in_zone(price, zone_low, zone_high):
+            status = "IN ZONE"
+            reason = "Price is inside the entry zone. Waiting for the zone checks."
+        else:
+            status = "WAITING"
+            reason = "Waiting for price to enter the entry zone."
+        if scan_reason:
+            reason = reason + " Scan: " + scan_reason
+        rows.append({
+            "symbol": str(setup.get("symbol") or symbol),
+            "side": str(setup.get("side") or ""),
+            "zone_low": zone_low,
+            "zone_high": zone_high,
+            "pattern": str(setup.get("pattern") or ""),
+            "pattern_tf": str(setup.get("pattern_tf") or ""),
+            "pattern_time": int(setup.get("pattern_time") or 0),
+            "expires_at": expires_at,
+            "price": price,
+            "status": status,
+            "reason": reason,
+        })
+    rows.sort(key=lambda row: (row["expires_at"], row["symbol"]))
+    return rows
+
+
 def _dec(value: float | str) -> Decimal:
     return Decimal(str(value))
 
@@ -1071,6 +1111,7 @@ class LiveBook:
         for pos in opens:
             unreal += float(pos.get("unrealized") or 0)
         equity = self.wallet if self.client else 0.0
+        pending = public_pending_setups(self.pending_setups())
         return {
             "cash": round(self.available, 4),
             "equity": round(equity, 4),
@@ -1078,6 +1119,8 @@ class LiveBook:
             "used_margin": round(max(equity - self.available, 0), 4),
             "open": opens,
             "closed": closed,
+            "pending_setups": pending,
+            "pending_count": len(pending),
             "stats": self.stats(),
             "risk_pct": self.risk_pct,
             "leverage": self.leverage,
