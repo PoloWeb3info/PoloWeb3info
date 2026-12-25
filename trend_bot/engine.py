@@ -242,6 +242,7 @@ class Engine:
         self.api_ok = True
         previous = {row["symbol"]: row for row in self.signals}
         signals: list[dict] = []
+        scan_error = ""
         with ThreadPoolExecutor(max_workers=6) as pool:
             futs = {pool.submit(self._analyze_row, row): row for row in uni}
             for fut in as_completed(futs):
@@ -250,10 +251,13 @@ class Engine:
                 try:
                     signals.append(fut.result())
                 except Exception as exc:
-                    self.last_error = f"{sym}: {exc}"
+                    scan_error = f"{sym}: {exc}"
+                    self.last_error = scan_error
                     old = previous.get(sym)
                     if old:
                         signals.append({**old, **row, "stale": True})
+        if not scan_error:
+            self.last_error = ""
         order = {row["symbol"]: i for i, row in enumerate(uni)}
         signals.sort(key=lambda s: order.get(s["symbol"], 99))
         if self.book.ready():
