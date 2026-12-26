@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
-
 import httpx
 
 from dataclasses import replace
@@ -24,11 +24,15 @@ from trend_bot.four_hour import (
 TWO_HOURS = 2 * 3600
 KLINE_LIMIT = 16
 DAY_BARS = 12
-FETCH_PER_PASS = 3
+# One 2h kline call is weight 1. Read every unread coin in the same pass.
+# Sequential, so a rate-limit reply stops the rest of the pass.
 SETTLE_SEC = 3
 RETRY_SEC = 10
 SCAN_FRESH_SEC = 30
 WATCH_GAP_SEC = 30
+# First allowed entry minute starts 60s after the close. Finish the reads before that.
+CLOSE_READ_DEADLINE_SEC = 60
+LOG = logging.getLogger("trend_bot.two_hour")
 
 STATUS = {
     "wait": "WAIT",
@@ -163,6 +167,8 @@ class TwoHourWatch:
         self.paused_until = 0
         self.error = ""
         self.limits = None
+        self._logged_close = 0
+        self.read_at: dict[str, int] = {}
 
     def step(self, rows: list[tuple[str, float]], scanned_at: int, now: int | None = None) -> None:
         now = int(time.time()) if now is None else now
@@ -171,6 +177,7 @@ class TwoHourWatch:
             return
         self._fetch([symbol for symbol, _ in rows], now)
         boundary = now - now % TWO_HOURS
+        self._log_close(rows, boundary, now)
         reads = {}
         for symbol, price in rows:
             held = self.bars.get(symbol)
@@ -194,32 +201,81 @@ class TwoHourWatch:
     def _read(self, symbol: str, bars: list[dict], now: int, price: float) -> dict:
         return read_two_hour(symbol, bars, now, price, self.started_at, self.tracks.get(symbol), self.limits)
 
+    def catching_up(self, symbols: list[str], now: int) -> bool:
+        boundary = now - now % TWO_HOURS
+        if now < boundary + SETTLE_SEC or now >= boundary + CLOSE_READ_DEADLINE_SEC:
+            return False
+        return any((self.bars.get(symbol) or (0,))[0] != boundary for symbol in symbols)
+
+    def _weight_allows(self, need: int) -> bool:
+        left = getattr(self.api, "weight_left", None)
+        if left is None:
+            return True
+        try:
+            return int(left()) >= need
+        except Exception:
+            return True
+
     def _fetch(self, symbols: list[str], now: int) -> None:
         boundary = now - now % TWO_HOURS
         if now < self.paused_until or now < boundary + SETTLE_SEC:
             return
-        used = 0
-        for symbol in symbols:
-            if used >= FETCH_PER_PASS:
-                return
-            if (self.bars.get(symbol) or (0,))[0] == boundary or now < self.retry.get(symbol, 0):
-                continue
-            used += 1
+        pending = [
+            symbol for symbol in symbols
+            if (self.bars.get(symbol) or (0,))[0] != boundary and now >= self.retry.get(symbol, 0)
+        ]
+        if not pending:
+            return
+        # Stay under the soft weight cap. Unread coins are retried on the next step, still before the entry minute when the cap allows.
+        allowed = []
+        for symbol in pending:
+            if not self._weight_allows(len(allowed) + 1):
+                break
+            allowed.append(symbol)
+        if not allowed:
+            self.error = "2h read waiting for request weight"
+            return
+
+        def read_one(symbol: str):
+            bars = self.api.klines(symbol, "2h", KLINE_LIMIT, max_age=0, tries=1)
+            return symbol, bars
+
+        results = []
+        for symbol in allowed:
             try:
-                bars = self.api.klines(symbol, "2h", KLINE_LIMIT, max_age=0, tries=1)
+                results.append(read_one(symbol))
             except Exception as exc:
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
-                self.paused_until = now + {418: 1800, 429: 600, 403: 1800}.get(status, 60)
-                self.error = f"2h read paused until {dhaka_clock(self.paused_until)} Dhaka ({status or type(exc).__name__})"
-                return
-            # The new forming bar proves the previous one is final.
+                if status in {418, 429, 403}:
+                    self.paused_until = now + {418: 1800, 429: 600, 403: 1800}[status]
+                    self.error = f"2h read paused until {dhaka_clock(self.paused_until)} Dhaka ({status})"
+                    break
+                # A slow or failed coin is not judged. The others keep their reads.
+                self.retry[symbol] = now + RETRY_SEC
+                self.error = f"2h read failed: {symbol}"
+        for symbol, bars in results:
+            # The new forming bar proves the previous one is final. Do not judge an unfinished candle.
             closed = closed_aligned(bars, now, TWO_HOURS)
             forming = bool(bars) and int(bars[-1].get("time") or 0) == boundary
             if not forming or not closed or int(closed[-1]["time"]) != boundary - TWO_HOURS:
                 self.retry[symbol] = now + RETRY_SEC
                 continue
             self.bars[symbol] = (boundary, bars)
+            self.read_at[symbol] = now
             self.error = ""
+
+    def _log_close(self, rows: list[tuple[str, float]], boundary: int, now: int) -> None:
+        if self._logged_close == boundary or now < boundary + SETTLE_SEC:
+            return
+        symbols = [symbol for symbol, _ in rows]
+        if not symbols or any((self.bars.get(symbol) or (0,))[0] != boundary for symbol in symbols):
+            return
+        parts = []
+        for symbol in symbols:
+            read_at = self.read_at.get(symbol, now)
+            parts.append(f"{symbol}+{read_at - boundary}s")
+        LOG.info("2h close read %s coins in %ss: %s", len(symbols), now - boundary, " ".join(parts))
+        self._logged_close = boundary
 
     def _watch(self, symbol: str, bars: list[dict], now: int, price: float) -> None:
         plan = setup_view(symbol, bars, now, TWO_HOURS, limits=self.limits)["plan"]

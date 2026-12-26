@@ -19,6 +19,46 @@ SKIP = {
     "BTCDOMUSDT",
 }
 INTERVAL_SEC = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400}
+# USD-M futures IP limit. Stay well below it; the soft cap leaves room for the page and the account sync.
+REQUEST_WEIGHT_LIMIT = 2400
+REQUEST_WEIGHT_SOFT_CAP = 1200
+
+
+def kline_weight(limit: int) -> int:
+    """USD-M kline weight: 1 below 100, 2 below 500, 5 through 1000, else 10."""
+    if limit < 100:
+        return 1
+    if limit < 500:
+        return 2
+    if limit <= 1000:
+        return 5
+    return 10
+
+
+def request_weight(path: str, params: dict | None = None) -> int:
+    params = params or {}
+    if path.endswith("/klines"):
+        return kline_weight(int(params.get("limit") or 500))
+    if path.endswith("/ticker/24hr"):
+        return 1 if params.get("symbol") else 40
+    if path.endswith("/ticker/price") or path.endswith("/premiumIndex") or path.endswith("/time") or path.endswith("/ping"):
+        return 1
+    if path.endswith("/exchangeInfo"):
+        return 1
+    return 1
+
+
+def change_percent(row: dict) -> float | None:
+    """Return the printed 24h change. Missing or blank is not a real 0.00%."""
+    if "priceChangePercent" not in row:
+        return None
+    raw = row.get("priceChangePercent")
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 class BinancePublic:
@@ -28,6 +68,9 @@ class BinancePublic:
         self._kline_cache: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
         self._ticker_cache: tuple[float, list] | None = None
         self._cache_lock = threading.Lock()
+        self._weight_lock = threading.Lock()
+        self._weight_events: list[tuple[float, int]] = []
+        self.used_weight_1m = 0
 
     def close(self) -> None:
         self._client.close()
@@ -37,6 +80,7 @@ class BinancePublic:
         last_error: Exception | None = None
         for _ in range(tries):
             r = self._client.get(REST + path, params=params)
+            self._note_weight(path, params, r)
             if r.status_code == 429:
                 last_error = httpx.HTTPStatusError(
                     f"Too many requests for {path}",
@@ -94,7 +138,7 @@ class BinancePublic:
                 {
                     "symbol": sym,
                     "price": float(row.get("lastPrice") or 0),
-                    "change_pct": float(row.get("priceChangePercent") or 0),
+                    "change_pct": change_percent(row),
                     "quote_volume": qv,
                 }
             )
@@ -113,21 +157,29 @@ class BinancePublic:
             qv = float(row.get("quoteVolume") or 0)
             if qv < min_quote_volume:
                 continue
+            change = change_percent(row)
             pool.append(
                 {
                     "symbol": sym,
                     "price": float(row.get("lastPrice") or 0),
-                    "change_pct": float(row.get("priceChangePercent") or 0),
+                    "change_pct": change,
                     "quote_volume": qv,
                 }
             )
-        gainers = sorted((r for r in pool if r["change_pct"] > 0), key=lambda x: x["change_pct"], reverse=True)[:n]
-        losers = sorted((r for r in pool if r["change_pct"] < 0), key=lambda x: x["change_pct"])[:n]
+        gainers = sorted((r for r in pool if r["change_pct"] is not None and r["change_pct"] > 0), key=lambda x: x["change_pct"], reverse=True)[:n]
+        losers = sorted((r for r in pool if r["change_pct"] is not None and r["change_pct"] < 0), key=lambda x: x["change_pct"])[:n]
+        # A real 0.00% print is neither a gainer nor a loser. Dropping it removes the coin from the trading scan.
+        flat = [r for r in pool if r["change_pct"] == 0]
+        missing = [r for r in pool if r["change_pct"] is None]
         for row in gainers:
             row["bucket"] = "GAINER"
         for row in losers:
             row["bucket"] = "LOSER"
-        return gainers + losers
+        for row in flat:
+            row["bucket"] = "FLAT"
+        for row in missing:
+            row["bucket"] = "UNKNOWN"
+        return gainers + losers + flat + missing
 
     def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None, tries: int = 4) -> list[dict]:
         ttl = 0.8 if interval == "15m" else 15.0
@@ -140,8 +192,10 @@ class BinancePublic:
             if hit and now - hit[0] <= ttl:
                 bars = hit[1]
                 step = INTERVAL_SEC.get(interval)
-                # Keep the cache until this candle closes, even if the age limit is long.
-                if not step or not bars or bars[-1]["time"] + step > now:
+                # After the cached candle's close, do not serve it. The next read must fetch the closed bar.
+                if bars and step and bars[-1]["time"] + step <= now:
+                    pass
+                elif not step or not bars or bars[-1]["time"] + step > now:
                     return bars
         raw = self._get(
             "/fapi/v1/klines",
@@ -178,10 +232,27 @@ class BinancePublic:
         return {
             "symbol": symbol,
             "price": float(row.get("lastPrice") or 0),
-            "change_pct": float(row.get("priceChangePercent") or 0),
+            "change_pct": change_percent(row),
             "quote_volume": float(row.get("quoteVolume") or 0),
             "bucket": "OPEN",
         }
+
+    def _note_weight(self, path: str, params: dict | None, response) -> None:
+        header = response.headers.get("X-MBX-USED-WEIGHT-1M") if response is not None else None
+        weight = request_weight(path, params)
+        now = time.time()
+        with self._weight_lock:
+            if header and str(header).isdigit():
+                self.used_weight_1m = int(header)
+            self._weight_events.append((now, weight))
+            cutoff = now - 60
+            self._weight_events = [event for event in self._weight_events if event[0] >= cutoff]
+            if not header:
+                self.used_weight_1m = sum(item[1] for item in self._weight_events)
+
+    def weight_left(self, soft_cap: int = REQUEST_WEIGHT_SOFT_CAP) -> int:
+        with self._weight_lock:
+            return max(0, soft_cap - int(self.used_weight_1m or 0))
 
     def ping(self) -> bool:
         try:
