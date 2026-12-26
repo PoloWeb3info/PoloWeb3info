@@ -342,6 +342,31 @@ function possibleMother(sig, overlays, bars, viewTf) {
   return { time: bar.time, high: Number(bar.high), low: Number(bar.low) };
 }
 
+// The open candle is the last loaded bar only while its close time is still ahead.
+function formingBar(bars, viewTf) {
+  const step = frameSeconds(viewTf);
+  const now = Math.floor(Date.now() / 1000);
+  const last = (bars || [])[(bars || []).length - 1];
+  if (!last || !(Number(last.time) > 0) || Number(last.time) + step <= now) return null;
+  return last;
+}
+
+// Same strict inside rule as the live bot: high must stay below, low must stay above.
+function rangeBreak(mother, forming) {
+  if (!mother || !forming) return null;
+  const highBroke = Number(forming.high) >= Number(mother.high);
+  const lowBroke = Number(forming.low) <= Number(mother.low);
+  if (!highBroke && !lowBroke) return null;
+  return { highBroke, lowBroke, high: Number(forming.high), low: Number(forming.low) };
+}
+
+function rangeBreakText(mother, broke) {
+  const sides = [];
+  if (broke.highBroke) sides.push(`high ${px(broke.high)} is not below ${px(mother.high)}`);
+  if (broke.lowBroke) sides.push(`low ${px(broke.low)} is not above ${px(mother.low)}`);
+  return sides.join(" and ");
+}
+
 function candleFacts(sig, overlays, bars, viewTf) {
   const inside = stepState(sig, overlays, 2) === "PASS";
   const onFrame = viewTf === analysisFrame(viewTf);
@@ -349,8 +374,13 @@ function candleFacts(sig, overlays, bars, viewTf) {
   const cards = [];
   const possible = possibleMother(sig, overlays, bars, viewTf);
   if (possible) {
+    const broke = rangeBreak(possible, formingBar(bars, viewTf));
     cards.push({ name: "Possible mother · not a signal", when: span(possible.time), rows: [["High", possible.high], ["· low", possible.low]] });
-    cards.push({ name: "Next candle", when: "Must stay inside", rows: [["High below", possible.high], ["· low above", possible.low]] });
+    cards.push({
+      name: "Next candle",
+      when: broke ? "Already outside · no inside bar at this close" : "Must stay inside",
+      rows: broke ? [["Forming high", broke.high], ["· low", broke.low]] : [["High below", possible.high], ["· low above", possible.low]],
+    });
     return cards;
   }
   const mother = motherLevels(sig, overlays, bars, viewTf);
@@ -611,6 +641,11 @@ function readChartPattern(bars, viewTf) {
     const last = closed[closed.length - 1].close;
     const inside = forming.side === "SHORT" ? last >= forming.neckline : last <= forming.neckline;
     if (inside) {
+      const open = formingBar(bars, viewTf);
+      const beyond = open && (forming.side === "SHORT" ? Number(open.close) < forming.neckline : Number(open.close) > forming.neckline);
+      if (beyond) {
+        return patternPublic(forming, "forming", `The forming candle is beyond the neckline ${forming.neckline}. A pattern break still needs this candle to close in the trade direction.`);
+      }
       const need = forming.side === "SHORT" ? "a close below" : "a close above";
       return patternPublic(forming, "forming", `Needs ${need} the neckline ${forming.neckline}, and that candle must close in the trade direction.`);
     }
@@ -641,20 +676,47 @@ function nextCloseText(sig, overlays, viewTf) {
   return dhakaClock(now - (now % step) + step) + " Dhaka";
 }
 
-function verdictReason(sig, overlays, pending, pos, bars, viewTf) {
+function verdictReason(sig, overlays, pending, pos, bars, viewTf, price) {
   const possible = possibleMother(sig, overlays, bars, viewTf);
+  const next = nextCloseText(sig, overlays, viewTf);
   if (possible) {
+    const broke = rangeBreak(possible, formingBar(bars, viewTf));
+    if (broke) {
+      return `The forming candle ${rangeBreakText(possible, broke)}. No inside bar can form at the ${next} close.`;
+    }
     return `Possible setup, not a signal. The next candle must stay inside ${px(possible.high)} and ${px(possible.low)}.`;
+  }
+  const insideReady = !pending && !pos && stepState(sig, overlays, 2) === "PASS" && stepState(sig, overlays, 3) === "WAIT";
+  if (insideReady) {
+    const mother = motherLevels(sig, overlays, bars, viewTf);
+    const broke = rangeBreak(mother, formingBar(bars, viewTf));
+    const base = conciseReason(sig, pending, pos);
+    if (broke) {
+      const side = broke.highBroke && broke.lowBroke ? "high and low" : broke.highBroke ? "high" : "low";
+      return `${base} The forming candle has traded past the mother ${side}. A breakout still needs a closed candle.`;
+    }
+    return `${base} The forming candle is still open and is not a breakout.`;
+  }
+  if (pending && !pos) {
+    const low = Number(pending.zone_low || 0);
+    const high = Number(pending.zone_high || 0);
+    const nowPrice = Number(price || 0);
+    const base = conciseReason(sig, pending, pos);
+    if (nowPrice > 0 && low > 0 && high >= low) {
+      const inside = nowPrice >= low && nowPrice <= high;
+      return `${base} ${inside ? "Price is inside the entry zone." : "Price is outside the entry zone."}`;
+    }
+    return base;
   }
   return conciseReason(sig, pending, pos);
 }
 
-function renderChartVerdict(sig, overlays, pending, pos, bars, viewTf) {
+function renderChartVerdict(sig, overlays, pending, pos, bars, viewTf, price) {
   const box = $("chartVerdict");
   if (!box) return;
   const frame = analysisFrame(viewTf).toUpperCase();
   const status = planStatus(sig, pending, pos);
-  const reason = verdictReason(sig, overlays, pending, pos, bars, viewTf);
+  const reason = verdictReason(sig, overlays, pending, pos, bars, viewTf, price);
   box.innerHTML = `<strong>${escapeHtml(frame)} · ${escapeHtml(status)}</strong><span class="verdict-reason">${escapeHtml(reason)}</span><span class="verdict-next">Next close ${escapeHtml(nextCloseText(sig, overlays, viewTf))}</span>`;
 }
 
@@ -921,7 +983,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").textContent = tag + " " + planStatus(sig, pending, pos) + (viewTf === analysisFrame(viewTf) ? "" : " · " + viewTf + " view");
     $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
-    renderChartVerdict(sig, ov, pending, pos, bars, viewTf);
+    renderChartVerdict(sig, ov, pending, pos, bars, viewTf, data.price);
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
     paintPatternLine(bars, viewTf);
     sizeChart();

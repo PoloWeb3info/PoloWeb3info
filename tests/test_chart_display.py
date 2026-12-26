@@ -16,6 +16,12 @@ def test_verdict_sits_above_the_candles():
     assert "renderChartVerdict" in SCRIPT
     assert "Next close" in SCRIPT
     assert "Possible setup, not a signal" in SCRIPT
+    assert "No inside bar can form at the" in SCRIPT
+    assert "function formingBar" in SCRIPT
+    assert "function rangeBreak" in SCRIPT
+    assert "A breakout still needs a closed candle." in SCRIPT
+    assert "A pattern break still needs this candle to close" in SCRIPT
+    assert "Price is outside the entry zone." in SCRIPT
 
 
 def test_no_inside_bar_marks_the_last_closed_candle():
