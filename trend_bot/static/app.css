@@ -146,10 +146,10 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .open-tag { color: var(--blue); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
 .chart-head { align-items: center; }
 .chart-head .pair { font-size: 15px; }
-#chart { height: 420px; }
+#chart { height: 460px; }
 .chart-stage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px;
+  grid-template-columns: minmax(0, 1fr) 248px;
   gap: 10px;
   align-items: stretch;
   padding: 0 10px;
@@ -186,7 +186,13 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .zone-band.thin .zone-low { bottom: auto; top: calc(100% + 2px); }
 .zone-band.thin-below .zone-high { bottom: auto; top: calc(100% + 2px); }
 .zone-band.thin-below .zone-low { top: calc(100% + 16px); }
+.zone-band.candidate {
+  background: rgba(240, 193, 75, 0.14);
+  border-top-color: rgba(240, 193, 75, 0.9);
+  border-bottom-color: rgba(240, 193, 75, 0.9);
+}
 .lg-zone { color: #7dd3fc; }
+.lg-inside { color: #7dd3fc; }
 .chart-plan {
   position: static;
   width: auto;
@@ -200,7 +206,9 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
   line-height: 1.35;
 }
 .chart-plan .plan-title { font-weight: 700; margin-bottom: 4px; }
+.chart-plan .plan-status { font-weight: 700; margin-bottom: 6px; color: #f0c14b; }
 .chart-plan .plan-row { display: flex; justify-content: space-between; gap: 8px; }
+.chart-plan .plan-detail { color: #9aabc8; font-size: 11px; margin: 1px 0 4px; }
 .chart-plan .pass { color: #3dd68c; font-weight: 700; }
 .chart-plan .fail { color: #ff6b7a; font-weight: 700; }
 .chart-plan .wait { color: #f0c14b; font-weight: 700; }

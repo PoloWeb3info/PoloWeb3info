@@ -228,7 +228,89 @@ function planState(step) {
   return "WAIT";
 }
 
-function renderChartPlan(sig, overlays) {
+function stepState(sig, overlays, n) {
+  const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
+  const step = steps.find((row) => Number(row && row.n) === n);
+  return planState(step);
+}
+
+function barAtOrBefore(bars, stamp) {
+  let found = null;
+  (bars || []).forEach((bar) => {
+    if (Number(bar.time) <= stamp) found = bar;
+  });
+  return found;
+}
+
+function analysisBar(bars, stamp, viewTf) {
+  if (!stamp) return null;
+  if (viewTf === "4h") return (bars || []).find((bar) => Number(bar.time) === Number(stamp)) || null;
+  return barAtOrBefore(bars, stamp);
+}
+
+function motherLevels(sig, overlays, bars, viewTf) {
+  const mother = viewTf === "4h" ? analysisBar(bars, Number(sig && sig.mother_time || 0), "4h") : null;
+  if (mother) return { high: Number(mother.high), low: Number(mother.low) };
+  const highNote = String((sig && sig.resistance_note) || (overlays && overlays.resistance_note) || "");
+  const lowNote = String((sig && sig.support_note) || (overlays && overlays.support_note) || "");
+  const high = highNote.indexOf("mother high") >= 0 ? Number((sig && sig.resistance) || (overlays && overlays.resistance) || 0) : 0;
+  const low = lowNote.indexOf("mother low") >= 0 ? Number((sig && sig.support) || (overlays && overlays.support) || 0) : 0;
+  if (high > 0 && low > 0) return { high, low };
+  return null;
+}
+
+function analysisZone(sig, overlays, bars, viewTf, pending) {
+  if (pending && Number(pending.zone_low) > 0 && Number(pending.zone_high) >= Number(pending.zone_low)) {
+    return {
+      zone_low: Number(pending.zone_low),
+      zone_high: Number(pending.zone_high),
+      kind: "pending",
+      side: pending.side || "",
+    };
+  }
+  if (viewTf !== "4h" || stepState(sig, overlays, 3) !== "PASS") return null;
+  const mother = analysisBar(bars, Number(sig && sig.mother_time || 0), "4h");
+  const inside = analysisBar(bars, Number(sig && sig.inside_time || 0), "4h");
+  const brk = analysisBar(bars, Number(sig && sig.breakout_time || 0), "4h");
+  if (!mother || !inside || !brk) return null;
+  if (!(Number(inside.low) > Number(mother.low) && Number(inside.high) < Number(mother.high))) return null;
+  const close = Number(brk.close);
+  if (close > Number(mother.high)) {
+    return { zone_low: Number(mother.high), zone_high: close, kind: "candidate", side: "LONG" };
+  }
+  if (close < Number(mother.low)) {
+    return { zone_low: close, zone_high: Number(mother.low), kind: "candidate", side: "SHORT" };
+  }
+  return null;
+}
+
+function retestClock(sig, pending) {
+  const breakoutTime = Number((pending && pending.pattern_time) || (sig && sig.breakout_time) || 0);
+  if (!breakoutTime) return null;
+  const confirmed = breakoutTime + 14400;
+  const expires = pending && Number(pending.expires_at) > 0 ? Number(pending.expires_at) : confirmed + 1800;
+  return { confirmed, opens: confirmed + 60, expires };
+}
+
+function planStatus(sig, pending, pos) {
+  if (pos) return "FILL · open " + (pos.side || "");
+  if (pending) return "PENDING · " + (pending.status || "WAITING") + " · not an open trade";
+  if (sig && (sig.side === "LONG" || sig.side === "SHORT")) return sig.side + " · issued signal";
+  return "WAIT · not a trade signal";
+}
+
+function riskLine(side, entry, stop, take) {
+  const pxEntry = Number(entry || 0);
+  const pxStop = Number(stop || 0);
+  const pxTake = Number(take || 0);
+  if (!(pxEntry > 0 && pxStop > 0 && pxTake > 0)) return "";
+  const risk = Math.abs(pxEntry - pxStop) / pxEntry;
+  const reward = Math.abs(pxTake - pxEntry) / pxEntry;
+  const multiple = risk > 0 ? (reward / risk) : 0;
+  return `${side || ""} entry ${px(pxEntry)} · stop ${px(pxStop)} · target ${px(pxTake)} · risk ${(risk * 100).toFixed(2)}% · ${multiple.toFixed(2)}R`;
+}
+
+function renderChartPlan(sig, overlays, pending, pos, bars, viewTf) {
   const box = $("chartPlan");
   if (!box) return;
   const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
@@ -236,10 +318,30 @@ function renderChartPlan(sig, overlays) {
     const state = planState(step);
     const klass = state === "PASS" ? "pass" : state === "FAIL" ? "fail" : "wait";
     const name = escapeHtml((step && step.name) || "");
-    return `<div class="plan-row"><span>${Number(step && step.n) || ""} ${name}</span><span class="${klass}">${state}</span></div>`;
+    const detail = step && step.detail ? `<div class="plan-detail">${escapeHtml(step.detail)}</div>` : "";
+    return `<div class="plan-row"><span>${Number(step && step.n) || ""} ${name}</span><span class="${klass}">${state}</span></div>${detail}`;
   }).join("");
+  const mother = motherLevels(sig, overlays, bars, viewTf);
+  const zone = analysisZone(sig, overlays, bars, viewTf, pending);
+  const clock = (stepState(sig, overlays, 3) === "PASS" || pending) ? retestClock(sig, pending) : null;
+  const now = Date.now() / 1000;
+  let windowText = "Retest  not started · no confirmed breakout";
+  if (clock) {
+    const windowState = now < clock.opens ? "opens after 60s" : (now >= clock.expires ? "window closed" : "window open");
+    windowText = `Retest  ${windowState} · from ${dhakaTime(clock.opens)} · expires ${dhakaTime(clock.expires)}`;
+  }
+  const zoneText = zone
+    ? `${zone.kind === "pending" ? "Pending zone" : "Retest zone · not issued"}  ${px(zone.zone_low)} – ${px(zone.zone_high)}`
+    : "Retest zone  none";
+  const motherText = mother ? `Mother  high ${px(mother.high)} · low ${px(mother.low)}` : "Mother  not read";
+  let levels = "Stop and target  not set · no issued plan or fill";
+  if (pos) levels = riskLine(pos.side, pos.entry, pos.stop, pos.take) || "Stop and target  missing on the open trade";
+  else if (pending && Number(sig.stop) > 0 && Number(sig.take) > 0) {
+    levels = `Plan stop ${px(sig.stop)} · plan target ${px(sig.take)} · target resets to 4R from the fill`;
+  }
   const reason = String((sig && sig.reason) || "No trade");
-  box.innerHTML = `<div class="plan-title">Chart plan</div>${rows}<div class="plan-reason">${reason.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]))}</div>`;
+  const safe = (text) => String(text || "").replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]));
+  box.innerHTML = `<div class="plan-title">Chart plan</div><div class="plan-status">${safe(planStatus(sig, pending, pos))}</div>${rows}<div class="plan-detail">${safe(motherText)}</div><div class="plan-detail">${safe(zoneText)}</div><div class="plan-detail">${safe(windowText)}</div><div class="plan-detail">${safe(levels)}</div><div class="plan-reason">${safe(reason)}</div>`;
 }
 
 function pendingForChart(symbol, chartPending) {
@@ -275,68 +377,53 @@ function drawZoneBand(zone) {
   band.style.height = height + "px";
   band.classList.toggle("thin", thin);
   band.classList.toggle("thin-below", thin && top < 36);
+  band.classList.toggle("candidate", zone.kind === "candidate");
   band.classList.remove("hidden");
-  if (highLabel) highLabel.textContent = "Zone high " + px(high);
-  if (lowLabel) lowLabel.textContent = "Zone low " + px(low);
+  const prefix = zone.kind === "pending" ? "Pending" : "Retest";
+  if (highLabel) highLabel.textContent = prefix + " high " + px(high);
+  if (lowLabel) lowLabel.textContent = prefix + " low " + px(low);
 }
 
-function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending) {
+function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf) {
   clearPriceLines();
   const ov = overlays || {};
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
   addPriceLine(price, "#7dd3fc", "Price", true, true);
-  const support = pending && Number(pending.support) > 0 ? Number(pending.support) : ov.support;
-  const resistance = pending && Number(pending.resistance) > 0 ? Number(pending.resistance) : ov.resistance;
-  addPriceLine(support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", true);
-  addPriceLine(resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", true);
+  const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
+  if (mother) {
+    addPriceLine(mother.high, "#f0c14b", "Mother high", true);
+    addPriceLine(mother.low, "#6ea8ff", "Mother low", true);
+  }
   if (trendSeries) trendSeries.setData([]);
-  const zone = pending || (Number(ov.zone_low) > 0 && Number(ov.zone_high) >= Number(ov.zone_low) ? ov : null);
+  const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
   drawZoneBand(zone);
-  // Entry, SL, and TP stay on the trade table. The chart keeps the used levels, zone, and price.
-  const shortMark = {
-    "break and retest": "retest",
-    "bearish liquidity sweep": "sweep",
-    "bullish liquidity sweep": "sweep",
-    "bearish engulfing": "engulf",
-    "bullish engulfing": "engulf",
-    "inside bar break down": "inside break",
-    "inside bar break up": "inside break",
-    "shooting star": "star",
-    hammer: "hammer",
-    "evening star": "star",
-    "morning star": "star",
-    "morning doji star": "doji star",
-    "evening doji star": "doji star",
-    "three outside up": "outside",
-    "three outside down": "outside",
-    "three white soldiers": "soldiers",
-    "three black crows": "crows",
-    "head and shoulders bottom": "H&S",
-    "head and shoulders top": "H&S",
-    "double top": "double top",
-    "double bottom": "double bottom",
+  // Stop and target stay in the side panel. The chart keeps the 4h candles, mother levels, and retest zone.
+  const markers = [];
+  const place = (stamp, text, color, position) => {
+    const bar = analysisBar(bars, Number(stamp || 0), viewTf || timeframe);
+    if (!bar) return;
+    markers.push({ time: bar.time, position, color, shape: "circle", text });
   };
-  const patternTimes = new Set(
-    (ov.markers || []).filter((mark) => mark.text && mark.text !== "H" && mark.text !== "L").map((mark) => mark.time)
-  );
-  const confirmName = pending && pending.pattern ? pending.pattern : (pos && pos.pattern) || ((sig.side === "LONG" || sig.side === "SHORT") ? (sig.pattern || ov.pattern || "") : "");
-  const markers = (ov.markers || [])
-    .filter((mark) => mark.text && mark.text !== "H" && mark.text !== "L")
-    .filter((mark) => !confirmName || mark.text === confirmName || mark.text === (shortMark[confirmName] || confirmName))
-    .map((mark) => ({
-      ...mark,
-      text: "reject · " + (shortMark[mark.text] || mark.text),
-    }));
-  const side = pos ? pos.side : sig.side;
-  const time = signalMarkerTime(bars || [], pos);
-  if (time && (side === "LONG" || side === "SHORT") && pos && patternTimes.size === 0) {
-    markers.push({
-      time,
-      position: side === "LONG" ? "belowBar" : "aboveBar",
-      color: side === "LONG" ? "#3dd68c" : "#ff6b7a",
-      shape: side === "LONG" ? "arrowUp" : "arrowDown",
-      text: "Trade",
-    });
+  if (sig && sig.mother_time) place(sig.mother_time, "1 mother", "#f0c14b", "aboveBar");
+  if (sig && sig.inside_time) {
+    const insidePass = stepState(sig, ov, 2) === "PASS";
+    place(sig.inside_time, insidePass ? "2 inside" : "2 not inside", insidePass ? "#7dd3fc" : "#94a3b8", "belowBar");
+  }
+  if (sig && sig.breakout_time) {
+    const breakPass = stepState(sig, ov, 3) === "PASS";
+    place(sig.breakout_time, breakPass ? "3 breakout" : "3 no break", breakPass ? "#3dd68c" : "#94a3b8", "aboveBar");
+  }
+  if (pos && (pos.side === "LONG" || pos.side === "SHORT")) {
+    const time = signalMarkerTime(bars || [], pos);
+    if (time) {
+      markers.push({
+        time,
+        position: pos.side === "LONG" ? "belowBar" : "aboveBar",
+        color: pos.side === "LONG" ? "#3dd68c" : "#ff6b7a",
+        shape: pos.side === "LONG" ? "arrowUp" : "arrowDown",
+        text: "Fill",
+      });
+    }
   }
   markers.sort((a, b) => a.time - b.time);
   candleSeries.setMarkers(markers);
@@ -391,10 +478,10 @@ async function loadChart(symbol, fit) {
     $("chartSig").className = pos ? sideClass(pos.side) : (sig.old_signal ? "old-why" : "muted");
     const ov = data.overlays || {};
     const pending = pendingForChart(viewSymbol, data.pending);
-    drawChartAnalysis(ov, sig, pos, bars, data.price, pending);
-    renderChartPlan(sig, ov);
+    drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
+    renderChartPlan(sig, ov, pending, pos, bars, viewTf);
     const readName = "4h trade read";
-    const bias = `Structure   closed 4h · ${sig.side || "WAIT"}`;
+    const bias = `Structure   closed 4h · ${planStatus(sig, pending, pos)}`;
     const pendingLine = pending
       ? `Pending  ${pending.side || ""} · zone ${pendingZoneLabel(pending)} · ${pending.status || "WAITING"} · expires ${dhakaTime(pending.expires_at)} · ${pending.reason || ""}`
       : "Pending  none";
@@ -402,7 +489,11 @@ async function loadChart(symbol, fit) {
     const waitLine = (sig.side === "LONG" || sig.side === "SHORT")
       ? ""
       : (rawReason.indexOf("WAIT") === 0 ? rawReason : "WAIT  " + rawReason);
-    const level = `Level  support ${px(sig.support)} · ${sig.support_note || ov.support_note || "unclear"} · resistance ${px(sig.resistance)} · ${sig.resistance_note || ov.resistance_note || "unclear"}`;
+    const mother = motherLevels(sig, ov, bars, viewTf);
+    const zone = analysisZone(sig, ov, bars, viewTf, pending);
+    const level = mother
+      ? `Mother  high ${px(mother.high)} · low ${px(mother.low)}${zone ? " · " + (zone.kind === "pending" ? "pending" : "retest") + " zone " + px(zone.zone_low) + "–" + px(zone.zone_high) : ""}`
+      : `Mother  high ${px(sig.resistance)} · low ${px(sig.support)}`;
     const entryPattern = sig.entry_pattern || pos && pos.pattern || "";
     const entryTf = sig.entry_tf || pos && pos.pattern_tf || "";
     const entryTime = Number(sig.entry_pattern_time || pos && pos.pattern_time || 0);
@@ -433,8 +524,9 @@ async function loadChart(symbol, fit) {
     }
     if (fit || switched) {
       const scale = chart.timeScale();
-      if (bars.length > 64) {
-        scale.setVisibleLogicalRange({ from: bars.length - 64, to: bars.length + 8 });
+      const shown = viewTf === "4h" ? 28 : 64;
+      if (bars.length > shown) {
+        scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + 6 });
       } else {
         scale.fitContent();
       }
@@ -501,7 +593,7 @@ function render(state) {
   $("scanMeta").textContent = "Last scan " + age;
   $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 50 gain + 50 loss · 20M+ vol`;
   const keys = state.keys || {};
-  $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
+  $("modeLine").textContent = (state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys") + (state.auto_trade ? " · auto on" : " · auto paused");
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
     : "No API keys saved. Live orders stay off until keys work.";
@@ -611,7 +703,7 @@ function render(state) {
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
     box.className = "cards";
-    box.innerHTML = '<div class="card">No open live positions. Waiting for a candle pattern at support or resistance.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Waiting for a closed 4h inside-bar breakout and retest.</div>';
   } else {
     box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {
