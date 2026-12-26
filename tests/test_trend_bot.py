@@ -480,13 +480,13 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=91" in page
-    assert "app.css?v=30" in page
+    assert "app.js?v=92" in page
+    assert "app.css?v=31" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
-    assert "position: absolute" not in css.split(".chart-plan")[1].split(".chart-plan .plan-title")[0]
-    assert "grid-template-columns: minmax(0, 1fr) 248px" in css
-    assert ".chart-stage { grid-template-columns: 1fr; }" in css
+    assert "position: absolute" not in css.split(".chart-plan {")[1].split(".plan-top")[0]
+    assert "grid-template-columns: minmax(0, 1fr) 248px" not in css
+    assert ".chart-stage {\n  display: block;" in css
     assert 'addPriceLine(plan.entry' not in script
     assert 'addPriceLine(plan.stop' not in script
     assert 'addPriceLine(plan.take' not in script
@@ -1314,24 +1314,23 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert 'prefix + " low "' in script
     assert '"Retest"' in script
     assert "thin-below" in script
-    assert "Confirmation  " in script
-    assert "Structure" in script
-    assert "Pending  " in script
+    assert "Dhaka" in script
     assert "WAIT" in script
     assert "rejection" not in script
     assert "no rejection yet" not in script
-    assert "no 4h breakout" in script
-    assert "4H breakout confirmed, not issued" in script
+    assert "Breakout confirmed, not issued" in script
     assert "startup_skip" in script
+    assert "Not issued" in script
+    assert "actionable" in script
     assert "Rejection / confirmation" not in page
     assert "1 Mother high / low" in page
     assert "2 Inside bar" in page
     assert "3 Breakout close" in page
-    assert "1 mother" in script
-    assert "2 inside" in script
-    assert "3 breakout" in script
+    assert 'place(sig.mother_time, "1"' in script
+    assert 'insidePass ? "2"' in script
+    assert 'breakPass ? "3"' in script
     assert "Mother high" in script
-    assert "Mother low" in script
+    assert "· low" in script
     assert "reject · " not in script
     assert "Day high" not in script
     assert "Prev day high" not in script
@@ -1341,11 +1340,13 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "addPriceLine" in script
     assert ".zone-band" in css
     assert ".zone-band.thin .zone-high" in css
-    assert ".chart-stage { grid-template-columns: 1fr; }" in css
+    assert ".chart-stage {\n  display: block;" in css
+    assert 'id="pendingEmpty"' in page
+    assert 'id="pendingCards"' in page
     assert "chart_pending_setup" in source
     assert '"pending": pending' in source
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=91" in page
-    assert "app.css?v=30" in page
+    assert "app.js?v=92" in page
+    assert "app.css?v=31" in page

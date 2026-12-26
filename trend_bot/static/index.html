@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=30" />
+  <link rel="stylesheet" href="/static/app.css?v=31" />
 </head>
 <body>
   <div id="login" class="login">
@@ -62,12 +62,14 @@
         <button type="button" class="sig-tab old" data-filter="old">Old <span id="countOld">0</span></button>
         <button type="button" class="sig-tab closed" data-filter="closed">Closed <span id="countClosed">0</span></button>
       </div>
-      <section class="pending-panel" id="pendingPanel">
+      <section class="pending-panel is-empty" id="pendingPanel">
         <div class="pending-head">
           <strong>Pending Entry Zones</strong>
           <span class="muted">Pending <span id="countPending">0</span> · not an open trade</span>
         </div>
-        <div class="table-wrap">
+        <p id="pendingEmpty" class="pending-empty">No pending entry zone.</p>
+        <div id="pendingCards" class="pending-cards"></div>
+        <div class="table-wrap pending-table">
           <table>
             <thead>
               <tr>
@@ -85,6 +87,36 @@
         </div>
       </section>
       <div class="split">
+        <div class="chart-card">
+          <div class="chart-head">
+            <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
+            <div class="tf" id="tfBox">
+              <button type="button" data-tf="1m">1m</button>
+              <button type="button" data-tf="5m">5m</button>
+              <button type="button" data-tf="15m">15m</button>
+              <button type="button" data-tf="1h">1h</button>
+              <button type="button" data-tf="4h" class="active">4h</button>
+            </div>
+            <span id="chartSig" class="muted">4h · live</span>
+          </div>
+          <div class="chart-stage">
+            <div class="chart-plot">
+              <div id="chart"></div>
+              <div id="zoneBand" class="zone-band hidden" aria-hidden="true">
+                <span id="zoneHighLabel" class="zone-label zone-high"></span>
+                <span id="zoneLowLabel" class="zone-label zone-low"></span>
+              </div>
+            </div>
+          </div>
+          <div class="chart-legend">
+            <span class="lg-res">1 Mother high / low</span>
+            <span class="lg-inside">2 Inside bar</span>
+            <span class="lg-pat">3 Breakout close</span>
+            <span class="lg-zone">4 Retest zone</span>
+          </div>
+          <aside id="chartPlan" class="chart-plan" aria-live="polite"></aside>
+          <div id="levels" class="levels"></div>
+        </div>
         <div class="table-wrap">
           <table>
             <thead id="sigHead">
@@ -98,36 +130,6 @@
             </thead>
             <tbody id="rows"></tbody>
           </table>
-        </div>
-        <div class="chart-card">
-          <div class="chart-head">
-            <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
-            <div class="tf" id="tfBox">
-              <button type="button" data-tf="1m">1m</button>
-              <button type="button" data-tf="5m">5m</button>
-              <button type="button" data-tf="15m">15m</button>
-              <button type="button" data-tf="1h">1h</button>
-              <button type="button" data-tf="4h" class="active">4h</button>
-            </div>
-            <span id="chartSig" class="muted">4h · live 1s</span>
-          </div>
-          <div class="chart-stage">
-            <div class="chart-plot">
-              <div id="chart"></div>
-              <div id="zoneBand" class="zone-band hidden" aria-hidden="true">
-                <span id="zoneHighLabel" class="zone-label zone-high"></span>
-                <span id="zoneLowLabel" class="zone-label zone-low"></span>
-              </div>
-            </div>
-            <aside id="chartPlan" class="chart-plan" aria-live="polite"></aside>
-          </div>
-          <div class="chart-legend">
-            <span class="lg-res">1 Mother high / low</span>
-            <span class="lg-inside">2 Inside bar</span>
-            <span class="lg-pat">3 Breakout close</span>
-            <span class="lg-zone">4 Retest zone</span>
-          </div>
-          <div id="levels" class="levels"></div>
         </div>
       </div>
     </section>
@@ -165,6 +167,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=91"></script>
+  <script src="/static/app.js?v=92"></script>
 </body>
 </html>
