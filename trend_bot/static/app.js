@@ -453,15 +453,154 @@ function fourHourOrderText(order) {
     : `Separate 4H plan pending: ${order.side || ""}`;
 }
 
-function paintPatternLine(overlays, viewTf) {
+function closedFourHour(bars) {
+  const now = Date.now() / 1000;
+  return (bars || []).filter((bar) => Number(bar.time) > 0 && Number(bar.time) % 14400 === 0 && Number(bar.time) + 14400 <= now).slice(-30);
+}
+
+function patternSwings(bars) {
+  const highs = [];
+  const lows = [];
+  for (let i = 2; i < bars.length - 2; i += 1) {
+    const hi = bars[i].high;
+    const lo = bars[i].low;
+    if ([1, 2].every((j) => hi > bars[i - j].high && hi > bars[i + j].high)) highs.push({ index: i, price: hi, time: bars[i].time });
+    if ([1, 2].every((j) => lo < bars[i - j].low && lo < bars[i + j].low)) lows.push({ index: i, price: lo, time: bars[i].time });
+  }
+  return { highs, lows };
+}
+
+function patternPoint(point, role) {
+  return { role, time: point.time, price: point.price, index: point.index };
+}
+
+function patternGeometry(bars) {
+  if (bars.length < 12) return [];
+  const { highs, lows } = patternSwings(bars);
+  const found = [];
+  if (highs.length >= 3) {
+    const left = highs[highs.length - 3], head = highs[highs.length - 2], right = highs[highs.length - 1];
+    const mids = lows.filter((low) => left.index < low.index && low.index < right.index);
+    if (head.price > left.price && head.price > right.price && Math.abs(right.price - left.price) / right.price <= 0.006 && (head.price - left.price) / left.price >= 0.0015 && right.index - left.index >= 8 && bars.length - 1 - right.index <= 8 && mids.length >= 2) {
+      found.push({ rank: 0, kind: "hs", side: "SHORT", neckline: Math.min(...mids.map((low) => low.price)), points: [patternPoint(left, "left"), patternPoint(head, "head"), patternPoint(right, "right")] });
+    }
+  }
+  if (lows.length >= 3) {
+    const left = lows[lows.length - 3], head = lows[lows.length - 2], right = lows[lows.length - 1];
+    const mids = highs.filter((high) => left.index < high.index && high.index < right.index);
+    if (head.price < left.price && head.price < right.price && Math.abs(right.price - left.price) / right.price <= 0.006 && (left.price - head.price) / left.price >= 0.0015 && right.index - left.index >= 8 && bars.length - 1 - right.index <= 8 && mids.length >= 2) {
+      found.push({ rank: 0, kind: "hs", side: "LONG", neckline: Math.max(...mids.map((high) => high.price)), points: [patternPoint(left, "left"), patternPoint(head, "head"), patternPoint(right, "right")] });
+    }
+  }
+  if (highs.length >= 2) {
+    const first = highs[highs.length - 2], second = highs[highs.length - 1];
+    const mids = lows.filter((low) => first.index < low.index && low.index < second.index);
+    if (second.index - first.index >= 4 && Math.abs(second.price - first.price) / second.price <= 0.0035 && mids.length && bars.length - 1 - second.index <= 8) {
+      found.push({ rank: 1, kind: "double", side: "SHORT", neckline: Math.min(...mids.map((low) => low.price)), points: [patternPoint(first, "first"), patternPoint(second, "second")] });
+    }
+  }
+  if (lows.length >= 2) {
+    const first = lows[lows.length - 2], second = lows[lows.length - 1];
+    const mids = highs.filter((high) => first.index < high.index && high.index < second.index);
+    if (second.index - first.index >= 4 && Math.abs(second.price - first.price) / second.price <= 0.0035 && mids.length && bars.length - 1 - second.index <= 8) {
+      found.push({ rank: 1, kind: "double", side: "LONG", neckline: Math.max(...mids.map((high) => high.price)), points: [patternPoint(first, "first"), patternPoint(second, "second")] });
+    }
+  }
+  return found;
+}
+
+function patternBreak(bars, item) {
+  if (bars.length < 2) return false;
+  const d = item.side === "LONG" ? 1 : -1;
+  const close = bars[bars.length - 1].close;
+  const prev = bars[bars.length - 2].close;
+  const open = bars[bars.length - 1].open;
+  const crossed = d === 1 ? prev <= item.neckline && item.neckline < close : prev >= item.neckline && item.neckline > close;
+  return crossed && d * (close - open) > 0 && close !== item.neckline;
+}
+
+function patternSignal(bars) {
+  const found = patternGeometry(bars).filter((item) => patternBreak(bars, item));
+  if (!found.length || new Set(found.map((item) => item.side)).size !== 1) return null;
+  return found.sort((a, b) => a.rank - b.rank)[0];
+}
+
+function patternPick(items) {
+  if (!items.length || new Set(items.map((item) => item.side)).size !== 1) return null;
+  return items.slice().sort((a, b) => a.rank - b.rank)[0];
+}
+
+function patternExtreme(item) {
+  if (item.kind === "hs") return item.points.find((point) => point.role === "head").price;
+  const prices = item.points.map((point) => point.price);
+  return item.side === "SHORT" ? Math.max(...prices) : Math.min(...prices);
+}
+
+function patternFailed(item, bars) {
+  const extreme = patternExtreme(item);
+  const last = item.points[item.points.length - 1].index;
+  return bars.slice(last + 1).some((bar) => (item.side === "SHORT" ? bar.close > extreme : bar.close < extreme));
+}
+
+function patternName(item) {
+  if (item.kind === "double") return item.side === "SHORT" ? "Double top" : "Double bottom";
+  return item.side === "SHORT" ? "Head and shoulders" : "Inverse head and shoulders";
+}
+
+function patternFailReason(item) {
+  if (item.kind === "hs") return item.side === "SHORT" ? "A later closed 4H candle closed above the head." : "A later closed 4H candle closed below the head.";
+  return item.side === "SHORT" ? "A later closed 4H candle closed above the higher peak." : "A later closed 4H candle closed below the lower trough.";
+}
+
+function patternPublic(item, state, missing) {
+  const show = state === "forming" || state === "waiting for retest";
+  return {
+    name: patternName(item),
+    state,
+    neckline: show ? item.neckline : 0,
+    points: show ? item.points : [],
+    side: item.side,
+    line: `${patternName(item)} · ${state}. ${missing} Analysis only, no orders.`,
+  };
+}
+
+function readChartPattern(bars) {
+  const closed = closedFourHour(bars);
+  const none = { state: "none", neckline: 0, points: [], line: "No chart pattern on the closed 4H candles. Analysis only, no orders." };
+  if (closed.length < 12) return none;
+  const current = patternSignal(closed);
+  if (current && !patternFailed(current, closed)) {
+    const confirmed = closed[closed.length - 1].time + 14400;
+    if (Date.now() / 1000 < confirmed + 1800) return patternPublic(current, "waiting for retest", "Neckline broken. The tested retest lasts 30 minutes and needs 1-minute prices, which this chart does not follow.");
+    return patternPublic(current, "expired", "Neckline broken, and the 30 minute retest window has closed.");
+  }
+  for (let end = closed.length - 1; end > 11; end -= 1) {
+    const past = patternSignal(closed.slice(0, end).slice(-30));
+    if (past && !patternFailed(past, closed)) return patternPublic(past, "expired", "This pattern already had its neckline break on an earlier closed 4H candle.");
+  }
+  const forming = patternPick(patternGeometry(closed).filter((item) => !patternFailed(item, closed)));
+  if (forming) {
+    const last = closed[closed.length - 1].close;
+    const inside = forming.side === "SHORT" ? last >= forming.neckline : last <= forming.neckline;
+    if (inside) {
+      const need = forming.side === "SHORT" ? "a close below" : "a close above";
+      return patternPublic(forming, "forming", `Needs ${need} the neckline ${forming.neckline}, and that candle must close in the trade direction.`);
+    }
+    return patternPublic(forming, "expired", "The neckline was crossed, but the break candle did not meet the tested close rule.");
+  }
+  const failed = patternPick(patternGeometry(closed).filter((item) => patternFailed(item, closed))) || (current && patternFailed(current, closed) ? current : null);
+  if (failed) return patternPublic(failed, "failed", patternFailReason(failed));
+  return none;
+}
+
+function paintPatternLine(bars, viewTf) {
   const box = $("patternLine");
   if (!box) return;
   if (viewTf !== "4h") {
     box.textContent = "Chart patterns are read on the 4H chart only. Analysis only, no orders.";
     return;
   }
-  const pattern = overlays && overlays.chart_pattern;
-  box.textContent = (pattern && pattern.line) || "No chart pattern on the closed 4H candles. Analysis only, no orders.";
+  box.textContent = readChartPattern(bars).line;
 }
 
 function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrder) {
@@ -610,8 +749,8 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
   const levels = linesOn ? analysisLevels(sig) : [];
   levels.forEach((row) => addPriceLine(row.price, LEVEL_COLORS[row.key], row.title, true, false));
-  const pattern = linesOn && (viewTf || timeframe) === "4h" ? (ov.chart_pattern || null) : null;
-  if (pattern && pattern.state && pattern.state !== "none" && Number(pattern.neckline) > 0) {
+  const pattern = linesOn && (viewTf || timeframe) === "4h" ? readChartPattern(bars) : null;
+  if (pattern && (pattern.state === "forming" || pattern.state === "waiting for retest") && Number(pattern.neckline) > 0) {
     addPriceLine(pattern.neckline, "#e879f9", "Neckline", true, false);
   }
   if (trendSeries) trendSeries.setData([]);
@@ -642,7 +781,7 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
     const breakBar = analysisBar(bars, Number(sig.breakout_time), viewTf || timeframe);
     place(sig.breakout_time, breakPass ? "3" : "3×", breakPass ? "#3dd68c" : "#94a3b8", "above", breakBar ? breakBar.high : price);
   }
-  if (pattern && Array.isArray(pattern.points)) {
+  if (pattern && (pattern.state === "forming" || pattern.state === "waiting for retest") && Array.isArray(pattern.points)) {
     const labels = { first: "A", second: "B", left: "L", head: "H", right: "R" };
     pattern.points.forEach((point) => {
       const above = pattern.side === "SHORT";
@@ -717,7 +856,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
-    paintPatternLine(ov, viewTf);
+    paintPatternLine(bars, viewTf);
     $("levels").textContent = conciseReason(sig, pending, pos);
     if (fit || switched) {
       const scale = chart.timeScale();

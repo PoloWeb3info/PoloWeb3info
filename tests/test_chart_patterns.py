@@ -78,6 +78,105 @@ def test_earlier_break_is_expired_even_if_price_returns():
     assert read["name"] == "Double bottom"
 
 
+def _mirror(rows):
+    # Mirror prices around 200 so a bottom pattern becomes the matching top pattern.
+    return [(200 - o, 200 - l, 200 - h, 200 - c) for o, h, l, c in rows]
+
+
+def double_top_rows():
+    return _mirror(double_bottom_rows(False))
+
+
+def hs_top_rows():
+    rows = [(100, 100.3, 99.7, 100) for _ in range(23)]
+    rows[6] = (100.4, 102.0, 100.2, 100.8)
+    rows[9] = (100.0, 100.2, 98.6, 99.4)
+    rows[12] = (100.6, 103.4, 100.4, 101.2)
+    rows[15] = (100.0, 100.2, 99.4, 99.6)
+    rows[18] = (100.3, 102.05, 100.1, 100.7)
+    rows[22] = (100.0, 100.4, 99.8, 100.1)
+    return rows
+
+
+def test_later_close_beyond_the_extreme_fails_each_pattern():
+    cases = [
+        (double_top_rows(), "Double top", "higher peak"),
+        (double_bottom_rows(False), "Double bottom", "lower trough"),
+        (hs_top_rows(), "Head and shoulders", "head"),
+        (_mirror(hs_top_rows()), "Inverse head and shoulders", "head"),
+    ]
+    for rows, name, word in cases:
+        bars = series(rows)
+        now = bars[-1]["time"] + FOUR_HOURS + 60
+        before = read_chart_pattern(bars, now)
+        assert before["name"] == name and before["state"] == "forming", (name, before)
+        failed_rows = list(rows)
+        if "top" in name or name == "Head and shoulders":
+            peak = max(row[1] for row in rows)
+            failed_rows.append((rows[-1][3], peak + 1.2, rows[-1][3] - 0.1, peak + 0.4))
+        else:
+            trough = min(row[2] for row in rows)
+            failed_rows.append((rows[-1][3], rows[-1][3] + 0.1, trough - 1.2, trough - 0.4))
+        # Price then returns toward the neckline. The failure must stay failed.
+        failed_rows.append((failed_rows[-1][3], failed_rows[-1][3] + 0.2, failed_rows[-1][3] - 0.2, rows[-1][3]))
+        failed = series(failed_rows)
+        read = read_chart_pattern(failed, failed[-1]["time"] + FOUR_HOURS + 60)
+        assert read["state"] == "failed", (name, read)
+        assert read["name"] == name
+        assert word in read["line"]
+        assert read["points"] == [] and read["neckline"] == 0
+        assert "Analysis only, no orders." in read["line"]
+
+
+def test_meusdt_double_top_is_failed_after_the_later_close():
+    # Closed 4H candles already served for the live MEUSDT chart. No new server pull.
+    rows = [
+        (0.02857, 0.02883, 0.02836, 0.02865),
+        (0.02864, 0.02878, 0.0278, 0.02838),
+        (0.02837, 0.0285, 0.02792, 0.0282),
+        (0.02821, 0.02833, 0.02749, 0.02775),
+        (0.02774, 0.02786, 0.02732, 0.02742),
+        (0.02743, 0.02766, 0.0272, 0.02735),
+        (0.02735, 0.0276, 0.02698, 0.02706),
+        (0.02704, 0.0275, 0.02688, 0.02726),
+        (0.02726, 0.02737, 0.027, 0.02723),
+        (0.02724, 0.02735, 0.0265, 0.0267),
+        (0.0267, 0.0273, 0.02667, 0.02699),
+        (0.027, 0.02716, 0.02656, 0.02699),
+        (0.02695, 0.02706, 0.02636, 0.02693),
+        (0.02694, 0.02865, 0.02688, 0.02796),
+        (0.02797, 0.02802, 0.02742, 0.02754),
+        (0.02756, 0.02791, 0.02752, 0.02779),
+        (0.02778, 0.02825, 0.02772, 0.02785),
+        (0.02787, 0.02834, 0.02756, 0.02785),
+        (0.02787, 0.02813, 0.02768, 0.02783),
+        (0.02783, 0.02816, 0.02771, 0.0281),
+        (0.02809, 0.02891, 0.02799, 0.02872),
+        (0.02871, 0.02951, 0.02855, 0.02857),
+        (0.02856, 0.02893, 0.02856, 0.02877),
+        (0.02875, 0.0294, 0.02874, 0.02922),
+        (0.02922, 0.02934, 0.02847, 0.02851),
+        (0.0285, 0.02903, 0.02841, 0.02891),
+        (0.0289, 0.02897, 0.02863, 0.02869),
+        (0.0287, 0.0292, 0.0286, 0.02905),
+        (0.02904, 0.0296, 0.02884, 0.02926),
+        (0.02927, 0.02944, 0.02871, 0.02881),
+        (0.02881, 0.02894, 0.02872, 0.02886),
+        (0.02883, 0.02916, 0.02868, 0.02913),
+        (0.02912, 0.03379, 0.02905, 0.03147),
+        (0.03147, 0.03718, 0.03121, 0.03474),
+        (0.03474, 0.03576, 0.032, 0.03223),
+    ]
+    bars = series(rows, start=1797782400)
+    read = read_chart_pattern(bars, bars[-1]["time"] + FOUR_HOURS + 60)
+    assert read["state"] == "failed"
+    assert read["name"] == "Double top"
+    assert "higher peak" in read["line"]
+    assert read["points"] == [] and read["neckline"] == 0
+    # Round 2 itself still has no failure cancel. The display difference is intentional.
+    assert research_signal(bars[-LOOKBACK:]) is None
+
+
 def test_forming_candle_is_ignored():
     bars = series(double_bottom_rows(False))
     forming = bar(bars[-1]["time"] + FOUR_HOURS, 100, 103, 99.9, 102.5)

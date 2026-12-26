@@ -1,4 +1,9 @@
-"""4H chart patterns for display only. Never builds a plan and never places an order."""
+"""4H chart patterns for display only. Never builds a plan and never places an order.
+
+Intentional difference from the round 2 replay: if a later closed 4H candle closes
+beyond the pattern extreme, the display treats the pattern as failed. Round 2 has
+no such cancellation. research_signal() still matches that replay.
+"""
 
 from __future__ import annotations
 
@@ -141,17 +146,47 @@ def _pick(items: list[dict]) -> dict | None:
     return items[0]
 
 
+def _extreme(item: dict) -> float:
+    prices = [float(point["price"]) for point in item["points"]]
+    if item["kind"] == "hs":
+        return next(float(point["price"]) for point in item["points"] if point["role"] == "head")
+    return max(prices) if item["side"] == "SHORT" else min(prices)
+
+
+def _failed(item: dict, bars: list[dict]) -> bool:
+    """A later close beyond the extreme ends the pattern, even if price later returns."""
+    last = item["points"][-1]
+    extreme = _extreme(item)
+    for bar in bars[int(last["index"]) + 1 :]:
+        if item["side"] == "SHORT" and bar["close"] > extreme:
+            return True
+        if item["side"] == "LONG" and bar["close"] < extreme:
+            return True
+    return False
+
+
+def _fail_reason(item: dict) -> str:
+    if item["kind"] == "hs" and item["side"] == "SHORT":
+        return "A later closed 4H candle closed above the head."
+    if item["kind"] == "hs":
+        return "A later closed 4H candle closed below the head."
+    if item["side"] == "SHORT":
+        return "A later closed 4H candle closed above the higher peak."
+    return "A later closed 4H candle closed below the lower trough."
+
+
 def _public(item: dict, state: str, missing: str) -> dict:
     name = NAMES[(item["kind"], item["side"])]
     line = f"{name} · {state}. {missing} Analysis only, no orders."
+    show = state in ("forming", "waiting for retest")
     return {
         "analysis_only": True,
         "name": name,
         "kind": item["kind"],
         "side": item["side"],
         "state": state,
-        "neckline": float(item["neckline"]),
-        "points": [{"role": p["role"], "time": p["time"], "price": p["price"]} for p in item["points"]],
+        "neckline": float(item["neckline"]) if show else 0.0,
+        "points": [{"role": p["role"], "time": p["time"], "price": p["price"]} for p in item["points"]] if show else [],
         "missing": missing,
         "line": line,
     }
@@ -177,7 +212,7 @@ def read_chart_pattern(bars: list[dict], now: int) -> dict:
         return empty
 
     current = research_signal(closed)
-    if current:
+    if current and not _failed(current, closed):
         confirmed = int(closed[-1]["time"]) + FOUR_HOURS
         if now < confirmed + RETEST_WINDOW:
             return _public(
@@ -189,10 +224,12 @@ def read_chart_pattern(bars: list[dict], now: int) -> dict:
 
     for end in range(len(closed) - 1, 11, -1):
         past = research_signal(closed[:end][-LOOKBACK:])
-        if past:
+        if past and not _failed(past, closed):
+            # The neckline broke earlier. Keep the note, but do not leave an old neckline on the chart.
             return _public(past, "expired", "This pattern already had its neckline break on an earlier closed 4H candle.")
 
-    forming = _pick(_geometry(closed))
+    open_shapes = [item for item in _geometry(closed) if not _failed(item, closed)]
+    forming = _pick(open_shapes)
     if forming:
         neck = forming["neckline"]
         last = closed[-1]["close"]
@@ -201,4 +238,10 @@ def read_chart_pattern(bars: list[dict], now: int) -> dict:
             need = "a close below" if forming["side"] == "SHORT" else "a close above"
             return _public(forming, "forming", f"Needs {need} the neckline {neck:.6g}, and that candle must close in the trade direction.")
         return _public(forming, "expired", "The neckline was crossed, but the break candle did not meet the tested close rule.")
+
+    failed = _pick([item for item in _geometry(closed) if _failed(item, closed)])
+    if failed is None and current and _failed(current, closed):
+        failed = current
+    if failed:
+        return _public(failed, "failed", _fail_reason(failed))
     return empty
