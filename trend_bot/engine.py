@@ -68,6 +68,8 @@ class Engine:
         self._day_volume: dict[str, tuple[int, float | None]] = {}
         self._day_bars: dict[str, list[tuple[int, float]]] = {}
         self._day_lock = threading.Lock()
+        self._logged_four_close = 0
+        self._four_read_ms: dict[str, int] = {}
         self._seed_bucket = 0
         self._seed_used = 0
         self._sync_at = 0.0
@@ -131,6 +133,7 @@ class Engine:
 
     def _loop_two_hour(self) -> None:
         while self.running:
+            rows = []
             try:
                 with self.lock:
                     rows = [(row["symbol"], float(row.get("price") or 0)) for row in self.signals]
@@ -138,7 +141,9 @@ class Engine:
                 self.two_hour.step(rows, scanned_at)
             except Exception as exc:
                 self.two_hour.error = f"2h read failed: {exc}"
-            time.sleep(self.scan_sec)
+            now = int(time.time())
+            symbols = [symbol for symbol, _ in rows]
+            time.sleep(0.2 if self.two_hour.catching_up(symbols, now) else self.scan_sec)
 
     def _exchange_now(self) -> float | None:
         getter = getattr(self.api, "server_time", None)
@@ -365,7 +370,13 @@ class Engine:
     def _four_hour_row(self, row: dict) -> dict:
         symbol = row["symbol"]
         now = int(time.time())
+        started = time.time()
         bars = self.api.klines(symbol, "4h", 8, max_age=20)
+        times = getattr(self, "_four_read_ms", None)
+        if times is None:
+            self._four_read_ms = {}
+            times = self._four_read_ms
+        times[symbol] = int((time.time() - started) * 1000)
         pending = self.book.pending_setups().get(symbol) if self.book.ready() else None
         plan = breakout(symbol, bars, now)
         volume = None
@@ -710,6 +721,7 @@ class Engine:
                         signals.append({**old, **row, "stale": True, "plan": None})
         if not scan_error:
             self.last_error = ""
+        self._log_four_close(signals)
         order = {row["symbol"]: i for i, row in enumerate(uni)}
         signals.sort(key=lambda s: order.get(s["symbol"], 99))
         if self.book.ready() and self.auto_trade:
@@ -763,6 +775,17 @@ class Engine:
             open_syms = {p["symbol"] for p in self.book.snapshot().get("open") or []}
             if signals and self.selected not in {s["symbol"] for s in signals} and self.selected not in open_syms:
                 self.selected = signals[0]["symbol"]
+
+    def _log_four_close(self, signals: list[dict]) -> None:
+        now = int(time.time())
+        boundary = now - now % 14400
+        logged = getattr(self, "_logged_four_close", 0)
+        if logged == boundary or now - boundary > 120 or not signals:
+            return
+        times = getattr(self, "_four_read_ms", {})
+        parts = [f"{row['symbol']}+{times.get(row['symbol'], 0)}ms" for row in signals]
+        LOG.info("4h close read %s coins in %ss: %s", len(signals), now - boundary, " ".join(parts))
+        self._logged_four_close = boundary
 
     def _sync_book(self, force: bool = False) -> None:
         if not self.book.ready():

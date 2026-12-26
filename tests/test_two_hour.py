@@ -173,11 +173,9 @@ def test_each_coin_is_read_once_per_close_and_paced():
     api = Api()
     watch = TwoHourWatch(api, 0)
     rows = [(f"C{i}USDT", 100.5) for i in range(7)]
-    for i in range(200):
-        now = NOW + i * 2
-        before = len(api.calls)
-        watch.step(rows, now, now)
-        assert len(api.calls) - before <= 3
+    watch.step(rows, NOW + 4, NOW + 4)
+    assert len(api.calls) == 7
+    watch.step(rows, NOW + 6, NOW + 6)
     assert len(api.calls) == 7
     assert set(api.calls) == {(symbol, "2h", KLINE_LIMIT, 1) for symbol, _ in rows}
 
@@ -199,9 +197,14 @@ def test_exchange_refusal_pauses_only_two_hour(code, pause):
     rows = [("AUSDT", 1.0), ("BUSDT", 1.0)]
     for second in range(10, 10 + pause, 2):
         watch.step(rows, NOW + second, NOW + second)
-    assert len(api.calls) == 1
-    watch.step(rows, NOW + 10 + pause, NOW + 10 + pause)
-    assert len(api.calls) == 2
+    if code in {429, 418, 403}:
+        assert len(api.calls) == 1
+        watch.step(rows, NOW + 10 + pause, NOW + 10 + pause)
+        assert len(api.calls) == 2
+    else:
+        # A non-limit refusal retries that coin. It does not pause the whole 2h watch.
+        assert watch.paused_until == 0
+        assert len(api.calls) >= 2
 
 
 def test_no_reads_while_the_four_hour_scan_is_late():

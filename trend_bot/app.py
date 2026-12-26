@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from trend_bot import __version__
 from trend_bot.engine import Engine
@@ -57,6 +59,7 @@ def _save_sessions() -> None:
     tmp.replace(SESSION_FILE)
 
 app = FastAPI(title="Trend Bot", version=__version__)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 
@@ -75,6 +78,13 @@ def _authed(request: Request) -> bool:
 
 @app.on_event("startup")
 def _startup() -> None:
+    log = logging.getLogger("trend_bot")
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+        log.propagate = False
     engine.start()
 
 

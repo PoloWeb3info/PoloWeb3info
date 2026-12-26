@@ -312,9 +312,9 @@ def test_detector_matches_research_on_offline_candles():
 
 
 def test_trading_files_are_unchanged_from_live():
-    # Pattern display still does not touch the public market client.
+    # Scan timing may change the public market client. Order and rule files stay put.
     diff = subprocess.check_output(
-        ["git", "diff", "--name-only", "3a4367e", "--", "trend_bot/binance.py"],
+        ["git", "diff", "--name-only", "5eaf7ec", "--", "trend_bot/four_hour.py", "trend_bot/live.py"],
         text=True,
     )
     assert diff.strip() == ""

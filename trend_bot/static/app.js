@@ -1263,11 +1263,12 @@ function renderCoins(state, coins) {
   visible.forEach((coin, i) => {
     const el = list.children[i];
     const { signal, held, two, stage } = coin;
-    const pct = Number(signal.change_pct || 0);
+    const missingChange = signal.change_pct == null || signal.change_pct === "";
+    const pct = missingChange ? 0 : Number(signal.change_pct);
     el.querySelector(".coin-price").textContent = px(signal.price);
     const pctEl = el.querySelector(".coin-pct");
-    pctEl.className = "coin-pct " + changeClass(pct);
-    pctEl.textContent = (pct > 0 ? "+" : "") + pct.toFixed(2) + "%";
+    pctEl.className = "coin-pct " + (missingChange ? "" : changeClass(pct));
+    pctEl.textContent = missingChange ? "—" : (pct > 0 ? "+" : "") + pct.toFixed(2) + "%";
     const four = el.querySelector(".coin-four");
     const side = held ? held.side : signal.side;
     four.className = "coin-four " + (stage === "open" || stage === "signal" ? sideClass(side) : stage);
@@ -1319,10 +1320,15 @@ function setTimeframe(value) {
 }
 
 async function refresh() {
+  const chartFirst = !$("tab-market").classList.contains("hidden")
+    ? loadChart(selected, true).catch(() => {})
+    : Promise.resolve();
   const state = await api("/api/state");
   render(state);
   if (!$("tab-market").classList.contains("hidden")) {
-    await loadChart(pickChartSymbol(state), true);
+    const want = pickChartSymbol(state);
+    if (want !== selected) await loadChart(want, true);
+    else await chartFirst;
   }
 }
 
