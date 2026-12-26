@@ -299,7 +299,8 @@ def test_two_hour_module_cannot_import_order_code():
     names = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert not names & {"trend_bot.live", "trend_bot.keys", "trend_bot.engine", "trend_bot.paper"}
     engine = Path("trend_bot/engine.py").read_text()
-    for name in ("_issue_four_hour", "_review_four_hour", "_try_four_hour_entries", "confirm_zone_entry"):
+    # 4H issue and review stay on the 4H path. Shared entry recheck may read 2H limits only for a 2H setup.
+    for name in ("_issue_four_hour", "_review_four_hour", "_try_four_hour_entries"):
         assert "two_hour" not in engine.split(f"def {name}")[1].split("\n    def ")[0]
 
 
@@ -308,4 +309,4 @@ def test_dashboard_labels_two_hour_as_analysis():
     script = Path("trend_bot/static/app.js").read_text()
     assert 'data-tf="2h"' in page and "2H analysis" in page
     assert "2H analysis only · no orders" in script
-    assert 'viewTf === "2h" ? null : pendingForChart' in script
+    assert 'viewTf === "2h" && String((data.pending || {}).pattern_tf || "") !== "2h"' in script

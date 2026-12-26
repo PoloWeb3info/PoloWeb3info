@@ -283,6 +283,18 @@ def keys_clear() -> dict:
     return engine.clear_keys()
 
 
+@app.post("/api/two-hour-settings")
+async def two_hour_settings(request: Request) -> JSONResponse:
+    body = await request.json()
+    saved = engine.book.save_two_hour_settings(
+        bool(body.get("two_hour_trade")),
+        str(body.get("daily_limit_mode") or "separate"),
+        body.get("two_hour_limits") if isinstance(body.get("two_hour_limits"), dict) else {},
+    )
+    engine.two_hour.limits = engine.book.two_hour_limits()
+    return JSONResponse({"ok": True, **saved, "state": engine.state()})
+
+
 def main() -> None:
     import uvicorn
 

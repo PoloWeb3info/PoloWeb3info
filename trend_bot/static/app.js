@@ -632,7 +632,8 @@ function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrde
   const status = planStatus(sig, pending, pos);
   const tone = planTone(sig, pending, pos, status);
   const frame = analysisFrame(viewTf);
-  const scope = frame === "2h" ? "2H analysis only · no orders" : "4H rule";
+  const pendingTf = pending ? String(pending.pattern_tf || "4h") : "";
+  const scope = pendingTf === "2h" ? "2H rule" : frame === "2h" ? ((latestState && latestState.two_hour_trade) ? "2H rule" : "2H analysis only · no orders") : "4H rule";
   const orderText = fourHourOrderText(fourHourOrder);
   const facts = [zoneText, windowText, risk].filter(Boolean).map((text) => `<span>${escapeHtml(text)}</span>`).join("")
     + (orderText ? `<span class="order-note">${escapeHtml(orderText)}</span>` : "");
@@ -851,8 +852,9 @@ async function loadChart(symbol, fit) {
     const sig = data.signal || {};
     const pos = data.position;
     const ov = data.overlays || {};
-    const pending = viewTf === "2h" ? null : pendingForChart(viewSymbol, data.pending);
-    $("chartSig").textContent = analysisFrame(viewTf).toUpperCase() + " " + planStatus(sig, pending, pos) + (viewTf === analysisFrame(viewTf) ? "" : " · " + viewTf + " view");
+    const pending = viewTf === "2h" && String((data.pending || {}).pattern_tf || "") !== "2h" ? null : pendingForChart(viewSymbol, data.pending);
+    const tag = pending ? String(pending.pattern_tf || "4h").toUpperCase() : (pos ? String(pos.pattern_tf || "4h").toUpperCase() : analysisFrame(viewTf).toUpperCase());
+    $("chartSig").textContent = tag + " " + planStatus(sig, pending, pos) + (viewTf === analysisFrame(viewTf) ? "" : " · " + viewTf + " view");
     $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
@@ -945,6 +947,17 @@ function render(state) {
   $("avgR").textContent = String(st.avg_r || 0);
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 8);
   $("plansN").textContent = `${state.issued_today || 0} / 2`;
+  if ($("plansTwoN")) $("plansTwoN").textContent = `${state.issued_2h_today || 0} / ${(state.two_hour_limits || {}).max_issued_per_day || 2}`;
+  if ($("twoTradeN")) $("twoTradeN").textContent = state.two_hour_trade ? "on" : "off";
+  if ($("twoTradeOn") && document.activeElement !== $("twoTradeOn")) $("twoTradeOn").checked = !!state.two_hour_trade;
+  if ($("twoLimitMode") && document.activeElement !== $("twoLimitMode")) $("twoLimitMode").value = state.daily_limit_mode || "separate";
+  const lim = state.two_hour_limits || {};
+  [["twoBreakMin", "break_min"], ["twoBreakMax", "break_max"], ["twoStopGap", "stop_gap"], ["twoRetestDelay", "retest_delay"], ["twoRetestWindow", "retest_window"], ["twoDayCap", "max_issued_per_day"]].forEach(([id, key]) => {
+    if ($(id) && document.activeElement !== $(id) && lim[key] != null) $(id).value = lim[key];
+  });
+  if ($("twoTradeNote")) $("twoTradeNote").textContent = state.two_hour_trade
+    ? "2H trading is on. 4H still wins when both signal the same coin."
+    : "2H is analysis only. Trading stays off until this setting is turned on.";
   const keys = state.keys || {};
   $("modeLine").textContent = (state.live_orders ? "Live orders on" : "Waiting for API keys") + (state.auto_trade ? " · auto on" : " · auto paused");
   $("modeLine").classList.toggle("paused", !(state.live_orders && state.auto_trade));
@@ -975,7 +988,7 @@ function render(state) {
         const el = document.createElement("div");
         el.className = "pos-row";
         el.dataset.symbol = p.symbol;
-        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${p.side}</span><span class="pos-hold"></span></div>
+        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="pos-tf">${String(p.pattern_tf || "4h").toUpperCase()}</span><span class="${sideClass(p.side)} pos-side">${p.side}</span><span class="pos-hold"></span></div>
           <div class="pos-cell"><span>Entry</span><b class="pos-entry"></b></div>
           <div class="pos-cell"><span>Mark</span><b class="pos-mark"></b></div>
           <div class="pos-cell"><span>SL</span><b class="pos-sl"></b></div>
@@ -1039,7 +1052,7 @@ function render(state) {
     }
     const tr = document.createElement("tr");
     const pnl = Number(t.pnl || 0);
-    tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>
+    tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td>${String(t.pattern_tf || "4h").toUpperCase()}</td><td class="${sideClass(t.side)}">${t.side}</td>
       <td>${t.why || ""}</td><td class="${pnl >= 0 ? "long" : "short"}">${pnl.toFixed(2)}</td>
       <td>${t.r_multiple}</td>`;
     hist.appendChild(tr);
@@ -1084,7 +1097,7 @@ function renderScan(state, coins) {
   const count = (key) => coins.filter((coin) => twoStage(coin.two) === key).length;
   $("twoMeta").textContent = twoHour.error
     ? twoHour.error
-    : `2H analysis, no orders: ${twoHour.covered || 0}/${twoHour.total || 0} coins read · ${plural(twoHour.active || 0, "setup")} · ${count("failed")} breakout rejected · ${count("none")} no inside bar`;
+    : (state.two_hour_trade ? "2H trading on: " : "2H analysis, no orders: ") + `${twoHour.covered || 0}/${twoHour.total || 0} coins read · ${plural(twoHour.active || 0, "setup")} · ${count("failed")} breakout rejected · ${count("none")} no inside bar`;
   $("nextFour").textContent = untilText((Math.floor(now / 14400) + 1) * 14400, now);
   $("nextTwo").textContent = untilText((Math.floor(now / 7200) + 1) * 7200, now);
 }
@@ -1129,7 +1142,8 @@ function renderCoins(state, coins) {
     const four = el.querySelector(".coin-four");
     const side = held ? held.side : signal.side;
     four.className = "coin-four " + (stage === "open" || stage === "signal" ? sideClass(side) : stage);
-    four.textContent = "4H " + (held ? `Open ${held.side} ${pnlMoney(held.unrealized)}` : stage === "signal" ? `${side} signal` : STAGES[stage].tag);
+    const tf = String((held && held.pattern_tf) || signal.pattern_tf || "4h").toUpperCase();
+    four.textContent = tf + " " + (held ? `Open ${held.side} ${pnlMoney(held.unrealized)}` : stage === "signal" ? `${side} signal` : STAGES[stage].tag);
     const twoEl = el.querySelector(".coin-two");
     twoEl.className = "coin-two " + twoHourClass(two);
     twoEl.textContent = "2H " + twoTag(two);
@@ -1187,6 +1201,27 @@ async function refreshState() {
   const state = await api("/api/state");
   render(state);
 }
+
+if ($("saveTwoBtn")) $("saveTwoBtn").onclick = async () => {
+  $("twoSetErr").textContent = "";
+  try {
+    await api("/api/two-hour-settings", { method: "POST", body: JSON.stringify({
+      two_hour_trade: $("twoTradeOn").checked,
+      daily_limit_mode: $("twoLimitMode").value,
+      two_hour_limits: {
+        break_min: Number($("twoBreakMin").value),
+        break_max: Number($("twoBreakMax").value),
+        stop_gap: Number($("twoStopGap").value),
+        retest_delay: Number($("twoRetestDelay").value),
+        retest_window: Number($("twoRetestWindow").value),
+        max_issued_per_day: Number($("twoDayCap").value),
+      },
+    }) });
+    refresh();
+  } catch (err) {
+    $("twoSetErr").textContent = err.message || "Could not save 2H settings";
+  }
+};
 
 $("loginBtn").onclick = async () => {
   $("loginErr").textContent = "";

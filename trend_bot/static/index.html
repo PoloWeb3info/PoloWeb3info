@@ -36,6 +36,8 @@
         <div><span>Open</span><strong id="openN">—</strong></div>
         <div><span>Open PnL</span><strong id="openPnl">—</strong></div>
         <div><span>4H plans today</span><strong id="plansN">—</strong></div>
+        <div><span>2H plans today</span><strong id="plansTwoN">—</strong></div>
+        <div><span>2H trading</span><strong id="twoTradeN">off</strong></div>
       </div>
       <div class="top-actions">
         <a class="widget-link" href="/widget">Phone widget</a>
@@ -137,7 +139,7 @@
       </div>
       <details class="rules">
         <summary>Trading rules · <span id="sizeRule">$3 · 10x</span></summary>
-        <p class="note" id="liveNote">Orders use closed aligned 4h candles only. The 2h chart runs the same rule on 2h candles as analysis: it never places an order and never uses a 4h plan slot. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
+        <p class="note" id="liveNote">Orders use closed aligned 4h candles. 2H trading is off by default: while it is off, the 2h chart stays analysis only and never places an order or uses a 4h plan slot. When 2H trading is on, it uses the same inside-bar path on closed 2h candles, 4H wins if both signal the same coin, and the daily limit is separate unless the shared setting is selected. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
       </details>
     </section>
 
@@ -156,7 +158,7 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Pair</th><th>Side</th><th>Why</th><th>PnL</th><th>R</th></tr>
+            <tr><th>Pair</th><th>TF</th><th>Side</th><th>Why</th><th>PnL</th><th>R</th></tr>
           </thead>
           <tbody id="histRows"></tbody>
         </table>
@@ -176,9 +178,28 @@
         <p id="keysStatus" class="muted">No API keys saved. Live orders stay off until keys work.</p>
         <p id="keysErr" class="err"></p>
       </div>
+      <h2>2H trading</h2>
+      <p class="muted" id="twoTradeNote">2H is analysis only. Trading stays off until this setting is turned on.</p>
+      <div class="settings">
+        <label><input id="twoTradeOn" type="checkbox" /> 2H trading on</label>
+        <label>Daily limit
+          <select id="twoLimitMode">
+            <option value="separate">Separate from 4H</option>
+            <option value="shared">Shared with 4H</option>
+          </select>
+        </label>
+        <label>Break min <input id="twoBreakMin" type="number" step="0.0001" /></label>
+        <label>Break max <input id="twoBreakMax" type="number" step="0.0001" /></label>
+        <label>Stop gap <input id="twoStopGap" type="number" step="0.0001" /></label>
+        <label>Retest delay sec <input id="twoRetestDelay" type="number" step="1" /></label>
+        <label>Retest window sec <input id="twoRetestWindow" type="number" step="1" /></label>
+        <label>2H plans per day <input id="twoDayCap" type="number" step="1" /></label>
+        <div class="toolbar"><button id="saveTwoBtn">Save 2H settings</button></div>
+        <p id="twoSetErr" class="err"></p>
+      </div>
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=99"></script>
+  <script src="/static/app.js?v=100"></script>
 </body>
 </html>

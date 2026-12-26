@@ -326,7 +326,29 @@ class LiveBook:
         self.state.setdefault("issued_setups", [])
         self.state.setdefault("issued_day", "")
         self.state.setdefault("issued_count", 0)
+        # Missing 2H keys stay absent until a setting is saved, so an old file loads unchanged.
         self._seed_consumed_setups()
+
+    def two_hour_trade(self) -> bool:
+        return bool(self.state.get("two_hour_trade"))
+
+    def daily_limit_mode(self) -> str:
+        mode = str(self.state.get("daily_limit_mode") or "separate")
+        return mode if mode in {"separate", "shared"} else "separate"
+
+    def two_hour_limits(self) -> dict:
+        saved = self.state.get("two_hour_limits") if isinstance(self.state.get("two_hour_limits"), dict) else {}
+        return {
+            "break_min": float(saved.get("break_min", 0.0005)),
+            "break_max": float(saved.get("break_max", 0.0025)),
+            "stop_gap": float(saved.get("stop_gap", 0.0095)),
+            "min_risk": float(saved.get("min_risk", 0.009)),
+            "max_risk": float(saved.get("max_risk", 0.0125)),
+            "retest_delay": int(saved.get("retest_delay", 60)),
+            "retest_window": int(saved.get("retest_window", 1800)),
+            "min_quote": float(saved.get("min_quote", 20_000_000)),
+            "max_issued_per_day": int(saved.get("max_issued_per_day", 2)),
+        }
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -431,9 +453,21 @@ class LiveBook:
 
     def issued_today(self, day: str) -> int:
         with self.lock:
-            if self.state.get("issued_day") != day:
+            four = int(self.state.get("issued_count") or 0) if self.state.get("issued_day") == day else 0
+            if self.daily_limit_mode() != "shared":
+                return four
+            two = int(self.state.get("issued_2h_count") or 0) if self.state.get("issued_2h_day") == day else 0
+            return four + two
+
+    def issued_two_hour_today(self, day: str) -> int:
+        with self.lock:
+            if self.daily_limit_mode() == "shared":
+                four = int(self.state.get("issued_count") or 0) if self.state.get("issued_day") == day else 0
+                two = int(self.state.get("issued_2h_count") or 0) if self.state.get("issued_2h_day") == day else 0
+                return four + two
+            if self.state.get("issued_2h_day") != day:
                 return 0
-            return int(self.state.get("issued_count") or 0)
+            return int(self.state.get("issued_2h_count") or 0)
 
     def setup_issued(self, key: str) -> bool:
         with self.lock:
@@ -447,7 +481,10 @@ class LiveBook:
                 self.state["issued_count"] = 0
             if key in set(self.state.get("issued_setups") or []):
                 return False
-            if int(self.state.get("issued_count") or 0) >= 2:
+            used = int(self.state.get("issued_count") or 0)
+            if self.daily_limit_mode() == "shared" and self.state.get("issued_2h_day") == day:
+                used += int(self.state.get("issued_2h_count") or 0)
+            if used >= 2:
                 return False
             issued = list(self.state.get("issued_setups") or [])
             issued.append(key)
@@ -455,6 +492,49 @@ class LiveBook:
             self.state["issued_count"] = int(self.state.get("issued_count") or 0) + 1
             self.save()
             return True
+
+    def record_two_hour_issue(self, day: str, key: str) -> bool:
+        """2H slots stay separate unless the shared daily limit is selected."""
+        with self.lock:
+            if key in set(self.state.get("issued_setups") or []):
+                return False
+            cap = int(self.two_hour_limits()["max_issued_per_day"])
+            if self.daily_limit_mode() == "shared":
+                if self.state.get("issued_day") != day:
+                    self.state["issued_day"] = day
+                    self.state["issued_count"] = 0
+                if self.state.get("issued_2h_day") != day:
+                    self.state["issued_2h_day"] = day
+                    self.state["issued_2h_count"] = 0
+                used = int(self.state.get("issued_count") or 0) + int(self.state.get("issued_2h_count") or 0)
+                if used >= 2:
+                    return False
+            else:
+                if self.state.get("issued_2h_day") != day:
+                    self.state["issued_2h_day"] = day
+                    self.state["issued_2h_count"] = 0
+                if int(self.state.get("issued_2h_count") or 0) >= cap:
+                    return False
+            issued = list(self.state.get("issued_setups") or [])
+            issued.append(key)
+            self.state["issued_setups"] = issued[-400:]
+            self.state["issued_2h_day"] = day
+            self.state["issued_2h_count"] = int(self.state.get("issued_2h_count") or 0) + 1
+            self.save()
+            return True
+
+    def save_two_hour_settings(self, trade: bool, mode: str, limits: dict) -> dict:
+        mode = mode if mode in {"separate", "shared"} else "separate"
+        clean = self.two_hour_limits()
+        for key in clean:
+            if key in limits and limits[key] is not None:
+                clean[key] = type(clean[key])(limits[key])
+        with self.lock:
+            self.state["two_hour_trade"] = bool(trade)
+            self.state["daily_limit_mode"] = mode
+            self.state["two_hour_limits"] = clean
+            self.save()
+        return {"two_hour_trade": bool(trade), "daily_limit_mode": mode, "two_hour_limits": clean}
 
     def save_setup(self, setup: dict) -> bool:
         symbol = str(setup.get("symbol") or "")

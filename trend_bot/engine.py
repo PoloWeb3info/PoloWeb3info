@@ -58,6 +58,7 @@ class Engine:
         self.auto_trade = bool(saved_auto) and rule == "four_hour_inside"
         self.started_at = int(time.time())
         self.two_hour = TwoHourWatch(self.api, self.started_at)
+        self.two_hour.limits = self.book.two_hour_limits()
         self._day_volume: dict[str, tuple[int, float | None]] = {}
         self._day_bars: dict[str, list[tuple[int, float]]] = {}
         self._day_lock = threading.Lock()
@@ -139,10 +140,15 @@ class Engine:
         price = float(self.api.last_price(plan.symbol) or 0)
         minutes = self._retest_minutes(plan.symbol)
         volume = self._cached_day_volume(plan.symbol, now)
-        if volume is None or volume < 20_000_000:
+        tf = str(signal.get("pattern_tf") or "4h")
+        limits = self.book.two_hour_limits() if tf == "2h" else {}
+        min_quote = float(limits.get("min_quote", 20_000_000))
+        if volume is None or volume < min_quote:
             return None
-        why = cancel_reason(plan, price, minutes, now, True)
-        if why or not entry_ready(plan, price, now):
+        expires = int(signal.get("expires_at") or 0) or None
+        delay = int(limits.get("retest_delay", 60))
+        why = cancel_reason(plan, price, minutes, now, True, expires)
+        if why or not entry_ready(plan, price, now, delay, expires, float(limits.get("min_risk", 0.009)), float(limits.get("max_risk", 0.0125))):
             return None
         mark = float(self.api.mark_price(plan.symbol) or 0)
         if mark <= 0 or plan.sign * (mark - plan.stop) <= 0:
@@ -304,7 +310,10 @@ class Engine:
                 self.book.drop_setup(symbol, "setup already used")
                 continue
             plan = plan_from_setup(setup)
-            if plan is None or str(setup.get("pattern_tf") or "") != "4h":
+            tf = str(setup.get("pattern_tf") or "4h")
+            if plan is None or tf != "4h":
+                if tf == "2h":
+                    continue
                 self.book.drop_setup(symbol, "stale")
                 continue
             if now >= plan.expires:
@@ -323,6 +332,137 @@ class Engine:
             if why:
                 self.book.drop_setup(symbol, why)
 
+    def _drop_two_hour_pending(self) -> None:
+        for symbol, setup in list(self.book.pending_setups().items()):
+            if str(setup.get("pattern_tf") or "4h") == "2h":
+                self.book.drop_setup(symbol, "2h trading off")
+
+    def _two_hour_bars(self, symbol: str, now: int) -> list[dict] | None:
+        """Use the 2h candles the analysis watch already loaded. No extra request."""
+        held = self.two_hour.bars.get(symbol)
+        if not held:
+            return None
+        boundary = now - now % 7200
+        ready, bars = held
+        if ready != boundary:
+            return None
+        return bars
+
+    def _review_two_hour(self) -> None:
+        now = int(time.time())
+        limits = self.book.two_hour_limits()
+        open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
+        for symbol, setup in list(self.book.pending_setups().items()):
+            if str(setup.get("pattern_tf") or "4h") != "2h":
+                continue
+            pos = open_pos.get(symbol)
+            if pos:
+                self.book.drop_setup(symbol)
+                continue
+            plan = plan_from_setup(setup)
+            if plan is None:
+                self.book.drop_setup(symbol, "stale")
+                continue
+            if now >= int(setup.get("expires_at") or plan.expires):
+                self.book.drop_setup(symbol, "expired")
+                continue
+            try:
+                price = float(self.api.last_price(symbol) or 0)
+                minutes = self._retest_minutes(symbol)
+                volume = self._cached_day_volume(symbol, now)
+            except Exception as exc:
+                self.last_error = f"{symbol}: {exc}"
+                continue
+            if volume is None:
+                continue
+            why = cancel_reason(plan, price, minutes, now, volume >= float(limits["min_quote"]), int(setup.get("expires_at") or 0) or None)
+            if why:
+                self.book.drop_setup(symbol, why)
+
+    def _issue_two_hour(self, signals: list[dict]) -> None:
+        now = int(time.time())
+        day = dhaka_day(now)
+        limits = self.book.two_hour_limits()
+        open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
+        pending = self.book.pending_setups()
+        ready = []
+        for row in signals:
+            symbol = row["symbol"]
+            if row.get("stale") or symbol in open_pos or symbol in pending:
+                continue
+            # A live 4H plan on this coin wins, even before it is issued.
+            if row.get("plan") is not None:
+                continue
+            bars = self._two_hour_bars(symbol, now)
+            if not bars:
+                continue
+            plan = breakout(symbol, bars, now, 7200, limits)
+            if plan is None or now < plan.confirmed or now >= plan.confirmed + int(limits["retest_window"]):
+                continue
+            if plan.confirmed < self.started_at:
+                continue
+            held = open_pos.get(symbol)
+            if held and str(held.get("side") or "") != plan.side:
+                continue
+            volume = self._cached_day_volume(symbol, now)
+            if volume is None or volume < float(limits["min_quote"]):
+                continue
+            ready.append((volume, symbol, plan))
+        ready.sort(key=lambda item: (-float(item[0]), item[1]))
+        for volume, symbol, plan in ready:
+            if self.book.issued_two_hour_today(day) >= (2 if self.book.daily_limit_mode() == "shared" else int(limits["max_issued_per_day"])):
+                break
+            setup = plan.as_setup(float(volume), "2h")
+            setup["expires_at"] = plan.confirmed + int(limits["retest_window"])
+            setup["retest_delay"] = int(limits["retest_delay"])
+            if not self.book.record_two_hour_issue(day, setup["setup_key"]):
+                continue
+            self.book.save_setup(setup)
+
+    def _try_two_hour_entries(self) -> None:
+        now = int(time.time())
+        limits = self.book.two_hour_limits()
+        pending = [row for row in self.book.pending_setups().values() if str(row.get("pattern_tf") or "") == "2h"]
+        pending.sort(key=lambda row: float(row.get("quote_volume") or 0), reverse=True)
+        for setup in pending:
+            plan = plan_from_setup(setup)
+            if plan is None:
+                continue
+            open_pos = next((p for p in self.book.snapshot().get("open") or [] if p["symbol"] == plan.symbol), None)
+            if open_pos and str(open_pos.get("side") or "") != plan.side:
+                self.book.drop_setup(plan.symbol, "opposite side")
+                continue
+            try:
+                price = float(self.api.last_price(plan.symbol) or 0)
+                minutes = self._retest_minutes(plan.symbol)
+                volume = self._cached_day_volume(plan.symbol, now)
+            except Exception as exc:
+                self.last_error = str(exc)
+                continue
+            if volume is None or volume < float(limits["min_quote"]):
+                continue
+            expires = int(setup.get("expires_at") or 0) or None
+            if cancel_reason(plan, price, minutes, now, True, expires) or not entry_ready(
+                plan, price, now, int(limits["retest_delay"]), expires, float(limits["min_risk"]), float(limits["max_risk"])
+            ):
+                continue
+            try:
+                mark = float(self.api.mark_price(plan.symbol) or 0)
+            except Exception as exc:
+                self.last_error = str(exc)
+                continue
+            if mark <= 0 or plan.sign * (mark - plan.stop) <= 0:
+                self.book.drop_setup(plan.symbol, "mark_beyond_stop")
+                continue
+            order = {**setup, "entry": price, "price": price, "entry_ok": True, "quote_volume": volume, "fixed_stop": True, "hard_notional": 30, "size_price": plan.high}
+            try:
+                opened = self.book.open_trade(order)
+            except Exception as exc:
+                self.last_error = str(exc)
+                opened = None
+            if opened:
+                self.book.drop_setup(plan.symbol)
+
     def _issue_four_hour(self, signals: list[dict]) -> None:
         now = int(time.time())
         day = dhaka_day(now)
@@ -338,8 +478,15 @@ class Engine:
             # A confirmation that closed before this process started is a restart catch-up.
             if plan.confirmed < self.started_at:
                 continue
-            if plan.symbol in open_syms or plan.symbol in pending:
+            held = pending.get(plan.symbol)
+            if plan.symbol in open_syms:
                 continue
+            if held and str(held.get("pattern_tf") or "4h") == "4h":
+                continue
+            if held and str(held.get("pattern_tf") or "") == "2h":
+                # 4H wins the coin. Drop the unfilled 2H plan before issuing the 4H one.
+                self.book.drop_setup(plan.symbol, "4h wins")
+                pending = self.book.pending_setups()
             if self.book.setup_issued(plan.key):
                 continue
             if float(row.get("quote_volume") or 0) < 20_000_000:
@@ -359,6 +506,8 @@ class Engine:
         pending = list(self.book.pending_setups().values())
         pending.sort(key=lambda row: float(row.get("quote_volume") or 0), reverse=True)
         for setup in pending:
+            if str(setup.get("pattern_tf") or "4h") != "4h":
+                continue
             plan = plan_from_setup(setup)
             if plan is None:
                 continue
@@ -436,6 +585,13 @@ class Engine:
             self._review_four_hour()
             self._issue_four_hour(signals)
             self._try_four_hour_entries()
+            # 2H orders stay off unless the saved setting is on. 4H runs first, so 4H wins a shared coin.
+            if self.book.two_hour_trade():
+                self._review_two_hour()
+                self._issue_two_hour(signals)
+                self._try_two_hour_entries()
+            else:
+                self._drop_two_hour_pending()
         open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
         pending_now = self.book.pending_setups() if self.book.ready() else {}
         for s in signals:
@@ -447,7 +603,7 @@ class Engine:
                 s["reason"] = str(pending.get("reason") or "Pending 4h retest.")
                 s["entry_ok"] = True
                 s["pattern"] = "inside bar breakout"
-                s["pattern_tf"] = "4h"
+                s["pattern_tf"] = str(pending.get("pattern_tf") or "4h")
                 s["zone_low"] = float(pending.get("zone_low") or 0)
                 s["zone_high"] = float(pending.get("zone_high") or 0)
                 s["issue_state"] = "issued"
@@ -578,17 +734,18 @@ class Engine:
         read = self.two_hour.chart(symbol, bars, now, price)
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         held = self.book.pending_setups().get(symbol)
+        two_pending = held if held and str(held.get("pattern_tf") or "") == "2h" else None
         payload = {
             "symbol": symbol,
             "interval": "2h",
             "bars": bars,
             "overlays": {},
             "signal": read,
-            "position": None,
-            "pending": None,
+            "position": pos if pos and str(pos.get("pattern_tf") or "") == "2h" else None,
+            "pending": chart_pending_setup({symbol: two_pending}, symbol, {"symbol": symbol, "price": price}) if two_pending else None,
             "four_hour_order": (
-                {"kind": "open", "side": pos.get("side")} if pos
-                else {"kind": "pending", "side": held.get("side")} if held else None
+                {"kind": "open", "side": pos.get("side")} if pos and str(pos.get("pattern_tf") or "4h") != "2h"
+                else {"kind": "pending", "side": held.get("side")} if held and str(held.get("pattern_tf") or "4h") != "2h" else None
             ),
             "price": price,
             "analyzed_at": now,
@@ -625,6 +782,10 @@ class Engine:
             "signal_rule": self.book.state.get("signal_rule") or "",
             "hard_notional": 30,
             "issued_today": self.book.issued_today(dhaka_day(int(time.time()))),
+            "issued_2h_today": self.book.issued_two_hour_today(dhaka_day(int(time.time()))),
+            "two_hour_trade": self.book.two_hour_trade(),
+            "daily_limit_mode": self.book.daily_limit_mode(),
+            "two_hour_limits": self.book.two_hour_limits(),
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
@@ -641,7 +802,7 @@ class Engine:
             "longs": longs,
             "shorts": shorts,
             "signals": signals,
-            "two_hour": self.two_hour.public(len(signals)),
+            "two_hour": {**self.two_hour.public(len(signals)), "analysis_only": not self.book.two_hour_trade(), "trading": self.book.two_hour_trade()},
             **snap,
             "rr_target": 4.0,
             "pending_setups": public_pending_setups(self.book.pending_setups(), signals),

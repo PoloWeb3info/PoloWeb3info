@@ -57,13 +57,13 @@ class Plan:
     def in_zone(self, price: float) -> bool:
         return 0 < self.low <= price <= self.high
 
-    def valid(self, price: float) -> bool:
+    def valid(self, price: float, min_risk: float = MIN_RISK, max_risk: float = MAX_RISK) -> bool:
         if not self.in_zone(price) or self.stop <= 0 or self.target(price) <= 0:
             return False
         risk = self.sign * (price - self.stop) / price
-        return MIN_RISK <= risk <= MAX_RISK
+        return min_risk <= risk <= max_risk
 
-    def as_setup(self, quote_volume: float) -> dict:
+    def as_setup(self, quote_volume: float, tf: str = "4h") -> dict:
         return {
             "symbol": self.symbol,
             "side": self.side,
@@ -76,7 +76,7 @@ class Plan:
             "take": self.take,
             "rr": TARGET_R,
             "pattern": "inside bar breakout",
-            "pattern_tf": "4h",
+            "pattern_tf": tf,
             "pattern_time": self.candle,
             "mother_time": self.mother,
             "confirm_close_at": self.confirmed,
@@ -86,7 +86,7 @@ class Plan:
             "size_price": self.high,
             "hard_notional": HARD_NOTIONAL,
             "fixed_stop": True,
-            "setup_key": self.key,
+            "setup_key": self.key if tf == "4h" else f"{tf}:{self.key}",
             "reason": self.rationale,
             "plan": asdict(self),
         }
@@ -105,8 +105,14 @@ def closed_aligned(bars: list[dict], now: int, step: int = FOUR_HOURS) -> list[d
     return out
 
 
-def breakout(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS) -> Plan | None:
+def breakout(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS, limits: dict | None = None) -> Plan | None:
     """Same closed inside-bar rule as the tested reference breakout. Orders only ever use the 4h step."""
+    limits = limits or {}
+    break_min = float(limits.get("break_min", BREAK_MIN))
+    break_max = float(limits.get("break_max", BREAK_MAX))
+    stop_gap = float(limits.get("stop_gap", STOP_GAP))
+    min_risk = float(limits.get("min_risk", MIN_RISK))
+    max_risk = float(limits.get("max_risk", MAX_RISK))
     closed = closed_aligned(bars, now, step)
     if len(closed) < 3:
         return None
@@ -130,9 +136,9 @@ def breakout(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS) ->
         return None
     half = direction * (2 * close - float(bar["high"]) - float(bar["low"]))
     through = direction * (close - level) / level
-    if half <= 0 or direction * (opened - level) > 0 or not 0.0005 <= through <= 0.0025:
+    if half <= 0 or direction * (opened - level) > 0 or not break_min <= through <= break_max:
         return None
-    stop = level - direction * STOP_GAP * level
+    stop = level - direction * stop_gap * level
     plan = Plan(
         symbol=symbol,
         side="LONG" if direction == 1 else "SHORT",
@@ -148,7 +154,7 @@ def breakout(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS) ->
             "retest between level and close within 30m; fixed stop, 4R from fill"
         ),
     )
-    return plan if plan.valid(close) and plan.valid(level) else None
+    return plan if plan.valid(close, min_risk, max_risk) and plan.valid(level, min_risk, max_risk) else None
 
 
 def prior_quote_volume(minutes: list[dict], now: int) -> float | None:
@@ -202,9 +208,9 @@ def plan_from_setup(setup: dict) -> Plan | None:
         return None
 
 
-def cancel_reason(plan: Plan, price: float, minutes: list[dict], now: int, volume_ok: bool) -> str:
+def cancel_reason(plan: Plan, price: float, minutes: list[dict], now: int, volume_ok: bool, expires: int | None = None) -> str:
     """Cancel an unfilled plan. A wick through the level or the provisional target cancels."""
-    if now >= plan.expires:
+    if now >= (plan.expires if expires is None else int(expires)):
         return "expired"
     if now < plan.confirmed:
         return "stale"
@@ -227,11 +233,12 @@ def cancel_reason(plan: Plan, price: float, minutes: list[dict], now: int, volum
     return ""
 
 
-def entry_ready(plan: Plan, price: float, now: int) -> bool:
+def entry_ready(plan: Plan, price: float, now: int, delay: int = RETEST_DELAY, expires: int | None = None, min_risk: float = MIN_RISK, max_risk: float = MAX_RISK) -> bool:
     """Retest starts 60s after confirmation and ends before 30 minutes. Price must be inside."""
-    if now < plan.confirmed + RETEST_DELAY or now >= plan.expires:
+    end = plan.expires if expires is None else int(expires)
+    if now < plan.confirmed + int(delay) or now >= end:
         return False
-    return plan.valid(price)
+    return plan.valid(price, min_risk, max_risk)
 
 
 def size_quantity(zone_high: float, step: float, min_qty: float, min_notional: float) -> float:
@@ -313,11 +320,11 @@ def close_range(mother: dict, side: str) -> tuple[float, float]:
     return low * (1 - BREAK_MIN), low * (1 - BREAK_MAX)
 
 
-def setup_view(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS, hold: bool = False) -> dict:
+def setup_view(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS, hold: bool = False, limits: dict | None = None) -> dict:
     """Which candles the rule is looking at and what each step says. `hold` keeps an issued plan's candles."""
     label = f"{step // 3600}h"
     closed = closed_aligned(bars, now, step)
-    plan = breakout(symbol, bars, now, step)
+    plan = breakout(symbol, bars, now, step, limits)
     view = {
         "plan": plan, "stage": "none", "mother": None, "inside": None, "bar": None,
         "closed": "PASS" if len(closed) >= 3 else "WAIT", "inside_state": "WAIT", "breakout_state": "WAIT",

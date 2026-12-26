@@ -64,10 +64,10 @@ def next_event(plan: Plan, price: float, now: int) -> str:
 
 
 def read_two_hour(
-    symbol: str, bars: list[dict], now: int, price: float, started_at: int = 0, track: dict | None = None
+    symbol: str, bars: list[dict], now: int, price: float, started_at: int = 0, track: dict | None = None, limits: dict | None = None
 ) -> dict:
     """One coin's 2h read. `track` is what the watcher has already seen for this plan."""
-    view = setup_view(symbol, bars, now, TWO_HOURS)
+    view = setup_view(symbol, bars, now, TWO_HOURS, limits=limits)
     plan: Plan | None = view["plan"]
     mother, inside, bar = view["mother"], view["inside"], view["bar"]
     state = "inside_ready" if view["stage"] == "inside_ready" else "wait"
@@ -156,6 +156,7 @@ class TwoHourWatch:
         self.reads: dict[str, dict] = {}
         self.paused_until = 0
         self.error = ""
+        self.limits = None
 
     def step(self, rows: list[tuple[str, float]], scanned_at: int, now: int | None = None) -> None:
         now = int(time.time()) if now is None else now
@@ -185,7 +186,7 @@ class TwoHourWatch:
             self.retry.pop(symbol, None)
 
     def _read(self, symbol: str, bars: list[dict], now: int, price: float) -> dict:
-        return read_two_hour(symbol, bars, now, price, self.started_at, self.tracks.get(symbol))
+        return read_two_hour(symbol, bars, now, price, self.started_at, self.tracks.get(symbol), self.limits)
 
     def _fetch(self, symbols: list[str], now: int) -> None:
         boundary = now - now % TWO_HOURS
@@ -215,7 +216,7 @@ class TwoHourWatch:
             self.error = ""
 
     def _watch(self, symbol: str, bars: list[dict], now: int, price: float) -> None:
-        plan = setup_view(symbol, bars, now, TWO_HOURS)["plan"]
+        plan = setup_view(symbol, bars, now, TWO_HOURS, limits=self.limits)["plan"]
         if not plan:
             return
         track = self.tracks.get(symbol)
