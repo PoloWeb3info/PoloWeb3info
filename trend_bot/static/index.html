@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=35" />
+  <link rel="stylesheet" href="/static/app.css?v=36" />
 </head>
 <body>
   <div id="login" class="login">
@@ -21,49 +21,41 @@
 
   <div id="app" class="hidden">
     <header class="top">
-      <div>
-        <p class="eyebrow" id="modeLine">Binance USDT-M · live</p>
+      <div class="brand">
         <h1>Trend Bot</h1>
+        <p class="eyebrow" id="modeLine">Binance USDT-M · live</p>
       </div>
+      <nav class="tabs">
+        <button class="tab active" data-tab="market">Market</button>
+        <button class="tab" data-tab="positions">Positions</button>
+        <button class="tab" data-tab="history">History</button>
+        <button class="tab" data-tab="settings">Settings</button>
+      </nav>
       <div class="kpis">
         <div><span>Equity</span><strong id="eq">—</strong></div>
         <div><span>Open</span><strong id="openN">—</strong></div>
         <div><span>Open PnL</span><strong id="openPnl">—</strong></div>
-        <div><span>Win rate</span><strong id="wr">—</strong></div>
-        <div><span>Profit factor</span><strong id="pf">—</strong></div>
-        <div><span>Avg R</span><strong id="avgR">—</strong></div>
-        <div><span>Size</span><strong id="sizeRule">$3 · 10x</strong></div>
+        <div><span>4H plans today</span><strong id="plansN">—</strong></div>
       </div>
-      <a class="widget-link" href="/widget">Phone widget</a>
-      <button id="logoutBtn" class="ghost">Log out</button>
+      <div class="top-actions">
+        <a class="widget-link" href="/widget">Phone widget</a>
+        <button id="logoutBtn" class="ghost">Log out</button>
+      </div>
     </header>
 
-    <p class="note" id="liveNote">Orders use closed aligned 4h candles only. The 2h chart runs the same rule on 2h candles as analysis: it never places an order and never uses a 4h plan slot. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
-
-    <nav class="tabs">
-      <button class="tab active" data-tab="market">Market</button>
-      <button class="tab" data-tab="positions">Positions</button>
-      <button class="tab" data-tab="history">History</button>
-      <button class="tab" data-tab="settings">Settings</button>
-    </nav>
-
     <section id="tab-market" class="panel">
-      <div class="toolbar">
-        <div>
-          <strong id="scanMeta">Scanner idle</strong>
-          <span class="muted" id="scanCounts"></span>
+      <section class="scan-card" aria-label="Scan summary">
+        <div class="scan-main">
+          <div class="scan-title"><strong id="scanHead">Waiting for the first scan</strong><span class="muted" id="scanMeta">Scanner idle</span></div>
+          <div class="scan-why" id="scanWhy"></div>
           <div class="two-meta" id="twoMeta">2H analysis · no orders</div>
         </div>
-        <button id="scanBtn">Scan now</button>
-      </div>
-      <div class="sig-tabs" id="sigTabs">
-        <button type="button" class="sig-tab active" data-filter="all">All <span id="countAll">0</span></button>
-        <button type="button" class="sig-tab new" data-filter="new">New <span id="countNew">0</span></button>
-        <button type="button" class="sig-tab two" data-filter="two">2H setups <span id="countTwo">0</span></button>
-        <button type="button" class="sig-tab live" data-filter="live">Live Trade <span id="countLive">0</span></button>
-        <button type="button" class="sig-tab old" data-filter="old">Old <span id="countOld">0</span></button>
-        <button type="button" class="sig-tab closed" data-filter="closed">Closed <span id="countClosed">0</span></button>
-      </div>
+        <div class="scan-side">
+          <div class="next-close"><span>Next 4H close</span><strong id="nextFour">—</strong></div>
+          <div class="next-close"><span>Next 2H close</span><strong id="nextTwo">—</strong></div>
+          <button id="scanBtn" class="ghost">Scan now</button>
+        </div>
+      </section>
       <section class="pending-panel is-empty" id="pendingPanel">
         <div class="pending-head">
           <strong>Pending Entry Zones</strong>
@@ -89,19 +81,37 @@
         </div>
       </section>
       <div class="split">
+        <aside class="coin-panel" id="coinPanel" aria-label="Coins">
+          <div class="coin-tools">
+            <div class="coin-search">
+              <input id="coinSearch" type="search" placeholder="Search coin" aria-label="Search coin" autocomplete="off" spellcheck="false" />
+              <button type="button" id="coinsClose" class="ghost">Close</button>
+            </div>
+            <div class="sig-tabs" id="sigTabs">
+              <button type="button" class="sig-tab active" data-filter="all">All <span id="countAll">0</span></button>
+              <button type="button" class="sig-tab" data-filter="signal">4H signal <span id="countNew">0</span></button>
+              <button type="button" class="sig-tab" data-filter="two">2H setup <span id="countTwo">0</span></button>
+              <button type="button" class="sig-tab" data-filter="open">Open <span id="countLive">0</span></button>
+            </div>
+          </div>
+          <div id="rows" class="coin-list"></div>
+        </aside>
         <div class="chart-card">
           <div class="chart-head">
             <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
-            <div class="tf" id="tfBox">
-              <button type="button" data-tf="1m">1m</button>
-              <button type="button" data-tf="5m">5m</button>
-              <button type="button" data-tf="15m">15m</button>
-              <button type="button" data-tf="1h">1h</button>
-              <button type="button" data-tf="2h">2h</button>
-              <button type="button" data-tf="4h" class="active">4h</button>
-            </div>
-            <button type="button" id="linesBtn" class="lines-btn active" aria-pressed="true" title="Show or hide the analysis lines">Lines</button>
+            <button type="button" id="coinsBtn" class="ghost" aria-controls="coinPanel" aria-expanded="false">Change coin</button>
             <span id="chartSig" class="muted">4h · live</span>
+            <div class="chart-tools">
+              <div class="tf" id="tfBox">
+                <button type="button" data-tf="1m">1m</button>
+                <button type="button" data-tf="5m">5m</button>
+                <button type="button" data-tf="15m">15m</button>
+                <button type="button" data-tf="1h">1h</button>
+                <button type="button" data-tf="2h">2h</button>
+                <button type="button" data-tf="4h" class="active">4h</button>
+              </div>
+              <button type="button" id="linesBtn" class="lines-btn active" aria-pressed="true" title="Show or hide the analysis lines">Lines</button>
+            </div>
           </div>
           <div class="chart-stage">
             <div class="chart-plot">
@@ -118,26 +128,16 @@
             <span class="lg-inside">2 Inside bar</span>
             <span class="lg-pat">3 Breakout close</span>
             <span class="lg-zone">4 Retest zone</span>
-            <span class="lg-note">Long / Short min to max: the close a breakout needs, 0.05% to 0.25% past the mother edge</span>
+            <span class="lg-note">× = that step did not pass</span>
           </div>
           <aside id="chartPlan" class="chart-plan" aria-live="polite"></aside>
           <div id="levels" class="levels"></div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead id="sigHead">
-              <tr>
-                <th>Pair</th>
-                <th>24h</th>
-                <th>4H signal</th>
-                <th>2H analysis</th>
-                <th>Why</th>
-              </tr>
-            </thead>
-            <tbody id="rows"></tbody>
-          </table>
-        </div>
       </div>
+      <details class="rules">
+        <summary>Trading rules · <span id="sizeRule">$3 · 10x</span></summary>
+        <p class="note" id="liveNote">Orders use closed aligned 4h candles only. The 2h chart runs the same rule on 2h candles as analysis: it never places an order and never uses a 4h plan slot. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
+      </details>
     </section>
 
     <section id="tab-positions" class="panel hidden">
@@ -147,6 +147,11 @@
 
     <section id="tab-history" class="panel hidden">
       <h2>Closed trades</h2>
+      <div class="kpis stats">
+        <div><span>Win rate</span><strong id="wr">—</strong></div>
+        <div><span>Profit factor</span><strong id="pf">—</strong></div>
+        <div><span>Avg R</span><strong id="avgR">—</strong></div>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -173,6 +178,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=96"></script>
+  <script src="/static/app.js?v=97"></script>
 </body>
 </html>
