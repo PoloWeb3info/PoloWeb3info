@@ -4,8 +4,20 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any
+
+# Repo checkout uses the parent package. A published copy of this folder
+# carries its own futures_ai_bot tree next to app.py.
+_HERE = Path(__file__).resolve().parent
+_REPO_ROOT = _HERE.parent.parent
+if (_REPO_ROOT / "pyproject.toml").is_file() and (_REPO_ROOT / "futures_ai_bot").is_dir():
+    _IMPORT_ROOT = str(_REPO_ROOT)
+else:
+    _IMPORT_ROOT = str(_HERE)
+if _IMPORT_ROOT not in sys.path:
+    sys.path.insert(0, _IMPORT_ROOT)
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
