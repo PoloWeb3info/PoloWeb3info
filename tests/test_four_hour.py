@@ -221,23 +221,32 @@ def test_day_volume_is_not_refetched_every_scan():
 
         def klines(self, symbol, interval, limit=250, max_age=None):
             self.limits.append(limit)
-            now = aligned_now()
+            end = aligned_now() if limit >= 1500 else aligned_now() + 60
             rows = []
-            start = now - 1440 * 60
-            for i in range(1440):
+            start = end - 1440 * 60
+            count = 1440 if limit >= 1500 else limit
+            if limit < 1500:
+                start = end - count * 60
+            for i in range(count):
                 rows.append({"time": start + i * 60, "open": 100, "high": 100, "low": 100, "close": 100, "quote_volume": 20000})
             return rows
 
     engine = Engine.__new__(Engine)
     engine.api = Api()
     engine._day_volume = {}
+    engine._day_bars = {}
     engine._day_lock = __import__("threading").Lock()
+    engine._seed_bucket = 0
+    engine._seed_used = 0
     now = aligned_now()
     first = engine._cached_day_volume("BTCUSDT", now + 10)
     second = engine._cached_day_volume("BTCUSDT", now + 40)
     assert first >= 20_000_000
     assert second == first
     assert engine.api.limits == [1500]
+    rolled = engine._cached_day_volume("BTCUSDT", now + 70)
+    assert rolled is not None
+    assert engine.api.limits[-1] == 5
     short = engine._retest_minutes("BTCUSDT")
     assert engine.api.limits[-1] == 40
     assert short
@@ -272,7 +281,10 @@ def test_scan_gap_wick_cancels_after_price_returns(tmp_path, monkeypatch):
     engine.api = Api()
     engine.last_error = ""
     engine._day_volume = {}
+    engine._day_bars = {}
     engine._day_lock = __import__("threading").Lock()
+    engine._seed_bucket = 0
+    engine._seed_used = 0
     engine._review_four_hour()
     assert book.pending_setups() == {}
 

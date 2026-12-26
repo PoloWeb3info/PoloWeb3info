@@ -13,6 +13,8 @@ from trend_bot.binance import BinancePublic
 # Live universe stays the current movers board. Research used a fixed pair basket.
 MOVERS_PER_SIDE = 50
 DAY_KLINE_LIMIT = 1500
+DAY_ROLL_LIMIT = 5
+DAY_SEED_PER_MINUTE = 4
 RETEST_KLINE_LIMIT = 40
 from trend_bot.four_hour import (
     breakout,
@@ -217,7 +219,10 @@ class Engine:
         self.auto_trade = bool(saved_auto) if saved_auto is not None else False
         self.started_at = int(time.time())
         self._day_volume: dict[str, tuple[int, float | None]] = {}
+        self._day_bars: dict[str, list[tuple[int, float]]] = {}
         self._day_lock = threading.Lock()
+        self._seed_bucket = 0
+        self._seed_used = 0
         self._sync_at = 0.0
         self._marks_at = 0.0
         self._chart_cache: dict[tuple[str, str], dict] = {}
@@ -502,16 +507,65 @@ class Engine:
         """Short window for breach and target checks. This is not the 24h volume pull."""
         return self.api.klines(symbol, "1m", RETEST_KLINE_LIMIT, max_age=5)
 
+    def _closed_minutes(self, bars: list[dict], now: int) -> list[tuple[int, float]]:
+        rows = []
+        for bar in bars or []:
+            stamp = int(bar.get("time") or 0)
+            quote = bar.get("quote_volume")
+            if stamp <= 0 or stamp % 60 or stamp + 60 > now or quote is None:
+                continue
+            rows.append((stamp, float(quote)))
+        rows.sort()
+        return rows
+
+    def _window_volume(self, rows: list[tuple[int, float]], now: int) -> float | None:
+        if len(rows) < 1440:
+            return None
+        window = rows[-1440:]
+        expected = now - (now % 60) - 60
+        if window[-1][0] != expected:
+            return None
+        if window[-1][0] - window[0][0] != 1439 * 60:
+            return None
+        return sum(quote for _, quote in window)
+
     def _cached_day_volume(self, symbol: str, now: int) -> float | None:
-        """Prior 1,440 closed minutes, refreshed at most once per closed minute."""
+        """Seed the prior day once, then roll forward with a few new minutes."""
         bucket = now - (now % 60)
         with self._day_lock:
             hit = self._day_volume.get(symbol)
             if hit and hit[0] == bucket:
                 return hit[1]
-        bars = self.api.klines(symbol, "1m", DAY_KLINE_LIMIT, max_age=55)
-        volume = prior_quote_volume(bars, now)
+            rows = list(self._day_bars.get(symbol) or [])
+        expected = bucket - 60
+        if rows and rows[-1][0] == expected - 60:
+            fresh = self._closed_minutes(self.api.klines(symbol, "1m", DAY_ROLL_LIMIT, max_age=5), now)
+            known = {stamp for stamp, _ in rows}
+            for stamp, quote in fresh:
+                if stamp not in known and stamp > rows[-1][0]:
+                    rows.append((stamp, quote))
+            rows = rows[-1440:]
+            volume = self._window_volume(rows, now)
+            if volume is not None:
+                with self._day_lock:
+                    self._day_bars[symbol] = rows
+                    self._day_volume[symbol] = (bucket, volume)
+                return volume
         with self._day_lock:
+            if self._seed_bucket != bucket:
+                self._seed_bucket = bucket
+                self._seed_used = 0
+            if self._seed_used >= DAY_SEED_PER_MINUTE:
+                return None
+            self._seed_used += 1
+        bars = self.api.klines(symbol, "1m", DAY_KLINE_LIMIT, max_age=55)
+        rows = self._closed_minutes(bars, now)[-1440:]
+        volume = self._window_volume(rows, now)
+        if volume is None:
+            volume = prior_quote_volume(bars, now)
+        with self._day_lock:
+            if volume is not None:
+                self._day_bars[symbol] = rows
             self._day_volume[symbol] = (bucket, volume)
         return volume
 
