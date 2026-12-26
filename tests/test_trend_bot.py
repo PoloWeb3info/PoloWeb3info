@@ -1320,6 +1320,8 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "rejection" not in script
     assert "no rejection yet" not in script
     assert "no 4h breakout" in script
+    assert "Rejection / confirmation" not in page
+    assert "Inside-bar breakout" in page
     assert "reject · " in script
     assert 'mark.text !== "H"' in script
     assert "Day high" not in script
