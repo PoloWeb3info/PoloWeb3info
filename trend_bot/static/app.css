@@ -148,7 +148,7 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .chart-head { align-items: center; }
 .chart-head .pair { font-size: 15px; }
 .chart-card { overflow: hidden; }
-#chart { height: 520px; }
+#chart { height: 560px; }
 .chart-stage {
   display: block;
   padding: 0 8px;
@@ -158,7 +158,7 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .zone-band {
   position: absolute;
   left: 0;
-  right: 56px;
+  right: 72px;
   background: rgba(125, 211, 252, 0.16);
   border-top: 1px solid rgba(125, 211, 252, 0.85);
   border-bottom: 1px solid rgba(125, 211, 252, 0.85);
@@ -178,6 +178,28 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
   background: rgba(240, 193, 75, 0.14);
   border-top-color: rgba(240, 193, 75, 0.9);
   border-bottom-color: rgba(240, 193, 75, 0.9);
+}
+.analysis-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  overflow: hidden;
+}
+.analysis-mark {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1.5px solid currentColor;
+  border-radius: 999px;
+  background: rgba(8, 14, 26, 0.94);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 15px;
+  text-align: center;
+  white-space: nowrap;
 }
 .lg-zone { color: #7dd3fc; }
 .lg-inside { color: #7dd3fc; }
@@ -344,15 +366,14 @@ td.short, td.long { font-variant-numeric: tabular-nums; }
 #tab-positions h2 { margin: 0 0 12px; font-size: 18px; }
 @media (max-width: 960px) {
   .split { grid-template-columns: 1fr; }
-  #chart { height: 400px; }
-  .zone-band { right: 48px; }
+  #chart { height: 480px; }
+  .zone-band { right: 62px; }
   .plan-steps { grid-template-columns: 1fr 1fr; }
   .pending-panel:not(.is-empty) .pending-table { display: none; }
   .pending-panel:not(.is-empty) .pending-cards { display: grid; }
   .panel { padding: 12px 12px 24px; }
   .top, .tabs { padding-left: 12px; padding-right: 12px; }
   .note { padding: 0 12px; }
-}
   .pos-head { display: none; }
   .pos-row {
     grid-template-columns: 1fr 1fr;
@@ -361,4 +382,9 @@ td.short, td.long { font-variant-numeric: tabular-nums; }
   .pos-id, .pos-pnl-wrap, .pos-row button { grid-column: 1 / -1; }
   .pos-cell span, .pos-pnl-wrap span { display: block; }
   .pos-row button { justify-self: start; }
+}
+@media (max-width: 520px) {
+  #chart { height: 440px; }
+  .plan-steps { grid-template-columns: 1fr; }
+  .pending-head { flex-wrap: wrap; }
 }

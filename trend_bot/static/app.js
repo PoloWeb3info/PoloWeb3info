@@ -3,6 +3,8 @@ let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
 let chart, candleSeries, trendSeries, priceLines = [];
 let lastZone = null;
+let lastMarks = [];
+let lastMarkLines = [];
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
@@ -161,6 +163,7 @@ function sizeChart() {
   const box = $("chart");
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
   drawZoneBand(lastZone);
+  scheduleMarkPaint();
 }
 
 function ensureChart() {
@@ -172,7 +175,7 @@ function ensureChart() {
     layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
     grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
     rightPriceScale: { borderColor: "#243049", autoScale: true },
-    timeScale: { borderColor: "#243049", rightOffset: 8 },
+    timeScale: { borderColor: "#243049", rightOffset: 10 },
   });
   candleSeries = chart.addCandlestickSeries({
     upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
@@ -186,8 +189,11 @@ function ensureChart() {
     priceLineVisible: false,
     lastValueVisible: false,
   });
-  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.12, bottom: 0.1 } });
-  chart.timeScale().subscribeVisibleLogicalRangeChange(() => drawZoneBand(lastZone));
+  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 }, minimumWidth: 64 });
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+    drawZoneBand(lastZone);
+    scheduleMarkPaint();
+  });
 }
 
 function signalMarkerTime(bars, pos) {
@@ -370,6 +376,62 @@ function pendingForChart(symbol, chartPending) {
   return rows.find((row) => row && row.symbol === symbol && Number(row.zone_low) > 0 && Number(row.zone_high) >= Number(row.zone_low)) || null;
 }
 
+function clearAnalysisMarks() {
+  lastMarks = [];
+  lastMarkLines = [];
+  const box = $("analysisMarks");
+  if (box) box.innerHTML = "";
+}
+
+function paintAnalysisMarks() {
+  const box = $("analysisMarks");
+  if (!box || !chart || !candleSeries) return;
+  box.innerHTML = "";
+  if (!lastMarks.length) return;
+  const height = $("chart").clientHeight || 420;
+  const width = $("chart").clientWidth || 320;
+  const placed = [];
+  const lineYs = lastMarkLines
+    .map((price) => candleSeries.priceToCoordinate(Number(price)))
+    .filter((value) => value != null);
+  lastMarks.forEach((mark) => {
+    const x = chart.timeScale().timeToCoordinate(mark.time);
+    const anchor = candleSeries.priceToCoordinate(mark.price);
+    if (x == null || anchor == null || x < 10 || x > width - 68) return;
+    let y = anchor + (mark.side === "above" ? -20 : 20);
+    const nearby = lineYs.filter((lineY) => Math.abs(lineY - anchor) < 42);
+    if (nearby.length) {
+      y = mark.side === "above" ? Math.min(y, Math.min(...nearby) - 18) : Math.max(y, Math.max(...nearby) + 18);
+    }
+    for (let step = 0; step < 3; step += 1) {
+      const hitMark = placed.find((other) => Math.abs(other.x - x) < 22 && Math.abs(other.y - y) < 18);
+      if (!hitMark) break;
+      y += mark.side === "above" ? -16 : 16;
+    }
+    y = Math.max(12, Math.min(height - 18, y));
+    placed.push({ x, y });
+    const el = document.createElement("span");
+    el.className = "analysis-mark" + (mark.kind ? " " + mark.kind : "");
+    el.textContent = mark.text;
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+    el.style.color = mark.color;
+    box.appendChild(el);
+  });
+}
+
+function scheduleMarkPaint() {
+  paintAnalysisMarks();
+  requestAnimationFrame(() => {
+    paintAnalysisMarks();
+    requestAnimationFrame(paintAnalysisMarks);
+  });
+  clearTimeout(scheduleMarkPaint.timer);
+  clearTimeout(scheduleMarkPaint.later);
+  scheduleMarkPaint.timer = setTimeout(paintAnalysisMarks, 80);
+  scheduleMarkPaint.later = setTimeout(paintAnalysisMarks, 240);
+}
+
 function drawZoneBand(zone) {
   lastZone = zone || null;
   const band = $("zoneBand");
@@ -416,35 +478,46 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
   drawZoneBand(zone);
   // Stop and target stay in the side panel. The chart keeps the 4h candles, mother levels, and retest zone.
-  const markers = [];
-  const place = (stamp, text, color, position) => {
+  candleSeries.setMarkers([]);
+  lastMarkLines = [price, mother && mother.high, mother && mother.low, zone && zone.zone_low, zone && zone.zone_high]
+    .filter((value) => Number(value) > 0)
+    .map((value) => Number(value));
+  lastMarks = [];
+  const place = (stamp, text, color, side, price, kind) => {
     const bar = analysisBar(bars, Number(stamp || 0), viewTf || timeframe);
     if (!bar) return;
-    markers.push({ time: bar.time, position, color, shape: "circle", text });
+    lastMarks.push({ time: bar.time, text, color, side, price, kind: kind || "" });
   };
-  if (sig && sig.mother_time) place(sig.mother_time, "1", "#f0c14b", "aboveBar");
+  if (sig && sig.mother_time) {
+    const motherBar = analysisBar(bars, Number(sig.mother_time), viewTf || timeframe);
+    place(sig.mother_time, "1", "#f0c14b", "above", motherBar ? motherBar.high : (mother && mother.high));
+  }
   if (sig && sig.inside_time) {
     const insidePass = stepState(sig, ov, 2) === "PASS";
-    place(sig.inside_time, insidePass ? "2" : "2×", insidePass ? "#7dd3fc" : "#94a3b8", "belowBar");
+    const insideBar = analysisBar(bars, Number(sig.inside_time), viewTf || timeframe);
+    place(sig.inside_time, insidePass ? "2" : "2×", insidePass ? "#7dd3fc" : "#94a3b8", "below", insideBar ? insideBar.low : (mother && mother.low));
   }
   if (sig && sig.breakout_time) {
     const breakPass = stepState(sig, ov, 3) === "PASS";
-    place(sig.breakout_time, breakPass ? "3" : "3×", breakPass ? "#3dd68c" : "#94a3b8", "aboveBar");
+    const breakBar = analysisBar(bars, Number(sig.breakout_time), viewTf || timeframe);
+    place(sig.breakout_time, breakPass ? "3" : "3×", breakPass ? "#3dd68c" : "#94a3b8", "above", breakBar ? breakBar.high : price);
   }
   if (pos && (pos.side === "LONG" || pos.side === "SHORT")) {
     const time = signalMarkerTime(bars || [], pos);
-    if (time) {
-      markers.push({
+    const fillBar = (bars || []).find((bar) => bar.time === time) || (bars || [])[bars.length - 1];
+    if (time && fillBar) {
+      lastMarks.push({
         time,
-        position: pos.side === "LONG" ? "belowBar" : "aboveBar",
-        color: pos.side === "LONG" ? "#3dd68c" : "#ff6b7a",
-        shape: pos.side === "LONG" ? "arrowUp" : "arrowDown",
         text: "Fill",
+        color: pos.side === "LONG" ? "#3dd68c" : "#ff6b7a",
+        side: pos.side === "LONG" ? "below" : "above",
+        price: pos.side === "LONG" ? fillBar.low : fillBar.high,
+        kind: "fill",
       });
     }
   }
-  markers.sort((a, b) => a.time - b.time);
-  candleSeries.setMarkers(markers);
+  lastMarks.sort((a, b) => a.time - b.time);
+  scheduleMarkPaint();
 }
 
 async function loadChart(symbol, fit) {
@@ -472,8 +545,10 @@ async function loadChart(symbol, fit) {
     if (trendSeries) trendSeries.setData([]);
     clearPriceLines();
     drawZoneBand(null);
+    clearAnalysisMarks();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
+    $("chartPlan").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
   try {
     const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
@@ -500,16 +575,18 @@ async function loadChart(symbol, fit) {
       const narrow = window.innerWidth < 760;
       const shown = viewTf === "4h" ? (narrow ? 22 : 42) : (narrow ? 36 : 64);
       if (bars.length > shown) {
-        scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + 4 });
+        scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + 8 });
       } else {
         scale.fitContent();
       }
       chartFitted = viewKey;
     }
+    scheduleMarkPaint();
   } catch (err) {
     if (String($("levels").textContent || "").indexOf("Loading") === 0) {
       $("chartSig").textContent = "Chart read failed";
       $("levels").textContent = "Chart read failed. The next refresh will try again.";
+      $("chartPlan").textContent = "Chart read failed. The next refresh will try again.";
     }
   } finally {
     chartBusy = false;
