@@ -40,8 +40,9 @@ class Api:
             return self.two
         if interval == "4h":
             return self.four
-        end = NOW + 3600
-        return [candle(end - (limit - i) * 60, self.price, self.price, self.price, self.price, 20_000) for i in range(limit)]
+        now = int(getattr(self, "now", NOW + 90))
+        stamp = now - now % 60
+        return [candle(stamp - (limit - 1 - i) * 60, self.price, self.price, self.price, self.price, 20_000) for i in range(limit)]
 
     def last_price(self, symbol):
         return self.price
@@ -82,10 +83,11 @@ class FakeClient:
         fill = float(self.api.price)
         self.orders.append({"symbol": symbol, "side": side, "qty": quantity, "price": price, "fill": fill})
         amt = float(quantity) if side == "BUY" else -float(quantity)
-        self.positions_ = [{
+        self.positions_ = [row for row in self.positions_ if row["symbol"] != symbol]
+        self.positions_.append({
             "symbol": symbol, "positionAmt": str(amt), "entryPrice": str(fill), "markPrice": str(fill),
             "unRealizedProfit": "0", "leverage": "10", "notional": str(abs(amt) * fill),
-        }]
+        })
         return {"executedQty": quantity, "avgPrice": str(fill), "cumQuote": str(float(quantity) * fill)}
 
     def close_protect(self, symbol, side, stop, kind):
@@ -102,6 +104,7 @@ def make_engine(tmp_path, monkeypatch, api, trade=False, now=NOW + 90):
     monkeypatch.setattr("trend_bot.live.time.time", lambda: clock["now"])
     engine = Engine(tmp_path)
     engine.api = api
+    api.now = now
     engine.started_at = NOW - 600
     engine.two_hour = TwoHourWatch(api, engine.started_at)
     engine.two_hour.limits = engine.book.two_hour_limits()
@@ -123,6 +126,7 @@ def make_engine(tmp_path, monkeypatch, api, trade=False, now=NOW + 90):
 
 def arm(engine, clock, price):
     engine.api.price = price
+    engine.api.now = clock["now"]
     engine.two_hour.step([("BTCUSDT", price)], clock["now"], clock["now"])
     engine._scan()
 
@@ -145,7 +149,7 @@ def test_two_hour_long_and_short_fill_with_stop_and_target(tmp_path, monkeypatch
         pending = engine.book.pending_setups()["BTCUSDT"]
         assert pending["pattern_tf"] == "2h" and pending["side"] == side
         assert client.orders == []
-        clock["now"] = NOW + 90
+        clock["now"] = NOW + 62
         arm(engine, clock, price)
         opened = engine.book.snapshot()["open"][0]
         assert opened["side"] == side and opened["pattern_tf"] == "2h"
@@ -178,7 +182,7 @@ def test_eight_trade_cap_blocks_a_ninth_two_hour_entry(tmp_path, monkeypatch):
     ]
     clock["now"] = NOW + 10
     arm(engine, clock, 100.1)
-    clock["now"] = NOW + 90
+    clock["now"] = NOW + 62
     arm(engine, clock, 100.1)
     assert client.orders == []
     assert len(engine.book.snapshot()["open"]) == 8
@@ -260,7 +264,7 @@ def test_pending_two_hour_cancels_at_two_r_and_fill_stays_four_r(tmp_path, monke
     engine, clock, client = make_engine(tmp_path / "fill", monkeypatch, Api(), trade=True)
     clock["now"] = NOW + 10
     arm(engine, clock, 100.1)
-    clock["now"] = NOW + 90
+    clock["now"] = NOW + 62
     arm(engine, clock, 100.1)
     opened = engine.book.snapshot()["open"][0]
     risk = abs(opened["entry"] - opened["stop"])
@@ -276,3 +280,128 @@ def test_four_hour_pending_target_stays_four_r(tmp_path, monkeypatch):
     level, stop = float(pending["level"]), float(pending["stop"])
     assert pending["pattern_tf"] == "4h"
     assert abs(float(pending["take"]) - (level + 4 * abs(level - stop))) < 1e-9
+
+
+def test_entry_waits_for_the_minute_and_does_not_fill_mid_minute(tmp_path, monkeypatch, caplog):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    clock["now"] = NOW + 90
+    arm(engine, clock, 100.1)
+    assert client.orders == []
+    assert "BTCUSDT" in engine.book.pending_setups()
+    clock["now"] = NOW + 122
+    arm(engine, clock, 100.1)
+    assert len(client.orders) == 1
+
+
+def test_late_tick_skips_the_minute(tmp_path, monkeypatch, caplog):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    clock["now"] = NOW + 68
+    with caplog.at_level("WARNING"):
+        arm(engine, clock, 100.1)
+    assert client.orders == []
+    assert "late scan" in caplog.text
+    clock["now"] = NOW + 122
+    arm(engine, clock, 100.1)
+    assert len(client.orders) == 1
+
+
+def test_clock_drift_skips_the_minute(tmp_path, monkeypatch, caplog):
+    api = Api()
+    api.server_time = lambda: api.now + 5
+    engine, clock, client = make_engine(tmp_path, monkeypatch, api, trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    clock["now"] = NOW + 62
+    with caplog.at_level("WARNING"):
+        arm(engine, clock, 100.1)
+    assert client.orders == []
+    assert "clock drift" in caplog.text
+
+
+def test_slipped_fill_outside_the_zone_does_not_enter(tmp_path, monkeypatch):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(price=100.19), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.19)
+    clock["now"] = NOW + 62
+    arm(engine, clock, 100.19)
+    assert client.orders == []
+    assert "BTCUSDT" in engine.book.pending_setups()
+
+
+def test_failed_minute_is_not_retried(tmp_path, monkeypatch):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+
+    def miss(symbol, side, quantity, price):
+        client.orders.append({"symbol": symbol, "side": side, "qty": quantity, "price": price, "fill": 0})
+        return {"executedQty": "0", "avgPrice": "0", "cumQuote": "0"}
+
+    client.limit_ioc = miss
+    clock["now"] = NOW + 62
+    arm(engine, clock, 100.1)
+    assert len(client.orders) == 1
+    clock["now"] = NOW + 64
+    arm(engine, clock, 100.1)
+    assert len(client.orders) == 1
+    assert engine.book.snapshot()["open"] == []
+
+
+def test_partial_fill_keeps_the_filled_quantity(tmp_path, monkeypatch):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    original = client.limit_ioc
+
+    def half(symbol, side, quantity, price):
+        filled = format(float(quantity) / 2, "f")
+        return original(symbol, side, filled, price)
+
+    client.limit_ioc = half
+    clock["now"] = NOW + 62
+    arm(engine, clock, 100.1)
+    opened = engine.book.snapshot()["open"][0]
+    assert 0 < float(opened["qty"]) < 0.3
+    clock["now"] = NOW + 64
+    arm(engine, clock, 100.1)
+    assert len(client.orders) == 1
+
+
+def test_restart_keeps_pending_plan_and_does_not_retry_the_same_minute(tmp_path, monkeypatch):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    clock["now"] = NOW + 68
+    arm(engine, clock, 100.1)
+    assert client.orders == []
+    saved_minute = engine.book.pending_setups()["BTCUSDT"]["entry_minute"]
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True, now=NOW + 68)
+    assert engine.book.pending_setups()["BTCUSDT"]["entry_minute"] == saved_minute
+    clock["now"] = NOW + 68
+    arm(engine, clock, 100.1)
+    assert client.orders == []
+    clock["now"] = NOW + 122
+    arm(engine, clock, 100.1)
+    assert len(client.orders) == 1
+
+
+def test_several_pending_plans_are_checked_inside_the_minute(tmp_path, monkeypatch):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 62
+    symbols = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"]
+    for symbol in symbols:
+        plan = breakout(symbol, series(TWO_HOURS, LONG), NOW, TWO_HOURS)
+        setup = plan.as_setup(30_000_000, "2h")
+        setup["expires_at"] = NOW + 1800
+        engine.book.save_setup(setup)
+    started = __import__("time").perf_counter()
+    engine.api.now = clock["now"]
+    engine._try_two_hour_entries()
+    elapsed = __import__("time").perf_counter() - started
+    assert elapsed < 1
+    assert len(client.orders) == 4
+    assert len(engine.book.snapshot()["open"]) == 4

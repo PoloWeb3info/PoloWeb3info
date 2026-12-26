@@ -50,8 +50,9 @@ class Api:
             return self.two
         if interval == "4h":
             return self.four
-        end = NOW + 60
-        return [candle(end - (limit - i) * 60, 100.1, 100.1, 100.1, 100.1, 20_000) for i in range(limit)]
+        now = int(getattr(self, "now", NOW + 10))
+        stamp = now - now % 60
+        return [candle(stamp - (limit - 1 - i) * 60, 100.1, 100.1, 100.1, 100.1, 20_000) for i in range(limit)]
 
     def top_movers(self, n, min_quote_volume=0):
         return [{"symbol": "BTCUSDT", "price": 100.1, "change_pct": 1, "quote_volume": 30_000_000, "bucket": "GAINER"}]
@@ -238,6 +239,7 @@ def test_two_hour_breakout_creates_no_plan_slot_or_order(tmp_path, monkeypatch):
     before = json.loads((tmp_path / "live.json").read_text())
     for second in range(10, 200, 10):
         clock["now"] = NOW + second
+        engine.api.now = clock["now"]
         engine._scan()
         engine.two_hour.step([("BTCUSDT", 100.1)], clock["now"], clock["now"])
     assert engine.two_hour.reads["BTCUSDT"]["state"] == "retest"
@@ -263,6 +265,7 @@ def test_both_frames_together_issue_and_order_only_the_four_hour_plan(tmp_path, 
     engine.auto_trade = True
     for second in range(10, 200, 10):
         clock["now"] = NOW + second
+        engine.api.now = clock["now"]
         engine._scan()
         engine.two_hour.step([("BTCUSDT", 100.1)], clock["now"], clock["now"])
     assert engine.two_hour.reads["BTCUSDT"]["state"] == "retest"

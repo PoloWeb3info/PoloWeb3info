@@ -837,15 +837,15 @@ def test_zone_fill_close_failure_is_reported(tmp_path):
     assert "close failed" in book.last_error
 
 
-def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
-    import time
+def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price(tmp_path, monkeypatch):
     from trend_bot.engine import Engine
     from trend_bot.four_hour import breakout
+    from trend_bot.live import LiveBook
 
-    now = int(time.time())
-    confirmed = now - (now % 14400)
-    if now - confirmed < 120:
-        confirmed -= 14400
+    minute = 1_783_468_800 + 120
+    now = minute + 2
+    monkeypatch.setattr("trend_bot.engine.time.time", lambda: now)
+    confirmed = minute - 120
     hour = 14400
     mother = {"time": confirmed - 3 * hour, "open": 98, "high": 100, "low": 97, "close": 99}
     inside = {"time": confirmed - 2 * hour, "open": 98.5, "high": 99.5, "low": 97.5, "close": 99}
@@ -862,10 +862,9 @@ def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
 
         def klines(self, symbol, interval, limit=250, max_age=None):
             rows = []
-            start = int(time.time()) - 1440 * 60
-            start -= start % 60
-            for i in range(1440):
-                rows.append({"time": start + i * 60, "open": 100.1, "high": 100.1, "low": 100.1, "close": 100.1, "quote_volume": 20000})
+            start = minute - (limit - 1) * 60
+            for i in range(limit):
+                rows.append({"time": start + i * 60, "open": self.price, "high": self.price, "low": self.price, "close": self.price, "quote_volume": 20000})
             return rows
 
     setup = plan.as_setup(20_000_000)
@@ -875,11 +874,15 @@ def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
     engine = Engine.__new__(Engine)
     engine.last_error = ""
     engine.started_at = now - 3600
+    engine.book = LiveBook(tmp_path / "live.json")
     engine._day_volume = {}
     engine._day_bars = {}
     engine._day_lock = __import__("threading").Lock()
     engine._seed_bucket = 0
     engine._seed_used = 0
+    engine._entry_minutes = set()
+    engine._exchange_sample = None
+    engine._pending_entry_minute = 0
 
     class MarkApi(FakeApi):
         def mark_price(self, symbol):
@@ -889,9 +892,13 @@ def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
     assert engine.confirm_zone_entry(setup) is None
 
     engine.api = MarkApi(99.9)
+    engine._entry_minutes.clear()
+    setup.pop("entry_minute", None)
     assert engine.confirm_zone_entry(setup) is None
 
     engine.api = MarkApi(100.1)
+    engine._entry_minutes.clear()
+    setup.pop("entry_minute", None)
     checked = engine.confirm_zone_entry(setup)
     assert checked is not None
     assert checked["entry"] == 100.1
