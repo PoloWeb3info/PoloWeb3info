@@ -18,7 +18,7 @@ SKIP = {
     "EURUSDT",
     "BTCDOMUSDT",
 }
-INTERVAL_SEC = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400}
+INTERVAL_SEC = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400}
 
 
 class BinancePublic:
@@ -32,10 +32,10 @@ class BinancePublic:
     def close(self) -> None:
         self._client.close()
 
-    def _get(self, path: str, params: dict | None = None) -> Any:
+    def _get(self, path: str, params: dict | None = None, tries: int = 4) -> Any:
         delay = 0.8
         last_error: Exception | None = None
-        for _ in range(4):
+        for _ in range(tries):
             r = self._client.get(REST + path, params=params)
             if r.status_code == 429:
                 last_error = httpx.HTTPStatusError(
@@ -129,7 +129,7 @@ class BinancePublic:
             row["bucket"] = "LOSER"
         return gainers + losers
 
-    def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None) -> list[dict]:
+    def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None, tries: int = 4) -> list[dict]:
         ttl = 0.8 if interval == "15m" else 15.0
         if max_age is not None:
             ttl = max_age
@@ -146,6 +146,7 @@ class BinancePublic:
         raw = self._get(
             "/fapi/v1/klines",
             {"symbol": symbol, "interval": interval, "limit": limit},
+            tries,
         )
         bars = []
         for k in raw:

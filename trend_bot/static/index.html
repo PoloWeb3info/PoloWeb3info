@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=33" />
+  <link rel="stylesheet" href="/static/app.css?v=34" />
 </head>
 <body>
   <div id="login" class="login">
@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Closed aligned 4h only. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
+    <p class="note" id="liveNote">Orders use closed aligned 4h candles only. The 2h chart runs the same rule on 2h candles as analysis: it never places an order and never uses a 4h plan slot. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -52,12 +52,14 @@
         <div>
           <strong id="scanMeta">Scanner idle</strong>
           <span class="muted" id="scanCounts"></span>
+          <div class="two-meta" id="twoMeta">2H analysis · no orders</div>
         </div>
         <button id="scanBtn">Scan now</button>
       </div>
       <div class="sig-tabs" id="sigTabs">
         <button type="button" class="sig-tab active" data-filter="all">All <span id="countAll">0</span></button>
         <button type="button" class="sig-tab new" data-filter="new">New <span id="countNew">0</span></button>
+        <button type="button" class="sig-tab two" data-filter="two">2H setups <span id="countTwo">0</span></button>
         <button type="button" class="sig-tab live" data-filter="live">Live Trade <span id="countLive">0</span></button>
         <button type="button" class="sig-tab old" data-filter="old">Old <span id="countOld">0</span></button>
         <button type="button" class="sig-tab closed" data-filter="closed">Closed <span id="countClosed">0</span></button>
@@ -95,6 +97,7 @@
               <button type="button" data-tf="5m">5m</button>
               <button type="button" data-tf="15m">15m</button>
               <button type="button" data-tf="1h">1h</button>
+              <button type="button" data-tf="2h">2h</button>
               <button type="button" data-tf="4h" class="active">4h</button>
             </div>
             <span id="chartSig" class="muted">4h · live</span>
@@ -124,8 +127,8 @@
               <tr>
                 <th>Pair</th>
                 <th>24h</th>
-                <th>Signal</th>
-                <th>R:R</th>
+                <th>4H signal</th>
+                <th>2H analysis</th>
                 <th>Why</th>
               </tr>
             </thead>
@@ -168,6 +171,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=94"></script>
+  <script src="/static/app.js?v=95"></script>
 </body>
 </html>

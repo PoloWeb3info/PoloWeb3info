@@ -93,6 +93,12 @@ function dhakaTime(ts) {
   });
 }
 
+function dhakaClock(ts) {
+  const stamp = Number(ts || 0);
+  if (!stamp) return "—";
+  return new Date(stamp * 1000).toLocaleTimeString("en-GB", { timeZone: "Asia/Dhaka", hour12: false, hour: "2-digit", minute: "2-digit" });
+}
+
 function dhakaLabel(ts) {
   const text = dhakaTime(ts);
   return text === "—" ? text : text + " Dhaka";
@@ -134,7 +140,7 @@ function setSignalHead(live) {
   if (table) table.classList.toggle("live-table", live);
   head.innerHTML = live
     ? "<tr><th>Pair</th><th>Side</th><th>Entry</th><th>Mark</th><th>SL</th><th>TP</th><th>PnL</th><th>Scan now</th></tr>"
-    : "<tr><th>Pair</th><th>24h</th><th>Signal</th><th>R:R</th><th>Why</th></tr>";
+    : "<tr><th>Pair</th><th>24h</th><th>4H signal</th><th>2H analysis</th><th>Why</th></tr>";
 }
 
 function changeClass(pct) {
@@ -245,6 +251,23 @@ function stepState(sig, overlays, n) {
   return planState(step);
 }
 
+function analysisFrame(viewTf) {
+  return viewTf === "2h" ? "2h" : "4h";
+}
+
+function frameSeconds(viewTf) {
+  return analysisFrame(viewTf) === "2h" ? 7200 : 14400;
+}
+
+function isTwoHour(sig) {
+  return Boolean(sig && sig.analysis_tf === "2h");
+}
+
+function twoHourClass(row) {
+  if (!row || !row.active) return "wait";
+  return row.setup_side ? sideClass(row.setup_side) : "ready";
+}
+
 function barAtOrBefore(bars, stamp) {
   let found = null;
   (bars || []).forEach((bar) => {
@@ -255,12 +278,12 @@ function barAtOrBefore(bars, stamp) {
 
 function analysisBar(bars, stamp, viewTf) {
   if (!stamp) return null;
-  if (viewTf === "4h") return (bars || []).find((bar) => Number(bar.time) === Number(stamp)) || null;
+  if (viewTf === analysisFrame(viewTf)) return (bars || []).find((bar) => Number(bar.time) === Number(stamp)) || null;
   return barAtOrBefore(bars, stamp);
 }
 
 function motherLevels(sig, overlays, bars, viewTf) {
-  const mother = viewTf === "4h" ? analysisBar(bars, Number(sig && sig.mother_time || 0), "4h") : null;
+  const mother = viewTf === analysisFrame(viewTf) ? analysisBar(bars, Number(sig && sig.mother_time || 0), viewTf) : null;
   if (mother) return { high: Number(mother.high), low: Number(mother.low) };
   const highNote = String((sig && sig.resistance_note) || (overlays && overlays.resistance_note) || "");
   const lowNote = String((sig && sig.support_note) || (overlays && overlays.support_note) || "");
@@ -279,10 +302,10 @@ function analysisZone(sig, overlays, bars, viewTf, pending) {
       side: pending.side || "",
     };
   }
-  if (viewTf !== "4h" || stepState(sig, overlays, 3) !== "PASS") return null;
-  const mother = analysisBar(bars, Number(sig && sig.mother_time || 0), "4h");
-  const inside = analysisBar(bars, Number(sig && sig.inside_time || 0), "4h");
-  const brk = analysisBar(bars, Number(sig && sig.breakout_time || 0), "4h");
+  if (viewTf !== analysisFrame(viewTf) || stepState(sig, overlays, 3) !== "PASS") return null;
+  const mother = analysisBar(bars, Number(sig && sig.mother_time || 0), viewTf);
+  const inside = analysisBar(bars, Number(sig && sig.inside_time || 0), viewTf);
+  const brk = analysisBar(bars, Number(sig && sig.breakout_time || 0), viewTf);
   if (!mother || !inside || !brk) return null;
   if (!(Number(inside.low) > Number(mother.low) && Number(inside.high) < Number(mother.high))) return null;
   const close = Number(brk.close);
@@ -295,15 +318,16 @@ function analysisZone(sig, overlays, bars, viewTf, pending) {
   return null;
 }
 
-function retestClock(sig, pending) {
+function retestClock(sig, pending, viewTf) {
   const breakoutTime = Number((pending && pending.pattern_time) || (sig && sig.breakout_time) || 0);
   if (!breakoutTime) return null;
-  const confirmed = breakoutTime + 14400;
+  const confirmed = breakoutTime + frameSeconds(viewTf);
   const expires = pending && Number(pending.expires_at) > 0 ? Number(pending.expires_at) : confirmed + 1800;
   return { confirmed, opens: confirmed + 60, expires };
 }
 
 function planStatus(sig, pending, pos) {
+  if (isTwoHour(sig)) return sig.status_text || "WAIT";
   if (pos) return "Fill · open " + (pos.side || "");
   if (pending && String(pending.status || "") === "EXPIRED") return "Expired · not an open trade";
   if (pending) return "Pending " + (pending.side || "") + " · actionable · not an open trade";
@@ -314,6 +338,7 @@ function planStatus(sig, pending, pos) {
 }
 
 function conciseReason(sig, pending, pos) {
+  if (isTwoHour(sig)) return String(sig.reason || "");
   if (pos) return "Open " + (pos.side || "") + " fill. Stop and target stay on this trade.";
   if (pending && String(pending.status || "") === "EXPIRED") return "Pending retest expired.";
   if (pending) return "Pending " + (pending.side || "") + " retest. Not an open trade.";
@@ -336,7 +361,26 @@ function riskLine(side, entry, stop, take) {
   return `${side || ""} entry ${px(pxEntry)} · stop ${px(pxStop)} · target ${px(pxTake)} · risk ${(risk * 100).toFixed(2)}% · ${multiple.toFixed(2)}R`;
 }
 
-function renderChartPlan(sig, overlays, pending, pos, bars, viewTf) {
+function planTone(sig, pending, pos, status) {
+  if (isTwoHour(sig)) {
+    if (sig.state === "retest") return "fill";
+    if (sig.state === "waiting" || sig.state === "inside_ready") return "pending";
+    return sig.state === "expired" || sig.state === "breached" || sig.state === "target_passed" ? "expired" : "wait";
+  }
+  if (pos) return "fill";
+  if (pending) return pending.status === "EXPIRED" ? "expired" : "pending";
+  if (sig && sig.issue_state === "expired") return "expired";
+  return status === "Not issued" ? "held" : "wait";
+}
+
+function fourHourOrderText(order) {
+  if (!order) return "";
+  return order.kind === "open"
+    ? `Separate 4H trade open: ${order.side || ""}`
+    : `Separate 4H plan pending: ${order.side || ""}`;
+}
+
+function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrder) {
   const box = $("chartPlan");
   if (!box) return;
   const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
@@ -348,14 +392,14 @@ function renderChartPlan(sig, overlays, pending, pos, bars, viewTf) {
   }).join("");
   const mother = motherLevels(sig, overlays, bars, viewTf);
   const zone = analysisZone(sig, overlays, bars, viewTf, pending);
-  const clock = (stepState(sig, overlays, 3) === "PASS" || pending) ? retestClock(sig, pending) : null;
+  const clock = (stepState(sig, overlays, 3) === "PASS" || pending) ? retestClock(sig, pending, viewTf) : null;
   const now = Date.now() / 1000;
   let windowText = "No retest window";
   if (clock) {
     const windowState = now < clock.opens ? "Opens after 60s" : (now >= clock.expires ? "Window closed" : "Window open");
     windowText = `${windowState} · ${dhakaLabel(clock.opens)} to ${dhakaLabel(clock.expires)}`;
   }
-  const zoneKind = zone ? (zone.kind === "pending" ? "Pending zone" : (pending ? "Retest zone" : "Retest zone · not issued")) : "No retest zone";
+  const zoneKind = zone ? (zone.kind === "pending" ? "Pending zone" : (isTwoHour(sig) ? "2H zone · analysis only" : (pending ? "Retest zone" : "Retest zone · not issued"))) : "No retest zone";
   const zoneText = zone ? `${zoneKind} ${px(zone.zone_low)} – ${px(zone.zone_high)}` : zoneKind;
   const motherText = mother ? `Mother high ${px(mother.high)} · low ${px(mother.low)}` : "Mother not read";
   let risk = "";
@@ -364,8 +408,11 @@ function renderChartPlan(sig, overlays, pending, pos, bars, viewTf) {
     risk = `Plan stop ${px(sig.stop)} · plan target ${px(sig.take)} · target resets to 4R from the fill`;
   }
   const status = planStatus(sig, pending, pos);
-  const tone = pos ? "fill" : pending && pending.status !== "EXPIRED" ? "pending" : (sig && (sig.issue_state === "expired" || (pending && pending.status === "EXPIRED")) ? "expired" : (status === "Not issued" ? "held" : "wait"));
-  box.innerHTML = `<div class="plan-top"><span class="plan-chip ${tone}">${escapeHtml(status)}</span><p class="plan-reason">${escapeHtml(conciseReason(sig, pending, pos))}</p></div><div class="plan-steps">${rows}</div><div class="plan-facts"><span>${escapeHtml(motherText)}</span><span>${escapeHtml(zoneText)}</span><span>${escapeHtml(windowText)}</span>${risk ? `<span>${escapeHtml(risk)}</span>` : ""}</div>`;
+  const tone = planTone(sig, pending, pos, status);
+  const frame = analysisFrame(viewTf);
+  const scope = frame === "2h" ? "2H analysis only · no orders" : "4H rule";
+  const orderText = fourHourOrderText(fourHourOrder);
+  box.innerHTML = `<div class="plan-top"><span class="frame-chip f${frame}">${scope}</span><span class="plan-chip ${tone}">${escapeHtml(status)}</span><p class="plan-reason">${escapeHtml(conciseReason(sig, pending, pos))}</p></div><div class="plan-steps">${rows}</div><div class="plan-facts"><span>${escapeHtml(motherText)}</span><span>${escapeHtml(zoneText)}</span><span>${escapeHtml(windowText)}</span>${risk ? `<span>${escapeHtml(risk)}</span>` : ""}${orderText ? `<span class="order-note">${escapeHtml(orderText)}</span>` : ""}</div>`;
 }
 
 function pendingForChart(symbol, chartPending) {
@@ -483,7 +530,7 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   if (trendSeries) trendSeries.setData([]);
   const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
   drawZoneBand(zone);
-  // Stop and target stay in the side panel. The chart keeps the 4h candles, mother levels, and retest zone.
+  // Stop and target stay in the side panel. The chart keeps the candles, mother levels, and retest zone.
   candleSeries.setMarkers([]);
   lastMarkLines = [price, mother && mother.high, mother && mother.low, zone && zone.zone_low, zone && zone.zone_high]
     .filter((value) => Number(value) > 0)
@@ -570,16 +617,16 @@ async function loadChart(symbol, fit) {
     const sig = data.signal || {};
     const pos = data.position;
     const ov = data.overlays || {};
-    const pending = pendingForChart(viewSymbol, data.pending);
-    $("chartSig").textContent = planStatus(sig, pending, pos) + " · " + viewTf;
+    const pending = viewTf === "2h" ? null : pendingForChart(viewSymbol, data.pending);
+    $("chartSig").textContent = analysisFrame(viewTf).toUpperCase() + " " + planStatus(sig, pending, pos) + (viewTf === analysisFrame(viewTf) ? "" : " · " + viewTf + " view");
     $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
-    renderChartPlan(sig, ov, pending, pos, bars, viewTf);
+    renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
     $("levels").textContent = conciseReason(sig, pending, pos);
     if (fit || switched) {
       const scale = chart.timeScale();
       const narrow = window.innerWidth < 760;
-      const shown = viewTf === "4h" ? (narrow ? 22 : 42) : (narrow ? 36 : 64);
+      const shown = viewTf === analysisFrame(viewTf) ? (narrow ? 22 : 42) : (narrow ? 36 : 64);
       if (bars.length > shown) {
         scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + 8 });
       } else {
@@ -679,6 +726,12 @@ function render(state) {
   (state.open || []).forEach((p) => { openBySym[p.symbol] = p; });
   const signalBySym = {};
   (state.signals || []).forEach((s) => { signalBySym[s.symbol] = s; });
+  const twoHour = state.two_hour || {};
+  const twoRows = twoHour.rows || {};
+  $("countTwo").textContent = String(twoHour.active || 0);
+  $("twoMeta").textContent = twoHour.error
+    ? twoHour.error
+    : `2H analysis ${twoHour.covered || 0}/${twoHour.total || 0} coins · next close ${dhakaClock(twoHour.next_close)} Dhaka · no orders`;
   const counts = { all: signals.length, new: 0, live: 0, old: 0, closed: 0 };
   signals.forEach((s) => {
     const kind = signalKind(s, openBySym[s.symbol]);
@@ -689,7 +742,7 @@ function render(state) {
   $("countLive").textContent = String(counts.live);
   $("countOld").textContent = String(counts.old);
   $("countClosed").textContent = String(counts.closed);
-  const visible = signals.filter((s) => signalFilter === "all" || signalKind(s, openBySym[s.symbol]) === signalFilter);
+  const visible = signals.filter((s) => signalFilter === "all" || (signalFilter === "two" && (twoRows[s.symbol] || {}).active) || signalKind(s, openBySym[s.symbol]) === signalFilter);
   const liveView = signalFilter === "live";
   setSignalHead(liveView);
   const symbols = visible.map((s) => s.symbol).join(",") + "|" + signalFilter;
@@ -699,7 +752,7 @@ function render(state) {
     if (!visible.length) {
       const tr = document.createElement("tr");
       tr.className = "empty-row";
-      const label = { new: "No new signal right now.", live: "No live trade.", old: "No old signal.", closed: "No closed signal waiting." }[signalFilter] || "No pair.";
+      const label = { two: "No active 2H setup right now.", new: "No new signal right now.", live: "No live trade.", old: "No old signal.", closed: "No closed signal waiting." }[signalFilter] || "No pair.";
       tr.innerHTML = `<td colspan="${liveView ? 8 : 5}">${label}</td>`;
       rows.appendChild(tr);
     }
@@ -763,12 +816,20 @@ function render(state) {
       typeTag.textContent = { new: "NEW", live: "LIVE", old: "OLD", closed: "CLOSED" }[kind];
       tr.children[2].appendChild(typeTag);
     }
-    const showRr = held ? s.side === held.side && s.rr : s.side !== "WAIT" && s.rr;
-    tr.children[3].textContent = showRr ? "1:" + s.rr : "—";
+    const two = twoRows[s.symbol];
+    tr.children[3].className = "two-cell " + twoHourClass(two);
+    tr.children[3].textContent = two ? two.status_text : "Loading";
+    tr.children[3].title = two ? two.reason : "";
     tr.children[4].className = kind === "old" ? "old-why" : kind === "closed" ? "closed-why" : "";
     tr.children[4].textContent = held
       ? `Open ${held.side} · SL ${px(held.stop)} · TP ${px(held.take)} · ${scanNow(held, s)}`
       : (s.reason || "");
+    if (two && two.active) {
+      const line = document.createElement("div");
+      line.className = "two-why";
+      line.textContent = "2H: " + two.reason;
+      tr.children[4].appendChild(line);
+    }
   });
 
   const box = $("posBox");

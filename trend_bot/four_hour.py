@@ -89,30 +89,30 @@ class Plan:
         }
 
 
-def closed_aligned(bars: list[dict], now: int) -> list[dict]:
-    """Keep exchange-aligned 4h bars whose close is already past."""
+def closed_aligned(bars: list[dict], now: int, step: int = FOUR_HOURS) -> list[dict]:
+    """Keep exchange-aligned bars whose close is already past."""
     out = []
     for bar in bars or []:
         stamp = int(bar.get("time") or 0)
-        if stamp <= 0 or stamp % FOUR_HOURS:
+        if stamp <= 0 or stamp % step:
             continue
-        if stamp + FOUR_HOURS > now:
+        if stamp + step > now:
             continue
         out.append(bar)
     return out
 
 
-def breakout(symbol: str, bars: list[dict], now: int) -> Plan | None:
-    """Same closed 4h inside-bar rule as the tested reference breakout."""
-    closed = closed_aligned(bars, now)
+def breakout(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS) -> Plan | None:
+    """Same closed inside-bar rule as the tested reference breakout. Orders only ever use the 4h step."""
+    closed = closed_aligned(bars, now, step)
     if len(closed) < 3:
         return None
     mother, inside, bar = closed[-3:]
-    confirmed = int(bar["time"]) + FOUR_HOURS
-    if confirmed > now or confirmed % FOUR_HOURS:
+    confirmed = int(bar["time"]) + step
+    if confirmed > now or confirmed % step:
         return None
     # A later close means this confirmation is no longer the live setup bar.
-    if now >= confirmed + FOUR_HOURS:
+    if now >= confirmed + step:
         return None
     if float(inside["low"]) <= float(mother["low"]) or float(inside["high"]) >= float(mother["high"]):
         return None
@@ -141,7 +141,7 @@ def breakout(symbol: str, bars: list[dict], now: int) -> Plan | None:
         stop=stop,
         take=level + TARGET_R * (level - stop),
         rationale=(
-            f"4h inside bar; close through mother {edge}; "
+            f"{step // 3600}h inside bar; close through mother {edge}; "
             "retest between level and close within 30m; fixed stop, 4R from fill"
         ),
     )
@@ -249,6 +249,71 @@ def size_quantity(zone_high: float, step: float, min_qty: float, min_notional: f
     return qty
 
 
+def dhaka_clock(stamp: int) -> str:
+    return datetime.fromtimestamp(int(stamp), DAY_ZONE).strftime("%H:%M")
+
+
+def is_inside(mother: dict, inside: dict) -> bool:
+    return float(inside["low"]) > float(mother["low"]) and float(inside["high"]) < float(mother["high"])
+
+
+def breakout_miss(mother: dict, bar: dict) -> str:
+    """Why a closed candle after an inside bar is not a breakout. Display only."""
+    close, opened = float(bar["close"]), float(bar["open"])
+    if close == opened:
+        return "the next candle closed flat"
+    direction = 1 if close > opened else -1
+    level = float(mother["high" if direction == 1 else "low"])
+    if level <= 0:
+        return "the mother level is not readable"
+    edge = "high" if direction == 1 else "low"
+    through = direction * (close - level) / level
+    if through <= 0:
+        return f"the next candle did not close past the mother {edge}"
+    if through < 0.0005:
+        return f"the close was only {through * 100:.3f}% past the mother {edge}; the minimum is 0.05%"
+    if through > 0.0025:
+        return f"the close was {through * 100:.2f}% past the mother {edge}; the limit is 0.25%"
+    if direction * (opened - level) > 0:
+        return f"the candle already opened past the mother {edge}"
+    if direction * (2 * close - float(bar["high"]) - float(bar["low"])) <= 0:
+        return "the close was in the weak half of its candle"
+    return "the stop distance was outside the allowed range"
+
+
+def setup_view(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS, hold: bool = False) -> dict:
+    """Which candles the rule is looking at and what each step says. `hold` keeps an issued plan's candles."""
+    label = f"{step // 3600}h"
+    closed = closed_aligned(bars, now, step)
+    plan = breakout(symbol, bars, now, step)
+    view = {
+        "plan": plan, "stage": "none", "mother": None, "inside": None, "bar": None,
+        "closed": "PASS" if len(closed) >= 3 else "WAIT", "inside_state": "WAIT", "breakout_state": "WAIT",
+        "reason": f"No {label} inside bar. The last closed candle is not inside the one before it.",
+    }
+    if len(closed) < 3:
+        view["stage"] = "short"
+        view["reason"] = f"Need three closed aligned {label} candles."
+        view["bar"] = closed[-1] if closed else None
+        return view
+    mother, inside, bar = closed[-3:]
+    view.update(mother=mother, inside=inside, bar=bar)
+    if plan or hold:
+        view.update(stage="breakout", inside_state="PASS", breakout_state="PASS", reason=f"{label} breakout confirmed.")
+        return view
+    if is_inside(inside, bar):
+        due = int(bar["time"]) + 2 * step
+        view.update(stage="inside_ready", mother=inside, inside=bar, bar=None, inside_state="PASS")
+        view["reason"] = (
+            f"{label} inside bar ready. It needs a close 0.05% to 0.25% past the mother high or low "
+            f"at {dhaka_clock(due)} Dhaka."
+        )
+    elif is_inside(mother, inside):
+        view.update(stage="failed", inside_state="PASS", breakout_state="FAIL")
+        view["reason"] = f"{label} inside bar found, no valid breakout: {breakout_miss(mother, bar)}."
+    return view
+
+
 def candidate_state(plan: Plan | None, pending: dict | None, now: int, started_at: int) -> str:
     """Issued pending stays a signal. An unissued, expired, or startup-skipped plan does not."""
     if pending:
@@ -270,14 +335,11 @@ def chart_read(
     pending: dict | None,
     started_at: int = 0,
 ) -> dict:
-    closed = closed_aligned(bars, now)
-    plan = breakout(symbol, bars, now)
-    mother = closed[-3] if len(closed) >= 3 else None
-    inside = closed[-2] if len(closed) >= 3 else None
-    last = closed[-1] if closed else None
+    view = setup_view(symbol, bars, now, hold=bool(pending))
+    plan, mother, inside, last = view["plan"], view["mother"], view["inside"], view["bar"]
     state = candidate_state(plan, pending, now, started_at)
     side = "WAIT"
-    reason = "WAIT. No closed 4h inside-bar breakout."
+    reason = "WAIT. " + view["reason"]
     if pending:
         side = str(pending.get("side") or "WAIT")
         reason = str(pending.get("reason") or "Pending 4h retest.")
@@ -287,8 +349,6 @@ def chart_read(
         reason = "WAIT. 4h retest window closed and the candidate was not issued."
     elif state == "unissued":
         reason = "WAIT. 4h candidate is not an issued signal."
-    elif len(closed) < 3:
-        reason = "WAIT. Need three closed aligned 4h candles."
     pending_level = 0.0
     if pending:
         pending_level = float(pending.get("level") or 0)
@@ -298,7 +358,6 @@ def chart_read(
     level = float(pending_level or 0)
     zone_low = float((shown or {}).get("zone_low") or 0)
     zone_high = float((shown or {}).get("zone_high") or 0)
-    formed = bool(plan or pending)
     return {
         "side": side,
         "reason": reason,
@@ -323,9 +382,9 @@ def chart_read(
         "candidate_side": plan.side if plan and not pending else "",
         "issue_state": state,
         "plan_steps": [
-            {"n": 1, "name": "closed 4h", "state": "PASS" if len(closed) >= 3 else "WAIT", "detail": "aligned closed bars only"},
-            {"n": 2, "name": "inside bar", "state": "PASS" if formed else "WAIT", "detail": "strictly inside the mother"},
-            {"n": 3, "name": "breakout close", "state": "PASS" if formed else "WAIT", "detail": "0.05% to 0.25% through the mother edge"},
+            {"n": 1, "name": "closed 4h", "state": view["closed"], "detail": "aligned closed bars only"},
+            {"n": 2, "name": "inside bar", "state": view["inside_state"], "detail": "strictly inside the mother"},
+            {"n": 3, "name": "breakout close", "state": view["breakout_state"], "detail": "0.05% to 0.25% through the mother edge"},
             {"n": 4, "name": "retest", "state": "WAIT", "detail": "in zone after 60s and before 30m"},
         ],
     }

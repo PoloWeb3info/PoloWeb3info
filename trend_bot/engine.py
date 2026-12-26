@@ -26,6 +26,7 @@ from trend_bot.four_hour import (
 )
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook, chart_pending_setup, public_pending_setups
+from trend_bot.two_hour import TwoHourWatch
 
 
 def signal_volume(signal: dict) -> float:
@@ -55,6 +56,7 @@ class Engine:
         rule = self.book.state.get("signal_rule")
         self.auto_trade = bool(saved_auto) and rule == "four_hour_inside"
         self.started_at = int(time.time())
+        self.two_hour = TwoHourWatch(self.api, self.started_at)
         self._day_volume: dict[str, tuple[int, float | None]] = {}
         self._day_bars: dict[str, list[tuple[int, float]]] = {}
         self._day_lock = threading.Lock()
@@ -97,6 +99,8 @@ class Engine:
         self.book.drop_signal_blocks()
         self.thread = threading.Thread(target=self._loop, name="trend-bot", daemon=True)
         self.thread.start()
+        # Its own thread, so a slow 2h read cannot delay the 4h scan or a 4h entry.
+        threading.Thread(target=self._loop_two_hour, name="trend-bot-2h", daemon=True).start()
 
     def stop(self) -> None:
         self.running = False
@@ -112,6 +116,17 @@ class Engine:
                 self.scan()
             except Exception as exc:
                 self.last_error = str(exc)
+            time.sleep(self.scan_sec)
+
+    def _loop_two_hour(self) -> None:
+        while self.running:
+            try:
+                with self.lock:
+                    rows = [(row["symbol"], float(row.get("price") or 0)) for row in self.signals]
+                    scanned_at = self.last_scan_at
+                self.two_hour.step(rows, scanned_at)
+            except Exception as exc:
+                self.two_hour.error = f"2h read failed: {exc}"
             time.sleep(self.scan_sec)
 
     def confirm_zone_entry(self, signal: dict) -> dict | None:
@@ -449,7 +464,7 @@ class Engine:
         self._marks_at = time.time()
 
     def chart(self, symbol: str, interval: str = "4h") -> dict:
-        allowed = {"1m", "5m", "15m", "1h", "4h"}
+        allowed = {"1m", "5m", "15m", "1h", "2h", "4h"}
         interval = interval if interval in allowed else "4h"
         try:
             return self._chart_live(symbol, interval)
@@ -462,6 +477,8 @@ class Engine:
 
     def _chart_live(self, symbol: str, interval: str) -> dict:
         bars = self.api.klines(symbol, interval, 250, max_age=2)
+        if interval == "2h":
+            return self._chart_two_hour(symbol, bars)
         bars_4h = bars if interval == "4h" else self.api.klines(symbol, "4h", 8, max_age=20)
         cached = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
         live_px = float(cached.get("price") or 0)
@@ -518,6 +535,33 @@ class Engine:
         self._chart_cache[(symbol, interval)] = payload
         return payload
 
+    def _chart_two_hour(self, symbol: str, bars: list[dict]) -> dict:
+        """2h view. Any 4h order on this coin is reported beside the read, never as a 2h setup."""
+        now = int(time.time())
+        row = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
+        price = float(row.get("price") or 0) or (float(bars[-1]["close"]) if bars else 0.0)
+        read = self.two_hour.chart(symbol, bars, now, price)
+        pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
+        held = self.book.pending_setups().get(symbol)
+        payload = {
+            "symbol": symbol,
+            "interval": "2h",
+            "bars": bars,
+            "overlays": {},
+            "signal": read,
+            "position": None,
+            "pending": None,
+            "four_hour_order": (
+                {"kind": "open", "side": pos.get("side")} if pos
+                else {"kind": "pending", "side": held.get("side")} if held else None
+            ),
+            "price": price,
+            "analyzed_at": now,
+            "live": True,
+        }
+        self._chart_cache[(symbol, "2h")] = payload
+        return payload
+
     def state(self) -> dict:
         if self.book.ready():
             try:
@@ -562,6 +606,7 @@ class Engine:
             "longs": longs,
             "shorts": shorts,
             "signals": signals,
+            "two_hour": self.two_hour.public(len(signals)),
             **snap,
             "rr_target": 4.0,
             "pending_setups": public_pending_setups(self.book.pending_setups(), signals),

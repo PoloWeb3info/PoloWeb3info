@@ -104,6 +104,8 @@ tr:hover { background: #18233a; }
 .sig-tab.active { color: var(--text); border-color: #3d4d6d; background: #1b2740; }
 .sig-tab.new { color: var(--green); }
 .sig-tab.live { color: #6cb6ff; }
+.sig-tab.two { color: #7dd3fc; }
+.sig-tab.two.active { background: rgba(125, 211, 252, .12); border-color: rgba(125, 211, 252, .45); }
 .sig-tab.old { color: #f0b429; }
 .sig-tab.closed { color: #c4b5fd; }
 .sig-tab.new.active { background: rgba(61, 214, 140, .14); border-color: rgba(61, 214, 140, .45); }
@@ -226,6 +228,12 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 .plan-chip.wait, .plan-chip.held { color: #f0c14b; background: rgba(240, 193, 75, .12); }
 .plan-chip.expired { color: #c9d4ee; background: rgba(148, 163, 184, .14); }
 .plan-chip.pending { color: #7dd3fc; background: rgba(125, 211, 252, .12); }
+.frame-chip { padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line); color: #c9d4ee; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.frame-chip.f2h { border-color: rgba(125, 211, 252, .45); color: #7dd3fc; }
+.plan-facts .order-note { color: #f0c14b; }
+.two-meta { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.two-cell.ready { color: #7dd3fc; }
+.two-why { margin-top: 4px; color: #7dd3fc; font-size: 12px; }
 .plan-chip.fill { color: #3dd68c; background: rgba(61, 214, 140, .12); }
 .chart-plan .plan-reason { margin: 0; color: #e8eefc; font-size: 14px; font-weight: 650; }
 .plan-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
@@ -387,4 +395,11 @@ td.short, td.long { font-variant-numeric: tabular-nums; }
   #chart { height: 440px; }
   .plan-steps { grid-template-columns: 1fr; }
   .pending-head { flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
+  .split table:not(.live-table) tr { display: grid; grid-template-columns: 1.5fr .8fr .8fr 1.2fr; align-items: center; }
+  .split table:not(.live-table) th:nth-child(5) { display: none; }
+  .split table:not(.live-table) td { min-width: 0; border-bottom: 0; overflow-wrap: anywhere; }
+  .split table:not(.live-table) td:nth-child(5), .split table:not(.live-table) td[colspan] { grid-column: 1 / -1; padding-top: 0; }
+  .split table:not(.live-table) tbody tr { border-bottom: 1px solid var(--line); }
 }
