@@ -305,6 +305,11 @@ def test_missing_auto_trade_stays_paused_on_restart(tmp_path):
     assert restored.book.state["signal_rule"] == "four_hour_inside"
 
 
+def test_live_snapshot_reports_four_r(tmp_path):
+    book = LiveBook(tmp_path / "live.json")
+    assert book.snapshot()["rr_target"] == 4.0
+
+
 def test_parity_with_reference_breakout():
     loaded = _reference_breakout()
     assert loaded, "reference bundle is required for parity"

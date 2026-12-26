@@ -880,6 +880,7 @@ class Engine:
             "shorts": shorts,
             "signals": signals,
             **snap,
+            "rr_target": 4.0,
             "pending_setups": public_pending_setups(self.book.pending_setups(), signals),
             "pending_count": len(self.book.pending_setups()),
         }
