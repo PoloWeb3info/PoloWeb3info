@@ -186,7 +186,7 @@ tr:hover { background: #18233a; }
 }
 .chart-head .pair { font-size: 16px; }
 .chart-card { overflow: hidden; }
-#chart { height: clamp(360px, calc(100vh - 500px), 640px); }
+#chart { height: clamp(420px, calc(100vh - 380px), 760px); }
 .chart-stage {
   display: block;
   padding: 0 8px;
@@ -431,7 +431,7 @@ td.short, td.long { font-variant-numeric: tabular-nums; }
   .chart-tools { order: 3; width: 100%; margin: 0; justify-content: space-between; }
   .tf button { padding: 8px; }
   .lines-btn { padding: 7px 10px; }
-  #chart { height: 440px; }
+  #chart { height: clamp(440px, 56svh, 640px); }
   .zone-band { right: 62px; }
   .plan-steps { grid-template-columns: 1fr 1fr; }
   .pending-panel:not(.is-empty) .pending-table { display: none; }
@@ -447,7 +447,11 @@ td.short, td.long { font-variant-numeric: tabular-nums; }
   .pos-row button { justify-self: start; }
 }
 @media (max-width: 520px) {
-  #chart { height: 380px; }
+  #chart { height: clamp(400px, 58svh, 540px); }
   .plan-steps { grid-template-columns: 1fr; }
   .pending-head { flex-wrap: wrap; }
+}
+/* A phone on its side is shorter than the usual minimum, so the chart must still fit one screen. */
+@media (max-width: 960px) and (max-height: 500px) {
+  #chart { height: clamp(260px, 84svh, 420px); }
 }
