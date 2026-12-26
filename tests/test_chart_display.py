@@ -27,6 +27,10 @@ def test_verdict_sits_above_the_candles():
     assert "No entry zone now." in SCRIPT
     assert "function restoreChartView" in SCRIPT
     assert "autoScale: false" in SCRIPT
+    assert "A waiting breakout is not a failed one" in SCRIPT
+    assert 'breakState === "PASS" || breakState === "FAIL"' in SCRIPT
+    assert "start_time" in SCRIPT
+    assert 'name + " entry "' in SCRIPT
 
 
 def test_no_inside_bar_marks_the_last_closed_candle():

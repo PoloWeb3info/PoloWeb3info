@@ -480,8 +480,8 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=106" in page
-    assert "app.css?v=42" in page
+    assert "app.js?v=107" in page
+    assert "app.css?v=43" in page
     assert "renderChartPlan" in script
     assert 'id="chartVerdict"' in page
     assert page.index('id="chartVerdict"') < page.index('id="chart"')
@@ -1320,7 +1320,7 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "zone.zone_high" in script
     assert "pendingForChart(viewSymbol, data.pending)" in script
     assert "Active " in script
-    assert "min left" in script
+    assert "minutes left" in script
     assert "zone-side-label" in css
     assert "Dhaka" in script
     assert "WAIT" in script
@@ -1341,7 +1341,7 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "band.style.height = span + \"px\"" in script
     assert "Math.max(2, span)" not in script
     assert 'insidePass ? "2"' in script
-    assert 'breakPass ? "3"' in script
+    assert 'breakState === "PASS" ? "3" : "3×"' in script
     assert "Mother high" in script
     assert "· low" in script
     assert "reject · " not in script
@@ -1361,5 +1361,5 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=106" in page
-    assert "app.css?v=42" in page
+    assert "app.js?v=107" in page
+    assert "app.css?v=43" in page
