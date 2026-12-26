@@ -237,3 +237,42 @@ def test_two_hour_breakout_uses_saved_rule_values():
     bars = series(TWO_HOURS, LONG)
     assert breakout("BTCUSDT", bars, NOW, TWO_HOURS) is not None
     assert breakout("BTCUSDT", bars, NOW, TWO_HOURS, {"break_max": 0.001}) is None
+
+
+def test_pending_two_hour_cancels_at_two_r_and_fill_stays_four_r(tmp_path, monkeypatch):
+    engine, clock, client = make_engine(tmp_path, monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    pending = engine.book.pending_setups()["BTCUSDT"]
+    level, stop = float(pending["level"]), float(pending["stop"])
+    two_r = level + 2 * abs(level - stop)
+    four_r = level + 4 * abs(level - stop)
+    assert pending["pattern_tf"] == "2h"
+    assert abs(float(pending["take"]) - two_r) < 1e-9
+    assert abs(float(pending["take"]) - four_r) > 1e-6
+    assert engine.book.two_hour_limits()["cancel_r"] == 2.0
+    # Between 2R and 4R the pending plan cancels. A fill would still target 4R.
+    clock["now"] = NOW + 90
+    arm(engine, clock, two_r + 0.01)
+    assert engine.book.pending_setups() == {}
+    assert client.orders == []
+
+    engine, clock, client = make_engine(tmp_path / "fill", monkeypatch, Api(), trade=True)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    clock["now"] = NOW + 90
+    arm(engine, clock, 100.1)
+    opened = engine.book.snapshot()["open"][0]
+    risk = abs(opened["entry"] - opened["stop"])
+    assert abs(abs(opened["take"] - opened["entry"]) / risk - 4) < 0.05
+
+
+def test_four_hour_pending_target_stays_four_r(tmp_path, monkeypatch):
+    api = Api(four=series(FOUR_HOURS, LONG), price=100.1)
+    engine, clock, client = make_engine(tmp_path, monkeypatch, api, trade=False)
+    clock["now"] = NOW + 10
+    arm(engine, clock, 100.1)
+    pending = engine.book.pending_setups()["BTCUSDT"]
+    level, stop = float(pending["level"]), float(pending["stop"])
+    assert pending["pattern_tf"] == "4h"
+    assert abs(float(pending["take"]) - (level + 4 * abs(level - stop))) < 1e-9

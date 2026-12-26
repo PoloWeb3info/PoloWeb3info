@@ -7,6 +7,8 @@ import time
 
 import httpx
 
+from dataclasses import replace
+
 from trend_bot.four_hour import (
     MIN_QUOTE,
     RETEST_DELAY,
@@ -69,6 +71,10 @@ def read_two_hour(
     """One coin's 2h read. `track` is what the watcher has already seen for this plan."""
     view = setup_view(symbol, bars, now, TWO_HOURS, limits=limits)
     plan: Plan | None = view["plan"]
+    if plan is not None:
+        # Same pending cancel distance as a 2H trade. 4H plans are not read here.
+        cancel_r = float((limits or {}).get("cancel_r", 2.0))
+        plan = replace(plan, take=plan.level + plan.sign * cancel_r * abs(plan.level - plan.stop))
     mother, inside, bar = view["mother"], view["inside"], view["bar"]
     state = "inside_ready" if view["stage"] == "inside_ready" else "wait"
     reason = view["reason"]

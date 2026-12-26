@@ -348,6 +348,8 @@ class LiveBook:
             "retest_window": int(saved.get("retest_window", 1800)),
             "min_quote": float(saved.get("min_quote", 20_000_000)),
             "max_issued_per_day": int(saved.get("max_issued_per_day", 2)),
+            # Pending 2H plans cancel at this many R. The fill target stays 4R.
+            "cancel_r": float(saved.get("cancel_r", 2.0)),
         }
 
     def save(self) -> None:

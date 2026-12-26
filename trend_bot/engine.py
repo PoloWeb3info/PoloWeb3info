@@ -413,6 +413,12 @@ class Engine:
             if self.book.issued_two_hour_today(day) >= (2 if self.book.daily_limit_mode() == "shared" else int(limits["max_issued_per_day"])):
                 break
             setup = plan.as_setup(float(volume), "2h")
+            # Research cancels an unfilled 2H plan at 2R. The fill still targets 4R.
+            cancel_r = float(limits["cancel_r"])
+            setup["take"] = plan.level + plan.sign * cancel_r * abs(plan.level - plan.stop)
+            setup["cancel_r"] = cancel_r
+            if isinstance(setup.get("plan"), dict):
+                setup["plan"]["take"] = setup["take"]
             setup["expires_at"] = plan.confirmed + int(limits["retest_window"])
             setup["retest_delay"] = int(limits["retest_delay"])
             if not self.book.record_two_hour_issue(day, setup["setup_key"]):
