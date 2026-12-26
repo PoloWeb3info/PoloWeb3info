@@ -1,11 +1,10 @@
-"""Scan liquid futures and trade chart structure with a candle pattern at the level."""
+"""Scan liquid futures for the closed 4h inside-bar setup."""
 
 from __future__ import annotations
 
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import replace
 from pathlib import Path
 
 from trend_bot.binance import BinancePublic
@@ -27,173 +26,10 @@ from trend_bot.four_hour import (
 )
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook, chart_pending_setup, public_pending_setups
-from trend_bot.strategy import (
-    MAX_SL,
-    MIN_SL,
-    NEAR,
-    WING,
-    _normal_15m_noise,
-    _read,
-    analyze,
-    chart_overlays,
-    entry_zone,
-    price_in_zone,
-    zone_confirm_close,
-    zone_expires_at,
-)
-
-_ENTRY_PATTERNS = (
-    "morning doji star",
-    "evening doji star",
-    "three outside up",
-    "three outside down",
-    "three white soldiers",
-    "three black crows",
-    "head and shoulders bottom",
-    "head and shoulders top",
-    "bearish engulfing",
-    "bullish engulfing",
-    "shooting star",
-    "hammer",
-    "evening star",
-    "morning star",
-    "inside bar break down",
-    "inside bar break up",
-    "bearish liquidity sweep",
-    "bullish liquidity sweep",
-    "double top",
-    "double bottom",
-    "break and retest",
-)
 
 
 def signal_volume(signal: dict) -> float:
     return float(signal.get("quote_volume") or 0)
-
-
-FLIP_WAIT_SEC = 0
-
-
-def should_reverse(held: str | None, signal_side: str | None) -> bool:
-    """True only when the chart signal is the opposite LONG or SHORT. WAIT is not a change."""
-    return held in {"LONG", "SHORT"} and signal_side in {"LONG", "SHORT"} and signal_side != held
-
-
-def should_leave(held: str | None, signal_side: str | None) -> bool:
-    """WAIT does not close an open trade and is not a signal change."""
-    return False
-
-
-def should_close_move(
-    held: str | None,
-    close: float = 0.0,
-    support: float = 0.0,
-    resistance: float = 0.0,
-    broke_low: bool = False,
-    broke_high: bool = False,
-) -> bool:
-    """A close inside the level's noise band is still at the level. A wick alone is not a break."""
-    if held == "LONG":
-        return bool(broke_low or (support and close and close < support * (1 - NEAR)))
-    if held == "SHORT":
-        return bool(broke_high or (resistance and close and close > resistance * (1 + NEAR)))
-    return False
-
-
-def _swing_indexes(bars: list[dict], kind: str) -> list[int]:
-    found = []
-    for i in range(WING, len(bars) - WING):
-        window = bars[i - WING : i + WING + 1]
-        if kind == "low" and float(bars[i]["low"]) == min(float(bar["low"]) for bar in window):
-            found.append(i)
-        if kind == "high" and float(bars[i]["high"]) == max(float(bar["high"]) for bar in window):
-            found.append(i)
-    return found
-
-
-def profit_swing_break(side: str | None, entry: float, opened_at: float, bars_5m: list[dict]) -> bool:
-    """After a closed 5m candle trades into profit, a later closed 5m close through the recent confirmed swing closes the trade."""
-    if side not in {"LONG", "SHORT"} or entry <= 0 or len(bars_5m) < WING * 2 + 3:
-        return False
-    closed = bars_5m[:-1]
-    opened = int(opened_at or 0)
-    in_profit = False
-    for i, bar in enumerate(closed):
-        end = int(bar["time"]) + 300
-        if opened and end <= opened:
-            continue
-        if side == "LONG" and float(bar["high"]) > entry:
-            in_profit = True
-        if side == "SHORT" and float(bar["low"]) < entry:
-            in_profit = True
-        if not in_profit:
-            continue
-        confirmed = closed[: i + 1]
-        if side == "LONG":
-            lows = [idx for idx in _swing_indexes(confirmed, "low") if int(confirmed[idx]["time"]) >= opened - 300]
-            if lows and i > lows[-1] and float(bar["close"]) < float(confirmed[lows[-1]]["low"]):
-                return True
-        else:
-            highs = [idx for idx in _swing_indexes(confirmed, "high") if int(confirmed[idx]["time"]) >= opened - 300]
-            if highs and i > highs[-1] and float(bar["close"]) > float(confirmed[highs[-1]]["high"]):
-                return True
-    return False
-
-
-def close_reason(
-    held: str | None,
-    signal_side: str | None,
-    close: float = 0.0,
-    support: float = 0.0,
-    resistance: float = 0.0,
-    broke_low: bool = False,
-    broke_high: bool = False,
-) -> str:
-    """SIGNAL when the closed read flips. MOVE when the closed candle breaks the level. Empty means stay."""
-    if should_reverse(held, signal_side):
-        return "SIGNAL"
-    if should_close_move(held, close, support, resistance, broke_low, broke_high):
-        return "MOVE"
-    return ""
-
-
-def flip_ready(opposite_since: float, now: float, wait: int = FLIP_WAIT_SEC) -> bool:
-    return opposite_since > 0 and now - opposite_since >= wait
-
-
-def entry_pattern(reason: str) -> str:
-    """Pattern named in the reason that opened the trade."""
-    text = reason or ""
-    for name in _ENTRY_PATTERNS:
-        if name in text:
-            return name
-    return ""
-
-
-def entry_candle(opened_at: float, reason: str) -> tuple[str, int]:
-    """Timeframe and open time of the closed candle that opened the trade."""
-    step = 300 if "· 5m " in (reason or "") else 900
-    opened = int(opened_at or 0)
-    if opened <= 0:
-        return ("5m" if step == 300 else "15m", 0)
-    closed_open = opened - (opened % step) - step
-    return ("5m" if step == 300 else "15m", closed_open)
-
-
-def trend_supports(side: str | None, trend_15m: str | None, trend_1h: str | None) -> bool | None:
-    """True when both timeframes still match the open side. None means the trend is unknown."""
-    if side not in {"LONG", "SHORT"}:
-        return None
-    if trend_15m not in {"UP", "DOWN"} or trend_1h not in {"UP", "DOWN"}:
-        return None
-    want = "UP" if side == "LONG" else "DOWN"
-    return trend_15m == want and trend_1h == want
-
-
-def should_exit_trend(held: str | None, trend_15m: str | None, trend_1h: str | None, stale: bool = False) -> bool:
-    if stale:
-        return False
-    return trend_supports(held, trend_15m, trend_1h) is False
 
 
 class Engine:
@@ -278,131 +114,6 @@ class Engine:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
 
-    def _confirm_candle(self, signal: dict) -> dict | None:
-        tf = str(signal.get("pattern_tf") or "15m")
-        stamp = int(signal.get("pattern_time") or 0)
-        if stamp <= 0:
-            return None
-        bars = self.api.klines(str(signal.get("symbol") or ""), tf, 80, max_age=2)
-        for bar in bars:
-            if int(bar["time"]) == stamp:
-                return bar
-        return None
-
-    def _arm_setup(self, signal: dict) -> None:
-        if self.book.setup_consumed(signal):
-            self.last_error = f"{signal.get('symbol')}: setup already used, waiting for a new confirmation or level"
-            return
-        candle = self._confirm_candle(signal)
-        if not candle:
-            self.last_error = f"{signal.get('symbol')}: confirmation candle missing, setup not armed"
-            return
-        zone = entry_zone(
-            str(signal.get("side") or ""),
-            float(signal.get("support") or 0),
-            float(signal.get("resistance") or 0),
-            float(candle["open"]),
-            float(candle["close"]),
-        )
-        if not zone:
-            return
-        pattern_time = int(signal.get("pattern_time") or 0)
-        pattern_tf = str(signal.get("pattern_tf") or "15m")
-        setup = {
-            "symbol": signal["symbol"],
-            "side": signal["side"],
-            "zone_low": zone[0],
-            "zone_high": zone[1],
-            "support": float(signal.get("support") or 0),
-            "resistance": float(signal.get("resistance") or 0),
-            "stop": float(signal.get("stop") or 0),
-            "take": float(signal.get("take") or 0),
-            "rr": float(signal.get("rr") or 1),
-            "pattern": signal.get("pattern") or "",
-            "pattern_tf": pattern_tf,
-            "pattern_time": pattern_time,
-            "confirm_close_at": zone_confirm_close(pattern_time, pattern_tf),
-            "expires_at": zone_expires_at(pattern_time, pattern_tf),
-            "quote_volume": float(signal.get("quote_volume") or 0),
-            "size_scale": signal.get("size_scale", 1),
-            "reason": signal.get("reason") or "",
-            "created_at": int(time.time()),
-        }
-        self.book.save_setup(setup)
-
-    def _setup_cancel_reason(self, setup: dict, signal: dict | None, now: int) -> str:
-        if now >= int(setup.get("expires_at") or 0):
-            return "expired"
-        if not signal or signal.get("stale"):
-            return "stale setup"
-        side = str(setup.get("side") or "")
-        close_side = str(signal.get("close_side") or "WAIT")
-        if close_side in {"LONG", "SHORT"} and close_side != side:
-            return "opposite closed side"
-        support = float(setup.get("support") or 0)
-        resistance = float(setup.get("resistance") or 0)
-        close = float(signal.get("closed_close") or 0)
-        price = float(signal.get("price") or 0)
-        if side == "LONG":
-            if support and ((close and close < support * (1 - NEAR)) or (price and price < support) or signal.get("broke_low")):
-                return "level break"
-            if signal.get("side") in {"LONG", "SHORT"} and (
-                signal.get("side") != side or int(signal.get("pattern_time") or 0) != int(setup.get("pattern_time") or 0)
-            ):
-                return "changed setup"
-        if side == "SHORT":
-            if resistance and ((close and close > resistance * (1 + NEAR)) or (price and price > resistance) or signal.get("broke_high")):
-                return "level break"
-            if signal.get("side") in {"LONG", "SHORT"} and (
-                signal.get("side") != side or int(signal.get("pattern_time") or 0) != int(setup.get("pattern_time") or 0)
-            ):
-                return "changed setup"
-        return ""
-
-    def _review_setups(self, signals: list[dict], open_side: dict) -> None:
-        by_symbol = {row["symbol"]: row for row in signals}
-        now = int(time.time())
-        for symbol, setup in list(self.book.pending_setups().items()):
-            if symbol in open_side:
-                self.book.drop_setup(symbol)
-                continue
-            if self.book.setup_consumed(setup):
-                self.book.drop_setup(symbol, "setup already used")
-                continue
-            why = self._setup_cancel_reason(setup, by_symbol.get(symbol), now)
-            if why:
-                self.book.drop_setup(symbol, why)
-
-    def _try_zone_entries(self, signals: list[dict]) -> None:
-        by_symbol = {row["symbol"]: row for row in signals}
-        pending = list(self.book.pending_setups().values())
-        pending.sort(key=lambda row: float(row.get("quote_volume") or 0), reverse=True)
-        for setup in pending:
-            symbol = setup["symbol"]
-            signal = by_symbol.get(symbol) or {}
-            if signal.get("stale"):
-                continue
-            price = float(signal.get("price") or 0)
-            volume = float(signal.get("quote_volume") or 0)
-            if volume < 20_000_000:
-                continue
-            if not price_in_zone(price, float(setup["zone_low"]), float(setup["zone_high"])):
-                continue
-            order = {
-                **setup,
-                "entry": price,
-                "price": price,
-                "entry_ok": True,
-                "quote_volume": volume,
-            }
-            try:
-                opened = self.book.open_trade(order)
-            except Exception as exc:
-                self.last_error = str(exc)
-                opened = None
-            if opened:
-                self.book.drop_setup(symbol)
-
     def confirm_zone_entry(self, signal: dict) -> dict | None:
         """Recheck the 4h retest on the executable price. None means do not send the order."""
         plan = plan_from_setup(signal)
@@ -432,54 +143,6 @@ class Engine:
         checked["hard_notional"] = 30
         checked["size_price"] = plan.high
         return checked
-
-    def confirm_entry(self, signal: dict) -> dict | None:
-        """Re-run the chart plan on the current executable price. None means do not send the order."""
-        symbol = str(signal.get("symbol") or "")
-        side = str(signal.get("side") or "")
-        if not symbol or side not in {"LONG", "SHORT"}:
-            return None
-        price = float(self.api.last_price(symbol) or 0)
-        if price <= 0:
-            return None
-        b15 = self.api.klines(symbol, "15m", 250, max_age=2)
-        b1h = self.api.klines(symbol, "1h", 99, max_age=30)
-        b5 = self.api.klines(symbol, "5m", 250, max_age=2)
-        fresh = analyze(symbol, b15, price, b1h, bars_5m=b5)
-        if fresh.side != side or not fresh.entry_ok or fresh.stop <= 0 or fresh.take <= 0:
-            return None
-        level = float(fresh.support or 0) if side == "LONG" else float(fresh.resistance or 0)
-        if side == "LONG" and (level <= 0 or price < level):
-            return None
-        if side == "SHORT" and (level <= 0 or price > level):
-            return None
-        checked = dict(signal)
-        checked.update(fresh.as_dict())
-        checked["entry"] = price
-        checked["price"] = price
-        checked["quote_volume"] = signal.get("quote_volume")
-        checked["size_scale"] = signal.get("size_scale", fresh.size_scale)
-        return checked
-
-    def _analyze_row(self, row: dict) -> dict:
-        sym = row["symbol"]
-        b15 = self.api.klines(sym, "15m", 250, max_age=8)
-        b1h = self.api.klines(sym, "1h", 99, max_age=30)
-        # A closed 5m candle is enough. Do not refetch the forming 5m candle on every scan.
-        b5 = self.api.klines(sym, "5m", 250, max_age=30)
-        sig = analyze(sym, b15, float(row.get("price") or 0), b1h, bars_5m=b5)
-        out = {**row, **sig.as_dict()}
-        view = _read(b15) if len(b15) >= 2 else {}
-        closed = (view.get("closed") or [None])[-1]
-        # The close decision uses the closed 15m candle, even when the entry came from 5m.
-        out["closed_close"] = float(closed["close"]) if closed else 0.0
-        out["broke_low"] = bool(view.get("broke_low"))
-        out["broke_high"] = bool(view.get("broke_high"))
-        if not out.get("pattern_time") and len(b15) >= 2:
-            out["pattern_time"] = int(b15[-2]["time"])
-        out["pattern_tf"] = sig.pattern_tf or "15m"
-        out["close_side"] = sig.close_side or "WAIT"
-        return out
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
         seen = {row["symbol"] for row in uni}
@@ -575,7 +238,7 @@ class Engine:
         now = int(time.time())
         bars = self.api.klines(symbol, "4h", 8, max_age=20)
         pending = self.book.pending_setups().get(symbol) if self.book.ready() else None
-        read = chart_read(symbol, bars, now, float(row.get("price") or 0), pending)
+        read = chart_read(symbol, bars, now, float(row.get("price") or 0), pending, self.started_at)
         plan = breakout(symbol, bars, now)
         volume = None
         if plan or pending:
@@ -593,6 +256,9 @@ class Engine:
         for symbol, setup in list(self.book.pending_setups().items()):
             if symbol in open_syms:
                 self.book.drop_setup(symbol)
+                continue
+            if self.book.setup_consumed(setup):
+                self.book.drop_setup(symbol, "setup already used")
                 continue
             plan = plan_from_setup(setup)
             if plan is None or str(setup.get("pattern_tf") or "") != "4h":
@@ -728,9 +394,26 @@ class Engine:
             self._issue_four_hour(signals)
             self._try_four_hour_entries()
         open_pos = {p["symbol"]: p for p in self.book.snapshot().get("open") or []}
+        pending_now = self.book.pending_setups() if self.book.ready() else {}
         for s in signals:
             pos = open_pos.get(s["symbol"])
-            s["fresh"] = bool(s.get("plan")) and not s.get("stale")
+            pending = pending_now.get(s["symbol"])
+            # Issue uses the raw plan. The board shows a trade signal only after that plan is issued.
+            if pending:
+                s["side"] = str(pending.get("side") or "WAIT")
+                s["reason"] = str(pending.get("reason") or "Pending 4h retest.")
+                s["entry_ok"] = True
+                s["pattern"] = "inside bar breakout"
+                s["pattern_tf"] = "4h"
+                s["zone_low"] = float(pending.get("zone_low") or 0)
+                s["zone_high"] = float(pending.get("zone_high") or 0)
+                s["issue_state"] = "issued"
+                s["fresh"] = not s.get("stale")
+            else:
+                s["fresh"] = False
+                if s.get("side") in {"LONG", "SHORT"}:
+                    s["side"] = "WAIT"
+                    s["entry_ok"] = False
             s.pop("plan", None)
             if not pos:
                 s["hold"] = ""
@@ -792,7 +475,7 @@ class Engine:
             symbol,
             {**cached, "symbol": symbol, "price": live_px},
         )
-        read = chart_read(symbol, bars_4h, int(time.time()), live_px, pending)
+        read = chart_read(symbol, bars_4h, int(time.time()), live_px, pending, self.started_at)
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         markers = []
         marker_time = int(read.get("pattern_time") or 0)

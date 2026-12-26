@@ -8,6 +8,7 @@ from pathlib import Path
 from trend_bot.four_hour import (
     breakout,
     cancel_reason,
+    chart_read,
     entry_ready,
     liquid,
     prior_quote_volume,
@@ -327,3 +328,110 @@ def test_parity_with_reference_breakout():
             ref.side, ref.level, ref.stop, ref.low, ref.high, ref.confirmed
         )
         assert live.take == ref.take
+
+
+def test_expired_or_startup_candidate_is_not_a_trade_signal():
+    confirmed = aligned_now()
+    bars = bars_for(1, confirmed)
+    # Same shape as the live ALGO case: confirmed before this process started, window already closed.
+    stale = chart_read("ALGOUSDT", bars, confirmed + 2400, 100.1, None, confirmed + 600)
+    assert stale["side"] == "WAIT"
+    assert stale["issue_state"] == "startup_skip"
+    assert stale["entry_ok"] is False
+    assert stale["zone_low"] == 0
+    assert "not issued" in stale["reason"]
+    assert [step["name"] for step in stale["plan_steps"]] == ["closed 4h", "inside bar", "breakout close", "retest"]
+    assert stale["plan_steps"][3]["state"] == "WAIT"
+
+    expired = chart_read("ALGOUSDT", bars, confirmed + 2400, 100.1, None, confirmed - 10)
+    assert expired["side"] == "WAIT"
+    assert expired["issue_state"] == "expired"
+    assert "window closed" in expired["reason"]
+
+    waiting = chart_read("BTCUSDT", bars, confirmed + 90, 100.1, None, confirmed - 10)
+    assert waiting["side"] == "WAIT"
+    assert waiting["issue_state"] == "unissued"
+    assert waiting["candidate_side"] == "LONG"
+
+
+def test_issued_pending_stays_a_four_hour_signal():
+    confirmed = aligned_now()
+    plan = breakout("BTCUSDT", bars_for(1, confirmed), confirmed + 90)
+    pending = plan.as_setup(30_000_000)
+    read = chart_read("BTCUSDT", bars_for(1, confirmed), confirmed + 90, 100.1, pending, confirmed - 10)
+    assert read["side"] == "LONG"
+    assert read["issue_state"] == "issued"
+    assert read["entry_ok"] is True
+    assert read["zone_low"] == plan.low
+    assert read["pattern"] == "inside bar breakout"
+
+
+def test_scan_board_hides_unissued_candidate_and_shows_issued_pending(tmp_path, monkeypatch):
+    from trend_bot.engine import Engine
+
+    confirmed = aligned_now()
+    plan = breakout("BTCUSDT", bars_for(1, confirmed), confirmed + 90)
+    monkeypatch.setattr("trend_bot.engine.time.time", lambda: confirmed + 2400)
+    engine = Engine.__new__(Engine)
+    engine.book = LiveBook(tmp_path / "live.json")
+    engine.started_at = confirmed + 600
+    engine.lock = __import__("threading").Lock()
+    engine.scan_lock = __import__("threading").Lock()
+    engine.signals = []
+    engine.selected = "BTCUSDT"
+    engine.last_scan_at = 0
+    engine.last_error = ""
+    engine.auto_trade = False
+    engine.api_ok = False
+    engine._sync_at = 0
+    engine._day_volume = {}
+    engine._day_bars = {}
+    engine._day_lock = __import__("threading").Lock()
+    engine._seed_bucket = 0
+    engine._seed_used = 0
+
+    class Api:
+        def top_movers(self, n, min_quote_volume=0):
+            return [{"symbol": "BTCUSDT", "price": 100.1, "change_pct": 1, "quote_volume": 30_000_000, "bucket": "GAINER"}]
+
+        def klines(self, symbol, interval, limit=250, max_age=None):
+            return bars_for(1, confirmed)
+
+        def ticker_row(self, symbol):
+            return {"symbol": symbol, "price": 100.1, "change_pct": 0, "quote_volume": 0, "bucket": "OPEN"}
+
+    engine.api = Api()
+    engine.book.ready = lambda: False
+    engine._scan()
+    row = engine.signals[0]
+    assert row["symbol"] == "BTCUSDT"
+    assert row["side"] == "WAIT"
+    assert row["fresh"] is False
+    assert row["issue_state"] == "startup_skip"
+    assert engine.book.pending_setups() == {}
+
+    engine.book.ready = lambda: True
+    engine.book.save_setup(plan.as_setup(30_000_000))
+    engine.auto_trade = False
+    engine._scan()
+    issued = engine.signals[0]
+    assert issued["side"] == "LONG"
+    assert issued["fresh"] is True
+    assert issued["issue_state"] == "issued"
+    assert "BTCUSDT" in engine.book.pending_setups()
+
+
+def test_old_analysis_paths_are_removed():
+    from pathlib import Path
+
+    root = Path("trend_bot")
+    assert not (root / "strategy.py").exists()
+    assert not (root / "strategy_legacy.py").exists()
+    engine = (root / "engine.py").read_text()
+    assert "confirm_entry" not in engine
+    assert "_analyze_row" not in engine
+    assert "_arm_setup" not in engine
+    assert "profit_swing_break" not in engine
+    script = (root / "static" / "app.js").read_text()
+    assert "rejection" not in script
+    assert '[4, "rejection"]' not in script

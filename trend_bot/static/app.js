@@ -114,24 +114,9 @@ function scanNow(held, signal) {
   if (side === "LONG" || side === "SHORT") {
     return side;
   }
-  if (reason.indexOf("1h structure") >= 0) return "WAIT · 1h blocks";
-  if (reason.indexOf("15m structure") >= 0) return "WAIT · 15m blocks";
-  if (reason.indexOf("swing structure") >= 0) return "WAIT · no swing";
-  if (reason.indexOf("too close") >= 0) return "WAIT · tight";
-  if (reason.indexOf("Level is unclear") >= 0) return "WAIT · level unclear";
-  if (reason.indexOf("Support is broken") >= 0) return "WAIT · support broken";
-  if (reason.indexOf("Resistance is broken") >= 0) return "WAIT · resistance broken";
-  if (reason.indexOf("Plan step 1 failed") >= 0) return "WAIT · structure";
-  if (reason.indexOf("Plan step 2 failed") >= 0) return "WAIT · level unclear";
-  if (reason.indexOf("Plan step 4 failed") >= 0) return "WAIT · no rejection";
-  if (reason.indexOf("Plan step 5 failed") >= 0) return "WAIT · left the level";
-  if (reason.indexOf("Plan step 6 failed") >= 0) return "WAIT · stop";
-  if (reason.indexOf("Plan step 7 failed") >= 0) return "WAIT · target";
-  if (reason.indexOf("Waiting for a closed pattern") >= 0) return "WAIT · confirm";
-  if (reason.indexOf("not at the turn") >= 0) return "WAIT · not at the turn";
-  if (reason.indexOf("moved back through") >= 0) return "WAIT · back through level";
-  if (reason.indexOf("normal 15m noise") >= 0) return "WAIT · stop inside noise";
-  if (reason.indexOf("left ") >= 0) return "WAIT · left the level";
+  if (reason.indexOf("before this process started") >= 0) return "WAIT · startup skip";
+  if (reason.indexOf("retest window closed") >= 0) return "WAIT · window closed";
+  if (reason.indexOf("not an issued signal") >= 0) return "WAIT · not issued";
   return "WAIT";
 }
 
@@ -236,16 +221,6 @@ function nearPrice(a, b) {
   return Math.abs(a - b) / b < 0.0008;
 }
 
-const PLAN_STEPS = [
-  [1, "structure"],
-  [2, "level"],
-  [3, "level state"],
-  [4, "rejection"],
-  [5, "location"],
-  [6, "stop"],
-  [7, "target"],
-];
-
 function planState(step) {
   const state = String((step && step.state) || "wait").toLowerCase();
   if (state === "pass") return "PASS";
@@ -257,15 +232,11 @@ function renderChartPlan(sig, overlays) {
   const box = $("chartPlan");
   if (!box) return;
   const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
-  const byNumber = {};
-  steps.forEach((step) => {
-    if (step && step.n) byNumber[step.n] = step;
-  });
-  const rows = PLAN_STEPS.map(([number, name]) => {
-    const step = byNumber[number];
+  const rows = steps.map((step) => {
     const state = planState(step);
     const klass = state === "PASS" ? "pass" : state === "FAIL" ? "fail" : "wait";
-    return `<div class="plan-row"><span>${number} ${name}</span><span class="${klass}">${state}</span></div>`;
+    const name = escapeHtml((step && step.name) || "");
+    return `<div class="plan-row"><span>${Number(step && step.n) || ""} ${name}</span><span class="${klass}">${state}</span></div>`;
   }).join("");
   const reason = String((sig && sig.reason) || "No trade");
   box.innerHTML = `<div class="plan-title">Chart plan</div>${rows}<div class="plan-reason">${reason.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]))}</div>`;
@@ -442,7 +413,7 @@ async function loadChart(symbol, fit) {
       ? `Entry  ${entryPattern}${entryTf ? " · " + entryTf : ""}${entryClock ? " candle " + entryClock : ""}`
       : (pendingPattern
         ? `Confirmation  ${pendingPattern}${pendingTf ? " · " + pendingTf : ""}${pendingClock ? " · " + pendingClock : ""}`
-        : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no rejection yet"));
+        : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no 4h breakout"));
     const planSteps = (sig.plan_steps || ov.plan_steps || []).map((step) => {
       const detail = step.detail ? " · " + step.detail : "";
       return `${step.n} ${step.name}  ${step.state}${detail}`;

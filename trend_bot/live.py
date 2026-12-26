@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 import httpx
 
 from trend_bot.binance import REST
-from trend_bot.strategy import fill_still_open, levels_from_fill, price_in_zone
+from trend_bot.safety import fill_still_open, levels_from_fill, price_in_zone
 
 FEE_RATE = 0.0004
 MIN_TRADE_QUOTE_VOLUME = 20_000_000

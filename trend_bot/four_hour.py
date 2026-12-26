@@ -249,20 +249,44 @@ def size_quantity(zone_high: float, step: float, min_qty: float, min_notional: f
     return qty
 
 
-def chart_read(symbol: str, bars: list[dict], now: int, price: float, pending: dict | None) -> dict:
+def candidate_state(plan: Plan | None, pending: dict | None, now: int, started_at: int) -> str:
+    """Issued pending stays a signal. An unissued, expired, or startup-skipped plan does not."""
+    if pending:
+        return "issued"
+    if plan is None:
+        return "none"
+    if started_at and plan.confirmed < started_at:
+        return "startup_skip"
+    if now >= plan.expires:
+        return "expired"
+    return "unissued"
+
+
+def chart_read(
+    symbol: str,
+    bars: list[dict],
+    now: int,
+    price: float,
+    pending: dict | None,
+    started_at: int = 0,
+) -> dict:
     closed = closed_aligned(bars, now)
     plan = breakout(symbol, bars, now)
     mother = closed[-3] if len(closed) >= 3 else None
     inside = closed[-2] if len(closed) >= 3 else None
     last = closed[-1] if closed else None
+    state = candidate_state(plan, pending, now, started_at)
     side = "WAIT"
     reason = "WAIT. No closed 4h inside-bar breakout."
     if pending:
         side = str(pending.get("side") or "WAIT")
         reason = str(pending.get("reason") or "Pending 4h retest.")
-    elif plan:
-        side = plan.side
-        reason = plan.rationale
+    elif state == "startup_skip":
+        reason = "WAIT. 4h candidate confirmed before this process started and was not issued."
+    elif state == "expired":
+        reason = "WAIT. 4h retest window closed and the candidate was not issued."
+    elif state == "unissued":
+        reason = "WAIT. 4h candidate is not an issued signal."
     elif len(closed) < 3:
         reason = "WAIT. Need three closed aligned 4h candles."
     pending_level = 0.0
@@ -270,9 +294,11 @@ def chart_read(symbol: str, bars: list[dict], now: int, price: float, pending: d
         pending_level = float(pending.get("level") or 0)
         if pending_level <= 0:
             pending_level = float(pending.get("zone_low") if str(pending.get("side") or "") == "LONG" else pending.get("zone_high") or 0)
-    level = float(pending_level or (plan.level if plan else 0) or 0)
-    zone_low = float((pending or {}).get("zone_low") or (plan.low if plan else 0) or 0)
-    zone_high = float((pending or {}).get("zone_high") or (plan.high if plan else 0) or 0)
+    shown = pending or None
+    level = float(pending_level or 0)
+    zone_low = float((shown or {}).get("zone_low") or 0)
+    zone_high = float((shown or {}).get("zone_high") or 0)
+    formed = bool(plan or pending)
     return {
         "side": side,
         "reason": reason,
@@ -283,21 +309,23 @@ def chart_read(symbol: str, bars: list[dict], now: int, price: float, pending: d
         "resistance": level if side == "SHORT" else (float(mother["high"]) if mother else 0.0),
         "support_note": ("mother high" if side == "LONG" else "mother low") if mother else "unclear",
         "resistance_note": ("mother low" if side == "SHORT" else "mother high") if mother else "unclear",
-        "pattern": "inside bar breakout" if (plan or pending) else "",
-        "pattern_time": int((pending or {}).get("pattern_time") or (plan.candle if plan else 0) or 0),
+        "pattern": "inside bar breakout" if pending else "",
+        "pattern_time": int((pending or {}).get("pattern_time") or 0),
         "pattern_tf": "4h",
-        "entry_ok": bool(pending or plan),
-        "stop": float((pending or {}).get("stop") or (plan.stop if plan else 0) or 0),
-        "take": float((pending or {}).get("take") or (plan.take if plan else 0) or 0),
+        "entry_ok": bool(pending),
+        "stop": float((pending or {}).get("stop") or 0),
+        "take": float((pending or {}).get("take") or 0),
         "mother_time": int(mother["time"]) if mother else 0,
         "inside_time": int(inside["time"]) if inside else 0,
         "breakout_time": int(last["time"]) if last else 0,
         "zone_low": zone_low,
         "zone_high": zone_high,
+        "candidate_side": plan.side if plan and not pending else "",
+        "issue_state": state,
         "plan_steps": [
             {"n": 1, "name": "closed 4h", "state": "PASS" if len(closed) >= 3 else "WAIT", "detail": "aligned closed bars only"},
-            {"n": 2, "name": "inside bar", "state": "PASS" if plan or pending else "WAIT", "detail": "strictly inside the mother"},
-            {"n": 3, "name": "breakout close", "state": "PASS" if plan or pending else "WAIT", "detail": "0.05% to 0.25% through the mother edge"},
-            {"n": 4, "name": "retest", "state": "WAIT" if pending else ("PASS" if plan else "WAIT"), "detail": "in zone after 60s and before 30m"},
+            {"n": 2, "name": "inside bar", "state": "PASS" if formed else "WAIT", "detail": "strictly inside the mother"},
+            {"n": 3, "name": "breakout close", "state": "PASS" if formed else "WAIT", "detail": "0.05% to 0.25% through the mother edge"},
+            {"n": 4, "name": "retest", "state": "WAIT", "detail": "in zone after 60s and before 30m"},
         ],
     }
