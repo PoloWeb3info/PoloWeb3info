@@ -18,7 +18,7 @@ def main() -> None:
     payload = {
         "product": __product__,
         "version": __version__,
-        "step": 7,
+        "step": 8,
         "settings": settings.as_dict(),
         "sizing": size.as_dict(),
         "arming": arming.as_dict(),
@@ -38,8 +38,9 @@ def main() -> None:
             "execution.live",
             "journal",
             "admin.live_arming",
+            "dashboard",
         ],
-        "deploy": "not_in_step_7",
+        "deploy": "not_in_step_8",
     }
     print(json.dumps(payload, indent=2, sort_keys=True))
 

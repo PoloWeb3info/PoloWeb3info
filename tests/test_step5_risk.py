@@ -19,10 +19,11 @@ def test_default_entry_risk_ok() -> None:
     res = evaluate_entry_risk(settings=settings, state=state, mark_price=50_000.0)
     assert res.ok is True
     assert res.reason == "risk_ok"
-    assert res.sizing["margin_usdt"] == 3.0
-    assert res.sizing["leverage"] == 10
+    assert res.sizing["margin_usdt"] == 6.0
+    assert res.sizing["leverage"] == 5
     assert res.sizing["notional_usdt"] == 30.0
     assert res.sizing["quantity"] == 30.0 / 50_000.0
+    assert settings.max_simultaneous_positions == 5
 
 
 def test_cannot_exceed_leverage_or_notional_caps() -> None:

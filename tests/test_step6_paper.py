@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from futures_ai_bot.analysis import SoftContext, decide_trade
+from futures_ai_bot.analysis import SoftContext, compute_regression_trend, decide_trade
 from futures_ai_bot.config.settings import FuturesSettings
 from futures_ai_bot.execution import PaperBroker
 from futures_ai_bot.journal import TradeJournal, compute_metrics
@@ -15,8 +15,12 @@ from futures_ai_bot.structure import summarize_mtf_structure
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def _bull_rows():
+    return json.loads((FIXTURES / "structure_bullish_bos.json").read_text(encoding="utf-8"))["candles"]
+
+
 def _bull_mtf():
-    rows = json.loads((FIXTURES / "structure_bullish_bos.json").read_text(encoding="utf-8"))["candles"]
+    rows = _bull_rows()
     return summarize_mtf_structure(
         direction_candles=rows,
         confirmation_candles=rows,
@@ -26,7 +30,8 @@ def _bull_mtf():
 
 
 def test_paper_open_requires_sl_and_lists_algo_orders() -> None:
-    settings = FuturesSettings()
+    # SL-only path: fixed TP off — hold until opposite signal
+    settings = FuturesSettings(use_fixed_take_profit=False)
     broker = PaperBroker(
         settings=settings,
         state=AccountRiskState(wallet_balance_usdt=100, available_balance_usdt=100, equity_usdt=100),
@@ -38,11 +43,16 @@ def test_paper_open_requires_sl_and_lists_algo_orders() -> None:
     assert pos["stop_loss"]["order_type"] == "STOP_MARKET"
     assert pos["stop_loss"]["algo_type"] == "CONDITIONAL"
     assert pos["stop_loss"]["trigger_price"] < 50_000.0
+    assert pos.get("take_profit") is None
     algos = broker.open_algo_orders()
     assert any(a["order_type"] == "STOP_MARKET" for a in algos)
-    assert any(a["order_type"] == "TAKE_PROFIT_MARKET" for a in algos)
-    # Happy path: every open position is protected
+    assert not any(a["order_type"] == "TAKE_PROFIT_MARKET" for a in algos)
+    # Happy path: every open position is protected (SL)
     assert all(p.protected for p in broker.open_positions.values())
+    # Price through a would-be TP must NOT close when fixed TP is off
+    still = broker.on_mark_price("BTCUSDT", 50_000.0 * 1.05)
+    assert still == []
+    assert "pos-" in next(iter(broker.open_positions))
 
 
 def test_naked_position_impossible_via_public_api() -> None:
@@ -59,7 +69,7 @@ def test_naked_position_impossible_via_public_api() -> None:
 
 
 def test_sl_and_tp_triggers_close_and_journal_metrics(tmp_path: Path) -> None:
-    settings = FuturesSettings(stop_loss_pct=1.0, take_profit_pct=1.5)
+    settings = FuturesSettings(stop_loss_pct=1.0, take_profit_pct=1.5, use_fixed_take_profit=True)
     broker = PaperBroker(
         settings=settings,
         state=AccountRiskState(
@@ -102,13 +112,32 @@ def test_sl_and_tp_triggers_close_and_journal_metrics(tmp_path: Path) -> None:
 
 def test_end_to_end_structure_score_risk_paper() -> None:
     mtf = _bull_mtf()
+    rows = [dict(c) for c in _bull_rows()]
+    last = dict(rows[-1])
+    px = float(last.get("close") or 0.0) or 1.0
+    prev = dict(rows[-2])
+    prev["close"] = px
+    last["open"] = px
+    last["high"] = px
+    last["low"] = px * 0.55
+    last["close"] = px * 0.60
+    rows[-2] = prev
+    rows[-1] = last
     decision = decide_trade(
         mtf,
-        settings=FuturesSettings(),
+        settings=FuturesSettings(
+            require_htf_align=False,
+            require_structure_align=False,
+            require_triple_align=False,
+            require_stochastic_confirm=False,
+            require_regression_mtf_agree=False,
+        ),
         soft=SoftContext(rsi=55, ema_trend="bullish", volume_ratio=1.6),
+        regression=compute_regression_trend(rows, lookback=40, min_pearson_abs=0.1, hit_lookback=5),
     )
     assert decision.ok is True
     assert decision.side == "BUY"
+    assert decision.reason == "regression_signal_ok"
 
     broker = PaperBroker(
         settings=FuturesSettings(),

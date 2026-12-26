@@ -32,10 +32,26 @@ class BinanceFuturesPublicClient:
             raise RuntimeError("exchangeInfo_invalid_payload")
         return data
 
-    def ticker_24hr(self) -> list[dict[str, Any]]:
-        data = self._get("/fapi/v1/ticker/24hr")
+    def ticker_24hr(self, symbol: str | None = None) -> list[dict[str, Any]] | dict[str, Any]:
+        params = {"symbol": normalize_fapi_symbol(symbol)} if symbol else None
+        data = self._get("/fapi/v1/ticker/24hr", params)
+        if symbol:
+            if not isinstance(data, dict):
+                raise RuntimeError("ticker24hr_invalid_payload")
+            return data
         if not isinstance(data, list):
             raise RuntimeError("ticker24hr_invalid_payload")
+        return [row for row in data if isinstance(row, dict)]
+
+    def premium_index(self, symbol: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
+        params = {"symbol": normalize_fapi_symbol(symbol)} if symbol else None
+        data = self._get("/fapi/v1/premiumIndex", params)
+        if symbol:
+            if not isinstance(data, dict):
+                raise RuntimeError("premiumIndex_invalid_payload")
+            return data
+        if not isinstance(data, list):
+            raise RuntimeError("premiumIndex_invalid_payload")
         return [row for row in data if isinstance(row, dict)]
 
     def klines(

@@ -79,6 +79,14 @@ class BinanceFuturesSignedClient:
             {"symbol": normalize_fapi_symbol(symbol), "marginType": margin_type.upper()},
         )
 
+    @staticmethod
+    def _num_str(value: float | int | str) -> str:
+        """Format decimals without scientific notation (Binance rejects bad precision)."""
+        if isinstance(value, str):
+            return value
+        text = f"{float(value):.10f}".rstrip("0").rstrip(".")
+        return text or "0"
+
     def place_market_order(
         self,
         *,
@@ -92,7 +100,7 @@ class BinanceFuturesSignedClient:
             "symbol": normalize_fapi_symbol(symbol),
             "side": side.upper(),
             "type": "MARKET",
-            "quantity": quantity,
+            "quantity": self._num_str(quantity),
         }
         if client_order_id:
             params["newClientOrderId"] = client_order_id
@@ -107,9 +115,10 @@ class BinanceFuturesSignedClient:
         side: str,
         order_type: str,
         trigger_price: float,
-        quantity: float,
+        quantity: float | None = None,
         client_algo_id: str | None = None,
         reduce_only: bool = True,
+        close_position: bool = False,
     ) -> Any:
         """POST /fapi/v1/algoOrder with algoType=CONDITIONAL (triggerPrice)."""
         params: dict[str, Any] = {
@@ -117,10 +126,15 @@ class BinanceFuturesSignedClient:
             "symbol": normalize_fapi_symbol(symbol),
             "side": side.upper(),
             "type": order_type.upper(),
-            "triggerPrice": trigger_price,
-            "quantity": quantity,
-            "reduceOnly": "true" if reduce_only else "false",
+            "triggerPrice": self._num_str(trigger_price),
         }
+        if close_position:
+            params["closePosition"] = "true"
+        else:
+            if quantity is None:
+                raise ValueError("quantity_required_unless_close_position")
+            params["quantity"] = self._num_str(quantity)
+            params["reduceOnly"] = "true" if reduce_only else "false"
         if client_algo_id:
             params["clientAlgoId"] = client_algo_id
         return self._call("POST", "/fapi/v1/algoOrder", params)
@@ -136,6 +150,13 @@ class BinanceFuturesSignedClient:
             return [row for row in data["orders"] if isinstance(row, dict)]
         return []
 
+    def cancel_algo_order(self, *, symbol: str, algo_id: int | str) -> Any:
+        return self._call(
+            "DELETE",
+            "/fapi/v1/algoOrder",
+            {"symbol": normalize_fapi_symbol(symbol), "algoId": int(algo_id)},
+        )
+
     def position_risk(self, symbol: str | None = None) -> list[dict[str, Any]]:
         params: dict[str, Any] = {}
         if symbol:
@@ -144,3 +165,30 @@ class BinanceFuturesSignedClient:
         if not isinstance(data, list):
             raise RuntimeError("positionRisk_invalid_payload")
         return [row for row in data if isinstance(row, dict)]
+
+    def account(self) -> dict[str, Any]:
+        data = self._call("GET", "/fapi/v2/account", {})
+        if not isinstance(data, dict):
+            raise RuntimeError("account_invalid_payload")
+        return data
+
+    def open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if symbol:
+            params["symbol"] = normalize_fapi_symbol(symbol)
+        data = self._call("GET", "/fapi/v1/openOrders", params)
+        if not isinstance(data, list):
+            raise RuntimeError("openOrders_invalid_payload")
+        return [row for row in data if isinstance(row, dict)]
+
+    def ping_signed(self) -> dict[str, Any]:
+        """Read-only credential check (account snapshot, no orders)."""
+        acct = self.account()
+        return {
+            "ok": True,
+            "can_trade": bool(acct.get("canTrade")),
+            "can_deposit": bool(acct.get("canDeposit")),
+            "can_withdraw": bool(acct.get("canWithdraw")),
+            "total_wallet_balance": acct.get("totalWalletBalance"),
+            "available_balance": acct.get("availableBalance"),
+        }

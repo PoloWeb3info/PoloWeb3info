@@ -26,8 +26,20 @@ Professional **USDT-M Futures** trading bot rebuild — paper-first, structure +
 - **Step 4:** deterministic AI BUY/SELL scoring + hard gates (score ≥ 80)
 - **Step 5:** Cross-aware risk gates (caps, DD/daily pauses, cooldown, kill switch)
 - **Step 6:** paper broker + mandatory algo SL/TP sim + expectancy/PF/DD journal
-- **Step 7 (this branch):** live fapi adapter (HMAC + algo SL/TP + reconcile); **live default OFF**; **no deploy**
+- **Step 7:** live fapi adapter (HMAC + algo SL/TP + reconcile); **live default OFF**; **no deploy**
+- **Step 8 (this branch):** realtime dashboard (signals, trades, SL/TP chart marks, Start/amount/Cross-Isolated/leverage, activity, WebSocket)
 - Droplet `188.166.180.145` stays undeployed until a later **explicit** unlock
+
+## Dashboard
+
+```bash
+export ADMIN_PASSWORD='your-same-env-password'
+pip install -r requirements.txt
+python -m futures_ai_bot.dashboard.app
+# open http://127.0.0.1:8080
+```
+
+Password env order: `ADMIN_PASSWORD` → `CONTROL_PANEL_PASSWORD` → `DASHBOARD_PASSWORD` (same pattern as prior bots).
 
 ## Quick check
 

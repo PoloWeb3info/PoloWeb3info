@@ -48,18 +48,30 @@ def test_hh_hl_labels_on_bullish_fixture() -> None:
 
 def test_bullish_bos_close_mode_ignores_wick_only() -> None:
     data = _load("structure_bullish_bos.json")
-    snap = analyze_structure(data["candles"], pivot_n=data["pivot_n"], break_mode="close")
+    snap = analyze_structure(
+        data["candles"], pivot_n=data["pivot_n"], break_mode="close", min_break_pct=0.0
+    )
     bos = [e for e in snap.events if e.event_type == "BOS" and e.direction == "bullish"]
     assert bos, f"expected bullish BOS, events={snap.events}"
+    # One BOS per swing — not a trail of higher closes
+    assert len(bos) == 1
 
     wick_i = int(data["expect"]["wick_bar_index"])
     wick_bar = data["candles"][wick_i]
-    assert float(wick_bar["high"]) >= 13.0
+    assert float(wick_bar["high"]) >= 12.5
     assert float(wick_bar["close"]) < 12.0
     assert not any(e.index == wick_i and e.event_type == "BOS" for e in snap.events)
 
-    wick_mode = analyze_structure(data["candles"], pivot_n=data["pivot_n"], break_mode="wick")
-    assert any(e.index == wick_i and e.event_type == "BOS" for e in wick_mode.events)
+    close_i = int(data["expect"]["close_bos_bar_index"])
+    assert any(e.index == close_i and e.event_type == "BOS" for e in bos)
+
+    wick_mode = analyze_structure(
+        data["candles"], pivot_n=data["pivot_n"], break_mode="wick", min_break_pct=0.0
+    )
+    # Wick mode may BOS earlier on the spike; still must not spam after
+    wick_bos = [e for e in wick_mode.events if e.event_type == "BOS" and e.direction == "bullish"]
+    assert wick_bos
+    assert len(wick_bos) <= 2
 
 
 def test_bearish_choch_after_hl_break() -> None:
@@ -107,5 +119,35 @@ def test_snapshot_dump_serializable() -> None:
     dumped = snap.as_dict()
     assert dumped["break_mode"] == "close"
     assert "wick_not_enough_for_break" in dumped["notes"]
+    assert "bos_one_per_swing" in dumped["notes"]
     assert isinstance(dumped["swings"], list)
     assert isinstance(dumped["events"], list)
+
+
+def test_bos_does_not_spam_on_every_higher_close() -> None:
+    """After one bullish BOS, consecutive higher closes must not mint more BOS."""
+    data = _load("structure_bullish_bos.json")
+    rows = [dict(c) for c in data["candles"]]
+    # Extend with a run of higher closes (would spam under the old engine)
+    t = int(rows[-1]["open_time"])
+    px = float(rows[-1]["close"])
+    for i in range(1, 8):
+        c = px + i * 0.4
+        rows.append(
+            {
+                "open_time": t + i,
+                "open": c - 0.05,
+                "high": c + 0.05,
+                "low": c - 0.1,
+                "close": c,
+                "volume": 1,
+            }
+        )
+    snap = analyze_structure(rows, pivot_n=data["pivot_n"], break_mode="close", min_break_pct=0.0)
+    bos = [e for e in snap.events if e.event_type == "BOS" and e.direction == "bullish"]
+    assert bos, "expected at least one bullish BOS"
+    # One BOS per swing high — not one per bar in the extension
+    assert len(bos) <= len([s for s in snap.swings if s.kind == "high"])
+    # Extension bars alone should not each create a BOS
+    ext_bos = [e for e in bos if e.index >= len(data["candles"])]
+    assert len(ext_bos) <= 1

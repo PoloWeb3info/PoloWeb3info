@@ -20,8 +20,9 @@ def fetch_top100_usdtm_symbols(
     *,
     settings: FuturesSettings | None = None,
     client: BinanceFuturesPublicClient | None = None,
+    size: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return Top-N USDT-M perps by 24h quote volume (≥ min floor), length ≤ universe_size."""
+    """Return Top-N USDT-M perps by 24h quote volume (≥ min floor)."""
     settings = settings or load_settings()
     client = client or BinanceFuturesPublicClient()
     tradable = iter_tradable_perpetuals(client.exchange_info())
@@ -52,7 +53,7 @@ def fetch_top100_usdtm_symbols(
         )
 
     rows.sort(key=lambda r: (-float(r["quote_volume_24h"]), str(r["symbol"])))
-    n = max(1, min(100, int(settings.universe_size)))
+    n = max(1, min(100, int(size if size is not None else settings.universe_size)))
     trimmed = rows[:n]
     for i, row in enumerate(trimmed, start=1):
         row["rank"] = i

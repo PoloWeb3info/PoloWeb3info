@@ -8,13 +8,19 @@ version = "0.1.0"
 description = "Professional Binance USDT-M Futures AI trading bot (paper-first). No profitability promise."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.27",
+  "websockets>=12",
+  "httpx>=0.27",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
 futures-ai-bot = "futures_ai_bot.app:main"
+futures-ai-dashboard = "futures_ai_bot.dashboard.app:main"
 
 [tool.setuptools.packages.find]
 include = ["futures_ai_bot*"]
