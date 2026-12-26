@@ -177,8 +177,9 @@ def test_rule_change_drops_old_pending_and_marks_open_legacy(tmp_path):
     )
     book = LiveBook(path)
     assert book.pending_setups() == {}
-    assert book.state["open"][0]["legacy"] is True
     assert book.state["open"][0]["stop"] == 1
+    assert book.state["open"][0]["take"] == 2
+    assert "legacy" not in book.state["open"][0]
     assert book.state["signal_rule"] == "four_hour_inside"
 
 
@@ -209,6 +210,86 @@ def _reference_breakout():
     from selective.data import Chart, Minute
     from selective.signals import breakout as ref_breakout
     return Chart, Minute, ref_breakout
+
+
+def test_day_volume_is_not_refetched_every_scan():
+    from trend_bot.engine import Engine
+
+    class Api:
+        def __init__(self):
+            self.limits = []
+
+        def klines(self, symbol, interval, limit=250, max_age=None):
+            self.limits.append(limit)
+            now = aligned_now()
+            rows = []
+            start = now - 1440 * 60
+            for i in range(1440):
+                rows.append({"time": start + i * 60, "open": 100, "high": 100, "low": 100, "close": 100, "quote_volume": 20000})
+            return rows
+
+    engine = Engine.__new__(Engine)
+    engine.api = Api()
+    engine._day_volume = {}
+    engine._day_lock = __import__("threading").Lock()
+    now = aligned_now()
+    first = engine._cached_day_volume("BTCUSDT", now + 10)
+    second = engine._cached_day_volume("BTCUSDT", now + 40)
+    assert first >= 20_000_000
+    assert second == first
+    assert engine.api.limits == [1500]
+    short = engine._retest_minutes("BTCUSDT")
+    assert engine.api.limits[-1] == 40
+    assert short
+
+
+def test_scan_gap_wick_cancels_after_price_returns(tmp_path, monkeypatch):
+    from trend_bot.engine import Engine
+
+    confirmed = aligned_now()
+    plan = breakout("BTCUSDT", bars_for(1, confirmed), confirmed + 90)
+    setup = plan.as_setup(30_000_000)
+    book = LiveBook(tmp_path / "live.json")
+    book.state["signal_rule"] = "four_hour_inside"
+    book.save_setup(setup)
+
+    class Api:
+        def last_price(self, symbol):
+            return 100.1
+
+        def klines(self, symbol, interval, limit=250, max_age=None):
+            if limit >= 1500:
+                rows = []
+                start = confirmed - 1440 * 60
+                for i in range(1440):
+                    rows.append({"time": start + i * 60, "open": 100.1, "high": 100.1, "low": 100.1, "close": 100.1, "quote_volume": 20000})
+                return rows
+            return [{"time": confirmed + 60, "open": 100.1, "high": 100.1, "low": 99.9, "close": 100.1, "quote_volume": 1}]
+
+    monkeypatch.setattr("trend_bot.engine.time.time", lambda: confirmed + 180)
+    engine = Engine.__new__(Engine)
+    engine.book = book
+    engine.api = Api()
+    engine.last_error = ""
+    engine._day_volume = {}
+    engine._day_lock = __import__("threading").Lock()
+    engine._review_four_hour()
+    assert book.pending_setups() == {}
+
+
+def test_missing_auto_trade_stays_paused_on_restart(tmp_path):
+    from trend_bot.engine import Engine
+
+    engine = Engine(tmp_path)
+    assert engine.auto_trade is False
+    engine.book.state["auto_trade"] = False
+    engine.book.save()
+    again = Engine(tmp_path)
+    assert again.auto_trade is False
+    again.book.state["auto_trade"] = True
+    again.book.save()
+    restored = Engine(tmp_path)
+    assert restored.auto_trade is True
 
 
 def test_parity_with_reference_breakout():

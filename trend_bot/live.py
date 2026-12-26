@@ -318,8 +318,6 @@ class LiveBook:
             # Old 15m pending setups must not fire after the rule change.
             # Open trades keep the stop and target they already have.
             self.state["pending_setups"] = {}
-            for pos in self.state.get("open") or []:
-                pos["legacy"] = True
             self.state["signal_seen_ready"] = False
             self.state["signal_rule"] = "four_hour_inside"
             self.save()
@@ -697,8 +695,17 @@ class LiveBook:
             if hard_cap and float(qty_s) * fill_px > 30:
                 self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill notional above $30", opened_ms)
                 return None
-            stop_s = _floor_step(stop, filters["tick"])
+            # Round the fixed stop toward the entry so tick size cannot widen the tested risk.
+            if signal.get("fixed_stop") and side == "LONG":
+                stop_s = _ceil_step(stop, filters["tick"])
+            else:
+                stop_s = _floor_step(stop, filters["tick"])
             take_s = _floor_step(take, filters["tick"])
+            if signal.get("fixed_stop"):
+                rounded_risk = abs(fill_px - float(stop_s)) / fill_px
+                if rounded_risk > 0.0125 or rounded_risk < 0.009:
+                    self._reject_filled_entry(signal, close_side, qty_s, fill_px, "rounded stop left the tested risk band", opened_ms)
+                    return None
             risk_usdt = abs(fill_px - float(stop_s)) * float(qty_s)
             try:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")

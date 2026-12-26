@@ -2097,6 +2097,8 @@ def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
     engine = Engine.__new__(Engine)
     engine.last_error = ""
     engine.started_at = now - 3600
+    engine._day_volume = {}
+    engine._day_lock = __import__("threading").Lock()
 
     class MarkApi(FakeApi):
         def mark_price(self, symbol):

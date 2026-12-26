@@ -9,13 +9,17 @@ from dataclasses import replace
 from pathlib import Path
 
 from trend_bot.binance import BinancePublic
+
+# Live universe stays the current movers board. Research used a fixed pair basket.
+MOVERS_PER_SIDE = 50
+DAY_KLINE_LIMIT = 1500
+RETEST_KLINE_LIMIT = 40
 from trend_bot.four_hour import (
     breakout,
     cancel_reason,
     chart_read,
     dhaka_day,
     entry_ready,
-    liquid,
     plan_from_setup,
     prior_quote_volume,
 )
@@ -208,8 +212,12 @@ class Engine:
         self.signals: list[dict] = []
         self.selected = "BTCUSDT"
         self.scan_sec = 2
-        self.auto_trade = True
+        # Missing saved state stays paused. A restart must not turn trading back on.
+        saved_auto = self.book.state.get("auto_trade")
+        self.auto_trade = bool(saved_auto) if saved_auto is not None else False
         self.started_at = int(time.time())
+        self._day_volume: dict[str, tuple[int, float | None]] = {}
+        self._day_lock = threading.Lock()
         self._sync_at = 0.0
         self._marks_at = 0.0
         self._chart_cache: dict[tuple[str, str], dict] = {}
@@ -396,8 +404,8 @@ class Engine:
             return None
         now = int(time.time())
         price = float(self.api.last_price(plan.symbol) or 0)
-        minutes = self.api.klines(plan.symbol, "1m", 1500, max_age=2)
-        volume = prior_quote_volume(minutes, now)
+        minutes = self._retest_minutes(plan.symbol)
+        volume = self._cached_day_volume(plan.symbol, now)
         if volume is None or volume < 20_000_000:
             return None
         why = cancel_reason(plan, price, minutes, now, True)
@@ -490,8 +498,22 @@ class Engine:
         finally:
             self.scan_lock.release()
 
-    def _minutes(self, symbol: str) -> list[dict]:
-        return self.api.klines(symbol, "1m", 1500, max_age=5)
+    def _retest_minutes(self, symbol: str) -> list[dict]:
+        """Short window for breach and target checks. This is not the 24h volume pull."""
+        return self.api.klines(symbol, "1m", RETEST_KLINE_LIMIT, max_age=5)
+
+    def _cached_day_volume(self, symbol: str, now: int) -> float | None:
+        """Prior 1,440 closed minutes, refreshed at most once per closed minute."""
+        bucket = now - (now % 60)
+        with self._day_lock:
+            hit = self._day_volume.get(symbol)
+            if hit and hit[0] == bucket:
+                return hit[1]
+        bars = self.api.klines(symbol, "1m", DAY_KLINE_LIMIT, max_age=55)
+        volume = prior_quote_volume(bars, now)
+        with self._day_lock:
+            self._day_volume[symbol] = (bucket, volume)
+        return volume
 
     def _four_hour_row(self, row: dict) -> dict:
         symbol = row["symbol"]
@@ -502,7 +524,7 @@ class Engine:
         plan = breakout(symbol, bars, now)
         volume = None
         if plan or pending:
-            volume = prior_quote_volume(self._minutes(symbol), now)
+            volume = self._cached_day_volume(symbol, now)
         out = {**row, **read}
         # Confirmation volume is the prior 1,440 closed minutes. Ticker volume is not a substitute.
         out["quote_volume"] = float(volume) if volume is not None else 0.0
@@ -521,14 +543,19 @@ class Engine:
             if plan is None or str(setup.get("pattern_tf") or "") != "4h":
                 self.book.drop_setup(symbol, "stale")
                 continue
+            if now >= plan.expires:
+                self.book.drop_setup(symbol, "expired")
+                continue
             try:
                 price = float(self.api.last_price(symbol) or 0)
-                minutes = self._minutes(symbol)
-                volume_ok = liquid(minutes, now)
+                minutes = self._retest_minutes(symbol)
+                volume = self._cached_day_volume(symbol, now)
             except Exception as exc:
                 self.last_error = f"{symbol}: {exc}"
                 continue
-            why = cancel_reason(plan, price, minutes, now, volume_ok)
+            if volume is None:
+                continue
+            why = cancel_reason(plan, price, minutes, now, volume >= 20_000_000)
             if why:
                 self.book.drop_setup(symbol, why)
 
@@ -573,8 +600,8 @@ class Engine:
                 continue
             try:
                 price = float(self.api.last_price(plan.symbol) or 0)
-                minutes = self._minutes(plan.symbol)
-                volume = prior_quote_volume(minutes, now)
+                minutes = self._retest_minutes(plan.symbol)
+                volume = self._cached_day_volume(plan.symbol, now)
             except Exception as exc:
                 self.last_error = str(exc)
                 continue
@@ -614,7 +641,7 @@ class Engine:
                 self._sync_book(force=True)
             except Exception as exc:
                 self.last_error = str(exc)
-        uni = self._with_open_pairs(self.api.top_movers(50, min_quote_volume=20_000_000))
+        uni = self._with_open_pairs(self.api.top_movers(MOVERS_PER_SIDE, min_quote_volume=20_000_000))
         self.api_ok = True
         previous = {row["symbol"]: row for row in self.signals}
         signals: list[dict] = []
@@ -775,7 +802,12 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Closed aligned 4h inside-bar breakout, both sides. Retest in the zone after 60s and before 30m. Fixed stop 0.95% behind the mother edge. Target 4R from the fill. Max 2 issued plans per Dhaka day.",
-            "universe": "Futures top 50 gainers + top 50 losers, 20M+ volume, plus open trades",
+            "universe": f"Futures top {MOVERS_PER_SIDE} gainers + top {MOVERS_PER_SIDE} losers, 20M+ volume, plus open trades",
+            "movers_per_side": MOVERS_PER_SIDE,
+            "auto_trade": bool(self.auto_trade),
+            "signal_rule": self.book.state.get("signal_rule") or "",
+            "hard_notional": 30,
+            "issued_today": self.book.issued_today(dhaka_day(int(time.time()))),
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
