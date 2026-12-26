@@ -189,6 +189,13 @@ function priceFormat(bars) {
 function sizeChart() {
   if (!chart) return;
   const box = $("chart");
+  if (window.innerWidth <= 960) {
+    const top = box.getBoundingClientRect().top;
+    const fit = Math.floor(window.innerHeight - top - 8);
+    if (fit >= 240) box.style.height = Math.min(fit, 520) + "px";
+  } else {
+    box.style.height = "";
+  }
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
   drawZoneBand(lastZone);
   scheduleMarkPaint();
@@ -328,18 +335,31 @@ function motherLevels(sig, overlays, bars, viewTf) {
 }
 
 // The rule's own candles. A lower timeframe view does not load them, so only the mother range is known there.
+function possibleMother(sig, overlays, bars, viewTf) {
+  if (viewTf !== analysisFrame(viewTf) || stepState(sig, overlays, 2) === "PASS") return null;
+  const bar = analysisBar(bars, Number(sig && sig.inside_time || 0), viewTf);
+  if (!bar) return null;
+  return { time: bar.time, high: Number(bar.high), low: Number(bar.low) };
+}
+
 function candleFacts(sig, overlays, bars, viewTf) {
   const inside = stepState(sig, overlays, 2) === "PASS";
   const onFrame = viewTf === analysisFrame(viewTf);
   const span = (stamp) => `${dhakaClock(stamp)} to ${dhakaClock(Number(stamp) + frameSeconds(viewTf))}`;
   const cards = [];
+  const possible = possibleMother(sig, overlays, bars, viewTf);
+  if (possible) {
+    cards.push({ name: "Possible mother · not a signal", when: span(possible.time), rows: [["High", possible.high], ["· low", possible.low]] });
+    cards.push({ name: "Next candle", when: "Must stay inside", rows: [["High below", possible.high], ["· low above", possible.low]] });
+    return cards;
+  }
   const mother = motherLevels(sig, overlays, bars, viewTf);
   if (mother && sig.mother_time) {
-    cards.push({ name: inside ? "Mother candle" : "Candle before · would be the mother", when: span(sig.mother_time), rows: [["Mother high", mother.high], ["· low", mother.low]] });
+    cards.push({ name: "Mother candle", when: span(sig.mother_time), rows: [["Mother high", mother.high], ["· low", mother.low]] });
   }
   const second = onFrame ? analysisBar(bars, Number(sig && sig.inside_time || 0), viewTf) : null;
   if (second) {
-    cards.push({ name: inside ? "Inside candle" : "Last closed candle · not inside", when: span(second.time), rows: [["High", second.high], ["· low", second.low]] });
+    cards.push({ name: "Inside candle", when: span(second.time), rows: [["High", second.high], ["· low", second.low]] });
   }
   const third = onFrame ? analysisBar(bars, Number(sig && sig.breakout_time || 0), viewTf) : null;
   if (third) {
@@ -453,9 +473,13 @@ function fourHourOrderText(order) {
     : `Separate 4H plan pending: ${order.side || ""}`;
 }
 
-function closedFourHour(bars) {
+function closedFrameBars(bars, step) {
   const now = Date.now() / 1000;
-  return (bars || []).filter((bar) => Number(bar.time) > 0 && Number(bar.time) % 14400 === 0 && Number(bar.time) + 14400 <= now).slice(-30);
+  return (bars || []).filter((bar) => Number(bar.time) > 0 && Number(bar.time) % step === 0 && Number(bar.time) + step <= now).slice(-30);
+}
+
+function closedFourHour(bars) {
+  return closedFrameBars(bars, 14400);
 }
 
 function patternSwings(bars) {
@@ -547,9 +571,10 @@ function patternName(item) {
   return item.side === "SHORT" ? "Head and shoulders" : "Inverse head and shoulders";
 }
 
-function patternFailReason(item) {
-  if (item.kind === "hs") return item.side === "SHORT" ? "A later closed 4H candle closed above the head." : "A later closed 4H candle closed below the head.";
-  return item.side === "SHORT" ? "A later closed 4H candle closed above the higher peak." : "A later closed 4H candle closed below the lower trough.";
+function patternFailReason(item, label) {
+  const frame = label || "4H";
+  if (item.kind === "hs") return item.side === "SHORT" ? `A later closed ${frame} candle closed above the head.` : `A later closed ${frame} candle closed below the head.`;
+  return item.side === "SHORT" ? `A later closed ${frame} candle closed above the higher peak.` : `A later closed ${frame} candle closed below the lower trough.`;
 }
 
 function patternPublic(item, state, missing) {
@@ -564,19 +589,22 @@ function patternPublic(item, state, missing) {
   };
 }
 
-function readChartPattern(bars) {
-  const closed = closedFourHour(bars);
-  const none = { state: "none", neckline: 0, points: [], line: "No chart pattern on the closed 4H candles. Analysis only, no orders." };
+function readChartPattern(bars, viewTf) {
+  const frame = analysisFrame(viewTf || "4h");
+  const step = frame === "2h" ? 7200 : 14400;
+  const label = frame === "2h" ? "2H" : "4H";
+  const closed = closedFrameBars(bars, step);
+  const none = { state: "none", neckline: 0, points: [], line: `No chart pattern on the closed ${label} candles. Analysis only, no orders.` };
   if (closed.length < 12) return none;
   const current = patternSignal(closed);
   if (current && !patternFailed(current, closed)) {
-    const confirmed = closed[closed.length - 1].time + 14400;
+    const confirmed = closed[closed.length - 1].time + step;
     if (Date.now() / 1000 < confirmed + 1800) return patternPublic(current, "waiting for retest", "Neckline broken. The tested retest lasts 30 minutes and needs 1-minute prices, which this chart does not follow.");
     return patternPublic(current, "expired", "Neckline broken, and the 30 minute retest window has closed.");
   }
   for (let end = closed.length - 1; end > 11; end -= 1) {
     const past = patternSignal(closed.slice(0, end).slice(-30));
-    if (past && !patternFailed(past, closed)) return patternPublic(past, "expired", "This pattern already had its neckline break on an earlier closed 4H candle.");
+    if (past && !patternFailed(past, closed)) return patternPublic(past, "expired", `This pattern already had its neckline break on an earlier closed ${label} candle.`);
   }
   const forming = patternPick(patternGeometry(closed).filter((item) => !patternFailed(item, closed)));
   if (forming) {
@@ -589,18 +617,45 @@ function readChartPattern(bars) {
     return patternPublic(forming, "expired", "The neckline was crossed, but the break candle did not meet the tested close rule.");
   }
   const failed = patternPick(patternGeometry(closed).filter((item) => patternFailed(item, closed))) || (current && patternFailed(current, closed) ? current : null);
-  if (failed) return patternPublic(failed, "failed", patternFailReason(failed));
+  if (failed) return patternPublic(failed, "failed", patternFailReason(failed, label));
   return none;
 }
 
 function paintPatternLine(bars, viewTf) {
   const box = $("patternLine");
   if (!box) return;
-  if (viewTf !== "4h") {
-    box.textContent = "Chart patterns are read on the 4H chart only. Analysis only, no orders.";
+  if (viewTf !== "4h" && viewTf !== "2h") {
+    box.textContent = "Chart patterns are read on the 2H and 4H charts only. Analysis only, no orders.";
     return;
   }
-  box.textContent = readChartPattern(bars).line;
+  box.textContent = readChartPattern(bars, viewTf).line;
+}
+
+function nextCloseText(sig, overlays, viewTf) {
+  const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
+  const detail = String((steps.find((row) => Number(row && row.n) === 1) || {}).detail || "");
+  const match = detail.match(/next ([0-9:]+) Dhaka/);
+  if (match) return match[1] + " Dhaka";
+  const step = frameSeconds(viewTf);
+  const now = Math.floor(Date.now() / 1000);
+  return dhakaClock(now - (now % step) + step) + " Dhaka";
+}
+
+function verdictReason(sig, overlays, pending, pos, bars, viewTf) {
+  const possible = possibleMother(sig, overlays, bars, viewTf);
+  if (possible) {
+    return `Possible setup, not a signal. The next candle must stay inside ${px(possible.high)} and ${px(possible.low)}.`;
+  }
+  return conciseReason(sig, pending, pos);
+}
+
+function renderChartVerdict(sig, overlays, pending, pos, bars, viewTf) {
+  const box = $("chartVerdict");
+  if (!box) return;
+  const frame = analysisFrame(viewTf).toUpperCase();
+  const status = planStatus(sig, pending, pos);
+  const reason = verdictReason(sig, overlays, pending, pos, bars, viewTf);
+  box.innerHTML = `<strong>${escapeHtml(frame)} · ${escapeHtml(status)}</strong><span class="verdict-reason">${escapeHtml(reason)}</span><span class="verdict-next">Next close ${escapeHtml(nextCloseText(sig, overlays, viewTf))}</span>`;
 }
 
 function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrder) {
@@ -748,9 +803,15 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
   addPriceLine(price, "#7dd3fc", "", true, true);
   const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
-  const levels = linesOn ? analysisLevels(sig) : [];
+  const possible = possibleMother(sig, ov, bars, viewTf || timeframe);
+  const levels = linesOn && !possible ? analysisLevels(sig) : [];
+  if (linesOn && possible) {
+    addPriceLine(possible.high, LEVEL_COLORS.mother_high, "Possible mother high", true, false);
+    addPriceLine(possible.low, LEVEL_COLORS.mother_low, "Possible mother low", true, false);
+  }
   levels.forEach((row) => addPriceLine(row.price, LEVEL_COLORS[row.key], row.title, true, false));
-  const pattern = linesOn && (viewTf || timeframe) === "4h" ? readChartPattern(bars) : null;
+  const patternTf = viewTf || timeframe;
+  const pattern = linesOn && (patternTf === "4h" || patternTf === "2h") ? readChartPattern(bars, patternTf) : null;
   if (pattern && (pattern.state === "forming" || pattern.state === "waiting for retest") && Number(pattern.neckline) > 0) {
     addPriceLine(pattern.neckline, "#e879f9", "Neckline", true, false);
   }
@@ -759,7 +820,7 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   drawZoneBand(zone);
   // Stop and target stay in the side panel. The chart keeps the candles, mother levels, and retest zone.
   candleSeries.setMarkers([]);
-  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, pattern && pattern.neckline, ...levels.map((row) => row.price)]
+  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, pattern && pattern.neckline, possible && possible.high, possible && possible.low, ...levels.map((row) => row.price)]
     .filter((value) => Number(value) > 0)
     .map((value) => Number(value));
   lastMarks = [];
@@ -768,11 +829,13 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
     if (!bar) return;
     lastMarks.push({ time: bar.time, text, color, side, price, kind: kind || "" });
   };
-  if (sig && sig.mother_time) {
+  if (possible) {
+    place(possible.time, "1", "#f0c14b", "above", possible.high);
+  } else if (sig && sig.mother_time) {
     const motherBar = analysisBar(bars, Number(sig.mother_time), viewTf || timeframe);
     place(sig.mother_time, "1", "#f0c14b", "above", motherBar ? motherBar.high : (mother && mother.high));
   }
-  if (sig && sig.inside_time) {
+  if (!possible && sig && sig.inside_time) {
     const insidePass = stepState(sig, ov, 2) === "PASS";
     const insideBar = analysisBar(bars, Number(sig.inside_time), viewTf || timeframe);
     place(sig.inside_time, insidePass ? "2" : "2×", insidePass ? "#7dd3fc" : "#94a3b8", "below", insideBar ? insideBar.low : (mother && mother.low));
@@ -837,6 +900,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
     $("chartPlan").textContent = "Loading " + viewSymbol + " · " + viewTf;
+    if ($("chartVerdict")) $("chartVerdict").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
   try {
     const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
@@ -857,8 +921,10 @@ async function loadChart(symbol, fit) {
     $("chartSig").textContent = tag + " " + planStatus(sig, pending, pos) + (viewTf === analysisFrame(viewTf) ? "" : " · " + viewTf + " view");
     $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
+    renderChartVerdict(sig, ov, pending, pos, bars, viewTf);
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
     paintPatternLine(bars, viewTf);
+    sizeChart();
     $("levels").textContent = conciseReason(sig, pending, pos);
     if (fit || switched) {
       const scale = chart.timeScale();
@@ -877,6 +943,7 @@ async function loadChart(symbol, fit) {
       $("chartSig").textContent = "Chart read failed";
       $("levels").textContent = "Chart read failed. The next refresh will try again.";
       $("chartPlan").textContent = "Chart read failed. The next refresh will try again.";
+      if ($("chartVerdict")) $("chartVerdict").textContent = "Chart read failed. The next refresh will try again.";
     }
   } finally {
     chartBusy = false;
