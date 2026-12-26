@@ -5,6 +5,12 @@ let picked = false;
 let coinQuery = "";
 let chart, candleSeries, trendSeries, priceLines = [];
 let lastZone = null;
+let lastZones = [];
+let viewLocked = false;
+let savedLogical = null;
+let savedPrice = null;
+let applyingView = false;
+const BREAK_MAX = 0.0025;
 let lastMarks = [];
 let lastMarkLines = [];
 let chartBusy = false;
@@ -197,7 +203,8 @@ function sizeChart() {
     box.style.height = "";
   }
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
-  drawZoneBand(lastZone);
+  restoreChartView();
+  drawZoneBands(lastZones);
   scheduleMarkPaint();
 }
 
@@ -226,9 +233,60 @@ function ensureChart() {
   });
   chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 }, minimumWidth: 64 });
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
-    drawZoneBand(lastZone);
+    if (viewLocked && !applyingView) rememberChartView();
+    drawZoneBands(lastZones);
     scheduleMarkPaint();
   });
+  lockChartView(box);
+}
+
+function rememberChartView() {
+  if (!chart || !candleSeries) return;
+  savedLogical = chart.timeScale().getVisibleLogicalRange();
+  savedPrice = null;
+  try {
+    const range = chart.lw.Zm[0].Cp.Ii.Eh();
+    if (range && range.Ch) savedPrice = range.Ch();
+  } catch (err) {
+    savedPrice = null;
+  }
+}
+
+function restoreChartView() {
+  if (!chart || !viewLocked) return;
+  applyingView = true;
+  try {
+    if (savedLogical) chart.timeScale().setVisibleLogicalRange(savedLogical);
+    // Keeping a manual price zoom needs autoscale off. This chart build has no public price-range setter.
+    if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: false });
+    try {
+      if (savedPrice) chart.lw.Zm[0].Cp.Ii.Vo(savedPrice, true);
+    } catch (err) {}
+  } finally {
+    applyingView = false;
+  }
+}
+
+function unlockChartView() {
+  viewLocked = false;
+  savedLogical = null;
+  savedPrice = null;
+  if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: true });
+}
+
+function lockChartView(box) {
+  if (!box || box.dataset.viewLock === "on") return;
+  box.dataset.viewLock = "on";
+  const mark = () => {
+    viewLocked = true;
+    if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: false });
+    rememberChartView();
+  };
+  box.addEventListener("wheel", mark, { passive: true });
+  box.addEventListener("pointerdown", mark);
+  box.addEventListener("touchstart", mark, { passive: true });
+  box.addEventListener("pointerup", () => { if (viewLocked) rememberChartView(); });
+  box.addEventListener("touchend", () => { if (viewLocked) rememberChartView(); });
 }
 
 function signalMarkerTime(bars, pos) {
@@ -271,7 +329,11 @@ const LEVEL_COLORS = {
 };
 
 function analysisLevels(sig) {
-  return ((sig && sig.levels) || []).filter((row) => LEVEL_COLORS[row.key] && Number(row.price) > 0);
+  return ((sig && sig.levels) || []).filter((row) => {
+    if (!LEVEL_COLORS[row.key] || !(Number(row.price) > 0)) return false;
+    // Long min/max and Short min/max repeat the entry-zone edges.
+    return !/\s(min|max)$/i.test(String(row.title || ""));
+  });
 }
 
 function nearPrice(a, b) {
@@ -435,6 +497,89 @@ function analysisZone(sig, overlays, bars, viewTf, pending) {
     return { zone_low: close, zone_high: Number(mother.low), kind: "candidate", side: "SHORT" };
   }
   return null;
+}
+
+function tradeBlock(sig, pending, viewTf) {
+  if (pending) return "";
+  if (analysisFrame(viewTf) === "2h") {
+    if (latestState && latestState.two_hour_trade === false) return "2H trading is off.";
+    const state = String((sig && sig.state) || "");
+    if (state === "startup_skip") return "This breakout closed before the bot started.";
+    if (state === "low_volume") return String(sig.reason || "Prior 24h volume is below 20M.");
+    if (sig && sig.four_hour_hold) return "A 4H plan on this coin comes first.";
+    return "";
+  }
+  const state = String((sig && sig.issue_state) || "");
+  if (state === "unissued" || state === "startup_skip" || state === "ended") {
+    return String(sig.reason || "The bot will not trade this plan.").replace(/^WAIT\.\s*/, "");
+  }
+  return "";
+}
+
+function entryZones(sig, overlays, bars, viewTf, pending, pos) {
+  if (viewTf !== analysisFrame(viewTf) || pos) return [];
+  const twoState = String((sig && sig.state) || "");
+  if (["breached", "target_passed", "expired"].includes(twoState)) return [];
+  const issue = String((sig && sig.issue_state) || "");
+  if (["expired", "ended"].includes(issue) && !pending) return [];
+  const pendingZone = pending && Number(pending.zone_low) > 0 && Number(pending.zone_high) >= Number(pending.zone_low);
+  const confirmed = pendingZone || stepState(sig, overlays, 3) === "PASS" || ["waiting", "retest", "startup_skip", "low_volume"].includes(twoState);
+  if (confirmed) {
+    const zone = pendingZone
+      ? { zone_low: Number(pending.zone_low), zone_high: Number(pending.zone_high), side: pending.side || (sig && sig.setup_side) || "" }
+      : analysisZone(sig, overlays, bars, viewTf, pending);
+    if (!zone) return [];
+    const clock = retestClock(sig, pending, viewTf);
+    const now = Date.now() / 1000;
+    if (clock && now >= clock.expires) return [];
+    const minutes = clock ? Math.max(0, Math.ceil((clock.expires - now) / 60)) : null;
+    return [{
+      zone_low: zone.zone_low,
+      zone_high: zone.zone_high,
+      side: zone.side || (sig && (sig.setup_side || sig.candidate_side)) || "",
+      kind: "active",
+      minutes,
+      trade_note: tradeBlock(sig, pending, viewTf),
+    }];
+  }
+  if (stepState(sig, overlays, 2) !== "PASS" || stepState(sig, overlays, 3) !== "WAIT") return [];
+  const mother = motherLevels(sig, overlays, bars, viewTf);
+  if (!mother) return [];
+  return [
+    { side: "LONG", kind: "possible", zone_low: mother.high, zone_high: mother.high * (1 + BREAK_MAX) },
+    { side: "SHORT", kind: "possible", zone_low: mother.low * (1 - BREAK_MAX), zone_high: mother.low },
+  ];
+}
+
+function zoneRangeText(zone) {
+  return px(zone.zone_low) + " – " + px(zone.zone_high);
+}
+
+function zoneLabel(zone) {
+  const side = zone.side === "SHORT" ? "Short" : "Long";
+  if (zone.kind === "active") {
+    const left = zone.minutes == null ? "" : " · " + zone.minutes + " min left";
+    return "Active " + side + " entry zone · " + zoneRangeText(zone) + left;
+  }
+  return side + " entry zone · possible · " + zoneRangeText(zone);
+}
+
+function zoneVerdict(zones, sig, overlays, pending, pos, viewTf) {
+  if (pos) return "";
+  if (zones.length && zones[0].kind === "possible") {
+    return "Possible Long entry zone " + zoneRangeText(zones[0]) + " and Short entry zone " + zoneRangeText(zones[1]) + ". Entry needs a close 0.05% to 0.25% past the edge first, then a retest.";
+  }
+  if (zones.length && zones[0].kind === "active") {
+    const zone = zones[0];
+    const left = zone.minutes == null ? "" : " " + zone.minutes + " minutes left in the 30 minute window.";
+    const block = zone.trade_note ? " The bot will not trade it: " + zone.trade_note : "";
+    return "Active " + (zone.side === "SHORT" ? "Short" : "Long") + " entry zone " + zoneRangeText(zone) + "." + left + block;
+  }
+  if (viewTf !== analysisFrame(viewTf)) return "";
+  if (stepState(sig, overlays, 3) === "FAIL") return "No entry zone now. The breakout close did not pass.";
+  if (stepState(sig, overlays, 2) !== "PASS") return "No entry zone now. An inside bar must form first.";
+  if (pending) return "";
+  return "No entry zone now. A confirmed breakout close and an open retest window must come first.";
 }
 
 function retestClock(sig, pending, viewTf) {
@@ -717,7 +862,9 @@ function renderChartVerdict(sig, overlays, pending, pos, bars, viewTf, price) {
   const frame = analysisFrame(viewTf).toUpperCase();
   const status = planStatus(sig, pending, pos);
   const reason = verdictReason(sig, overlays, pending, pos, bars, viewTf, price);
-  box.innerHTML = `<strong>${escapeHtml(frame)} · ${escapeHtml(status)}</strong><span class="verdict-reason">${escapeHtml(reason)}</span><span class="verdict-next">Next close ${escapeHtml(nextCloseText(sig, overlays, viewTf))}</span>`;
+  const zones = entryZones(sig, overlays, bars, viewTf, pending, pos);
+  const zoneLine = zoneVerdict(zones, sig, overlays, pending, pos, viewTf);
+  box.innerHTML = `<strong>${escapeHtml(frame)} · ${escapeHtml(status)}</strong><span class="verdict-reason">${escapeHtml(reason)}</span>${zoneLine ? `<span class="verdict-zone">${escapeHtml(zoneLine)}</span>` : ""}<span class="verdict-next">Next close ${escapeHtml(nextCloseText(sig, overlays, viewTf))}</span>`;
 }
 
 function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrder) {
@@ -810,7 +957,7 @@ function paintAnalysisMarks() {
 }
 
 function refreshChartOverlays() {
-  drawZoneBand(lastZone);
+  drawZoneBands(lastZones);
   paintAnalysisMarks();
 }
 
@@ -829,34 +976,33 @@ function scheduleMarkPaint() {
 }
 
 function drawZoneBand(zone) {
-  lastZone = zone || null;
-  const band = $("zoneBand");
-  const highLabel = $("zoneHighLabel");
-  const lowLabel = $("zoneLowLabel");
-  if (!band || !candleSeries || !zone) {
-    if (band) band.classList.add("hidden");
-    return;
-  }
-  const high = Number(zone.zone_high);
-  const low = Number(zone.zone_low);
-  const yHigh = candleSeries.priceToCoordinate(high);
-  const yLow = candleSeries.priceToCoordinate(low);
-  if (yHigh == null || yLow == null) {
-    band.classList.add("hidden");
-    return;
-  }
-  const top = Math.min(yHigh, yLow);
-  const span = Math.abs(yLow - yHigh);
-  const thin = span < 28;
-  band.style.top = top + "px";
-  band.style.height = span + "px";
-  band.classList.toggle("thin", thin);
-  band.classList.toggle("thin-below", thin && top < 36);
-  band.classList.toggle("candidate", zone.kind === "candidate");
-  band.classList.remove("hidden");
-  const prefix = zone.kind === "pending" ? "Pending" : "Retest";
-  if (highLabel) highLabel.textContent = prefix + " high " + px(high);
-  if (lowLabel) lowLabel.textContent = prefix + " low " + px(low);
+  drawZoneBands(zone ? [zone] : []);
+}
+
+function drawZoneBands(zones) {
+  lastZones = zones || [];
+  lastZone = lastZones[0] || null;
+  const host = $("zoneBands") || $("chart") && $("chart").parentElement;
+  if (!host || !candleSeries) return;
+  host.querySelectorAll(".zone-band").forEach((band) => band.remove());
+  lastZones.forEach((zone) => {
+    const high = Number(zone.zone_high);
+    const low = Number(zone.zone_low);
+    const yHigh = candleSeries.priceToCoordinate(high);
+    const yLow = candleSeries.priceToCoordinate(low);
+    if (yHigh == null || yLow == null) return;
+    const band = document.createElement("div");
+    band.className = "zone-band " + (zone.side === "SHORT" ? "short" : "long") + (zone.kind === "active" ? " active" : " possible");
+    const top = Math.min(yHigh, yLow);
+    const span = Math.max(2, Math.abs(yLow - yHigh));
+    band.style.top = top + "px";
+    band.style.height = span + "px";
+    const label = document.createElement("span");
+    label.className = "zone-side-label";
+    label.textContent = zoneLabel(zone);
+    band.appendChild(label);
+    host.appendChild(band);
+  });
 }
 
 function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf) {
@@ -878,11 +1024,12 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
     addPriceLine(pattern.neckline, "#e879f9", "Neckline", true, false);
   }
   if (trendSeries) trendSeries.setData([]);
-  const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
-  drawZoneBand(zone);
+  const zones = entryZones(sig, ov, bars, viewTf || timeframe, pending, pos);
+  drawZoneBands(zones);
+  const zone = zones[0] || null;
   // Stop and target stay in the side panel. The chart keeps the candles, mother levels, and retest zone.
   candleSeries.setMarkers([]);
-  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, pattern && pattern.neckline, possible && possible.high, possible && possible.low, ...levels.map((row) => row.price)]
+  lastMarkLines = [price, ...zones.flatMap((row) => [row.zone_low, row.zone_high]), pattern && pattern.neckline, possible && possible.high, possible && possible.low, ...levels.map((row) => row.price)]
     .filter((value) => Number(value) > 0)
     .map((value) => Number(value));
   lastMarks = [];
@@ -957,8 +1104,9 @@ async function loadChart(symbol, fit) {
     candleSeries.setMarkers([]);
     if (trendSeries) trendSeries.setData([]);
     clearPriceLines();
-    drawZoneBand(null);
+    drawZoneBands([]);
     clearAnalysisMarks();
+    unlockChartView();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
     $("chartPlan").textContent = "Loading " + viewSymbol + " · " + viewTf;
@@ -974,7 +1122,7 @@ async function loadChart(symbol, fit) {
     const fmt = priceFormat(bars);
     candleSeries.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
-    chart.priceScale("right").applyOptions({ autoScale: true });
+    if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     const pos = data.position;
     const ov = data.overlays || {};
@@ -987,8 +1135,9 @@ async function loadChart(symbol, fit) {
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
     paintPatternLine(bars, viewTf);
     sizeChart();
+    if (viewLocked) restoreChartView();
     $("levels").textContent = conciseReason(sig, pending, pos);
-    if (fit || switched) {
+    if ((fit || switched) && !viewLocked) {
       const scale = chart.timeScale();
       const narrow = window.innerWidth < 760;
       const shown = viewTf === analysisFrame(viewTf) ? (narrow ? 22 : 42) : (narrow ? 36 : 64);
