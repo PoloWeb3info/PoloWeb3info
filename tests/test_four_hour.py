@@ -302,6 +302,7 @@ def test_missing_auto_trade_stays_paused_on_restart(tmp_path):
     again.book.save()
     restored = Engine(tmp_path)
     assert restored.auto_trade is True
+    assert restored.book.state["signal_rule"] == "four_hour_inside"
 
 
 def test_parity_with_reference_breakout():

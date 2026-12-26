@@ -214,9 +214,10 @@ class Engine:
         self.signals: list[dict] = []
         self.selected = "BTCUSDT"
         self.scan_sec = 2
-        # Missing saved state stays paused. A restart must not turn trading back on.
+        # Missing saved state stays paused. Auto orders run only for the 4h rule.
         saved_auto = self.book.state.get("auto_trade")
-        self.auto_trade = bool(saved_auto) if saved_auto is not None else False
+        rule = self.book.state.get("signal_rule")
+        self.auto_trade = bool(saved_auto) and rule == "four_hour_inside"
         self.started_at = int(time.time())
         self._day_volume: dict[str, tuple[int, float | None]] = {}
         self._day_bars: dict[str, list[tuple[int, float]]] = {}
