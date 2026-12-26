@@ -240,6 +240,12 @@ tr:hover { background: #18233a; }
 .lg-note { color: var(--muted); font-weight: 500; }
 .lines-btn { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 4px 10px; font-size: 12px; font-weight: 700; }
 .lines-btn.active { background: #1b2740; color: var(--text); }
+.pattern-line {
+  margin: 8px 12px 0;
+  color: #d8b4fe;
+  font-size: 13px;
+  font-weight: 650;
+}
 .chart-plan {
   position: static;
   margin: 8px 0 0;

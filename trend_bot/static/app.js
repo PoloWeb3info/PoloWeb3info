@@ -453,6 +453,17 @@ function fourHourOrderText(order) {
     : `Separate 4H plan pending: ${order.side || ""}`;
 }
 
+function paintPatternLine(overlays, viewTf) {
+  const box = $("patternLine");
+  if (!box) return;
+  if (viewTf !== "4h") {
+    box.textContent = "Chart patterns are read on the 4H chart only. Analysis only, no orders.";
+    return;
+  }
+  const pattern = overlays && overlays.chart_pattern;
+  box.textContent = (pattern && pattern.line) || "No chart pattern on the closed 4H candles. Analysis only, no orders.";
+}
+
 function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrder) {
   const box = $("chartPlan");
   if (!box) return;
@@ -599,12 +610,16 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
   const levels = linesOn ? analysisLevels(sig) : [];
   levels.forEach((row) => addPriceLine(row.price, LEVEL_COLORS[row.key], row.title, true, false));
+  const pattern = linesOn && (viewTf || timeframe) === "4h" ? (ov.chart_pattern || null) : null;
+  if (pattern && pattern.state && pattern.state !== "none" && Number(pattern.neckline) > 0) {
+    addPriceLine(pattern.neckline, "#e879f9", "Neckline", true, false);
+  }
   if (trendSeries) trendSeries.setData([]);
   const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
   drawZoneBand(zone);
   // Stop and target stay in the side panel. The chart keeps the candles, mother levels, and retest zone.
   candleSeries.setMarkers([]);
-  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, ...levels.map((row) => row.price)]
+  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, pattern && pattern.neckline, ...levels.map((row) => row.price)]
     .filter((value) => Number(value) > 0)
     .map((value) => Number(value));
   lastMarks = [];
@@ -626,6 +641,13 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
     const breakPass = stepState(sig, ov, 3) === "PASS";
     const breakBar = analysisBar(bars, Number(sig.breakout_time), viewTf || timeframe);
     place(sig.breakout_time, breakPass ? "3" : "3×", breakPass ? "#3dd68c" : "#94a3b8", "above", breakBar ? breakBar.high : price);
+  }
+  if (pattern && Array.isArray(pattern.points)) {
+    const labels = { first: "A", second: "B", left: "L", head: "H", right: "R" };
+    pattern.points.forEach((point) => {
+      const above = pattern.side === "SHORT";
+      place(point.time, labels[point.role] || "P", "#e879f9", above ? "above" : "below", point.price, "pattern");
+    });
   }
   if (pos && (pos.side === "LONG" || pos.side === "SHORT")) {
     const time = signalMarkerTime(bars || [], pos);
@@ -695,6 +717,7 @@ async function loadChart(symbol, fit) {
     $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
+    paintPatternLine(ov, viewTf);
     $("levels").textContent = conciseReason(sig, pending, pos);
     if (fit || switched) {
       const scale = chart.timeScale();

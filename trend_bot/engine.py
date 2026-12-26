@@ -26,6 +26,7 @@ from trend_bot.four_hour import (
 )
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook, chart_pending_setup, public_pending_setups
+from trend_bot.chart_patterns import read_chart_pattern
 from trend_bot.two_hour import TwoHourWatch
 
 
@@ -550,6 +551,9 @@ class Engine:
             "zone_low": read.get("zone_low") or 0,
             "zone_high": read.get("zone_high") or 0,
         }
+        # Display only. Uses the 4h candles already loaded for this chart. Never a plan.
+        if interval == "4h":
+            ov["chart_pattern"] = read_chart_pattern(bars, now)
         sig = {**cached, **read, "symbol": symbol}
         payload = {
             "symbol": symbol,
