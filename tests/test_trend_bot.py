@@ -481,7 +481,7 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
     assert "app.js?v=91" in page
-    assert "app.css?v=29" in page
+    assert "app.css?v=30" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
     assert "position: absolute" not in css.split(".chart-plan")[1].split(".chart-plan .plan-title")[0]
@@ -1348,4 +1348,4 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
     assert "app.js?v=91" in page
-    assert "app.css?v=29" in page
+    assert "app.css?v=30" in page

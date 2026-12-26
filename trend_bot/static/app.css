@@ -69,7 +69,7 @@ button.ghost { background: transparent; color: var(--text); }
 .tab.active { background: var(--card); color: var(--text); }
 .panel { padding: 16px 20px 28px; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.split { display: grid; grid-template-columns: 1.35fr .85fr; gap: 14px; }
+.split { display: grid; grid-template-columns: 1fr; gap: 14px; }
 .table-wrap, .chart-card, .cards .card {
   background: var(--card);
   border: 1px solid var(--line);
@@ -168,8 +168,8 @@ tr.open-pair td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
 }
 .zone-label {
   position: absolute;
-  left: 6px;
-  max-width: calc(100% - 108px);
+  left: 8px;
+  max-width: calc(100% - 120px);
   padding: 0 4px;
   border-radius: 3px;
   background: rgba(8, 16, 28, 0.88);
