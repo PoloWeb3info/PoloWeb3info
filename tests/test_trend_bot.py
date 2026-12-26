@@ -480,8 +480,8 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=105" in page
-    assert "app.css?v=41" in page
+    assert "app.js?v=108" in page
+    assert "app.css?v=43" in page
     assert "renderChartPlan" in script
     assert 'id="chartVerdict"' in page
     assert page.index('id="chartVerdict"') < page.index('id="chart"')
@@ -1305,9 +1305,9 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     page = Path("trend_bot/static/index.html").read_text()
     css = Path("trend_bot/static/app.css").read_text()
     source = Path("trend_bot/engine.py").read_text()
-    assert 'id="zoneBand"' in page
-    assert 'id="zoneHighLabel"' in page
-    assert 'id="zoneLowLabel"' in page
+    assert 'id="zoneBands"' in page
+    assert "Long entry zone" in script
+    assert "Short entry zone" in script
     assert "4 Retest zone" in page
     assert "Day high / low" not in page
     assert "Trendline" not in page
@@ -1319,10 +1319,9 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "zone.zone_low" in script
     assert "zone.zone_high" in script
     assert "pendingForChart(viewSymbol, data.pending)" in script
-    assert 'prefix + " high "' in script
-    assert 'prefix + " low "' in script
-    assert '"Retest"' in script
-    assert "thin-below" in script
+    assert "Active " in script
+    assert "minutes left" in script
+    assert "zone-side-label" in css
     assert "Dhaka" in script
     assert "WAIT" in script
     assert "rejection" not in script
@@ -1342,7 +1341,7 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     assert "band.style.height = span + \"px\"" in script
     assert "Math.max(2, span)" not in script
     assert 'insidePass ? "2"' in script
-    assert 'breakPass ? "3"' in script
+    assert 'breakState === "PASS" ? "3" : "3×"' in script
     assert "Mother high" in script
     assert "· low" in script
     assert "reject · " not in script
@@ -1362,5 +1361,5 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=105" in page
-    assert "app.css?v=41" in page
+    assert "app.js?v=108" in page
+    assert "app.css?v=43" in page

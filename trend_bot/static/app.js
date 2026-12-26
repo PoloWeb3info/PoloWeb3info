@@ -5,6 +5,14 @@ let picked = false;
 let coinQuery = "";
 let chart, candleSeries, trendSeries, priceLines = [];
 let lastZone = null;
+let lastZones = [];
+let lastMotherTag = null;
+let lastChartPrice = 0;
+let viewLocked = false;
+let savedLogical = null;
+let savedPrice = null;
+let applyingView = false;
+const BREAK_MAX = 0.0025;
 let lastMarks = [];
 let lastMarkLines = [];
 let chartBusy = false;
@@ -197,7 +205,8 @@ function sizeChart() {
     box.style.height = "";
   }
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
-  drawZoneBand(lastZone);
+  restoreChartView();
+  drawZoneBands(lastZones);
   scheduleMarkPaint();
 }
 
@@ -226,9 +235,60 @@ function ensureChart() {
   });
   chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 }, minimumWidth: 64 });
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
-    drawZoneBand(lastZone);
+    if (viewLocked && !applyingView) rememberChartView();
+    drawZoneBands(lastZones);
     scheduleMarkPaint();
   });
+  lockChartView(box);
+}
+
+function rememberChartView() {
+  if (!chart || !candleSeries) return;
+  savedLogical = chart.timeScale().getVisibleLogicalRange();
+  savedPrice = null;
+  try {
+    const range = chart.lw.Zm[0].Cp.Ii.Eh();
+    if (range && range.Ch) savedPrice = range.Ch();
+  } catch (err) {
+    savedPrice = null;
+  }
+}
+
+function restoreChartView() {
+  if (!chart || !viewLocked) return;
+  applyingView = true;
+  try {
+    if (savedLogical) chart.timeScale().setVisibleLogicalRange(savedLogical);
+    // Keeping a manual price zoom needs autoscale off. This chart build has no public price-range setter.
+    if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: false });
+    try {
+      if (savedPrice) chart.lw.Zm[0].Cp.Ii.Vo(savedPrice, true);
+    } catch (err) {}
+  } finally {
+    applyingView = false;
+  }
+}
+
+function unlockChartView() {
+  viewLocked = false;
+  savedLogical = null;
+  savedPrice = null;
+  if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: true });
+}
+
+function lockChartView(box) {
+  if (!box || box.dataset.viewLock === "on") return;
+  box.dataset.viewLock = "on";
+  const mark = () => {
+    viewLocked = true;
+    if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: false });
+    rememberChartView();
+  };
+  box.addEventListener("wheel", mark, { passive: true });
+  box.addEventListener("pointerdown", mark);
+  box.addEventListener("touchstart", mark, { passive: true });
+  box.addEventListener("pointerup", () => { if (viewLocked) rememberChartView(); });
+  box.addEventListener("touchend", () => { if (viewLocked) rememberChartView(); });
 }
 
 function signalMarkerTime(bars, pos) {
@@ -271,7 +331,11 @@ const LEVEL_COLORS = {
 };
 
 function analysisLevels(sig) {
-  return ((sig && sig.levels) || []).filter((row) => LEVEL_COLORS[row.key] && Number(row.price) > 0);
+  return ((sig && sig.levels) || []).filter((row) => {
+    if (!LEVEL_COLORS[row.key] || !(Number(row.price) > 0)) return false;
+    // Long min/max and Short min/max repeat the entry-zone edges.
+    return !/\s(min|max)$/i.test(String(row.title || ""));
+  });
 }
 
 function nearPrice(a, b) {
@@ -391,10 +455,11 @@ function candleFacts(sig, overlays, bars, viewTf) {
   if (second) {
     cards.push({ name: "Inside candle", when: span(second.time), rows: [["High", second.high], ["· low", second.low]] });
   }
-  const third = onFrame ? analysisBar(bars, Number(sig && sig.breakout_time || 0), viewTf) : null;
+  const breakState = stepState(sig, overlays, 3);
+  const judged = breakState === "PASS" || breakState === "FAIL";
+  const third = judged && onFrame ? analysisBar(bars, Number(sig && sig.breakout_time || 0), viewTf) : null;
   if (third) {
-    const passed = stepState(sig, overlays, 3) === "PASS";
-    cards.push({ name: passed ? "Breakout candle" : "Breakout candle · rejected", when: span(third.time), rows: [["Open", third.open], ["· close", third.close]] });
+    cards.push({ name: breakState === "PASS" ? "Breakout candle" : "Breakout candle · rejected", when: span(third.time), rows: [["Open", third.open], ["· close", third.close]] });
   } else if (inside && onFrame) {
     cards.push({ name: "Breakout candle", when: "Still open", rows: [] });
   }
@@ -435,6 +500,91 @@ function analysisZone(sig, overlays, bars, viewTf, pending) {
     return { zone_low: close, zone_high: Number(mother.low), kind: "candidate", side: "SHORT" };
   }
   return null;
+}
+
+function tradeBlock(sig, pending, viewTf) {
+  if (pending) return "";
+  if (analysisFrame(viewTf) === "2h") {
+    if (latestState && latestState.two_hour_trade === false) return "2H trading is off.";
+    const state = String((sig && sig.state) || "");
+    if (state === "startup_skip") return "This breakout closed before the bot started.";
+    if (state === "low_volume") return String(sig.reason || "Prior 24h volume is below 20M.");
+    if (sig && sig.four_hour_hold) return "A 4H plan on this coin comes first.";
+    return "";
+  }
+  const state = String((sig && sig.issue_state) || "");
+  if (state === "unissued" || state === "startup_skip" || state === "ended") {
+    return String(sig.reason || "The bot will not trade this plan.").replace(/^WAIT\.\s*/, "");
+  }
+  return "";
+}
+
+function entryZones(sig, overlays, bars, viewTf, pending, pos) {
+  if (viewTf !== analysisFrame(viewTf) || pos) return [];
+  const twoState = String((sig && sig.state) || "");
+  if (["breached", "target_passed", "expired"].includes(twoState)) return [];
+  const issue = String((sig && sig.issue_state) || "");
+  if (["expired", "ended"].includes(issue) && !pending) return [];
+  const pendingZone = pending && Number(pending.zone_low) > 0 && Number(pending.zone_high) >= Number(pending.zone_low);
+  const confirmed = pendingZone || stepState(sig, overlays, 3) === "PASS" || ["waiting", "retest", "startup_skip", "low_volume"].includes(twoState);
+  if (confirmed) {
+    const zone = pendingZone
+      ? { zone_low: Number(pending.zone_low), zone_high: Number(pending.zone_high), side: pending.side || (sig && sig.setup_side) || "" }
+      : analysisZone(sig, overlays, bars, viewTf, pending);
+    if (!zone) return [];
+    const clock = retestClock(sig, pending, viewTf);
+    const now = Date.now() / 1000;
+    if (clock && now >= clock.expires) return [];
+    const minutes = clock ? Math.max(0, Math.ceil((clock.expires - now) / 60)) : null;
+    return [{
+      zone_low: zone.zone_low,
+      zone_high: zone.zone_high,
+      side: zone.side || (sig && (sig.setup_side || sig.candidate_side)) || "",
+      kind: "active",
+      minutes,
+      trade_note: tradeBlock(sig, pending, viewTf),
+      start_time: Number(sig && sig.mother_time || 0),
+    }];
+  }
+  if (stepState(sig, overlays, 2) !== "PASS" || stepState(sig, overlays, 3) !== "WAIT") return [];
+  const mother = motherLevels(sig, overlays, bars, viewTf);
+  if (!mother) return [];
+  const start = Number(sig && sig.mother_time || 0);
+  return [
+    { side: "LONG", kind: "possible", zone_low: mother.high, zone_high: mother.high * (1 + BREAK_MAX), start_time: start },
+    { side: "SHORT", kind: "possible", zone_low: mother.low * (1 - BREAK_MAX), zone_high: mother.low, start_time: start },
+  ];
+}
+
+function zoneRangeText(zone) {
+  return px(zone.zone_low) + " – " + px(zone.zone_high);
+}
+
+function zoneLabel(zone) {
+  const name = zone.side === "SHORT" ? "SHORT" : "LONG";
+  if (zone.kind === "active") {
+    const left = zone.minutes == null ? "" : " " + zone.minutes + "m";
+    return "ACTIVE " + name + " entry " + zoneRangeText(zone) + left;
+  }
+  return "Possible " + name + " entry " + zoneRangeText(zone);
+}
+
+function zoneVerdict(zones, sig, overlays, pending, pos, viewTf) {
+  if (pos) return "";
+  if (zones.length && zones[0].kind === "possible") {
+    return "Possible Long entry zone " + zoneRangeText(zones[0]) + " and Short entry zone " + zoneRangeText(zones[1]) + ". Entry needs a close 0.05% to 0.25% past the edge first, then a retest.";
+  }
+  if (zones.length && zones[0].kind === "active") {
+    const zone = zones[0];
+    const left = zone.minutes == null ? "" : " " + zone.minutes + " minutes left in the 30 minute window.";
+    const block = zone.trade_note ? " The bot will not trade it: " + zone.trade_note : "";
+    return "Active " + (zone.side === "SHORT" ? "Short" : "Long") + " entry zone " + zoneRangeText(zone) + "." + left + block;
+  }
+  if (viewTf !== analysisFrame(viewTf)) return "";
+  if (stepState(sig, overlays, 3) === "FAIL") return "No entry zone now. The breakout close did not pass.";
+  if (stepState(sig, overlays, 2) !== "PASS") return "No entry zone now. An inside bar must form first.";
+  if (pending) return "";
+  return "No entry zone now. A confirmed breakout close and an open retest window must come first.";
 }
 
 function retestClock(sig, pending, viewTf) {
@@ -717,7 +867,9 @@ function renderChartVerdict(sig, overlays, pending, pos, bars, viewTf, price) {
   const frame = analysisFrame(viewTf).toUpperCase();
   const status = planStatus(sig, pending, pos);
   const reason = verdictReason(sig, overlays, pending, pos, bars, viewTf, price);
-  box.innerHTML = `<strong>${escapeHtml(frame)} · ${escapeHtml(status)}</strong><span class="verdict-reason">${escapeHtml(reason)}</span><span class="verdict-next">Next close ${escapeHtml(nextCloseText(sig, overlays, viewTf))}</span>`;
+  const zones = entryZones(sig, overlays, bars, viewTf, pending, pos);
+  const zoneLine = zoneVerdict(zones, sig, overlays, pending, pos, viewTf);
+  box.innerHTML = `<strong>${escapeHtml(frame)} · ${escapeHtml(status)}</strong><span class="verdict-reason">${escapeHtml(reason)}</span>${zoneLine ? `<span class="verdict-zone">${escapeHtml(zoneLine)}</span>` : ""}<span class="verdict-next">Next close ${escapeHtml(nextCloseText(sig, overlays, viewTf))}</span>`;
 }
 
 function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrder) {
@@ -810,8 +962,10 @@ function paintAnalysisMarks() {
 }
 
 function refreshChartOverlays() {
-  drawZoneBand(lastZone);
+  drawZoneBands(lastZones);
+  paintMotherTags(lastMotherTag);
   paintAnalysisMarks();
+  placeZoneLabels();
 }
 
 function scheduleMarkPaint() {
@@ -829,60 +983,125 @@ function scheduleMarkPaint() {
 }
 
 function drawZoneBand(zone) {
-  lastZone = zone || null;
-  const band = $("zoneBand");
-  const highLabel = $("zoneHighLabel");
-  const lowLabel = $("zoneLowLabel");
-  if (!band || !candleSeries || !zone) {
-    if (band) band.classList.add("hidden");
-    return;
-  }
-  const high = Number(zone.zone_high);
-  const low = Number(zone.zone_low);
-  const yHigh = candleSeries.priceToCoordinate(high);
-  const yLow = candleSeries.priceToCoordinate(low);
-  if (yHigh == null || yLow == null) {
-    band.classList.add("hidden");
-    return;
-  }
-  const top = Math.min(yHigh, yLow);
-  const span = Math.abs(yLow - yHigh);
-  const thin = span < 28;
-  band.style.top = top + "px";
-  band.style.height = span + "px";
-  band.classList.toggle("thin", thin);
-  band.classList.toggle("thin-below", thin && top < 36);
-  band.classList.toggle("candidate", zone.kind === "candidate");
-  band.classList.remove("hidden");
-  const prefix = zone.kind === "pending" ? "Pending" : "Retest";
-  if (highLabel) highLabel.textContent = prefix + " high " + px(high);
-  if (lowLabel) lowLabel.textContent = prefix + " low " + px(low);
+  drawZoneBands(zone ? [zone] : []);
+}
+
+function drawZoneBands(zones) {
+  lastZones = zones || [];
+  lastZone = lastZones[0] || null;
+  const host = $("zoneBands") || $("chart") && $("chart").parentElement;
+  if (!host || !candleSeries) return;
+  host.querySelectorAll(".zone-band, .zone-side-label, .mother-tag").forEach((node) => node.remove());
+  lastZones.forEach((zone) => {
+    const high = Number(zone.zone_high);
+    const low = Number(zone.zone_low);
+    const yHigh = candleSeries.priceToCoordinate(high);
+    const yLow = candleSeries.priceToCoordinate(low);
+    if (yHigh == null || yLow == null) return;
+    const band = document.createElement("div");
+    band.className = "zone-band " + (zone.side === "SHORT" ? "short" : "long") + (zone.kind === "active" ? " active" : " possible");
+    const top = Math.min(yHigh, yLow);
+    const span = Math.max(2, Math.abs(yLow - yHigh));
+    const startX = zone.start_time ? chart.timeScale().timeToCoordinate(zone.start_time) : 0;
+    const left = startX == null ? 0 : Math.max(0, startX);
+    band.style.left = left + "px";
+    band.style.right = "64px";
+    band.style.top = top + "px";
+    band.style.height = span + "px";
+    const label = document.createElement("span");
+    label.className = "zone-side-label " + (zone.side === "SHORT" ? "short" : "long");
+    label.textContent = zoneLabel(zone);
+    label.dataset.side = zone.side === "SHORT" ? "short" : "long";
+    label.dataset.edge = String(zone.side === "SHORT" ? top + span : top);
+    host.appendChild(band);
+    host.appendChild(label);
+  });
+}
+
+function placeZoneLabels() {
+  const host = $("zoneBands") || $("chart") && $("chart").parentElement;
+  if (!host) return;
+  const width = host.clientWidth || 320;
+  const height = host.clientHeight || 420;
+  const marks = [...document.querySelectorAll(".analysis-mark")].map((node) => node.getBoundingClientRect());
+  const hostBox = host.getBoundingClientRect();
+  const blockers = marks.concat([...document.querySelectorAll(".mother-tag")].map((node) => node.getBoundingClientRect()));
+  const logo = { left: hostBox.left, right: hostBox.left + 130, top: hostBox.bottom - 56, bottom: hostBox.bottom };
+  const hits = (box) => blockers.some((other) => !(box.right < other.left || other.right < box.left || box.bottom < other.top || other.bottom < box.top))
+    || !(box.right < logo.left || logo.right < box.left || box.bottom < logo.top || logo.bottom < box.top);
+  host.querySelectorAll(".zone-side-label").forEach((label) => {
+    const edge = Number(label.dataset.edge || 0);
+    const short = label.dataset.side === "short";
+    label.style.left = "auto";
+    label.style.right = "68px";
+    let top = short ? edge + 6 : edge - 22;
+    for (let step = 0; step < 8; step += 1) {
+      top = Math.max(4, Math.min(height - 22, top));
+      label.style.top = top + "px";
+      const box = label.getBoundingClientRect();
+      if (!hits(box)) break;
+      // A long short label can reach the logo. Lift it above the zone before giving up.
+      if (short && !(box.right < logo.left || logo.right < box.left || box.bottom < logo.top || logo.bottom < box.top)) {
+        top = edge - 22;
+      } else {
+        top += short ? 18 : -18;
+      }
+    }
+  });
+}
+
+function paintMotherTags(mother) {
+  lastMotherTag = mother || null;
+  const host = $("zoneBands") || $("chart") && $("chart").parentElement;
+  if (!host) return;
+  host.querySelectorAll(".mother-tag").forEach((node) => node.remove());
+  if (!mother || !candleSeries) return;
+  const highName = mother.possible ? "Possible mother high" : "Mother high";
+  const lowName = mother.possible ? "Possible mother low" : "Mother low";
+  [[highName, mother.high, "high"], [lowName, mother.low, "low"]].forEach(([text, price, kind]) => {
+    const y = candleSeries.priceToCoordinate(Number(price));
+    if (y == null) return;
+    const tag = document.createElement("span");
+    tag.className = "mother-tag " + kind;
+    tag.textContent = text;
+    let tagTop = kind === "high" ? y - 18 : y + 3;
+    const priceY = candleSeries.priceToCoordinate(Number(lastChartPrice || 0));
+    if (priceY != null && Math.abs((tagTop + 8) - priceY) < 14) tagTop = kind === "high" ? y + 3 : y - 18;
+    tag.style.top = Math.max(2, tagTop) + "px";
+    host.appendChild(tag);
+  });
 }
 
 function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf) {
   clearPriceLines();
   const ov = overlays || {};
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
+  lastChartPrice = price;
   addPriceLine(price, "#7dd3fc", "", true, true);
   const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
   const possible = possibleMother(sig, ov, bars, viewTf || timeframe);
   const levels = linesOn && !possible ? analysisLevels(sig) : [];
   if (linesOn && possible) {
-    addPriceLine(possible.high, LEVEL_COLORS.mother_high, "Possible mother high", true, false);
-    addPriceLine(possible.low, LEVEL_COLORS.mother_low, "Possible mother low", true, false);
+    addPriceLine(possible.high, LEVEL_COLORS.mother_high, "", true, false);
+    addPriceLine(possible.low, LEVEL_COLORS.mother_low, "", true, false);
   }
-  levels.forEach((row) => addPriceLine(row.price, LEVEL_COLORS[row.key], row.title, true, false));
+  levels.forEach((row) => {
+    const motherLine = row.key === "mother_high" || row.key === "mother_low";
+    addPriceLine(row.price, LEVEL_COLORS[row.key], motherLine ? "" : row.title, true, false);
+  });
   const patternTf = viewTf || timeframe;
   const pattern = linesOn && (patternTf === "4h" || patternTf === "2h") ? readChartPattern(bars, patternTf) : null;
   if (pattern && (pattern.state === "forming" || pattern.state === "waiting for retest") && Number(pattern.neckline) > 0) {
     addPriceLine(pattern.neckline, "#e879f9", "Neckline", true, false);
   }
   if (trendSeries) trendSeries.setData([]);
-  const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
-  drawZoneBand(zone);
+  const zones = entryZones(sig, ov, bars, viewTf || timeframe, pending, pos);
+  drawZoneBands(zones);
+  paintMotherTags(linesOn ? (possible ? { high: possible.high, low: possible.low, possible: true } : mother) : null);
+  const zone = zones[0] || null;
   // Stop and target stay in the side panel. The chart keeps the candles, mother levels, and retest zone.
   candleSeries.setMarkers([]);
-  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, pattern && pattern.neckline, possible && possible.high, possible && possible.low, ...levels.map((row) => row.price)]
+  lastMarkLines = [price, ...zones.flatMap((row) => [row.zone_low, row.zone_high]), pattern && pattern.neckline, possible && possible.high, possible && possible.low, ...levels.map((row) => row.price)]
     .filter((value) => Number(value) > 0)
     .map((value) => Number(value));
   lastMarks = [];
@@ -902,10 +1121,11 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
     const insideBar = analysisBar(bars, Number(sig.inside_time), viewTf || timeframe);
     place(sig.inside_time, insidePass ? "2" : "2×", insidePass ? "#7dd3fc" : "#94a3b8", "below", insideBar ? insideBar.low : (mother && mother.low));
   }
-  if (sig && sig.breakout_time) {
-    const breakPass = stepState(sig, ov, 3) === "PASS";
+  const breakState = stepState(sig, ov, 3);
+  // A waiting breakout is not a failed one. Mark 3 only after that candle has closed and been judged.
+  if (sig && sig.breakout_time && (breakState === "PASS" || breakState === "FAIL")) {
     const breakBar = analysisBar(bars, Number(sig.breakout_time), viewTf || timeframe);
-    place(sig.breakout_time, breakPass ? "3" : "3×", breakPass ? "#3dd68c" : "#94a3b8", "above", breakBar ? breakBar.high : price);
+    place(sig.breakout_time, breakState === "PASS" ? "3" : "3×", breakState === "PASS" ? "#3dd68c" : "#94a3b8", "above", breakBar ? breakBar.high : price);
   }
   if (pattern && (pattern.state === "forming" || pattern.state === "waiting for retest") && Array.isArray(pattern.points)) {
     const labels = { first: "A", second: "B", left: "L", head: "H", right: "R" };
@@ -957,8 +1177,9 @@ async function loadChart(symbol, fit) {
     candleSeries.setMarkers([]);
     if (trendSeries) trendSeries.setData([]);
     clearPriceLines();
-    drawZoneBand(null);
+    drawZoneBands([]);
     clearAnalysisMarks();
+    unlockChartView();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
     $("chartPlan").textContent = "Loading " + viewSymbol + " · " + viewTf;
@@ -974,7 +1195,7 @@ async function loadChart(symbol, fit) {
     const fmt = priceFormat(bars);
     candleSeries.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
-    chart.priceScale("right").applyOptions({ autoScale: true });
+    if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const sig = data.signal || {};
     const pos = data.position;
     const ov = data.overlays || {};
@@ -987,8 +1208,9 @@ async function loadChart(symbol, fit) {
     renderChartPlan(sig, ov, pending, pos, bars, viewTf, data.four_hour_order);
     paintPatternLine(bars, viewTf);
     sizeChart();
+    if (viewLocked) restoreChartView();
     $("levels").textContent = conciseReason(sig, pending, pos);
-    if (fit || switched) {
+    if ((fit || switched) && !viewLocked) {
       const scale = chart.timeScale();
       const narrow = window.innerWidth < 760;
       const shown = viewTf === analysisFrame(viewTf) ? (narrow ? 22 : 42) : (narrow ? 36 : 64);

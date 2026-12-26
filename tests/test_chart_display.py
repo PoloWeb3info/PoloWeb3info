@@ -22,6 +22,16 @@ def test_verdict_sits_above_the_candles():
     assert "A breakout still needs a closed candle." in SCRIPT
     assert "A pattern break still needs this candle to close" in SCRIPT
     assert "Price is outside the entry zone." in SCRIPT
+    assert "Long entry zone" in SCRIPT
+    assert "Short entry zone" in SCRIPT
+    assert "No entry zone now." in SCRIPT
+    assert "function restoreChartView" in SCRIPT
+    assert "autoScale: false" in SCRIPT
+    assert "A waiting breakout is not a failed one" in SCRIPT
+    assert 'breakState === "PASS" || breakState === "FAIL"' in SCRIPT
+    assert "start_time" in SCRIPT
+    assert '"Possible " + name + " entry "' in SCRIPT
+    assert '"ACTIVE " + name + " entry "' in SCRIPT
 
 
 def test_no_inside_bar_marks_the_last_closed_candle():

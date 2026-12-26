@@ -204,14 +204,55 @@ tr:hover { background: #18233a; }
 }
 .chart-stage #chart { min-width: 0; width: 100%; }
 .chart-plot { position: relative; min-width: 0; width: 100%; }
-.zone-band {
+.zone-bands {
   position: absolute;
-  left: 0;
-  right: 72px;
-  background: rgba(196, 181, 253, 0.26);
+  inset: 0;
   pointer-events: none;
   z-index: 2;
 }
+.zone-band {
+  position: absolute;
+  right: 64px;
+  pointer-events: none;
+  z-index: 2;
+  border-top: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+}
+.zone-band.long { color: #3dd68c; background: rgba(61, 214, 140, 0.22); }
+.zone-band.short { color: #ff8f9b; background: rgba(255, 143, 155, 0.22); }
+.zone-band.active { background: rgba(61, 214, 140, 0.38); }
+.zone-band.short.active { background: rgba(255, 143, 155, 0.38); }
+.zone-side-label {
+  position: absolute;
+  z-index: 3;
+  max-width: calc(100% - 80px);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(8, 14, 26, 0.94);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.zone-side-label.long { color: #3dd68c; }
+.zone-side-label.short { color: #ff8f9b; }
+.mother-tag {
+  position: absolute;
+  left: 8px;
+  z-index: 3;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(8, 14, 26, 0.94);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.mother-tag.high { color: #f0c14b; }
+.mother-tag.low { color: #6ea8ff; }
+.chart-verdict .verdict-zone { display: block; margin-top: 2px; color: #f4f7ff; }
 .zone-label {
   display: none;
 }
