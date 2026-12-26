@@ -420,16 +420,23 @@ function paintAnalysisMarks() {
   });
 }
 
-function scheduleMarkPaint() {
+function refreshChartOverlays() {
+  drawZoneBand(lastZone);
   paintAnalysisMarks();
+}
+
+function scheduleMarkPaint() {
+  refreshChartOverlays();
   requestAnimationFrame(() => {
-    paintAnalysisMarks();
-    requestAnimationFrame(paintAnalysisMarks);
+    refreshChartOverlays();
+    requestAnimationFrame(refreshChartOverlays);
   });
   clearTimeout(scheduleMarkPaint.timer);
   clearTimeout(scheduleMarkPaint.later);
-  scheduleMarkPaint.timer = setTimeout(paintAnalysisMarks, 80);
-  scheduleMarkPaint.later = setTimeout(paintAnalysisMarks, 240);
+  clearTimeout(scheduleMarkPaint.settled);
+  scheduleMarkPaint.timer = setTimeout(refreshChartOverlays, 80);
+  scheduleMarkPaint.later = setTimeout(refreshChartOverlays, 240);
+  scheduleMarkPaint.settled = setTimeout(refreshChartOverlays, 500);
 }
 
 function drawZoneBand(zone) {
@@ -451,10 +458,9 @@ function drawZoneBand(zone) {
   }
   const top = Math.min(yHigh, yLow);
   const span = Math.abs(yLow - yHigh);
-  const height = Math.max(2, span);
   const thin = span < 28;
   band.style.top = top + "px";
-  band.style.height = height + "px";
+  band.style.height = span + "px";
   band.classList.toggle("thin", thin);
   band.classList.toggle("thin-below", thin && top < 36);
   band.classList.toggle("candidate", zone.kind === "candidate");
