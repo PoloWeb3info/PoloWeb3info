@@ -398,9 +398,10 @@ async function loadChart(symbol, fit) {
     const pendingLine = pending
       ? `Pending  ${pending.side || ""} · zone ${pendingZoneLabel(pending)} · ${pending.status || "WAITING"} · expires ${dhakaTime(pending.expires_at)} · ${pending.reason || ""}`
       : "Pending  none";
+    const rawReason = String(sig.reason || "No trade");
     const waitLine = (sig.side === "LONG" || sig.side === "SHORT")
       ? ""
-      : `WAIT  ${sig.reason || "No trade"}`;
+      : (rawReason.indexOf("WAIT") === 0 ? rawReason : "WAIT  " + rawReason);
     const level = `Level  support ${px(sig.support)} · ${sig.support_note || ov.support_note || "unclear"} · resistance ${px(sig.resistance)} · ${sig.resistance_note || ov.resistance_note || "unclear"}`;
     const entryPattern = sig.entry_pattern || pos && pos.pattern || "";
     const entryTf = sig.entry_tf || pos && pos.pattern_tf || "";
@@ -413,7 +414,11 @@ async function loadChart(symbol, fit) {
       ? `Entry  ${entryPattern}${entryTf ? " · " + entryTf : ""}${entryClock ? " candle " + entryClock : ""}`
       : (pendingPattern
         ? `Confirmation  ${pendingPattern}${pendingTf ? " · " + pendingTf : ""}${pendingClock ? " · " + pendingClock : ""}`
-        : (sig.pattern ? `Trigger  ${sig.pattern}` : "Trigger  no 4h breakout"));
+        : (sig.pattern
+          ? `Trigger  ${sig.pattern}`
+          : (["startup_skip", "expired", "unissued"].indexOf(sig.issue_state) >= 0
+            ? "Trigger  4H breakout confirmed, not issued"
+            : "Trigger  no 4h breakout")));
     const planSteps = (sig.plan_steps || ov.plan_steps || []).map((step) => {
       const detail = step.detail ? " · " + step.detail : "";
       return `${step.n} ${step.name}  ${step.state}${detail}`;
@@ -424,7 +429,7 @@ async function loadChart(symbol, fit) {
     } else if (sig.side === "LONG" || sig.side === "SHORT") {
       $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${pendingLine}${planBlock}\n${sig.reason || ""}`;
     } else {
-      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${pendingLine}\n${waitLine}${planBlock}\n${sig.reason || "No trade"}`;
+      $("levels").textContent = `${readName}\n${bias}\n${level}\n${trigger}\n${pendingLine}\n${waitLine}${planBlock}`;
     }
     if (fit || switched) {
       const scale = chart.timeScale();
