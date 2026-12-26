@@ -257,6 +257,19 @@ class BinanceSigned:
             total += abs(float(row.get("commission") or 0))
         return total
 
+    def algo_orders(self, symbol: str):
+        """Read protective orders. None means the read failed and callers must not cancel."""
+        try:
+            data = self._request("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+        except RuntimeError:
+            return None
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            rows = data.get("orders") or data.get("data")
+            return rows if isinstance(rows, list) else None
+        return None
+
     def cancel_all(self, symbol: str) -> None:
         try:
             self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
@@ -301,11 +314,20 @@ class LiveBook:
             except Exception:
                 pass
         # A rule change must record the current board once before any new order.
-        if self.state.get("signal_rule") != "chart_structure":
+        if self.state.get("signal_rule") != "four_hour_inside":
+            # Old 15m pending setups must not fire after the rule change.
+            # Open trades keep the stop and target they already have.
+            self.state["pending_setups"] = {}
+            for pos in self.state.get("open") or []:
+                pos["legacy"] = True
             self.state["signal_seen_ready"] = False
-            self.state["signal_rule"] = "chart_structure"
+            self.state["signal_rule"] = "four_hour_inside"
+            self.save()
         self.state.setdefault("pending_setups", {})
         self.state.setdefault("consumed_setups", [])
+        self.state.setdefault("issued_setups", [])
+        self.state.setdefault("issued_day", "")
+        self.state.setdefault("issued_count", 0)
         self._seed_consumed_setups()
 
     def save(self) -> None:
@@ -409,6 +431,33 @@ class LiveBook:
         with self.lock:
             return dict(self.state.get("pending_setups") or {})
 
+    def issued_today(self, day: str) -> int:
+        with self.lock:
+            if self.state.get("issued_day") != day:
+                return 0
+            return int(self.state.get("issued_count") or 0)
+
+    def setup_issued(self, key: str) -> bool:
+        with self.lock:
+            return key in set(self.state.get("issued_setups") or [])
+
+    def record_issue(self, day: str, key: str) -> bool:
+        """Count an issued plan toward the Dhaka-day cap, including later unfilled plans."""
+        with self.lock:
+            if self.state.get("issued_day") != day:
+                self.state["issued_day"] = day
+                self.state["issued_count"] = 0
+            if key in set(self.state.get("issued_setups") or []):
+                return False
+            if int(self.state.get("issued_count") or 0) >= 2:
+                return False
+            issued = list(self.state.get("issued_setups") or [])
+            issued.append(key)
+            self.state["issued_setups"] = issued[-400:]
+            self.state["issued_count"] = int(self.state.get("issued_count") or 0) + 1
+            self.save()
+            return True
+
     def save_setup(self, setup: dict) -> bool:
         symbol = str(setup.get("symbol") or "")
         if not symbol:
@@ -493,24 +542,44 @@ class LiveBook:
             if leftover:
                 self.last_error = f"{symbol}: exchange already has this position"
                 return None
+        hard_cap = bool(signal.get("hard_notional"))
+        size_price = float(signal.get("size_price") or entry)
         notional = self.margin_usdt * self.leverage * scale
-        qty = notional / entry
         filters = self.client.filters(symbol)
-        qty_s = _floor_step(qty, filters["step"])
-        reduced_long = side == "LONG" and scale < 1
-        if float(qty_s) < float(filters["min_qty"]):
-            qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
-        if float(qty_s) * entry < float(filters["min_notional"]):
-            need = float(filters["min_notional"]) / entry
-            qty_s = _floor_step(need + float(filters["step"]), filters["step"])
-        actual_notional = float(qty_s) * entry
+        if hard_cap:
+            from trend_bot.four_hour import size_quantity
+
+            qty = size_quantity(
+                size_price,
+                float(filters["step"]),
+                float(filters["min_qty"]),
+                float(filters["min_notional"]),
+            )
+            if qty <= 0:
+                self.last_error = f"{symbol}: size skipped, $30 cap or exchange minimum"
+                return None
+            qty_s = _floor_step(qty, filters["step"])
+            reduced_long = False
+        else:
+            qty = notional / entry
+            qty_s = _floor_step(qty, filters["step"])
+            reduced_long = side == "LONG" and scale < 1
+            if float(qty_s) < float(filters["min_qty"]):
+                qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
+            if float(qty_s) * entry < float(filters["min_notional"]):
+                need = float(filters["min_notional"]) / entry
+                qty_s = _floor_step(need + float(filters["step"]), filters["step"])
+        actual_notional = float(qty_s) * (size_price if hard_cap else entry)
         # A reduced long must stay inside the risk-capped size. Do not bump it
         # up to Binance minimum if that would put more dollars at the wide stop.
         if reduced_long and actual_notional > notional * 1.02:
             self.last_error = f"{symbol}: reduced long size is below Binance minimum"
             return None
         # Keep the ticket near $3 margin. Skip coins whose Binance minimum is larger.
-        if actual_notional > notional * 1.35:
+        if hard_cap and float(qty_s) * size_price > 30:
+            self.last_error = f"{symbol}: notional above $30 at the zone high"
+            return None
+        if not hard_cap and actual_notional > notional * 1.35:
             self.last_error = f"{symbol}: Binance minimum size is above $3 x {int(self.leverage)}"
             return None
         if reduced_long and actual_notional > 0:
@@ -540,18 +609,35 @@ class LiveBook:
                 if entry <= 0 or stop <= 0 or take <= 0 or abs(entry - stop) <= 0:
                     self.last_error = f"{symbol}: chart plan failed at the current price, entry aborted"
                     return None
-                qty = notional / entry
-                qty_s = _floor_step(qty, filters["step"])
-                if float(qty_s) < float(filters["min_qty"]):
-                    qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
-                if float(qty_s) * entry < float(filters["min_notional"]):
-                    need = float(filters["min_notional"]) / entry
-                    qty_s = _floor_step(need + float(filters["step"]), filters["step"])
-                actual_notional = float(qty_s) * entry
+                if hard_cap:
+                    from trend_bot.four_hour import size_quantity
+
+                    qty = size_quantity(
+                        size_price,
+                        float(filters["step"]),
+                        float(filters["min_qty"]),
+                        float(filters["min_notional"]),
+                    )
+                    if qty <= 0:
+                        self.last_error = f"{symbol}: size skipped, $30 cap or exchange minimum"
+                        return None
+                    qty_s = _floor_step(qty, filters["step"])
+                else:
+                    qty = notional / entry
+                    qty_s = _floor_step(qty, filters["step"])
+                    if float(qty_s) < float(filters["min_qty"]):
+                        qty_s = _floor_step(float(filters["min_qty"]), filters["step"])
+                    if float(qty_s) * entry < float(filters["min_notional"]):
+                        need = float(filters["min_notional"]) / entry
+                        qty_s = _floor_step(need + float(filters["step"]), filters["step"])
+                actual_notional = float(qty_s) * (size_price if hard_cap else entry)
                 if reduced_long and actual_notional > notional * 1.02:
                     self.last_error = f"{symbol}: reduced long size is below Binance minimum"
                     return None
-                if actual_notional > notional * 1.35:
+                if hard_cap and float(qty_s) * size_price > 30:
+                    self.last_error = f"{symbol}: notional above $30 at the zone high"
+                    return None
+                if not hard_cap and actual_notional > notional * 1.35:
                     self.last_error = f"{symbol}: Binance minimum size is above $3 x {int(self.leverage)}"
                     return None
                 risk_usdt = abs(entry - stop) * float(qty_s)
@@ -592,12 +678,25 @@ class LiveBook:
                 self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill left the entry zone", opened_ms)
                 return None
             planned_pct = abs(entry - stop) / entry
-            # Keep the planned stop distance, but measure it from the real fill.
-            # A fill already through the old stop or target is closed at once.
+            # A 4h stop stays on the mother edge. The target is 4R from the fill.
+            # Older tickets still rebuild stop distance from the fill.
+            if signal.get("fixed_stop"):
+                risk = abs(fill_px - stop) / fill_px
+                if not 0.009 <= risk <= 0.0125:
+                    self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill risk left the 4h stop band", opened_ms)
+                    return None
+                take = fill_px + (4.0 * (fill_px - stop))
+            else:
+                if not fill_still_open(side, fill_px, stop, take):
+                    self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill already through the planned stop or target", opened_ms)
+                    return None
+                stop, take = levels_from_fill(side, fill_px, planned_pct, float(signal.get("rr") or 1.0))
             if not fill_still_open(side, fill_px, stop, take):
                 self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill already through the planned stop or target", opened_ms)
                 return None
-            stop, take = levels_from_fill(side, fill_px, planned_pct, float(signal.get("rr") or 1.0))
+            if hard_cap and float(qty_s) * fill_px > 30:
+                self._reject_filled_entry(signal, close_side, qty_s, fill_px, "fill notional above $30", opened_ms)
+                return None
             stop_s = _floor_step(stop, filters["tick"])
             take_s = _floor_step(take, filters["tick"])
             risk_usdt = abs(fill_px - float(stop_s)) * float(qty_s)
@@ -704,17 +803,27 @@ class LiveBook:
             signal = by_symbol.get(symbol) or {}
             stop = float(signal.get("stop") or 0)
             take = float(signal.get("take") or 0)
-            if signal.get("side") != side or stop <= 0 or take <= 0:
-                stop = entry * (0.99 if side == "LONG" else 1.01)
-                take = entry * (1.01 if side == "LONG" else 0.99)
             filters = self.client.filters(symbol)
-            stop_s = _floor_step(stop, filters["tick"])
-            take_s = _floor_step(take, filters["tick"])
             close_side = "SELL" if side == "LONG" else "BUY"
+            existing = self.client.algo_orders(symbol)
+            if existing is None:
+                self.last_error = f"{symbol}: could not read existing protections, adoption skipped"
+                continue
+            stop_s = ""
+            take_s = ""
+            for order in existing:
+                kind = str(order.get("orderType") or order.get("type") or "")
+                trigger = str(order.get("triggerPrice") or order.get("stopPrice") or "")
+                if "STOP" in kind and "TAKE_PROFIT" not in kind and trigger:
+                    stop_s = trigger
+                if "TAKE_PROFIT" in kind and trigger:
+                    take_s = trigger
             try:
-                self.client.cancel_all(symbol)
-                self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
-                self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
+                # Keep protections that are already on the exchange.
+                # Do not invent a new stop or target from the current chart read.
+                if not stop_s or not take_s:
+                    self.last_error = f"{symbol}: adopted position has no stored protection"
+                    continue
             except Exception as exc:
                 self.last_error = f"{symbol}: could not protect adopted position ({exc})"
                 continue

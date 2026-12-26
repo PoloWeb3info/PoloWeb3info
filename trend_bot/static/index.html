@@ -38,7 +38,7 @@
       <button id="logoutBtn" class="ghost">Log out</button>
     </header>
 
-    <p class="note" id="liveNote">Chart plan only. The closed 15m chart is read in order: structure and direction, a clear held support or resistance, whether that level is held, broken, or reclaimed, rejection at the level, entry location near the level and on the correct side, a stop beyond the swing and outside normal 15m noise, then room to the next structure. Only after those steps pass may one closed 5m or 15m pattern confirm a pending setup. The bot then waits up to six closed 5m bars and enters only if price is inside the level zone. A hammer, shooting star, or a bullish or bearish candle does not create a signal by itself. If any step is unclear or bad, the read is WAIT. A forming candle does not open or close a trade. An open trade stays while the 15m signal is WAIT. An opposite closed 15m LONG or SHORT closes it immediately. A 5m opposite candle does not close the trade. A long closes if the 15m close finishes clearly below support, and a short closes if the 15m close finishes clearly above resistance. A close still inside the level band does not close the trade. Once a closed 5m candle has traded into profit, a later closed 5m candle that closes through the recent confirmed 5m swing closes the trade. SL sits beyond the swing and the confirmation candle. TP is the next level that pays at least 1R. $3 margin · 10x · max 8 · 20M volume.</p>
+    <p class="note" id="liveNote">Closed aligned 4h only. The second candle must sit strictly inside the first. The third candle opens on the unbroken side of the mother edge and closes 0.05% to 0.25% through it, in the directional half of its range. Both sides. Prior 24h quote volume must be at least 20M at confirmation and again at entry. The bot waits at least 60 seconds and less than 30 minutes, and enters only while price is inside the zone between the mother edge and the breakout close. A breach, a passed target, lost volume, expiry, or a stale restart catch-up cancels the plan. At most 2 plans are issued per Dhaka day, including unfilled ones. Stop is fixed 0.95% behind the mother edge and is not recentered. Target is 4R from the fill. Size uses the zone high and stays at or under $30. An exchange minimum above that cap is skipped. Open trades keep their own stop and target. $3 margin · 10x · max 8 · 20M volume.</p>
 
     <nav class="tabs">
       <button class="tab active" data-tab="market">Market</button>
@@ -105,11 +105,11 @@
             <div class="tf" id="tfBox">
               <button type="button" data-tf="1m">1m</button>
               <button type="button" data-tf="5m">5m</button>
-              <button type="button" data-tf="15m" class="active">15m</button>
+              <button type="button" data-tf="15m">15m</button>
               <button type="button" data-tf="1h">1h</button>
-              <button type="button" data-tf="4h">4h</button>
+              <button type="button" data-tf="4h" class="active">4h</button>
             </div>
-            <span id="chartSig" class="muted">15m · live 1s</span>
+            <span id="chartSig" class="muted">4h · live 1s</span>
           </div>
           <div class="chart-stage">
             <div class="chart-plot">
@@ -165,6 +165,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=87"></script>
+  <script src="/static/app.js?v=88"></script>
 </body>
 </html>

@@ -855,16 +855,12 @@ def test_trade_does_not_close_on_wait_or_a_pattern_alone():
     from pathlib import Path
 
     source = Path("trend_bot/engine.py").read_text()
-    assert "should_leave" in source
-    assert "FLIP_WAIT_SEC" in source
-    assert "close_reason" in source
-    assert 'close_symbol(s["symbol"], why)' in source
-    assert "closed_close" in source
-    assert "FLIP_WAIT_SEC = 0" in source
-    assert "close_side" in source
-    assert 'close_symbol(symbol, "PATTERN")' not in source
+    scan = source.split("def _scan")[1].split("def _sync_book")[0]
+    assert "close_symbol" not in scan
+    assert "profit_swing_break" not in scan
     assert "reverse_trade" not in source
     assert "opposite_reversal" not in source
+    assert "Open trade stays on its own stop and target." in scan
 
 
 def test_opposite_wait_resets_when_the_signal_returns(tmp_path):
@@ -1088,10 +1084,11 @@ def test_scan_closes_from_the_fifteen_minute_side():
     from pathlib import Path
 
     source = Path("trend_bot/engine.py").read_text()
-    assert 'klines(sym, "5m"' in source
-    assert "bars_5m=b5" in source
-    assert 'close_side' in source
-    assert 'side = str(s.get("close_side") or "WAIT")' in source
+    scan = source.split("def _scan")[1].split("def _sync_book")[0]
+    assert 'klines(symbol, "4h"' in source
+    assert "close_side" not in scan
+    assert "_issue_four_hour" in scan
+    assert "_try_four_hour_entries" in scan
 
 
 def _swing_bars(rows, t0=1_700_000_000):
@@ -1309,10 +1306,10 @@ def test_swing_close_keeps_the_fifteen_minute_rules():
     from pathlib import Path
 
     source = Path("trend_bot/engine.py").read_text()
-    assert "profit_swing_break" in source
-    assert 'why = "SWING"' in source
-    assert 'side = str(s.get("close_side") or "WAIT")' in source
-    assert "close_reason" in source
+    scan = source.split("def _scan")[1].split("def _sync_book")[0]
+    assert "profit_swing_break" not in scan
+    assert 'why = "SWING"' not in scan
+    assert "No swing or flip close." in scan
 
 
 def _held_high_chart(close):
@@ -1533,7 +1530,7 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=87" in page
+    assert "app.js?v=88" in page
     assert "app.css?v=28" in page
     assert "renderChartPlan" in script
     css = Path("trend_bot/static/app.css").read_text()
@@ -2063,13 +2060,20 @@ def test_restart_keeps_a_pending_setup_until_it_expires(tmp_path):
 
 
 def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
+    import time
     from trend_bot.engine import Engine
-    from trend_bot.strategy import _normal_15m_noise, _read
+    from trend_bot.four_hour import breakout
 
-    bars = _support_hammer_bars()
-    passed = analyze("BTCUSDT", bars, 99.08, _hour_bars("down"))
-    assert passed.side == "LONG", passed.reason
-    noise = _normal_15m_noise(_read(bars).get("closed") or [])
+    now = int(time.time())
+    confirmed = now - (now % 14400)
+    if now - confirmed < 120:
+        confirmed -= 14400
+    hour = 14400
+    mother = {"time": confirmed - 3 * hour, "open": 98, "high": 100, "low": 97, "close": 99}
+    inside = {"time": confirmed - 2 * hour, "open": 98.5, "high": 99.5, "low": 97.5, "close": 99}
+    bar = {"time": confirmed - hour, "open": 99, "high": 100.4, "low": 98.8, "close": 100.2}
+    plan = breakout("BTCUSDT", [mother, inside, bar], confirmed + 90)
+    assert plan is not None
 
     class FakeApi:
         def __init__(self, price):
@@ -2079,40 +2083,38 @@ def test_confirm_zone_entry_requires_the_zone_and_room_at_the_live_price():
             return self.price
 
         def klines(self, symbol, interval, limit=250, max_age=None):
-            if interval == "5m":
-                return []
-            if interval == "1h":
-                return _hour_bars("down")
-            return bars
+            rows = []
+            start = int(time.time()) - 1440 * 60
+            start -= start % 60
+            for i in range(1440):
+                rows.append({"time": start + i * 60, "open": 100.1, "high": 100.1, "low": 100.1, "close": 100.1, "quote_volume": 20000})
+            return rows
 
-    setup = {
-        "symbol": "BTCUSDT",
-        "side": "LONG",
-        "support": passed.support,
-        "resistance": passed.resistance,
-        "stop": passed.stop,
-        "take": passed.take,
-        "zone_low": passed.support,
-        "zone_high": min(passed.support * 1.0025, 98.96),
-        "quote_volume": 50_000_000,
-    }
+    setup = plan.as_setup(20_000_000)
+    setup["confirmed"] = now - 90
+    setup["confirm_close_at"] = now - 90
+    setup["expires_at"] = now + 600
     engine = Engine.__new__(Engine)
-    engine.api = FakeApi(99.08)
     engine.last_error = ""
+    engine.started_at = now - 3600
+
+    class MarkApi(FakeApi):
+        def mark_price(self, symbol):
+            return self.price
+
+    engine.api = MarkApi(100.3)
     assert engine.confirm_zone_entry(setup) is None
 
-    engine.api = FakeApi(98.90)
-    tight = abs(98.90 - passed.stop) / 98.90
-    assert tight < noise
+    engine.api = MarkApi(99.9)
     assert engine.confirm_zone_entry(setup) is None
 
-    engine.api = FakeApi(98.94)
+    engine.api = MarkApi(100.1)
     checked = engine.confirm_zone_entry(setup)
     assert checked is not None
-    assert checked["entry"] == 98.94
-    assert checked["stop"] == passed.stop
-    assert checked["take"] == passed.take
-    assert checked["zone_high"] == setup["zone_high"]
+    assert checked["entry"] == 100.1
+    assert checked["stop"] == plan.stop
+    assert checked["fixed_stop"] is True
+    assert checked["size_price"] == plan.high
 
 
 def test_ioc_ack_without_fill_fields_is_resolved_before_the_zone_check(tmp_path):
@@ -2557,5 +2559,5 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=87" in page
+    assert "app.js?v=88" in page
     assert "app.css?v=28" in page

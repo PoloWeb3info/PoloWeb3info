@@ -126,8 +126,8 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Chart plan on closed 15m: structure, held level, level state, rejection, location, stop, then target. A closed 5m or 15m pattern confirms a pending setup, not an immediate order. The bot waits up to six closed 5m bars for price to enter the level zone, then rechecks stop, noise, target room, volume, and open-trade limits before a limit order. A fill outside the zone is closed. Profit close on a closed 5m swing break",
-        "rr_target": 1.0,
+        "strategy": "Closed aligned 4h inside-bar breakout, both sides. Retest in the zone after 60s and before 30m. Fixed stop 0.95% behind the mother edge. Target 4R from the fill. Max 2 issued plans per Dhaka day.",
+        "rr_target": 4.0,
     }
 
 
@@ -240,7 +240,7 @@ def logo(asset: str) -> Response:
 
 
 @app.get("/api/chart")
-def chart(symbol: str = "BTCUSDT", interval: str = "15m") -> dict:
+def chart(symbol: str = "BTCUSDT", interval: str = "4h") -> dict:
     symbol = (symbol or "BTCUSDT").upper()
     engine.selected = symbol
     return engine.chart(symbol, interval)

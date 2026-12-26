@@ -7,7 +7,7 @@ let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
 let chartReq = 0;
-let timeframe = "15m";
+let timeframe = "4h";
 let signalFilter = "all";
 let latestState = null;
 
@@ -319,7 +319,8 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending) {
   addPriceLine(support, "#6ea8ff", ov.support_note ? "Support · " + ov.support_note : "Support", true);
   addPriceLine(resistance, "#f0c14b", ov.resistance_note ? "Resistance · " + ov.resistance_note : "Resistance", true);
   if (trendSeries) trendSeries.setData([]);
-  drawZoneBand(pending);
+  const zone = pending || (Number(ov.zone_low) > 0 && Number(ov.zone_high) >= Number(ov.zone_low) ? ov : null);
+  drawZoneBand(zone);
   // Entry, SL, and TP stay on the trade table. The chart keeps the used levels, zone, and price.
   const shortMark = {
     "break and retest": "retest",
@@ -421,8 +422,8 @@ async function loadChart(symbol, fit) {
     const pending = pendingForChart(viewSymbol, data.pending);
     drawChartAnalysis(ov, sig, pos, bars, data.price, pending);
     renderChartPlan(sig, ov);
-    const readName = viewTf === "15m" ? "15m trade read" : "Chart " + viewTf + " · trade read and levels stay on 15m";
-    const bias = `Structure   1h ${sig.trend_1h || "—"} · 15m ${sig.trend_15m || "—"}`;
+    const readName = "4h trade read";
+    const bias = `Structure   closed 4h · ${sig.side || "WAIT"}`;
     const pendingLine = pending
       ? `Pending  ${pending.side || ""} · zone ${pendingZoneLabel(pending)} · ${pending.status || "WAITING"} · expires ${dhakaTime(pending.expires_at)} · ${pending.reason || ""}`
       : "Pending  none";
