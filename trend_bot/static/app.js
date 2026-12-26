@@ -1,12 +1,15 @@
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
-let chart, candleSeries, stSeries, emaSeries, ema50Series, ema200Series, stochKSeries, stochDSeries;
+let chart, candleSeries, trendSeries, priceLines = [];
+let lastZone = null;
+let lastMarks = [];
+let lastMarkLines = [];
 let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
 let chartReq = 0;
-let timeframe = "15m";
+let timeframe = "4h";
 let signalFilter = "all";
 let latestState = null;
 
@@ -41,7 +44,8 @@ function money(n) {
 function pnlMoney(n) {
   const v = Number(n || 0);
   const sign = v > 0 ? "+" : v < 0 ? "-" : "";
-  return sign + "$" + Math.abs(v).toFixed(3);
+  const digits = Math.abs(v) > 0 && Math.abs(v) < 0.01 ? 4 : 3;
+  return sign + "$" + Math.abs(v).toFixed(digits);
 }
 
 function pnlClass(n) {
@@ -65,13 +69,72 @@ function sideClass(side) {
   return "wait";
 }
 
+function escapeHtml(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+}
+
+function dhakaTime(ts) {
+  const stamp = Number(ts || 0);
+  if (!stamp) return "—";
+  return new Date(stamp * 1000).toLocaleString("en-GB", {
+    timeZone: "Asia/Dhaka",
+    hour12: false,
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function dhakaLabel(ts) {
+  const text = dhakaTime(ts);
+  return text === "—" ? text : text + " Dhaka";
+}
+
+function pendingZoneLabel(row) {
+  const low = px(row && row.zone_low);
+  const high = px(row && row.zone_high);
+  if (low === "—" && high === "—") return "—";
+  return low + " – " + high;
+}
+
 function signalKind(s, held) {
   if (held) return "live";
   const reason = String(s.reason || "");
   if (reason.indexOf("Closed already") === 0) return "closed";
   if (s.old_signal || reason.indexOf("Old signal") === 0) return "old";
-  if (s.fresh && (s.side === "LONG" || s.side === "SHORT")) return "new";
+  if (s.fresh && s.entry_ok !== false && (s.side === "LONG" || s.side === "SHORT")) return "new";
   return "wait";
+}
+
+function scanNow(held, signal) {
+  const side = String((signal && signal.side) || "WAIT");
+  const reason = String((signal && signal.reason) || "");
+  if (side === held.side) return "Still " + held.side;
+  if (side === "LONG" || side === "SHORT") {
+    return side;
+  }
+  if (reason.indexOf("before this process started") >= 0) return "WAIT · startup skip";
+  if (reason.indexOf("retest window closed") >= 0) return "WAIT · window closed";
+  if (reason.indexOf("not an issued signal") >= 0) return "WAIT · not issued";
+  return "WAIT";
+}
+
+function setSignalHead(live) {
+  const head = $("sigHead");
+  if (!head) return;
+  const table = head.closest("table");
+  if (table) table.classList.toggle("live-table", live);
+  head.innerHTML = live
+    ? "<tr><th>Pair</th><th>Side</th><th>Entry</th><th>Mark</th><th>SL</th><th>TP</th><th>PnL</th><th>Scan now</th></tr>"
+    : "<tr><th>Pair</th><th>24h</th><th>Signal</th><th>R:R</th><th>Why</th></tr>";
 }
 
 function changeClass(pct) {
@@ -99,6 +162,8 @@ function sizeChart() {
   if (!chart) return;
   const box = $("chart");
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
+  drawZoneBand(lastZone);
+  scheduleMarkPaint();
 }
 
 function ensureChart() {
@@ -110,31 +175,24 @@ function ensureChart() {
     layout: { background: { color: "#121a2b" }, textColor: "#c9d4ee" },
     grid: { vertLines: { color: "#1d2940" }, horzLines: { color: "#1d2940" } },
     rightPriceScale: { borderColor: "#243049", autoScale: true },
-    timeScale: { borderColor: "#243049", rightOffset: 8 },
+    timeScale: { borderColor: "#243049", rightOffset: 10 },
   });
   candleSeries = chart.addCandlestickSeries({
     upColor: "#3dd68c", downColor: "#ff6b7a", borderVisible: false,
     wickUpColor: "#3dd68c", wickDownColor: "#ff6b7a",
     priceLineVisible: false,
-    lastValueVisible: true,
+    lastValueVisible: false,
   });
-  const quiet = { priceLineVisible: false, lastValueVisible: false };
-  stSeries = chart.addLineSeries({ color: "#f0c14b", lineWidth: 2, ...quiet });
-  emaSeries = chart.addLineSeries({ color: "#6ea8ff", lineWidth: 1, ...quiet });
-  ema50Series = chart.addLineSeries({ color: "#c084fc", lineWidth: 1, ...quiet });
-  ema200Series = chart.addLineSeries({ color: "#94a3b8", lineWidth: 1, ...quiet });
-  stochKSeries = chart.addLineSeries({
-    color: "#6ea8ff", lineWidth: 1, priceScaleId: "stoch",
-    priceLineVisible: false, lastValueVisible: true,
+  trendSeries = chart.addLineSeries({
+    color: "#c084fc",
+    lineWidth: 1,
+    priceLineVisible: false,
+    lastValueVisible: false,
   });
-  stochDSeries = chart.addLineSeries({
-    color: "#f0c14b", lineWidth: 1, priceScaleId: "stoch",
-    priceLineVisible: false, lastValueVisible: true,
-  });
-  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.06, bottom: 0.28 } });
-  chart.priceScale("stoch").applyOptions({
-    scaleMargins: { top: 0.76, bottom: 0.02 },
-    borderVisible: false,
+  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 }, minimumWidth: 64 });
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+    drawZoneBand(lastZone);
+    scheduleMarkPaint();
   });
 }
 
@@ -150,21 +208,322 @@ function signalMarkerTime(bars, pos) {
   return bars.length > 1 ? bars[bars.length - 2].time : bars[bars.length - 1].time;
 }
 
-function showSignalArrow(bars, sig, pos) {
-  const side = pos ? pos.side : sig.side;
-  const time = signalMarkerTime(bars, pos);
-  if (!time || (side !== "LONG" && side !== "SHORT")) {
-    candleSeries.setMarkers([]);
+function clearPriceLines() {
+  priceLines.forEach((line) => {
+    try { candleSeries.removePriceLine(line); } catch (err) {}
+  });
+  priceLines = [];
+}
+
+function addPriceLine(price, color, title, label, solid) {
+  if (!price || price <= 0) return;
+  priceLines.push(candleSeries.createPriceLine({
+    price,
+    color,
+    lineWidth: solid ? 2 : 1,
+    lineStyle: solid ? 0 : 2,
+    axisLabelVisible: label !== false,
+    title,
+  }));
+}
+
+function nearPrice(a, b) {
+  if (!a || !b) return false;
+  return Math.abs(a - b) / b < 0.0008;
+}
+
+function planState(step) {
+  const state = String((step && step.state) || "wait").toLowerCase();
+  if (state === "pass") return "PASS";
+  if (state === "fail") return "FAIL";
+  return "WAIT";
+}
+
+function stepState(sig, overlays, n) {
+  const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
+  const step = steps.find((row) => Number(row && row.n) === n);
+  return planState(step);
+}
+
+function barAtOrBefore(bars, stamp) {
+  let found = null;
+  (bars || []).forEach((bar) => {
+    if (Number(bar.time) <= stamp) found = bar;
+  });
+  return found;
+}
+
+function analysisBar(bars, stamp, viewTf) {
+  if (!stamp) return null;
+  if (viewTf === "4h") return (bars || []).find((bar) => Number(bar.time) === Number(stamp)) || null;
+  return barAtOrBefore(bars, stamp);
+}
+
+function motherLevels(sig, overlays, bars, viewTf) {
+  const mother = viewTf === "4h" ? analysisBar(bars, Number(sig && sig.mother_time || 0), "4h") : null;
+  if (mother) return { high: Number(mother.high), low: Number(mother.low) };
+  const highNote = String((sig && sig.resistance_note) || (overlays && overlays.resistance_note) || "");
+  const lowNote = String((sig && sig.support_note) || (overlays && overlays.support_note) || "");
+  const high = highNote.indexOf("mother high") >= 0 ? Number((sig && sig.resistance) || (overlays && overlays.resistance) || 0) : 0;
+  const low = lowNote.indexOf("mother low") >= 0 ? Number((sig && sig.support) || (overlays && overlays.support) || 0) : 0;
+  if (high > 0 && low > 0) return { high, low };
+  return null;
+}
+
+function analysisZone(sig, overlays, bars, viewTf, pending) {
+  if (pending && Number(pending.zone_low) > 0 && Number(pending.zone_high) >= Number(pending.zone_low)) {
+    return {
+      zone_low: Number(pending.zone_low),
+      zone_high: Number(pending.zone_high),
+      kind: "pending",
+      side: pending.side || "",
+    };
+  }
+  if (viewTf !== "4h" || stepState(sig, overlays, 3) !== "PASS") return null;
+  const mother = analysisBar(bars, Number(sig && sig.mother_time || 0), "4h");
+  const inside = analysisBar(bars, Number(sig && sig.inside_time || 0), "4h");
+  const brk = analysisBar(bars, Number(sig && sig.breakout_time || 0), "4h");
+  if (!mother || !inside || !brk) return null;
+  if (!(Number(inside.low) > Number(mother.low) && Number(inside.high) < Number(mother.high))) return null;
+  const close = Number(brk.close);
+  if (close > Number(mother.high)) {
+    return { zone_low: Number(mother.high), zone_high: close, kind: "candidate", side: "LONG" };
+  }
+  if (close < Number(mother.low)) {
+    return { zone_low: close, zone_high: Number(mother.low), kind: "candidate", side: "SHORT" };
+  }
+  return null;
+}
+
+function retestClock(sig, pending) {
+  const breakoutTime = Number((pending && pending.pattern_time) || (sig && sig.breakout_time) || 0);
+  if (!breakoutTime) return null;
+  const confirmed = breakoutTime + 14400;
+  const expires = pending && Number(pending.expires_at) > 0 ? Number(pending.expires_at) : confirmed + 1800;
+  return { confirmed, opens: confirmed + 60, expires };
+}
+
+function planStatus(sig, pending, pos) {
+  if (pos) return "Fill · open " + (pos.side || "");
+  if (pending && String(pending.status || "") === "EXPIRED") return "Expired · not an open trade";
+  if (pending) return "Pending " + (pending.side || "") + " · actionable · not an open trade";
+  if (sig && sig.issue_state === "expired") return "Expired · not issued";
+  if (sig && (sig.issue_state === "startup_skip" || sig.issue_state === "unissued")) return "Not issued";
+  if (sig && (sig.side === "LONG" || sig.side === "SHORT")) return sig.side + " · issued";
+  return "WAIT";
+}
+
+function conciseReason(sig, pending, pos) {
+  if (pos) return "Open " + (pos.side || "") + " fill. Stop and target stay on this trade.";
+  if (pending && String(pending.status || "") === "EXPIRED") return "Pending retest expired.";
+  if (pending) return "Pending " + (pending.side || "") + " retest. Not an open trade.";
+  const state = sig && sig.issue_state;
+  if (state === "startup_skip") return "Breakout confirmed, not issued. It closed before this process started.";
+  if (state === "expired") return "Retest window closed. Candidate was not issued.";
+  if (state === "unissued") return "Breakout confirmed, not issued.";
+  const reason = String((sig && sig.reason) || "No closed 4h inside-bar breakout.");
+  return reason.replace(/^WAIT\.\s*/, "");
+}
+
+function riskLine(side, entry, stop, take) {
+  const pxEntry = Number(entry || 0);
+  const pxStop = Number(stop || 0);
+  const pxTake = Number(take || 0);
+  if (!(pxEntry > 0 && pxStop > 0 && pxTake > 0)) return "";
+  const risk = Math.abs(pxEntry - pxStop) / pxEntry;
+  const reward = Math.abs(pxTake - pxEntry) / pxEntry;
+  const multiple = risk > 0 ? (reward / risk) : 0;
+  return `${side || ""} entry ${px(pxEntry)} · stop ${px(pxStop)} · target ${px(pxTake)} · risk ${(risk * 100).toFixed(2)}% · ${multiple.toFixed(2)}R`;
+}
+
+function renderChartPlan(sig, overlays, pending, pos, bars, viewTf) {
+  const box = $("chartPlan");
+  if (!box) return;
+  const steps = (sig && sig.plan_steps) || (overlays && overlays.plan_steps) || [];
+  const rows = steps.map((step) => {
+    const state = planState(step);
+    const klass = state === "PASS" ? "pass" : state === "FAIL" ? "fail" : "wait";
+    const name = escapeHtml((step && step.name) || "");
+    return `<div class="plan-step"><span>${Number(step && step.n) || ""} ${name}</span><b class="${klass}">${state}</b></div>`;
+  }).join("");
+  const mother = motherLevels(sig, overlays, bars, viewTf);
+  const zone = analysisZone(sig, overlays, bars, viewTf, pending);
+  const clock = (stepState(sig, overlays, 3) === "PASS" || pending) ? retestClock(sig, pending) : null;
+  const now = Date.now() / 1000;
+  let windowText = "No retest window";
+  if (clock) {
+    const windowState = now < clock.opens ? "Opens after 60s" : (now >= clock.expires ? "Window closed" : "Window open");
+    windowText = `${windowState} · ${dhakaLabel(clock.opens)} to ${dhakaLabel(clock.expires)}`;
+  }
+  const zoneKind = zone ? (zone.kind === "pending" ? "Pending zone" : (pending ? "Retest zone" : "Retest zone · not issued")) : "No retest zone";
+  const zoneText = zone ? `${zoneKind} ${px(zone.zone_low)} – ${px(zone.zone_high)}` : zoneKind;
+  const motherText = mother ? `Mother high ${px(mother.high)} · low ${px(mother.low)}` : "Mother not read";
+  let risk = "";
+  if (pos) risk = riskLine(pos.side, pos.entry, pos.stop, pos.take) || "Stop and target missing on the open trade";
+  else if (pending && Number(sig && sig.stop) > 0 && Number(sig && sig.take) > 0) {
+    risk = `Plan stop ${px(sig.stop)} · plan target ${px(sig.take)} · target resets to 4R from the fill`;
+  }
+  const status = planStatus(sig, pending, pos);
+  const tone = pos ? "fill" : pending && pending.status !== "EXPIRED" ? "pending" : (sig && (sig.issue_state === "expired" || (pending && pending.status === "EXPIRED")) ? "expired" : (status === "Not issued" ? "held" : "wait"));
+  box.innerHTML = `<div class="plan-top"><span class="plan-chip ${tone}">${escapeHtml(status)}</span><p class="plan-reason">${escapeHtml(conciseReason(sig, pending, pos))}</p></div><div class="plan-steps">${rows}</div><div class="plan-facts"><span>${escapeHtml(motherText)}</span><span>${escapeHtml(zoneText)}</span><span>${escapeHtml(windowText)}</span>${risk ? `<span>${escapeHtml(risk)}</span>` : ""}</div>`;
+}
+
+function pendingForChart(symbol, chartPending) {
+  if (chartPending && chartPending.symbol === symbol && Number(chartPending.zone_low) > 0 && Number(chartPending.zone_high) >= Number(chartPending.zone_low)) {
+    return chartPending;
+  }
+  const rows = latestState && Array.isArray(latestState.pending_setups) ? latestState.pending_setups : [];
+  return rows.find((row) => row && row.symbol === symbol && Number(row.zone_low) > 0 && Number(row.zone_high) >= Number(row.zone_low)) || null;
+}
+
+function clearAnalysisMarks() {
+  lastMarks = [];
+  lastMarkLines = [];
+  const box = $("analysisMarks");
+  if (box) box.innerHTML = "";
+}
+
+function paintAnalysisMarks() {
+  const box = $("analysisMarks");
+  if (!box || !chart || !candleSeries) return;
+  box.innerHTML = "";
+  if (!lastMarks.length) return;
+  const height = $("chart").clientHeight || 420;
+  const width = $("chart").clientWidth || 320;
+  const placed = [];
+  const lineYs = lastMarkLines
+    .map((price) => candleSeries.priceToCoordinate(Number(price)))
+    .filter((value) => value != null);
+  lastMarks.forEach((mark) => {
+    const x = chart.timeScale().timeToCoordinate(mark.time);
+    const anchor = candleSeries.priceToCoordinate(mark.price);
+    if (x == null || anchor == null || x < 10 || x > width - 68) return;
+    let y = anchor + (mark.side === "above" ? -20 : 20);
+    const nearby = lineYs.filter((lineY) => Math.abs(lineY - anchor) < 42);
+    if (nearby.length) {
+      y = mark.side === "above" ? Math.min(y, Math.min(...nearby) - 18) : Math.max(y, Math.max(...nearby) + 18);
+    }
+    for (let step = 0; step < 3; step += 1) {
+      const hitMark = placed.find((other) => Math.abs(other.x - x) < 22 && Math.abs(other.y - y) < 18);
+      if (!hitMark) break;
+      y += mark.side === "above" ? -16 : 16;
+    }
+    y = Math.max(12, Math.min(height - 18, y));
+    placed.push({ x, y });
+    const el = document.createElement("span");
+    el.className = "analysis-mark" + (mark.kind ? " " + mark.kind : "");
+    el.textContent = mark.text;
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+    el.style.color = mark.color;
+    box.appendChild(el);
+  });
+}
+
+function refreshChartOverlays() {
+  drawZoneBand(lastZone);
+  paintAnalysisMarks();
+}
+
+function scheduleMarkPaint() {
+  refreshChartOverlays();
+  requestAnimationFrame(() => {
+    refreshChartOverlays();
+    requestAnimationFrame(refreshChartOverlays);
+  });
+  clearTimeout(scheduleMarkPaint.timer);
+  clearTimeout(scheduleMarkPaint.later);
+  clearTimeout(scheduleMarkPaint.settled);
+  scheduleMarkPaint.timer = setTimeout(refreshChartOverlays, 80);
+  scheduleMarkPaint.later = setTimeout(refreshChartOverlays, 240);
+  scheduleMarkPaint.settled = setTimeout(refreshChartOverlays, 500);
+}
+
+function drawZoneBand(zone) {
+  lastZone = zone || null;
+  const band = $("zoneBand");
+  const highLabel = $("zoneHighLabel");
+  const lowLabel = $("zoneLowLabel");
+  if (!band || !candleSeries || !zone) {
+    if (band) band.classList.add("hidden");
     return;
   }
-  const old = Boolean(sig.old_signal) && !pos;
-  candleSeries.setMarkers([{
-    time,
-    position: side === "LONG" ? "belowBar" : "aboveBar",
-    color: old ? "#f0b429" : side === "LONG" ? "#3dd68c" : "#ff6b7a",
-    shape: side === "LONG" ? "arrowUp" : "arrowDown",
-    size: 2,
-  }]);
+  const high = Number(zone.zone_high);
+  const low = Number(zone.zone_low);
+  const yHigh = candleSeries.priceToCoordinate(high);
+  const yLow = candleSeries.priceToCoordinate(low);
+  if (yHigh == null || yLow == null) {
+    band.classList.add("hidden");
+    return;
+  }
+  const top = Math.min(yHigh, yLow);
+  const span = Math.abs(yLow - yHigh);
+  const thin = span < 28;
+  band.style.top = top + "px";
+  band.style.height = span + "px";
+  band.classList.toggle("thin", thin);
+  band.classList.toggle("thin-below", thin && top < 36);
+  band.classList.toggle("candidate", zone.kind === "candidate");
+  band.classList.remove("hidden");
+  const prefix = zone.kind === "pending" ? "Pending" : "Retest";
+  if (highLabel) highLabel.textContent = prefix + " high " + px(high);
+  if (lowLabel) lowLabel.textContent = prefix + " low " + px(low);
+}
+
+function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf) {
+  clearPriceLines();
+  const ov = overlays || {};
+  const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
+  addPriceLine(price, "#7dd3fc", "", true, true);
+  const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
+  if (mother) {
+    addPriceLine(mother.high, "#f0c14b", "", false, false);
+    addPriceLine(mother.low, "#6ea8ff", "", false, false);
+  }
+  if (trendSeries) trendSeries.setData([]);
+  const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
+  drawZoneBand(zone);
+  // Stop and target stay in the side panel. The chart keeps the 4h candles, mother levels, and retest zone.
+  candleSeries.setMarkers([]);
+  lastMarkLines = [price, mother && mother.high, mother && mother.low, zone && zone.zone_low, zone && zone.zone_high]
+    .filter((value) => Number(value) > 0)
+    .map((value) => Number(value));
+  lastMarks = [];
+  const place = (stamp, text, color, side, price, kind) => {
+    const bar = analysisBar(bars, Number(stamp || 0), viewTf || timeframe);
+    if (!bar) return;
+    lastMarks.push({ time: bar.time, text, color, side, price, kind: kind || "" });
+  };
+  if (sig && sig.mother_time) {
+    const motherBar = analysisBar(bars, Number(sig.mother_time), viewTf || timeframe);
+    place(sig.mother_time, "1", "#f0c14b", "above", motherBar ? motherBar.high : (mother && mother.high));
+  }
+  if (sig && sig.inside_time) {
+    const insidePass = stepState(sig, ov, 2) === "PASS";
+    const insideBar = analysisBar(bars, Number(sig.inside_time), viewTf || timeframe);
+    place(sig.inside_time, insidePass ? "2" : "2×", insidePass ? "#7dd3fc" : "#94a3b8", "below", insideBar ? insideBar.low : (mother && mother.low));
+  }
+  if (sig && sig.breakout_time) {
+    const breakPass = stepState(sig, ov, 3) === "PASS";
+    const breakBar = analysisBar(bars, Number(sig.breakout_time), viewTf || timeframe);
+    place(sig.breakout_time, breakPass ? "3" : "3×", breakPass ? "#3dd68c" : "#94a3b8", "above", breakBar ? breakBar.high : price);
+  }
+  if (pos && (pos.side === "LONG" || pos.side === "SHORT")) {
+    const time = signalMarkerTime(bars || [], pos);
+    const fillBar = (bars || []).find((bar) => bar.time === time) || (bars || [])[bars.length - 1];
+    if (time && fillBar) {
+      lastMarks.push({
+        time,
+        text: "Fill",
+        color: pos.side === "LONG" ? "#3dd68c" : "#ff6b7a",
+        side: pos.side === "LONG" ? "below" : "above",
+        price: pos.side === "LONG" ? fillBar.low : fillBar.high,
+        kind: "fill",
+      });
+    }
+  }
+  lastMarks.sort((a, b) => a.time - b.time);
+  scheduleMarkPaint();
 }
 
 async function loadChart(symbol, fit) {
@@ -172,6 +531,10 @@ async function loadChart(symbol, fit) {
   if (chartBusy) {
     chartQueued = { symbol, fit: !!fit };
     $("chartSym").innerHTML = pairHtml(symbol);
+    if (chartFitted !== symbol + ":" + timeframe) {
+      $("chartSig").textContent = "Loading · " + timeframe;
+      $("levels").textContent = "Loading " + symbol + " · " + timeframe;
+    }
     return;
   }
   chartBusy = true;
@@ -184,52 +547,52 @@ async function loadChart(symbol, fit) {
   const switched = chartFitted !== viewKey;
   if (switched) {
     candleSeries.setData([]);
-    stSeries.setData([]);
-    emaSeries.setData([]);
-    ema50Series.setData([]);
-    ema200Series.setData([]);
-    stochKSeries.setData([]);
-    stochDSeries.setData([]);
     candleSeries.setMarkers([]);
+    if (trendSeries) trendSeries.setData([]);
+    clearPriceLines();
+    drawZoneBand(null);
+    clearAnalysisMarks();
     $("chartSig").textContent = "Loading · " + viewTf;
     $("levels").textContent = "Loading " + viewSymbol + " · " + viewTf;
+    $("chartPlan").textContent = "Loading " + viewSymbol + " · " + viewTf;
   }
   try {
     const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
     if (selected !== viewSymbol || timeframe !== viewTf) return;
+    if (data.stale && !switched && chartFitted === viewKey) return;
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));
     const fmt = priceFormat(bars);
     candleSeries.applyOptions({ priceFormat: fmt });
-    stSeries.applyOptions({ priceFormat: fmt });
-    emaSeries.applyOptions({ priceFormat: fmt });
-    ema50Series.applyOptions({ priceFormat: fmt });
-    ema200Series.applyOptions({ priceFormat: fmt });
     candleSeries.setData(bars);
-    stSeries.setData((data.overlays && data.overlays.vwap) || []);
-    emaSeries.setData([]);
-    ema50Series.setData([]);
-    ema200Series.setData([]);
-    stochKSeries.setData((data.overlays && data.overlays.stoch_k) || []);
-    stochDSeries.setData((data.overlays && data.overlays.stoch_d) || []);
     chart.priceScale("right").applyOptions({ autoScale: true });
-    chart.priceScale("stoch").applyOptions({ autoScale: true });
     const sig = data.signal || {};
-    $("chartSig").textContent = (sig.side || "WAIT") + " · " + (sig.reason || viewTf) + " · " + viewTf + " · live 1s";
-    $("chartSig").className = sig.old_signal ? "old-why" : "muted";
     const pos = data.position;
-    showSignalArrow(bars, sig, pos);
-    if (pos) {
-      $("levels").textContent = `Open ${pos.side}  entry ${px(pos.entry)}  SL ${px(pos.stop)}  TP ${px(pos.take)}`;
-    } else if (sig.side === "LONG" || sig.side === "SHORT") {
-      $("levels").textContent = `Setup ${sig.side}  entry ${px(sig.entry)}  SL ${px(sig.stop)}  TP ${px(sig.take)}  R:R ${sig.rr}`;
-    } else {
-      $("levels").textContent = sig.reason || "No setup";
-    }
+    const ov = data.overlays || {};
+    const pending = pendingForChart(viewSymbol, data.pending);
+    $("chartSig").textContent = planStatus(sig, pending, pos) + " · " + viewTf;
+    $("chartSig").className = pos ? sideClass(pos.side) : (pending ? "pending-sig" : "muted");
+    drawChartAnalysis(ov, sig, pos, bars, data.price, pending, viewTf);
+    renderChartPlan(sig, ov, pending, pos, bars, viewTf);
+    $("levels").textContent = conciseReason(sig, pending, pos);
     if (fit || switched) {
-      chart.timeScale().fitContent();
+      const scale = chart.timeScale();
+      const narrow = window.innerWidth < 760;
+      const shown = viewTf === "4h" ? (narrow ? 22 : 42) : (narrow ? 36 : 64);
+      if (bars.length > shown) {
+        scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + 8 });
+      } else {
+        scale.fitContent();
+      }
       chartFitted = viewKey;
+    }
+    scheduleMarkPaint();
+  } catch (err) {
+    if (String($("levels").textContent || "").indexOf("Loading") === 0) {
+      $("chartSig").textContent = "Chart read failed";
+      $("levels").textContent = "Chart read failed. The next refresh will try again.";
+      $("chartPlan").textContent = "Chart read failed. The next refresh will try again.";
     }
   } finally {
     chartBusy = false;
@@ -241,9 +604,54 @@ async function loadChart(symbol, fit) {
   }
 }
 
+function renderPending(state) {
+  const body = $("pendingRows");
+  const count = $("countPending");
+  if (!body || !count) return;
+  const rows = Array.isArray(state.pending_setups) ? state.pending_setups : [];
+  const panel = $("pendingPanel");
+  const empty = $("pendingEmpty");
+  const cards = $("pendingCards");
+  count.textContent = String(rows.length);
+  body.innerHTML = "";
+  if (cards) cards.innerHTML = "";
+  if (panel) panel.classList.toggle("is-empty", !rows.length);
+  if (empty) empty.hidden = !!rows.length;
+  if (!rows.length) {
+    const blank = document.createElement("tr");
+    blank.innerHTML = '<td colspan="7">No pending entry zone.</td>';
+    body.appendChild(blank);
+    return;
+  }
+  rows.forEach((row) => {
+    const pattern = [row.pattern_tf, row.pattern].filter(Boolean).join(" ");
+    const confirm = pattern ? pattern + " · " + dhakaLabel(row.pattern_time) : dhakaLabel(row.pattern_time);
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${escapeHtml(row.symbol)}</td>
+      <td class="${sideClass(row.side)}">${escapeHtml(row.side)}</td>
+      <td>${escapeHtml(pendingZoneLabel(row))}</td>
+      <td>${escapeHtml(confirm)}</td>
+      <td>${escapeHtml(dhakaLabel(row.expires_at))}</td>
+      <td>${escapeHtml(row.status || "WAITING")}</td>
+      <td>${escapeHtml(row.reason || "")}</td>`;
+    body.appendChild(tr);
+    if (cards) {
+      const card = document.createElement("article");
+      card.className = "pending-card";
+      card.innerHTML = `<div class="pending-card-top"><strong>${escapeHtml(row.symbol)}</strong><span class="${sideClass(row.side)}">${escapeHtml(row.side)}</span><span>${escapeHtml(row.status || "WAITING")}</span></div>
+        <div>Zone ${escapeHtml(pendingZoneLabel(row))}</div>
+        <div>${escapeHtml(confirm)}</div>
+        <div>Expires ${escapeHtml(dhakaLabel(row.expires_at))}</div>
+        <div>${escapeHtml(row.reason || "")}</div>`;
+      cards.appendChild(card);
+    }
+  });
+}
+
 function render(state) {
   $("eq").textContent = money(state.equity);
   $("openN").textContent = String((state.open || []).length);
+  renderPending(state);
   const openPnl = Number(state.unrealized || 0);
   $("openPnl").textContent = pnlMoney(openPnl);
   $("openPnl").className = pnlClass(openPnl);
@@ -253,12 +661,12 @@ function render(state) {
   $("wr").textContent = (st.win_rate || 0) + "%";
   $("pf").textContent = String(st.profit_factor || 0);
   $("avgR").textContent = String(st.avg_r || 0);
-  $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 10);
+  $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 8);
   const age = state.scan_age_sec == null ? "—" : state.scan_age_sec + "s ago";
   $("scanMeta").textContent = "Last scan " + age;
   $("scanCounts").textContent = `  ${state.longs || 0} long · ${state.shorts || 0} short · top 50 gain + 50 loss · 20M+ vol`;
   const keys = state.keys || {};
-  $("modeLine").textContent = state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys";
+  $("modeLine").textContent = (state.live_orders ? "Binance USDT-M · live orders on" : "Binance USDT-M · live · waiting for API keys") + (state.auto_trade ? " · auto on" : " · auto paused");
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
     : "No API keys saved. Live orders stay off until keys work.";
@@ -282,6 +690,8 @@ function render(state) {
   $("countOld").textContent = String(counts.old);
   $("countClosed").textContent = String(counts.closed);
   const visible = signals.filter((s) => signalFilter === "all" || signalKind(s, openBySym[s.symbol]) === signalFilter);
+  const liveView = signalFilter === "live";
+  setSignalHead(liveView);
   const symbols = visible.map((s) => s.symbol).join(",") + "|" + signalFilter;
   if (rows.dataset.symbols !== symbols) {
     rows.innerHTML = "";
@@ -290,25 +700,44 @@ function render(state) {
       const tr = document.createElement("tr");
       tr.className = "empty-row";
       const label = { new: "No new signal right now.", live: "No live trade.", old: "No old signal.", closed: "No closed signal waiting." }[signalFilter] || "No pair.";
-      tr.innerHTML = `<td colspan="5">${label}</td>`;
+      tr.innerHTML = `<td colspan="${liveView ? 8 : 5}">${label}</td>`;
       rows.appendChild(tr);
     }
     visible.forEach((s) => {
       const tr = document.createElement("tr");
       tr.dataset.symbol = s.symbol;
-      tr.innerHTML = `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
+      tr.innerHTML = liveView
+        ? `<td>${pairHtml(s.symbol)}</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>`
+        : `<td>${pairHtml(s.symbol)}<span class="open-tag"></span><span class="row-pnl"></span></td><td></td><td></td><td></td><td></td>`;
       rows.appendChild(tr);
     });
   }
   visible.forEach((s, i) => {
     const tr = rows.children[i];
     if (!tr || !tr.dataset.symbol) return;
-    const pct = Number(s.change_pct || 0);
     const held = openBySym[s.symbol];
     const kind = signalKind(s, held);
-    tr.classList.toggle("gainer", s.bucket === "GAINER");
-    tr.classList.toggle("loser", s.bucket === "LOSER");
+    tr.classList.toggle("gainer", !liveView && s.bucket === "GAINER");
+    tr.classList.toggle("loser", !liveView && s.bucket === "LOSER");
     tr.classList.toggle("open-pair", Boolean(held) || s.bucket === "OPEN");
+    if (liveView && held) {
+      tr.children[1].className = sideClass(held.side);
+      tr.children[1].innerHTML = `${held.side}<span class="type-tag live">LIVE</span>`;
+      tr.children[2].textContent = px(held.entry);
+      tr.children[3].textContent = px(held.mark);
+      tr.children[4].className = "short";
+      tr.children[4].textContent = px(held.stop);
+      tr.children[5].className = "long";
+      tr.children[5].textContent = px(held.take);
+      tr.children[6].className = pnlClass(held.unrealized);
+      tr.children[6].textContent = pnlMoney(held.unrealized);
+      const scanSide = String(s.side || "WAIT");
+      tr.children[7].className = "scan-now " + (scanSide === held.side ? "muted" : sideClass(scanSide));
+      tr.children[7].textContent = scanNow(held, s);
+      tr.children[7].title = s.reason || "";
+      return;
+    }
+    const pct = Number(s.change_pct || 0);
     const tag = tr.querySelector(".open-tag");
     const rowPnl = tr.querySelector(".row-pnl");
     if (tag) tag.textContent = held || s.bucket === "OPEN" ? " OPEN" : "";
@@ -324,18 +753,22 @@ function render(state) {
     const arrow = pct > 0 ? "▲ " : pct < 0 ? "▼ " : "";
     tr.children[1].className = changeClass(pct);
     tr.children[1].textContent = arrow + pct.toFixed(2) + "%";
-    const kindClass = { new: "new-signal", live: "live-signal", old: "old-signal", closed: "closed-signal" }[kind];
-    tr.children[2].className = kindClass || sideClass(s.side);
-    tr.children[2].textContent = s.side || "";
+    const shownSide = held ? held.side : s.side;
+    const kindClass = held ? "" : ({ old: "old-signal", closed: "closed-signal" }[kind] || "");
+    tr.children[2].className = kindClass || sideClass(shownSide);
+    tr.children[2].textContent = shownSide || "";
     if (kind === "new" || kind === "live" || kind === "old" || kind === "closed") {
       const typeTag = document.createElement("span");
       typeTag.className = kind === "old" ? "old-tag" : "type-tag " + kind;
       typeTag.textContent = { new: "NEW", live: "LIVE", old: "OLD", closed: "CLOSED" }[kind];
       tr.children[2].appendChild(typeTag);
     }
-    tr.children[3].textContent = s.side === "WAIT" ? "—" : "1:" + s.rr;
+    const showRr = held ? s.side === held.side && s.rr : s.side !== "WAIT" && s.rr;
+    tr.children[3].textContent = showRr ? "1:" + s.rr : "—";
     tr.children[4].className = kind === "old" ? "old-why" : kind === "closed" ? "closed-why" : "";
-    tr.children[4].textContent = s.reason || "";
+    tr.children[4].textContent = held
+      ? `Open ${held.side} · SL ${px(held.stop)} · TP ${px(held.take)} · ${scanNow(held, s)}`
+      : (s.reason || "");
   });
 
   const box = $("posBox");
@@ -343,7 +776,7 @@ function render(state) {
   if (!(state.open || []).length) {
     box.dataset.symbols = "";
     box.className = "cards";
-    box.innerHTML = '<div class="card">No open live positions. Bot waits for a daily VWAP cross.</div>';
+    box.innerHTML = '<div class="card">No open live positions. Waiting for a closed 4h inside-bar breakout and retest.</div>';
   } else {
     box.className = "pos-board";
     if (box.dataset.symbols !== openSyms) {
@@ -409,7 +842,12 @@ function render(state) {
 
   const hist = $("histRows");
   hist.innerHTML = "";
+  const seenClosed = new Set();
   (state.closed || []).slice().reverse().forEach((t) => {
+    if (t.id) {
+      if (seenClosed.has(t.id)) return;
+      seenClosed.add(t.id);
+    }
     const tr = document.createElement("tr");
     const pnl = Number(t.pnl || 0);
     tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>
@@ -548,7 +986,7 @@ setInterval(() => {
   if (token && !$("app").classList.contains("hidden") && !$("tab-market").classList.contains("hidden")) {
     loadChart(selected, false).catch(() => {});
   }
-}, 1000);
+}, 3000);
 
 setInterval(() => {
   if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});

@@ -126,8 +126,8 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Daily VWAP cross 0.10%",
-        "rr_target": 1.0,
+        "strategy": "Closed aligned 4h inside-bar breakout, both sides. Retest in the zone after 60s and before 30m. Fixed stop 0.95% behind the mother edge. Target 4R from the fill. Max 2 issued plans per Dhaka day.",
+        "rr_target": 4.0,
     }
 
 
@@ -240,7 +240,7 @@ def logo(asset: str) -> Response:
 
 
 @app.get("/api/chart")
-def chart(symbol: str = "BTCUSDT", interval: str = "15m") -> dict:
+def chart(symbol: str = "BTCUSDT", interval: str = "4h") -> dict:
     symbol = (symbol or "BTCUSDT").upper()
     engine.selected = symbol
     return engine.chart(symbol, interval)

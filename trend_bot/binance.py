@@ -157,6 +157,7 @@ class BinancePublic:
                     "low": float(k[3]),
                     "close": float(k[4]),
                     "volume": float(k[5]),
+                    "quote_volume": float(k[7]),
                 }
             )
         with self._cache_lock:
@@ -166,6 +167,10 @@ class BinancePublic:
     def last_price(self, symbol: str) -> float:
         row = self._get("/fapi/v1/ticker/price", {"symbol": symbol})
         return float(row["price"])
+
+    def mark_price(self, symbol: str) -> float:
+        row = self._get("/fapi/v1/premiumIndex", {"symbol": symbol})
+        return float(row.get("markPrice") or 0)
 
     def ticker_row(self, symbol: str) -> dict:
         row = self._get("/fapi/v1/ticker/24hr", {"symbol": symbol})

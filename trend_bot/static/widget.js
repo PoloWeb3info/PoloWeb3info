@@ -109,7 +109,13 @@ function render(state) {
     });
   }
 
-  const closed = (state.closed || []).slice().reverse();
+  const seenClosed = new Set();
+  const closed = (state.closed || []).slice().reverse().filter((t) => {
+    if (!t.id) return true;
+    if (seenClosed.has(t.id)) return false;
+    seenClosed.add(t.id);
+    return true;
+  });
   const hist = $("histList");
   if (!closed.length) {
     hist.innerHTML = '<div class="empty">No closed trade yet.</div>';
