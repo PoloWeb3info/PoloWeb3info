@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=34" />
+  <link rel="stylesheet" href="/static/app.css?v=35" />
 </head>
 <body>
   <div id="login" class="login">
@@ -100,6 +100,7 @@
               <button type="button" data-tf="2h">2h</button>
               <button type="button" data-tf="4h" class="active">4h</button>
             </div>
+            <button type="button" id="linesBtn" class="lines-btn active" aria-pressed="true" title="Show or hide the analysis lines">Lines</button>
             <span id="chartSig" class="muted">4h · live</span>
           </div>
           <div class="chart-stage">
@@ -117,6 +118,7 @@
             <span class="lg-inside">2 Inside bar</span>
             <span class="lg-pat">3 Breakout close</span>
             <span class="lg-zone">4 Retest zone</span>
+            <span class="lg-note">Long / Short min to max: the close a breakout needs, 0.05% to 0.25% past the mother edge</span>
           </div>
           <aside id="chartPlan" class="chart-plan" aria-live="polite"></aside>
           <div id="levels" class="levels"></div>
@@ -171,6 +173,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=95"></script>
+  <script src="/static/app.js?v=96"></script>
 </body>
 </html>

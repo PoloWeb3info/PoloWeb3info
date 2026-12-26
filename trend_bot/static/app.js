@@ -12,6 +12,7 @@ let chartReq = 0;
 let timeframe = "4h";
 let signalFilter = "all";
 let latestState = null;
+let linesOn = localStorage.getItem("tb_lines") !== "off";
 
 function headers() {
   return { "Content-Type": "application/json", "X-Session-Token": token };
@@ -233,6 +234,18 @@ function addPriceLine(price, color, title, label, solid) {
   }));
 }
 
+const LEVEL_COLORS = {
+  mother_high: "#f0c14b",
+  mother_low: "#6ea8ff",
+  long: "#3dd68c",
+  short: "#ff8f9b",
+  zone: "#c4b5fd",
+};
+
+function analysisLevels(sig) {
+  return ((sig && sig.levels) || []).filter((row) => LEVEL_COLORS[row.key] && Number(row.price) > 0);
+}
+
 function nearPrice(a, b) {
   if (!a || !b) return false;
   return Math.abs(a - b) / b < 0.0008;
@@ -331,6 +344,7 @@ function planStatus(sig, pending, pos) {
   if (pos) return "Fill · open " + (pos.side || "");
   if (pending && String(pending.status || "") === "EXPIRED") return "Expired · not an open trade";
   if (pending) return "Pending " + (pending.side || "") + " · actionable · not an open trade";
+  if (sig && sig.issue_state === "ended") return "Plan ended";
   if (sig && sig.issue_state === "expired") return "Expired · not issued";
   if (sig && (sig.issue_state === "startup_skip" || sig.issue_state === "unissued")) return "Not issued";
   if (sig && (sig.side === "LONG" || sig.side === "SHORT")) return sig.side + " · issued";
@@ -345,7 +359,10 @@ function conciseReason(sig, pending, pos) {
   const state = sig && sig.issue_state;
   if (state === "startup_skip") return "Breakout confirmed, not issued. It closed before this process started.";
   if (state === "expired") return "Retest window closed. Candidate was not issued.";
-  if (state === "unissued") return "Breakout confirmed, not issued.";
+  if (state === "unissued") {
+    const gate = String((sig && sig.reason) || "").split("not an issued signal.")[1] || "";
+    return "Breakout confirmed, not issued." + gate;
+  }
   const reason = String((sig && sig.reason) || "No closed 4h inside-bar breakout.");
   return reason.replace(/^WAIT\.\s*/, "");
 }
@@ -388,7 +405,7 @@ function renderChartPlan(sig, overlays, pending, pos, bars, viewTf, fourHourOrde
     const state = planState(step);
     const klass = state === "PASS" ? "pass" : state === "FAIL" ? "fail" : "wait";
     const name = escapeHtml((step && step.name) || "");
-    return `<div class="plan-step"><span>${Number(step && step.n) || ""} ${name}</span><b class="${klass}">${state}</b></div>`;
+    return `<div class="plan-step"><span>${Number(step && step.n) || ""} ${name}</span><b class="${klass}">${state}</b><small>${escapeHtml((step && step.detail) || "")}</small></div>`;
   }).join("");
   const mother = motherLevels(sig, overlays, bars, viewTf);
   const zone = analysisZone(sig, overlays, bars, viewTf, pending);
@@ -523,16 +540,14 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
   addPriceLine(price, "#7dd3fc", "", true, true);
   const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
-  if (mother) {
-    addPriceLine(mother.high, "#f0c14b", "", false, false);
-    addPriceLine(mother.low, "#6ea8ff", "", false, false);
-  }
+  const levels = linesOn ? analysisLevels(sig) : [];
+  levels.forEach((row) => addPriceLine(row.price, LEVEL_COLORS[row.key], row.title, true, false));
   if (trendSeries) trendSeries.setData([]);
   const zone = analysisZone(sig, ov, bars, viewTf || timeframe, pending);
   drawZoneBand(zone);
   // Stop and target stay in the side panel. The chart keeps the candles, mother levels, and retest zone.
   candleSeries.setMarkers([]);
-  lastMarkLines = [price, mother && mother.high, mother && mother.low, zone && zone.zone_low, zone && zone.zone_high]
+  lastMarkLines = [price, zone && zone.zone_low, zone && zone.zone_high, ...levels.map((row) => row.price)]
     .filter((value) => Number(value) > 0)
     .map((value) => Number(value));
   lastMarks = [];
@@ -995,6 +1010,19 @@ $("tfBox").onclick = (ev) => {
   chartFitted = "";
   loadChart(selected, true);
 };
+
+function paintLinesButton() {
+  $("linesBtn").classList.toggle("active", linesOn);
+  $("linesBtn").setAttribute("aria-pressed", String(linesOn));
+}
+
+$("linesBtn").onclick = () => {
+  linesOn = !linesOn;
+  localStorage.setItem("tb_lines", linesOn ? "on" : "off");
+  paintLinesButton();
+  loadChart(selected, false);
+};
+paintLinesButton();
 
 window.addEventListener("resize", sizeChart);
 

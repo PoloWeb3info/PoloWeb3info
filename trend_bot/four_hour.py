@@ -17,6 +17,9 @@ RETEST_DELAY = 60
 RETEST_WINDOW = 1800
 HARD_NOTIONAL = 30.0
 MAX_ISSUED_PER_DAY = 2
+# Shown on the chart. The rule itself tests the same 0.05% to 0.25% range in breakout().
+BREAK_MIN = 0.0005
+BREAK_MAX = 0.0025
 
 
 @dataclass(frozen=True)
@@ -253,6 +256,16 @@ def dhaka_clock(stamp: int) -> str:
     return datetime.fromtimestamp(int(stamp), DAY_ZONE).strftime("%H:%M")
 
 
+def show_price(value: float) -> str:
+    size = abs(float(value))
+    digits = 2 if size >= 1000 else 4 if size >= 1 else 6
+    while size and size < 0.1 and digits < 10:
+        size *= 10
+        digits += 1
+    text = f"{float(value):.{digits}f}"
+    return text.rstrip("0").rstrip(".")
+
+
 def is_inside(mother: dict, inside: dict) -> bool:
     return float(inside["low"]) > float(mother["low"]) and float(inside["high"]) < float(mother["high"])
 
@@ -281,6 +294,25 @@ def breakout_miss(mother: dict, bar: dict) -> str:
     return "the stop distance was outside the allowed range"
 
 
+def outside_note(mother: dict, inside: dict) -> str:
+    """Which side of the previous candle the last closed candle broke."""
+    parts = []
+    if float(inside["high"]) >= float(mother["high"]):
+        parts.append(f"high {show_price(inside['high'])} is not below {show_price(mother['high'])}")
+    if float(inside["low"]) <= float(mother["low"]):
+        parts.append(f"low {show_price(inside['low'])} is not above {show_price(mother['low'])}")
+    return " and ".join(parts)
+
+
+def close_range(mother: dict, side: str) -> tuple[float, float]:
+    """The breakout close the rule accepts on one side, nearest the mother edge first."""
+    if side == "LONG":
+        high = float(mother["high"])
+        return high * (1 + BREAK_MIN), high * (1 + BREAK_MAX)
+    low = float(mother["low"])
+    return low * (1 - BREAK_MIN), low * (1 - BREAK_MAX)
+
+
 def setup_view(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS, hold: bool = False) -> dict:
     """Which candles the rule is looking at and what each step says. `hold` keeps an issued plan's candles."""
     label = f"{step // 3600}h"
@@ -289,37 +321,100 @@ def setup_view(symbol: str, bars: list[dict], now: int, step: int = FOUR_HOURS, 
     view = {
         "plan": plan, "stage": "none", "mother": None, "inside": None, "bar": None,
         "closed": "PASS" if len(closed) >= 3 else "WAIT", "inside_state": "WAIT", "breakout_state": "WAIT",
-        "reason": f"No {label} inside bar. The last closed candle is not inside the one before it.",
+        "reason": "", "levels": [],
+        "closed_note": "", "inside_note": "Needs three closed candles first.", "breakout_note": "Needs an inside bar first.",
     }
     if len(closed) < 3:
         view["stage"] = "short"
         view["reason"] = f"Need three closed aligned {label} candles."
+        view["closed_note"] = f"Only {len(closed)} closed so far."
         view["bar"] = closed[-1] if closed else None
         return view
     mother, inside, bar = closed[-3:]
-    view.update(mother=mother, inside=inside, bar=bar)
+    last_close = int(bar["time"]) + step
+    due = dhaka_clock(last_close + step)
+    view["closed_note"] = f"Last close {dhaka_clock(last_close)}, next {due} Dhaka."
     if plan or hold:
-        view.update(stage="breakout", inside_state="PASS", breakout_state="PASS", reason=f"{label} breakout confirmed.")
-        return view
-    if is_inside(inside, bar):
-        due = int(bar["time"]) + 2 * step
-        view.update(stage="inside_ready", mother=inside, inside=bar, bar=None, inside_state="PASS")
+        view.update(stage="breakout", mother=mother, inside=inside, bar=bar, inside_state="PASS", breakout_state="PASS")
+        view["reason"] = f"{label} breakout confirmed."
+        view["breakout_note"] = f"Closed at {show_price(bar['close'])}, inside the allowed range."
+    elif is_inside(inside, bar):
+        mother, inside = inside, bar
+        view.update(stage="inside_ready", mother=mother, inside=inside, inside_state="PASS")
+        long, short = close_range(mother, "LONG"), close_range(mother, "SHORT")
         view["reason"] = (
-            f"{label} inside bar ready. It needs a close 0.05% to 0.25% past the mother high or low "
-            f"at {dhaka_clock(due)} Dhaka."
+            f"{label} inside bar ready. It needs a close 0.05% to 0.25% past the mother high or low at {due} Dhaka."
+        )
+        view["breakout_note"] = (
+            f"At {due}: LONG needs a close {show_price(long[0])} to {show_price(long[1])}, "
+            f"SHORT {show_price(short[1])} to {show_price(short[0])}."
         )
     elif is_inside(mother, inside):
-        view.update(stage="failed", inside_state="PASS", breakout_state="FAIL")
-        view["reason"] = f"{label} inside bar found, no valid breakout: {breakout_miss(mother, bar)}."
+        miss = breakout_miss(mother, bar)
+        view.update(stage="failed", mother=mother, inside=inside, bar=bar, inside_state="PASS", breakout_state="FAIL")
+        view["reason"] = f"{label} inside bar found, no valid breakout: {miss}."
+        view["breakout_note"] = f"{miss[0].upper()}{miss[1:]}."
+    else:
+        mother, inside = inside, bar
+        view.update(mother=mother, inside=inside)
+        view["reason"] = f"No {label} inside bar. The last closed candle is not inside the one before it."
+        view["inside_note"] = f"Last candle broke out of the one before: {outside_note(mother, inside)}."
+    if view["inside_state"] == "PASS":
+        view["inside_note"] = (
+            f"{show_price(inside['low'])} to {show_price(inside['high'])} sits inside "
+            f"{show_price(mother['low'])} to {show_price(mother['high'])}."
+        )
+    view["levels"] = chart_levels(view)
     return view
 
 
-def candidate_state(plan: Plan | None, pending: dict | None, now: int, started_at: int) -> str:
+def chart_levels(view: dict, zone: tuple[str, float, float] | None = None) -> list[dict]:
+    """Price lines for the current step only. Stop and target are never included."""
+    mother, stage, plan = view["mother"], view["stage"], view["plan"]
+    if not mother:
+        return []
+    high, low = float(mother["high"]), float(mother["low"])
+    if plan and not zone:
+        zone = (plan.side, plan.low, plan.high)
+    if zone:
+        side, zone_low, zone_high = zone
+        # One zone edge is the mother edge, so it is one line with one name.
+        if side == "LONG":
+            return [
+                {"key": "zone", "title": "Retest high", "price": zone_high},
+                {"key": "mother_high", "title": "Mother high / retest low", "price": zone_low},
+                {"key": "mother_low", "title": "Mother low", "price": low},
+            ]
+        return [
+            {"key": "mother_high", "title": "Mother high", "price": high},
+            {"key": "mother_low", "title": "Mother low / retest high", "price": zone_high},
+            {"key": "zone", "title": "Retest low", "price": zone_low},
+        ]
+    rows = [
+        {"key": "mother_high", "title": "Mother high", "price": high},
+        {"key": "mother_low", "title": "Mother low", "price": low},
+    ]
+    sides = []
+    if stage == "inside_ready":
+        sides = ["LONG", "SHORT"]
+    elif stage == "failed" and float(view["bar"]["close"]) != float(view["bar"]["open"]):
+        sides = ["LONG" if float(view["bar"]["close"]) > float(view["bar"]["open"]) else "SHORT"]
+    for side in sides:
+        near, far = close_range(mother, side)
+        name = side.title()
+        rows.append({"key": side.lower(), "title": f"{name} min", "price": near})
+        rows.append({"key": side.lower(), "title": f"{name} max", "price": far})
+    return rows
+
+
+def candidate_state(plan: Plan | None, pending: dict | None, now: int, started_at: int, was_issued: bool = False) -> str:
     """Issued pending stays a signal. An unissued, expired, or startup-skipped plan does not."""
     if pending:
         return "issued"
     if plan is None:
         return "none"
+    if was_issued:
+        return "ended"
     if started_at and plan.confirmed < started_at:
         return "startup_skip"
     if now >= plan.expires:
@@ -334,10 +429,12 @@ def chart_read(
     price: float,
     pending: dict | None,
     started_at: int = 0,
+    was_issued: bool = False,
+    gate: str = "",
 ) -> dict:
     view = setup_view(symbol, bars, now, hold=bool(pending))
     plan, mother, inside, last = view["plan"], view["mother"], view["inside"], view["bar"]
-    state = candidate_state(plan, pending, now, started_at)
+    state = candidate_state(plan, pending, now, started_at, was_issued)
     side = "WAIT"
     reason = "WAIT. " + view["reason"]
     if pending:
@@ -347,8 +444,10 @@ def chart_read(
         reason = "WAIT. 4h candidate confirmed before this process started and was not issued."
     elif state == "expired":
         reason = "WAIT. 4h retest window closed and the candidate was not issued."
+    elif state == "ended":
+        reason = "WAIT. This 4h plan was issued and has ended. It is not used again."
     elif state == "unissued":
-        reason = "WAIT. 4h candidate is not an issued signal."
+        reason = "WAIT. 4h candidate is not an issued signal." + (f" {gate}" if gate else "")
     pending_level = 0.0
     if pending:
         pending_level = float(pending.get("level") or 0)
@@ -358,6 +457,17 @@ def chart_read(
     level = float(pending_level or 0)
     zone_low = float((shown or {}).get("zone_low") or 0)
     zone_high = float((shown or {}).get("zone_high") or 0)
+    levels = view["levels"]
+    if pending and zone_low > 0:
+        levels = chart_levels(view, (side, zone_low, zone_high))
+    retest = {
+        "none": "Needs a breakout close first.",
+        "issued": "Plan issued. Entry only while price is in the zone.",
+        "ended": "The issued plan has ended.",
+        "startup_skip": "Not issued: it closed before the bot started.",
+        "expired": "Not issued before the 30 minute window closed.",
+        "unissued": gate or "Not issued yet.",
+    }[state]
     return {
         "side": side,
         "reason": reason,
@@ -381,10 +491,11 @@ def chart_read(
         "zone_high": zone_high,
         "candidate_side": plan.side if plan and not pending else "",
         "issue_state": state,
+        "levels": levels,
         "plan_steps": [
-            {"n": 1, "name": "closed 4h", "state": view["closed"], "detail": "aligned closed bars only"},
-            {"n": 2, "name": "inside bar", "state": view["inside_state"], "detail": "strictly inside the mother"},
-            {"n": 3, "name": "breakout close", "state": view["breakout_state"], "detail": "0.05% to 0.25% through the mother edge"},
-            {"n": 4, "name": "retest", "state": "WAIT", "detail": "in zone after 60s and before 30m"},
+            {"n": 1, "name": "closed 4h", "state": view["closed"], "detail": view["closed_note"]},
+            {"n": 2, "name": "inside bar", "state": view["inside_state"], "detail": view["inside_note"]},
+            {"n": 3, "name": "breakout close", "state": view["breakout_state"], "detail": view["breakout_note"]},
+            {"n": 4, "name": "retest", "state": "WAIT", "detail": retest},
         ],
     }

@@ -16,6 +16,7 @@ from trend_bot.four_hour import (
     dhaka_clock,
     entry_ready,
     setup_view,
+    show_price,
 )
 
 TWO_HOURS = 2 * 3600
@@ -129,14 +130,15 @@ def read_two_hour(
         "breakout_time": int(bar["time"]) if bar else 0,
         "zone_low": plan.low if plan else 0.0,
         "zone_high": plan.high if plan else 0.0,
+        "levels": view["levels"],
         "confirmed": plan.confirmed if plan else 0,
         "expires_at": plan.expires if plan else 0,
         "next_close": now - now % TWO_HOURS + TWO_HOURS,
         "plan_steps": [
-            {"n": 1, "name": "closed 2h", "state": view["closed"], "detail": "aligned closed bars only"},
-            {"n": 2, "name": "inside bar", "state": view["inside_state"], "detail": "strictly inside the mother"},
-            {"n": 3, "name": "breakout close", "state": view["breakout_state"], "detail": "0.05% to 0.25% through the mother edge"},
-            {"n": 4, "name": "retest", "state": retest, "detail": "in zone after 60s and before 30m"},
+            {"n": 1, "name": "closed 2h", "state": view["closed"], "detail": view["closed_note"]},
+            {"n": 2, "name": "inside bar", "state": view["inside_state"], "detail": view["inside_note"]},
+            {"n": 3, "name": "breakout close", "state": view["breakout_state"], "detail": view["breakout_note"]},
+            {"n": 4, "name": "retest", "state": retest, "detail": f"Zone {show_price(plan.low)} to {show_price(plan.high)}." if plan else "Needs a breakout close first."},
         ],
     }
 

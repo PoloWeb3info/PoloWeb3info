@@ -253,17 +253,44 @@ class Engine:
         now = int(time.time())
         bars = self.api.klines(symbol, "4h", 8, max_age=20)
         pending = self.book.pending_setups().get(symbol) if self.book.ready() else None
-        read = chart_read(symbol, bars, now, float(row.get("price") or 0), pending, self.started_at)
         plan = breakout(symbol, bars, now)
         volume = None
         if plan or pending:
             volume = self._cached_day_volume(symbol, now)
+        read = chart_read(
+            symbol, bars, now, float(row.get("price") or 0), pending, self.started_at, **self._issue_status(plan)
+        )
         out = {**row, **read}
+        # Only the open chart needs the lines. The board is sent every second.
+        out.pop("levels", None)
         # Confirmation volume is the prior 1,440 closed minutes. Ticker volume is not a substitute.
         out["quote_volume"] = float(volume) if volume is not None else 0.0
         out["plan"] = plan
         out["stale"] = False
         return out
+
+    def _issue_status(self, plan) -> dict:
+        """Why a confirmed 4h plan is not a signal. Display only: reads saved state and cached volume."""
+        if plan is None:
+            return {}
+        if self.book.setup_issued(plan.key):
+            return {"was_issued": True}
+        with self._day_lock:
+            hit = self._day_volume.get(plan.symbol)
+        volume = hit[1] if hit else None
+        if any(p["symbol"] == plan.symbol for p in self.book.snapshot().get("open") or []):
+            gate = "This coin already has an open trade."
+        elif not self.auto_trade:
+            gate = "Auto is paused."
+        elif volume is None:
+            gate = "The 24h volume check is not complete."
+        elif volume < 20_000_000:
+            gate = f"24h volume is {volume / 1e6:.1f}M USDT; the minimum is 20M."
+        elif self.book.issued_today(dhaka_day(int(time.time()))) >= 2:
+            gate = "Both 4h plans for today are used."
+        else:
+            gate = "The next scan will check it."
+        return {"gate": gate}
 
     def _review_four_hour(self) -> None:
         now = int(time.time())
@@ -492,7 +519,11 @@ class Engine:
             symbol,
             {**cached, "symbol": symbol, "price": live_px},
         )
-        read = chart_read(symbol, bars_4h, int(time.time()), live_px, pending, self.started_at)
+        now = int(time.time())
+        read = chart_read(
+            symbol, bars_4h, now, live_px, pending, self.started_at,
+            **self._issue_status(breakout(symbol, bars_4h, now)),
+        )
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         markers = []
         marker_time = int(read.get("pattern_time") or 0)
