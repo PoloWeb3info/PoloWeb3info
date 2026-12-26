@@ -7,6 +7,7 @@ let chart, candleSeries, trendSeries, priceLines = [];
 let lastZone = null;
 let lastZones = [];
 let lastMotherTag = null;
+let lastChartPrice = 0;
 let viewLocked = false;
 let savedLogical = null;
 let savedPrice = null;
@@ -560,13 +561,12 @@ function zoneRangeText(zone) {
 }
 
 function zoneLabel(zone) {
-  const side = zone.side === "SHORT" ? "Short" : "Long";
-  const name = side.toUpperCase();
+  const name = zone.side === "SHORT" ? "SHORT" : "LONG";
   if (zone.kind === "active") {
-    const left = zone.minutes == null ? "" : " · " + zone.minutes + "m";
-    return name + " entry " + zoneRangeText(zone) + left;
+    const left = zone.minutes == null ? "" : " " + zone.minutes + "m";
+    return "ACTIVE " + name + " entry " + zoneRangeText(zone) + left;
   }
-  return name + " entry " + zoneRangeText(zone);
+  return "Possible " + name + " entry " + zoneRangeText(zone);
 }
 
 function zoneVerdict(zones, sig, overlays, pending, pos, viewTf) {
@@ -1026,7 +1026,7 @@ function placeZoneLabels() {
   const marks = [...document.querySelectorAll(".analysis-mark")].map((node) => node.getBoundingClientRect());
   const hostBox = host.getBoundingClientRect();
   const blockers = marks.concat([...document.querySelectorAll(".mother-tag")].map((node) => node.getBoundingClientRect()));
-  const logo = { left: hostBox.left, right: hostBox.left + 120, top: hostBox.bottom - 32, bottom: hostBox.bottom };
+  const logo = { left: hostBox.left, right: hostBox.left + 130, top: hostBox.bottom - 56, bottom: hostBox.bottom };
   const hits = (box) => blockers.some((other) => !(box.right < other.left || other.right < box.left || box.bottom < other.top || other.bottom < box.top))
     || !(box.right < logo.left || logo.right < box.left || box.bottom < logo.top || logo.bottom < box.top);
   host.querySelectorAll(".zone-side-label").forEach((label) => {
@@ -1035,11 +1035,17 @@ function placeZoneLabels() {
     label.style.left = "auto";
     label.style.right = "68px";
     let top = short ? edge + 6 : edge - 22;
-    for (let step = 0; step < 6; step += 1) {
+    for (let step = 0; step < 8; step += 1) {
       top = Math.max(4, Math.min(height - 22, top));
       label.style.top = top + "px";
-      if (!hits(label.getBoundingClientRect())) break;
-      top += short ? 18 : -18;
+      const box = label.getBoundingClientRect();
+      if (!hits(box)) break;
+      // A long short label can reach the logo. Lift it above the zone before giving up.
+      if (short && !(box.right < logo.left || logo.right < box.left || box.bottom < logo.top || logo.bottom < box.top)) {
+        top = edge - 22;
+      } else {
+        top += short ? 18 : -18;
+      }
     }
   });
 }
@@ -1058,7 +1064,10 @@ function paintMotherTags(mother) {
     const tag = document.createElement("span");
     tag.className = "mother-tag " + kind;
     tag.textContent = text;
-    tag.style.top = Math.max(2, kind === "high" ? y - 18 : y + 3) + "px";
+    let tagTop = kind === "high" ? y - 18 : y + 3;
+    const priceY = candleSeries.priceToCoordinate(Number(lastChartPrice || 0));
+    if (priceY != null && Math.abs((tagTop + 8) - priceY) < 14) tagTop = kind === "high" ? y + 3 : y - 18;
+    tag.style.top = Math.max(2, tagTop) + "px";
     host.appendChild(tag);
   });
 }
@@ -1067,6 +1076,7 @@ function drawChartAnalysis(overlays, sig, pos, bars, livePrice, pending, viewTf)
   clearPriceLines();
   const ov = overlays || {};
   const price = Number(livePrice || (bars && bars.length ? bars[bars.length - 1].close : 0));
+  lastChartPrice = price;
   addPriceLine(price, "#7dd3fc", "", true, true);
   const mother = motherLevels(sig, ov, bars, viewTf || timeframe);
   const possible = possibleMother(sig, ov, bars, viewTf || timeframe);

@@ -183,7 +183,8 @@ def assert_same_state(name, view):
         assert "2" in marks and "3" not in marks and "3×" not in marks
         assert [zone["kind"] for zone in zones] == ["possible", "possible"]
         assert all(zone["start"] == view["mother"] for zone in zones)
-        assert "LONG entry" in labels and "SHORT entry" in labels
+        assert "Possible LONG entry" in labels and "Possible SHORT entry" in labels
+        assert "ACTIVE LONG entry" not in labels and "ACTIVE SHORT entry" not in labels
         assert "forming candle is still open" in verdict
         assert "Possible Long entry zone" in verdict and "Short entry zone" in verdict
         assert "rejected" not in plan
@@ -199,7 +200,8 @@ def assert_same_state(name, view):
         assert "3" in marks and "3×" not in marks
         assert len(zones) == 1 and zones[0]["kind"] == "active" and zones[0]["side"] == side
         assert zones[0]["start"] == view["mother"]
-        assert side + " entry" in labels
+        assert "ACTIVE " + side + " entry" in labels
+        assert "Possible " + side + " entry" not in labels
         assert "Active " + side.title() + " entry zone" in verdict
     else:
         assert zones == []
@@ -222,6 +224,57 @@ def test_marks_zones_and_text_describe_the_same_state(preview, interval, name):
         # The band starts at the mother bar, not at the left edge of the history.
         assert view["bands"]
         assert all(band["left"] > 40 for band in view["bands"])
+
+
+def label_boxes(page):
+    return page.evaluate(
+        """() => {
+          const chart = document.getElementById("chart").getBoundingClientRect();
+          const pick = (sel) => [...document.querySelectorAll(sel)].map((node) => {
+            const box = node.getBoundingClientRect();
+            return { text: node.textContent, left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+          });
+          return {
+            chart: { left: chart.left, right: chart.right, top: chart.top, bottom: chart.bottom },
+            labels: pick(".zone-side-label"),
+            others: pick(".zone-side-label, .mother-tag, .analysis-mark"),
+          };
+        }"""
+    )
+
+
+def overlaps(a, b):
+    return not (a["right"] <= b["left"] or b["right"] <= a["left"] or a["bottom"] <= b["top"] or b["bottom"] <= a["top"])
+
+
+@pytest.mark.skipif(not CHROME.exists(), reason="Chrome is required to render the chart")
+@pytest.mark.parametrize("name,expect", [
+    ("ready", ["Possible LONG entry", "Possible SHORT entry"]),
+    ("active-LONG", ["ACTIVE LONG entry"]),
+])
+def test_phone_zone_labels_stay_readable(preview, name, expect):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True, executable_path=str(CHROME))
+        page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        open_chart(page, preview, "2h", name)
+        view = label_boxes(page)
+        browser.close()
+    texts = " | ".join(item["text"] for item in view["labels"])
+    assert all(item in texts for item in expect)
+    chart = view["chart"]
+    logo = {"left": chart["left"], "right": chart["left"] + 130, "top": chart["bottom"] - 56, "bottom": chart["bottom"]}
+    for label in view["labels"]:
+        assert label["left"] >= chart["left"] - 1
+        assert label["right"] <= chart["right"] + 1
+        assert label["top"] >= chart["top"] - 1
+        assert label["bottom"] <= chart["bottom"] + 1
+        assert not overlaps(label, logo)
+        assert label["text"].startswith("Possible ") or label["text"].startswith("ACTIVE ")
+    items = view["others"]
+    for i, left in enumerate(items):
+        for right in items[i + 1:]:
+            assert not overlaps(left, right), (left["text"], right["text"])
 
 
 def test_ready_read_has_no_breakout_candle():

@@ -30,7 +30,8 @@ def test_verdict_sits_above_the_candles():
     assert "A waiting breakout is not a failed one" in SCRIPT
     assert 'breakState === "PASS" || breakState === "FAIL"' in SCRIPT
     assert "start_time" in SCRIPT
-    assert 'name + " entry "' in SCRIPT
+    assert '"Possible " + name + " entry "' in SCRIPT
+    assert '"ACTIVE " + name + " entry "' in SCRIPT
 
 
 def test_no_inside_bar_marks_the_last_closed_candle():
