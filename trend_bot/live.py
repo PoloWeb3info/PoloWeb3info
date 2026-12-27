@@ -103,6 +103,8 @@ class BinanceSigned:
         self.api_secret = api_secret
         self._client = httpx.Client(timeout=timeout, headers={"User-Agent": "trend-bot/1.0"})
         self._filters: dict[str, dict] = {}
+        self._filters_at = 0.0
+        self.filter_note = ""
 
     def close(self) -> None:
         self._client.close()
@@ -159,9 +161,25 @@ class BinanceSigned:
                 raise
 
     def filters(self, symbol: str) -> dict:
-        if symbol in self._filters:
-            return self._filters[symbol]
-        info = httpx.get(REST + "/fapi/v1/exchangeInfo", timeout=12).json()
+        self.refresh_filters()
+        return self._filters.get(symbol) or {"step": "0.001", "tick": "0.01", "min_qty": 0.0, "min_notional": 5.0}
+
+    def refresh_filters(self) -> str:
+        """Load exchange filters. A failed or stale read keeps the last good filters."""
+        now = time.time()
+        fresh = bool(self._filters) and now - float(getattr(self, "_filters_at", 0) or 0) <= 3600
+        if fresh:
+            self.filter_note = ""
+            return "ok"
+        try:
+            info = httpx.get(REST + "/fapi/v1/exchangeInfo", timeout=12).json()
+        except Exception:
+            if self._filters:
+                self.filter_note = "stale"
+                return "stale"
+            self.filter_note = "missing"
+            return "missing"
+        loaded = {}
         for row in info.get("symbols") or []:
             item = {"step": "0.001", "tick": "0.01", "min_qty": 0.0, "min_notional": 5.0}
             for f in row.get("filters") or []:
@@ -172,8 +190,27 @@ class BinanceSigned:
                     item["tick"] = f.get("tickSize") or item["tick"]
                 elif f.get("filterType") in {"MIN_NOTIONAL", "NOTIONAL"}:
                     item["min_notional"] = float(f.get("notional") or f.get("minNotional") or 5)
-            self._filters[str(row.get("symbol"))] = item
-        return self._filters.get(symbol) or {"step": "0.001", "tick": "0.01", "min_qty": 0.0, "min_notional": 5.0}
+            loaded[str(row.get("symbol"))] = item
+        if not loaded:
+            if self._filters:
+                self.filter_note = "stale"
+                return "stale"
+            self.filter_note = "missing"
+            return "missing"
+        self._filters = loaded
+        self._filters_at = now
+        self.filter_note = ""
+        return "ok"
+
+    def known_filters(self, symbol: str) -> dict | None:
+        """Filters for one coin. None means there is no good read, so do not guess."""
+        status = self.refresh_filters()
+        row = self._filters.get(symbol)
+        if row is None:
+            return None
+        if status == "missing":
+            return None
+        return row
 
     def limit_ioc(self, symbol: str, side: str, quantity: str, price: str) -> dict:
         # Default ACK can return executedQty 0 before an IOC fill is visible.

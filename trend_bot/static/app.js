@@ -504,6 +504,7 @@ function analysisZone(sig, overlays, bars, viewTf, pending) {
 
 function tradeBlock(sig, pending, viewTf) {
   if (pending) return "";
+  if (sig && sig.trade_block) return String(sig.trade_block);
   if (analysisFrame(viewTf) === "2h") {
     if (latestState && latestState.two_hour_trade === false) return "2H trading is off.";
     const state = String((sig && sig.state) || "");
@@ -521,6 +522,7 @@ function tradeBlock(sig, pending, viewTf) {
 
 function entryZones(sig, overlays, bars, viewTf, pending, pos) {
   if (viewTf !== analysisFrame(viewTf) || pos) return [];
+  if (sig && sig.trade_block && !pending) return [];
   const twoState = String((sig && sig.state) || "");
   if (["breached", "target_passed", "expired"].includes(twoState)) return [];
   const issue = String((sig && sig.issue_state) || "");
