@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from typing import Any
@@ -45,6 +46,10 @@ def request_weight(path: str, params: dict | None = None) -> int:
         return 1
     if path.endswith("/exchangeInfo"):
         return 1
+    if path.endswith("/aggTrades"):
+        return 20
+    if path.endswith("/trades"):
+        return 5
     return 1
 
 
@@ -71,8 +76,14 @@ class BinancePublic:
         self._weight_lock = threading.Lock()
         self._weight_events: list[tuple[float, int]] = []
         self.used_weight_1m = 0
+        self._trade_first: dict[tuple[str, int], float] = {}
+        self._trade_last: dict[str, int] = {}
+        self._trade_watch: set[str] = set()
+        self._trade_thread: threading.Thread | None = None
+        self._trade_stop = threading.Event()
 
     def close(self) -> None:
+        self._trade_stop.set()
         self._client.close()
 
     def _get(self, path: str, params: dict | None = None, tries: int = 4) -> Any:
@@ -218,6 +229,102 @@ class BinancePublic:
         with self._cache_lock:
             self._kline_cache[key] = (time.time(), bars)
         return bars
+
+    def watch_minute_trades(self, symbols: list[str]) -> None:
+        """Keep the trade stream on the coins that may enter this minute."""
+        wanted = {str(symbol).upper() for symbol in symbols if symbol}
+        with self._cache_lock:
+            self._trade_watch = wanted
+        if wanted and (self._trade_thread is None or not self._trade_thread.is_alive()):
+            self._trade_stop.clear()
+            self._trade_thread = threading.Thread(target=self._trade_loop, name="trend-bot-trades", daemon=True)
+            self._trade_thread.start()
+
+    def _trade_loop(self) -> None:
+        try:
+            from websockets.sync.client import connect
+        except Exception:
+            return
+        while not self._trade_stop.is_set():
+            with self._cache_lock:
+                symbols = sorted(self._trade_watch)
+            if not symbols:
+                time.sleep(0.2)
+                continue
+            streams = "/".join(f"{symbol.lower()}@trade" for symbol in symbols)
+            url = "wss://fstream.binance.com/stream?streams=" + streams
+            try:
+                with connect(url, open_timeout=5, close_timeout=1) as socket:
+                    while not self._trade_stop.is_set():
+                        with self._cache_lock:
+                            current = sorted(self._trade_watch)
+                        if current != symbols:
+                            break
+                        try:
+                            raw = socket.recv(timeout=1)
+                        except TimeoutError:
+                            continue
+                        self._note_stream_trade(raw)
+            except Exception:
+                time.sleep(0.5)
+
+    def _note_stream_trade(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except Exception:
+            return
+        row = message.get("data") if isinstance(message, dict) and "data" in message else message
+        if not isinstance(row, dict):
+            return
+        symbol = str(row.get("s") or "").upper()
+        stamp = int(row.get("T") or 0)
+        price = float(row.get("p") or 0)
+        if not symbol or stamp <= 0 or price <= 0:
+            return
+        minute = stamp // 60000 * 60
+        key = (symbol, minute)
+        with self._cache_lock:
+            previous = int(self._trade_last.get(symbol) or 0)
+            # A stream that joins mid-minute can miss the open. Keep the first
+            # print only when an earlier trade proves this minute has started.
+            if previous > 0 and previous < minute * 1000:
+                self._trade_first.setdefault(key, price)
+            self._trade_last[symbol] = stamp
+            if len(self._trade_first) > 400:
+                oldest = sorted(self._trade_first, key=lambda item: item[1])[:200]
+                for item in oldest:
+                    self._trade_first.pop(item, None)
+
+    def first_minute_trade(self, symbol: str, minute: int) -> float:
+        """First trade of this minute. 0 means that trade is not known yet.
+
+        Aggregate trades can skip the first prints, so they are not used.
+        A recent-trade list is used only when it still contains a trade from
+        before the minute, which proves the first trade of the minute is present.
+        """
+        key = (str(symbol).upper(), int(minute))
+        with self._cache_lock:
+            cached = float(self._trade_first.get(key) or 0)
+        if cached > 0:
+            return cached
+        raw = self._get("/fapi/v1/trades", {"symbol": symbol, "limit": 1000}, tries=1)
+        if not raw:
+            return 0.0
+        start = int(minute) * 1000
+        end = start + 60_000
+        oldest = min(int(row.get("time") or 0) for row in raw)
+        if oldest <= 0 or oldest >= start:
+            return 0.0
+        inside = [row for row in raw if start <= int(row.get("time") or 0) < end]
+        if not inside:
+            return 0.0
+        first = min(inside, key=lambda row: int(row.get("id") or 0))
+        price = float(first.get("price") or 0)
+        if price <= 0:
+            return 0.0
+        with self._cache_lock:
+            self._trade_first.setdefault(key, price)
+        return price
 
     def last_price(self, symbol: str) -> float:
         row = self._get("/fapi/v1/ticker/price", {"symbol": symbol})

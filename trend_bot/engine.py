@@ -186,17 +186,28 @@ class Engine:
         except TypeError:
             return self.api.klines(symbol, "1m", 3, max_age=0)
 
+    def _minute_trade(self, symbol: str, minute: int) -> float:
+        getter = getattr(self.api, "first_minute_trade", None)
+        if getter is None:
+            return 0.0
+        price = float(getter(symbol, minute) or 0)
+        return price if price > 0 else 0.0
+
     def _minute_open(self, symbol: str, minute: int) -> float:
+        traded = self._minute_trade(symbol, minute)
+        if traded > 0:
+            self._log_minute_bar(symbol, minute, traded, "trade")
+            return traded
         bars = self._klines_once(symbol)
         for bar in bars or []:
             if int(bar.get("time") or 0) == minute:
                 opened = float(bar.get("open") or 0)
                 if opened > 0:
-                    self._log_minute_bar(symbol, minute, opened)
+                    self._log_minute_bar(symbol, minute, opened, "bar")
                 return opened
         return 0.0
 
-    def _log_minute_bar(self, symbol: str, minute: int, opened: float) -> None:
+    def _log_minute_bar(self, symbol: str, minute: int, opened: float, source: str = "bar") -> None:
         key = (symbol, minute)
         logged = getattr(self, "_logged_minute_bars", None)
         if logged is None:
@@ -207,7 +218,7 @@ class Engine:
         logged.add(key)
         exchange = self._exchange_now()
         delay_ms = 0 if exchange is None else max(0, int((exchange - minute) * 1000))
-        LOG.info("minute bar %s %s open %s after %sms", symbol, minute, opened, delay_ms)
+        LOG.info("minute %s %s %s open %s after %sms", source, symbol, minute, opened, delay_ms)
 
     def _window_open(self, minute: int) -> bool:
         exchange = self._exchange_now()
@@ -761,6 +772,14 @@ class Engine:
     def _run_pending_entries(self, tf: str) -> None:
         """Check every pending coin once, then retry only the coins whose minute bar is still missing."""
         self._entry_rate_limited = False
+        watch = getattr(self.api, "watch_minute_trades", None)
+        if watch:
+            symbols = [
+                symbol
+                for symbol, setup in self.book.pending_setups().items()
+                if str(setup.get("pattern_tf") or "4h") == tf
+            ]
+            watch(symbols)
         waiting = self._entry_round(tf, wait=False)
         while waiting and not self._entry_rate_limited:
             minute = int(time.time()) - int(time.time()) % 60
