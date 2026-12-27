@@ -137,6 +137,12 @@ def test_seed_waits_when_weight_is_already_high(tmp_path):
     assert spike.feed.seed_some(1_700_000_000) == 0
 
 
+def test_kline_stream_uses_the_market_endpoint():
+    from trend_bot.volume_spike import STREAM_URL
+
+    assert STREAM_URL.startswith("wss://fstream.binance.com/market/stream?streams=")
+
+
 def test_stream_watch_list_ignores_coin_order():
     from trend_bot.volume_spike import CandleFeed
 

@@ -44,7 +44,7 @@ SEED_LIMIT = 320  # 60m needs 300 closed bars; the forming candle does not count
 SEED_PER_TICK = 4
 SEED_WEIGHT_PAUSE = 800  # Hold the seed while the IP minute is already busy.
 STALE_GRACE_SEC = 60
-STREAM_URL = "wss://fstream.binance.com/stream?streams="
+STREAM_URL = "wss://fstream.binance.com/market/stream?streams="
 
 # Orders from this signal stay off until the user says yes after the backtest.
 # DISPLAY_ONLY keeps calculation and the page on, and blocks every entry.
