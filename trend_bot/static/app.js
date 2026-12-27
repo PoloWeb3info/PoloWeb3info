@@ -84,7 +84,7 @@ function dhakaTime(stamp) {
 }
 
 function windowText(label, reading) {
-  if (!reading || !reading.ready) return label + " —";
+  if (!reading || !reading.ready) return label + (reading && reading.reason === "waiting" ? " waiting for data" : " —");
   const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
   const moveValue = Number(reading.move || 0) * 100;
   const move = (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";

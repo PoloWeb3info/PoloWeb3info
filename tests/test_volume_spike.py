@@ -72,6 +72,16 @@ def test_formula_long_short_and_exact_thresholds():
     assert evaluate(forming, now)["signal"] == "LONG"
 
 
+def test_late_candle_is_waiting_not_an_old_signal():
+    start = 1_700_000_000
+    rows, now = _spike(start, None, last_close=102.0)
+    assert evaluate(rows, now)["signal"] == "LONG"
+    late = evaluate(rows, now + BAR)
+    assert late["ready"] is False
+    assert late["reason"] == "waiting"
+    assert late["signal"] == ""
+
+
 def test_missing_and_stale_data_give_no_signal():
     start = 1_700_000_000
     rows, now = _spike(start, None)
@@ -79,7 +89,7 @@ def test_missing_and_stale_data_give_no_signal():
     assert evaluate(rows[:10], now)["reason"] == "missing"
     stale = evaluate(rows, now + BAR + 120)
     assert stale["ready"] is False
-    assert stale["reason"] == "stale"
+    assert stale["reason"] == "waiting"
     assert stale["signal"] == ""
 
 

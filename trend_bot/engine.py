@@ -301,6 +301,8 @@ class Engine:
             "signal_seeded": self.spike.seeded_count(),
             "signal_seed_done": self.spike.seed_done([str(row.get("symbol") or "") for row in coins]),
             "signal_stream_updates": int(self.spike.feed.stream_updates),
+            "signal_fallback_updates": int(self.spike.feed.fallback_updates),
+            "signal_close_seen": self.spike.feed.close_report(),
             "used_weight_1m": int(getattr(self.api, "used_weight_1m", 0) or 0),
             **snap,
         }

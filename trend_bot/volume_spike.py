@@ -139,8 +139,8 @@ def evaluate(bars: list[dict], now: float, settings: dict | None = None) -> dict
         if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
             return _blank("missing")
     last_close_at = int(closed[-1]["time"]) + BAR_SEC
-    if now - last_close_at > BAR_SEC + STALE_GRACE_SEC:
-        return _blank("stale")
+    if now >= last_close_at + BAR_SEC:
+        return _blank("waiting")
     current = closed[-n:]
     previous = closed[:-n]
     try:
@@ -230,6 +230,8 @@ class CandleFeed:
         self.bars: dict[str, list[dict]] = {}
         self.seeded: set[str] = set()
         self.stream_updates = 0
+        self.fallback_updates = 0
+        self.close_seen: dict[int, dict[str, float]] = {}
         self._load_cache()
         self._wanted: list[str] = []
         self._stop = threading.Event()
@@ -309,14 +311,35 @@ class CandleFeed:
             return
         reading_bars = self.snapshot(symbol)
         closed = closed_bars(reading_bars, now)
-        if closed and now - (int(closed[-1]["time"]) + BAR_SEC) <= BAR_SEC + STALE_GRACE_SEC:
+        if closed and now < int(closed[-1]["time"]) + 2 * BAR_SEC:
+            return
+        # Give the stream a few seconds before a REST fallback.
+        if closed and now < int(closed[-1]["time"]) + 2 * BAR_SEC + 8:
             return
         try:
             rows = self.api.klines(symbol, "5m", SEED_LIMIT, max_age=0, tries=1)
         except Exception:
             return
+        fresh = closed_bars(rows, now)
         with self.lock:
-            self.bars[symbol] = closed_bars(rows, now)[-SEED_LIMIT:]
+            self.bars[symbol] = fresh[-SEED_LIMIT:]
+            if fresh and now < int(fresh[-1]["time"]) + 2 * BAR_SEC:
+                close_at = int(fresh[-1]["time"]) + BAR_SEC
+                self.fallback_updates += 1
+                self.close_seen.setdefault(close_at, {})[symbol] = time.time()
+                self.close_seen[close_at][symbol + ":src"] = "fallback"
+
+    def close_report(self) -> dict:
+        with self.lock:
+            items = list(self.close_seen.items())[-4:]
+        report = {}
+        for close_at, seen in items:
+            report[str(close_at)] = {
+                symbol: {"at": seen[symbol], "src": seen.get(symbol + ":src") or ""}
+                for symbol in seen
+                if not str(symbol).endswith(":src")
+            }
+        return report
 
     def snapshot(self, symbol: str) -> list[dict]:
         with self.lock:
@@ -331,6 +354,9 @@ class CandleFeed:
             self.bars[symbol] = rows[-SEED_LIMIT:]
             self.seeded.add(symbol)
             self.stream_updates += 1
+            close_at = int(bar["time"]) + BAR_SEC
+            self.close_seen.setdefault(close_at, {})[symbol] = time.time()
+            self.close_seen[close_at][symbol + ":src"] = "stream"
         self.save_cache()
 
     def _loop(self) -> None:
