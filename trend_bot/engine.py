@@ -1169,6 +1169,7 @@ class Engine:
             "issued_2h_today": self.book.issued_two_hour_today(dhaka_day(int(time.time()))),
             "two_hour_trade": self.book.two_hour_trade(),
             "daily_limit_mode": self.book.daily_limit_mode(),
+            "return_unfilled_slot": self.book.return_unfilled_slot(),
             "two_hour_limits": self.book.two_hour_limits(),
             "min_quote_volume": 20_000_000,
             "chart_refresh_sec": 1,

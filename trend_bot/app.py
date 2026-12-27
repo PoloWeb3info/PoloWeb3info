@@ -300,6 +300,7 @@ async def two_hour_settings(request: Request) -> JSONResponse:
         bool(body.get("two_hour_trade")),
         str(body.get("daily_limit_mode") or "separate"),
         body.get("two_hour_limits") if isinstance(body.get("two_hour_limits"), dict) else {},
+        None if "return_unfilled_slot" not in body else bool(body.get("return_unfilled_slot")),
     )
     engine.two_hour.limits = engine.book.two_hour_limits()
     return JSONResponse({"ok": True, **saved, "state": engine.state()})
