@@ -96,7 +96,7 @@ def read_two_hour(
             state = "low_volume"
             retest = "FAIL"
             amount = "is not complete" if volume is None else f"was {volume / 1e6:.1f}M USDT"
-            reason = f"2h breakout confirmed, but prior 24h volume {amount}; the minimum is 20M."
+            reason = f"2h breakout confirmed, but prior 24h volume {amount}; the minimum is 10M."
         elif event == "retest":
             state, retest = "retest", "PASS"
             reason = f"Price reached the 2h retest zone{at}."

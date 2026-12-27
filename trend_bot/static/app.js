@@ -509,7 +509,7 @@ function tradeBlock(sig, pending, viewTf) {
     if (latestState && latestState.two_hour_trade === false) return "2H trading is off.";
     const state = String((sig && sig.state) || "");
     if (state === "startup_skip") return "This breakout closed before the bot started.";
-    if (state === "low_volume") return String(sig.reason || "Prior 24h volume is below 20M.");
+    if (state === "low_volume") return String(sig.reason || "Prior 24h volume is below 10M.");
     if (sig && sig.four_hour_hold) return "A 4H plan on this coin comes first.";
     return "";
   }
@@ -1434,7 +1434,7 @@ function renderScan(state, coins) {
   coins.forEach((coin) => { tally[coin.stage] = (tally[coin.stage] || 0) + 1; });
   const signals = Number(state.longs || 0) + Number(state.shorts || 0);
   let head = signals ? `${plural(signals, "4H signal")} · ${state.longs || 0} long, ${state.shorts || 0} short` : "No 4H signal right now";
-  if (!coins.length) head = age == null ? "Waiting for the first scan" : "No coin passed the 20M volume list";
+  if (!coins.length) head = age == null ? "Waiting for the first scan" : "No coin passed the 10M volume list";
   const late = age != null && age > 30;
   $("scanHead").textContent = late ? "Scan is late" : head;
   $("scanHead").className = late ? "short" : signals ? "long" : "";

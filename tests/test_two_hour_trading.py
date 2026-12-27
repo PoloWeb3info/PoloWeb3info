@@ -237,6 +237,14 @@ def test_old_state_loads_without_new_keys(tmp_path):
     assert path.read_text() == before
 
 
+def test_saved_20m_volume_floor_reads_as_10m(tmp_path):
+    book = LiveBook(tmp_path / "live.json")
+    book.state["two_hour_limits"] = {"min_quote": 20_000_000}
+    assert book.two_hour_limits()["min_quote"] == 10_000_000
+    book.state["two_hour_limits"] = {}
+    assert book.two_hour_limits()["min_quote"] == 10_000_000
+
+
 def test_two_hour_breakout_uses_saved_rule_values():
     bars = series(TWO_HOURS, LONG)
     assert breakout("BTCUSDT", bars, NOW, TWO_HOURS) is not None
