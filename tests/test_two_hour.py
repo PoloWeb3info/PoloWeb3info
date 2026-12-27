@@ -61,6 +61,14 @@ class Api:
 class NoOrders:
     """Any signed call made for a 2h setup fails the test."""
 
+    def known_filters(self, symbol):
+        return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+    def filters(self, symbol):
+        return self.known_filters(symbol)
+
+    filter_note = ""
+
     def __getattr__(self, name):
         raise AssertionError(f"2h analysis touched the signed client: {name}")
 

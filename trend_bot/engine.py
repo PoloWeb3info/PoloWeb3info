@@ -28,6 +28,7 @@ from trend_bot.four_hour import (
     chart_read,
     dhaka_day,
     entry_ready,
+    minimum_order_reason,
     plan_from_setup,
     prior_quote_volume,
 )
@@ -473,8 +474,44 @@ class Engine:
         elif self.book.issued_today(dhaka_day(int(time.time()))) >= 2:
             gate = "Both 4h plans for today are used."
         else:
-            gate = "The next scan will check it."
-        return {"gate": gate}
+            gate = self._minimum_block(plan.symbol, plan.low, plan.high) or "The next scan will check it."
+        blocked = gate.startswith("Not traded:")
+        return {"gate": gate, "trade_block": gate if blocked else ""}
+
+    def _minimum_block(self, symbol: str, zone_low: float, zone_high: float) -> str:
+        """Why this zone cannot be ordered. Empty when the current margin and filters allow it."""
+        if not getattr(self, "auto_trade", False) and not self.book.two_hour_trade():
+            return ""
+        client = getattr(self.book, "client", None)
+        getter = getattr(client, "known_filters", None)
+        if getter is None or float(zone_low or 0) <= 0 or float(zone_high or 0) <= 0:
+            return ""
+        try:
+            filters = getter(symbol)
+        except Exception as exc:
+            self.last_error = f"{symbol}: exchange filters unavailable ({exc})"
+            return "Not traded: exchange filters unavailable"
+        if not filters:
+            return "Not traded: exchange filters unavailable"
+        cap = float(self.book.margin_usdt) * float(self.book.leverage)
+        reason = minimum_order_reason(
+            float(zone_low),
+            float(zone_high),
+            float(filters.get("step") or 0),
+            float(filters.get("min_qty") or 0),
+            float(filters.get("min_notional") or 0),
+            cap,
+        )
+        note = ""
+        try:
+            note = str(getattr(client, "filter_note", "") or "")
+        except Exception:
+            note = ""
+        if note == "stale":
+            if reason:
+                return reason + " Exchange filters are stale; last good filters were used."
+            self.last_error = f"{symbol}: exchange filters are stale; last good filters were used"
+        return reason
 
     def _review_four_hour(self) -> None:
         now = int(time.time())
@@ -584,6 +621,8 @@ class Engine:
             volume = self._cached_day_volume(symbol, now)
             if volume is None or volume < float(limits["min_quote"]):
                 continue
+            if self._minimum_block(plan.symbol, plan.low, plan.high):
+                continue
             ready.append((volume, symbol, plan))
         ready.sort(key=lambda item: (-float(item[0]), item[1]))
         for volume, symbol, plan in ready:
@@ -632,6 +671,8 @@ class Engine:
             if self.book.setup_issued(plan.key):
                 continue
             if float(row.get("quote_volume") or 0) < 20_000_000:
+                continue
+            if self._minimum_block(plan.symbol, plan.low, plan.high):
                 continue
             ready.append(row)
         ready.sort(key=lambda row: (-float(row.get("quote_volume") or 0), row["symbol"]))
@@ -967,6 +1008,9 @@ class Engine:
         row = next((s for s in self.signals if s["symbol"] == symbol), None) or {}
         price = float(row.get("price") or 0) or (float(bars[-1]["close"]) if bars else 0.0)
         read = self.two_hour.chart(symbol, bars, now, price)
+        block = self._minimum_block(symbol, read.get("zone_low"), read.get("zone_high"))
+        if block and read.get("state") in {"waiting", "retest"}:
+            read = {**read, "trade_block": block, "reason": block, "active": False}
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
         held = self.book.pending_setups().get(symbol)
         two_pending = held if held and str(held.get("pattern_tf") or "") == "2h" else None
@@ -988,6 +1032,17 @@ class Engine:
         }
         self._chart_cache[(symbol, "2h")] = payload
         return payload
+
+    def _two_hour_board(self, total: int) -> dict:
+        board = {**self.two_hour.public(total), "analysis_only": not self.book.two_hour_trade(), "trading": self.book.two_hour_trade()}
+        rows = board.get("rows") or {}
+        for symbol, row in rows.items():
+            block = self._minimum_block(symbol, row.get("zone_low"), row.get("zone_high"))
+            if block and row.get("state") in {"waiting", "retest"}:
+                row["trade_block"] = block
+                row["reason"] = block
+                row["active"] = False
+        return board
 
     def state(self) -> dict:
         if self.book.ready():
@@ -1037,7 +1092,7 @@ class Engine:
             "longs": longs,
             "shorts": shorts,
             "signals": signals,
-            "two_hour": {**self.two_hour.public(len(signals)), "analysis_only": not self.book.two_hour_trade(), "trading": self.book.two_hour_trade()},
+            "two_hour": self._two_hour_board(len(signals)),
             **snap,
             "rr_target": 4.0,
             "pending_setups": public_pending_setups(self.book.pending_setups(), signals),

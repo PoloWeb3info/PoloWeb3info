@@ -90,19 +90,19 @@ def test_unissued_and_ended_plans_say_why(tmp_path, monkeypatch):
     plan = breakout("BTCUSDT", bars, NOW + 10)
     before = dict(engine.book.state)
     assert engine._issue_status(None) == {}
-    assert engine._issue_status(plan) == {"gate": "Auto is paused."}
+    assert engine._issue_status(plan) == {"gate": "Auto is paused.", "trade_block": ""}
     engine.auto_trade = True
     assert "not complete" in engine._issue_status(plan)["gate"]
     engine._day_volume["BTCUSDT"] = (NOW, 7_200_000.0)
-    assert engine._issue_status(plan) == {"gate": "24h volume is 7.2M USDT; the minimum is 20M."}
+    assert engine._issue_status(plan) == {"gate": "24h volume is 7.2M USDT; the minimum is 20M.", "trade_block": ""}
     engine._day_volume["BTCUSDT"] = (NOW, 30_000_000.0)
-    assert engine._issue_status(plan) == {"gate": "The next scan will check it."}
+    assert engine._issue_status(plan) == {"gate": "The next scan will check it.", "trade_block": ""}
     assert engine.api.calls == [] and engine.book.state == before
 
     from trend_bot.four_hour import dhaka_day
     engine.book.record_issue(dhaka_day(NOW), "a")
     engine.book.record_issue(dhaka_day(NOW), "b")
-    assert engine._issue_status(plan) == {"gate": "Both 4h plans for today are used."}
+    assert engine._issue_status(plan) == {"gate": "Both 4h plans for today are used.", "trade_block": ""}
     engine.book.state["issued_setups"] = [plan.key]
     ended = chart_read("BTCUSDT", bars, NOW + 90, 100.1, None, 0, **engine._issue_status(plan))
     assert ended["issue_state"] == "ended" and "was issued and has ended" in ended["reason"]

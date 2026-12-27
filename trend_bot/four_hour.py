@@ -248,8 +248,8 @@ def size_quantity(zone_high: float, step: float, min_qty: float, min_notional: f
     if min_notional > HARD_NOTIONAL or min_qty * zone_high > HARD_NOTIONAL:
         return 0.0
     raw = HARD_NOTIONAL / zone_high
-    steps = int(raw / step)
-    qty = steps * step
+    steps = int(raw / step + 1e-9)
+    qty = round(steps * step, 12)
     if qty * zone_high > HARD_NOTIONAL:
         qty -= step
     if qty < min_qty or qty * zone_high < min_notional or qty <= 0:
@@ -257,6 +257,30 @@ def size_quantity(zone_high: float, step: float, min_qty: float, min_notional: f
     if qty * zone_high > HARD_NOTIONAL + 1e-9:
         return 0.0
     return qty
+
+
+def minimum_order_reason(
+    zone_low: float,
+    zone_high: float,
+    step: float,
+    min_qty: float,
+    min_notional: float,
+    cap: float,
+) -> str:
+    """Empty when a capped order meets the exchange minimum at every price in the zone."""
+    if zone_low <= 0 or zone_high < zone_low or step <= 0 or cap <= 0:
+        return "Not traded: exchange filters unavailable"
+    steps = int((cap / zone_high) / step + 1e-9)
+    qty = round(steps * step, 12)
+    if qty * zone_high > cap:
+        qty -= step
+    # The low edge is the smallest notional. The high edge is the largest minimum quantity cost.
+    need = max(float(min_notional), float(min_qty) * float(zone_high))
+    if qty <= 0 or qty + 1e-12 < min_qty or qty * zone_low + 1e-9 < min_notional or qty * zone_high + 1e-9 < min_notional:
+        shown = f"{need:.0f}" if abs(need - round(need)) < 0.05 else f"{need:.2f}"
+        order = f"{cap:.0f}" if abs(cap - round(cap)) < 0.05 else f"{cap:.2f}"
+        return f"Not traded: Binance minimum is ${shown}, bot order is ${order}"
+    return ""
 
 
 def dhaka_clock(stamp: int) -> str:
@@ -438,6 +462,7 @@ def chart_read(
     started_at: int = 0,
     was_issued: bool = False,
     gate: str = "",
+    trade_block: str = "",
 ) -> dict:
     view = setup_view(symbol, bars, now, hold=bool(pending))
     plan, mother, inside, last = view["plan"], view["mother"], view["inside"], view["bar"]
@@ -498,6 +523,7 @@ def chart_read(
         "zone_high": zone_high,
         "candidate_side": plan.side if plan and not pending else "",
         "issue_state": state,
+        "trade_block": trade_block,
         "levels": levels,
         "plan_steps": [
             {"n": 1, "name": "closed 4h", "state": view["closed"], "detail": view["closed_note"]},
