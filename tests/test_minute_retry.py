@@ -265,13 +265,21 @@ def test_last_price_is_not_used_when_trade_and_bar_are_missing(tmp_path, monkeyp
     assert client.orders == []
 
 
-def test_agg_trade_rejects_a_print_outside_the_minute():
+def test_recent_trades_need_a_print_from_before_the_minute():
     from trend_bot.binance import BinancePublic
 
     api = BinancePublic.__new__(BinancePublic)
-    api._get = lambda path, params, tries=1: [{"p": "100.1", "T": (MINUTE - 1) * 1000}]
+    api._cache_lock = __import__("threading").Lock()
+    api._trade_first = {}
+    api._get = lambda path, params, tries=1: [
+        {"id": 2, "price": "100.4", "time": MINUTE * 1000 + 20},
+    ]
     assert api.first_minute_trade("BTCUSDT", MINUTE) == 0.0
-    api._get = lambda path, params, tries=1: [{"p": "100.1", "T": MINUTE * 1000 + 20}]
+    api._get = lambda path, params, tries=1: [
+        {"id": 1, "price": "99.9", "time": MINUTE * 1000 - 5},
+        {"id": 3, "price": "100.2", "time": MINUTE * 1000 + 30},
+        {"id": 2, "price": "100.1", "time": MINUTE * 1000 + 10},
+    ]
     assert api.first_minute_trade("BTCUSDT", MINUTE) == 100.1
 
 

@@ -772,6 +772,14 @@ class Engine:
     def _run_pending_entries(self, tf: str) -> None:
         """Check every pending coin once, then retry only the coins whose minute bar is still missing."""
         self._entry_rate_limited = False
+        watch = getattr(self.api, "watch_minute_trades", None)
+        if watch:
+            symbols = [
+                symbol
+                for symbol, setup in self.book.pending_setups().items()
+                if str(setup.get("pattern_tf") or "4h") == tf
+            ]
+            watch(symbols)
         waiting = self._entry_round(tf, wait=False)
         while waiting and not self._entry_rate_limited:
             minute = int(time.time()) - int(time.time()) % 60
