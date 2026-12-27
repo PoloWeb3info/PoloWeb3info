@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from trend_bot.ban_guard import check, note_limit, paused
 from trend_bot.binance import REST
 from trend_bot.safety import fill_still_open, levels_from_fill, price_in_zone
 
@@ -119,7 +120,8 @@ class BinanceSigned:
         ).hexdigest()
         return payload
 
-    def _request(self, method: str, path: str, params: dict | None = None) -> Any:
+    def _request(self, method: str, path: str, params: dict | None = None, protect: bool = False) -> Any:
+        check(protect)
         signed = self._sign(params or {})
         headers = {"X-MBX-APIKEY": self.api_key}
         url = REST + path
@@ -129,6 +131,8 @@ class BinanceSigned:
             r = self._client.delete(url, params=signed, headers=headers)
         else:
             r = self._client.post(url, params=signed, headers=headers)
+        if r.status_code in {418, 429}:
+            note_limit(r.status_code, r.headers, r.text)
         if r.status_code >= 400:
             try:
                 detail = r.json()
@@ -141,7 +145,7 @@ class BinanceSigned:
         return self._request("GET", "/fapi/v2/account")
 
     def positions(self) -> list[dict]:
-        rows = self._request("GET", "/fapi/v2/positionRisk")
+        rows = self._request("GET", "/fapi/v2/positionRisk", protect=True)
         out = []
         for row in rows:
             amt = float(row.get("positionAmt") or 0)
@@ -172,7 +176,12 @@ class BinanceSigned:
             self.filter_note = ""
             return "ok"
         try:
-            info = httpx.get(REST + "/fapi/v1/exchangeInfo", timeout=12).json()
+            check()
+            response = httpx.get(REST + "/fapi/v1/exchangeInfo", timeout=12)
+            if response.status_code in {418, 429}:
+                note_limit(response.status_code, response.headers, response.text)
+                raise RuntimeError(response.text)
+            info = response.json()
         except Exception:
             if self._filters:
                 self.filter_note = "stale"
@@ -255,7 +264,7 @@ class BinanceSigned:
         }
         if reduce_only:
             params["reduceOnly"] = "true"
-        return self._request("POST", "/fapi/v1/order", params)
+        return self._request("POST", "/fapi/v1/order", params, protect=reduce_only)
 
     def close_protect(self, symbol: str, side: str, stop: str, kind: str) -> dict:
         # Binance USD-M conditional SL/TP now live on the Algo Order API.
@@ -274,6 +283,7 @@ class BinanceSigned:
                 "closePosition": "true",
                 "workingType": working,
             },
+            protect=kind in {"STOP_MARKET", "TAKE_PROFIT_MARKET"},
         )
 
     def trade_fees(self, symbol: str, start_ms: int) -> float | None:
@@ -297,7 +307,7 @@ class BinanceSigned:
     def algo_orders(self, symbol: str):
         """Read protective orders. None means the read failed and callers must not cancel."""
         try:
-            data = self._request("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+            data = self._request("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol}, protect=True)
         except RuntimeError:
             return None
         if isinstance(data, list):
@@ -309,11 +319,11 @@ class BinanceSigned:
 
     def cancel_all(self, symbol: str) -> None:
         try:
-            self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
+            self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol}, protect=True)
         except RuntimeError:
             pass
         try:
-            self._request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+            self._request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol}, protect=True)
         except RuntimeError:
             pass
 
@@ -427,6 +437,23 @@ class LiveBook:
 
     def sync(self) -> None:
         if not self.client:
+            return
+        if paused():
+            with self.lock:
+                has_open = bool(self.state.get("open"))
+            if not has_open:
+                return
+            # While paused, only refresh an open position. Do not read the wallet.
+            live_rows = {str(r.get("symbol")): r for r in self.client.positions()}
+            with self.lock:
+                for pos in self.state["open"]:
+                    row = live_rows.get(pos["symbol"])
+                    if not row:
+                        continue
+                    pos["mark"] = float(row.get("markPrice") or pos.get("mark") or pos["entry"])
+                    pos["qty"] = abs(float(row.get("positionAmt") or 0))
+                self.save()
+            self._repair_protections()
             return
         acct = self.client.account()
         self.wallet = float(acct.get("totalWalletBalance") or 0)

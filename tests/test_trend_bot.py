@@ -480,7 +480,7 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=110" in page
+    assert "app.js?v=111" in page
     assert "app.css?v=43" in page
     assert "renderChartPlan" in script
     assert 'id="chartVerdict"' in page
@@ -915,7 +915,7 @@ def test_ioc_ack_without_fill_fields_is_resolved_before_the_zone_check(tmp_path)
     client = BinanceSigned.__new__(BinanceSigned)
     calls = []
 
-    def capture(method, path, params):
+    def capture(method, path, params, protect=False):
         calls.append((method, path, dict(params)))
         if method == "POST":
             return {"orderId": 77, "status": "NEW", "executedQty": "0", "avgPrice": "0"}
@@ -1097,7 +1097,7 @@ def test_take_profit_uses_contract_price_and_stop_stays_on_mark():
     client = BinanceSigned.__new__(BinanceSigned)
     sent = []
 
-    def capture(method, path, params):
+    def capture(method, path, params, protect=False):
         sent.append(params)
         return {}
 
@@ -1361,5 +1361,5 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=110" in page
+    assert "app.js?v=111" in page
     assert "app.css?v=43" in page

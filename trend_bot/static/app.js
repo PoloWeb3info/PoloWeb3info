@@ -1318,7 +1318,7 @@ function render(state) {
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
     : "No API keys saved. Live orders stay off until keys work.";
-  if (state.error && (state.keys || {}).configured) $("keysErr").textContent = state.error;
+  if ((state.binance_pause || state.error) && (state.keys || {}).configured) $("keysErr").textContent = state.binance_pause || state.error;
 
   latestState = state;
   const signalBySym = {};
@@ -1442,7 +1442,8 @@ function renderScan(state, coins) {
   const order = ["signal", "open", "unissued", "ready", "failed", "none", "short", "stale"];
   const chips = order.filter((key) => tally[key]).map((key) =>
     `<button type="button" class="why-chip ${key}${signalFilter === "stage:" + key ? " active" : ""}" data-filter="stage:${key}" aria-pressed="${signalFilter === "stage:" + key}"><b>${tally[key]}</b> ${STAGES[key].chip}</button>`).join("");
-  const why = chips + (state.error ? `<span class="scan-error">${escapeHtml(state.error)}</span>` : "");
+  const pause = state.binance_pause || state.error;
+  const why = chips + (pause ? `<span class="scan-error">${escapeHtml(pause)}</span>` : "");
   if (renderScan.last !== why) {
     $("scanWhy").innerHTML = why;
     renderScan.last = why;
