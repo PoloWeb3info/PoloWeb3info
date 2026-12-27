@@ -283,7 +283,7 @@ class BinanceSigned:
                 "closePosition": "true",
                 "workingType": working,
             },
-            protect=kind == "STOP_MARKET",
+            protect=kind in {"STOP_MARKET", "TAKE_PROFIT_MARKET"},
         )
 
     def trade_fees(self, symbol: str, start_ms: int) -> float | None:
@@ -319,11 +319,11 @@ class BinanceSigned:
 
     def cancel_all(self, symbol: str) -> None:
         try:
-            self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
+            self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol}, protect=True)
         except RuntimeError:
             pass
         try:
-            self._request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+            self._request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol}, protect=True)
         except RuntimeError:
             pass
 
@@ -453,6 +453,7 @@ class LiveBook:
                     pos["mark"] = float(row.get("markPrice") or pos.get("mark") or pos["entry"])
                     pos["qty"] = abs(float(row.get("positionAmt") or 0))
                 self.save()
+            self._repair_protections()
             return
         acct = self.client.account()
         self.wallet = float(acct.get("totalWalletBalance") or 0)
