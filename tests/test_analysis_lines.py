@@ -94,7 +94,7 @@ def test_unissued_and_ended_plans_say_why(tmp_path, monkeypatch):
     engine.auto_trade = True
     assert "not complete" in engine._issue_status(plan)["gate"]
     engine._day_volume["BTCUSDT"] = (NOW, 7_200_000.0)
-    assert engine._issue_status(plan) == {"gate": "24h volume is 7.2M USDT; the minimum is 20M.", "trade_block": ""}
+    assert engine._issue_status(plan) == {"gate": "24h volume is 7.2M USDT; the minimum is 10M.", "trade_block": ""}
     engine._day_volume["BTCUSDT"] = (NOW, 30_000_000.0)
     assert engine._issue_status(plan) == {"gate": "The next scan will check it.", "trade_block": ""}
     assert engine.api.calls == [] and engine.book.state == before

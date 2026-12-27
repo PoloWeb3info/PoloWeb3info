@@ -170,8 +170,8 @@ def test_expiry_and_watch_gap_are_reported():
 
 
 def test_volume_and_startup_gates():
-    thin = follow([100.5], Api(two=series(TWO_HOURS, LONG, quote=1_000_000)))
-    assert thin["state"] == "low_volume" and "12.0M" in thin["reason"] and not thin["active"]
+    thin = follow([100.5], Api(two=series(TWO_HOURS, LONG, quote=500_000)))
+    assert thin["state"] == "low_volume" and "6.0M" in thin["reason"] and not thin["active"]
     assert day_volume(series(TWO_HOURS, LONG)[5:], NOW) is None
     skipped = follow([100.5], started=NOW + 5)
     assert skipped["state"] == "startup_skip" and not skipped["active"]

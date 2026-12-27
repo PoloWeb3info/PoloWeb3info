@@ -19,7 +19,7 @@ from trend_bot.binance import REST
 from trend_bot.safety import fill_still_open, levels_from_fill, price_in_zone
 
 FEE_RATE = 0.0004
-MIN_TRADE_QUOTE_VOLUME = 20_000_000
+MIN_TRADE_QUOTE_VOLUME = 10_000_000
 
 
 def public_pending_setups(pending: dict, signals: list | None = None, now: int | None = None) -> list[dict]:
@@ -393,7 +393,7 @@ class LiveBook:
             "max_risk": float(saved.get("max_risk", 0.0125)),
             "retest_delay": int(saved.get("retest_delay", 60)),
             "retest_window": int(saved.get("retest_window", 1800)),
-            "min_quote": float(saved.get("min_quote", 20_000_000)),
+            "min_quote": 10_000_000.0 if float(saved.get("min_quote", 10_000_000)) == 20_000_000 else float(saved.get("min_quote", 10_000_000)),
             "max_issued_per_day": int(saved.get("max_issued_per_day", 2)),
             # Pending 2H plans cancel at this many R. The fill target stays 4R.
             "cancel_r": float(saved.get("cancel_r", 2.0)),
@@ -840,7 +840,7 @@ class LiveBook:
             return None
         quote_volume = float(signal.get("quote_volume") or 0)
         if quote_volume < MIN_TRADE_QUOTE_VOLUME:
-            self.last_error = f"{symbol}: 24h volume below 20M, trade skipped"
+            self.last_error = f"{symbol}: 24h volume below 10M, trade skipped"
             return None
         if self.blocked_same_side(symbol, side) or self.setup_consumed(signal):
             self.last_error = f"{symbol}: waiting for a fresh signal after the last close"
@@ -1251,7 +1251,7 @@ class LiveBook:
             self.last_error = f"{symbol}: reverse skipped, signal has no stop or target"
             return None
         if float(signal.get("quote_volume") or 0) < MIN_TRADE_QUOTE_VOLUME:
-            self.last_error = f"{symbol}: reverse skipped, 24h volume below 20M"
+            self.last_error = f"{symbol}: reverse skipped, 24h volume below 10M"
             return None
         with self.lock:
             pos = next((p for p in self.state["open"] if p["symbol"] == symbol), None)

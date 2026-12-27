@@ -25,6 +25,7 @@ CLOCK_DRIFT_SEC = 2
 LOG = logging.getLogger("trend_bot.engine")
 from trend_bot.four_hour import (
     FOUR_HOURS,
+    MIN_QUOTE,
     breakout,
     cancel_reason,
     chart_read,
@@ -328,7 +329,7 @@ class Engine:
         volume = self._cached_day_volume(plan.symbol, now)
         tf = str(signal.get("pattern_tf") or "4h")
         limits = self.book.two_hour_limits() if tf == "2h" else {}
-        min_quote = float(limits.get("min_quote", 20_000_000))
+        min_quote = float(limits.get("min_quote", MIN_QUOTE))
         if volume is None or volume < min_quote:
             return None
         expires = int(signal.get("expires_at") or 0) or None
@@ -552,8 +553,8 @@ class Engine:
             gate = "Auto is paused."
         elif volume is None:
             gate = "The 24h volume check is not complete."
-        elif volume < 20_000_000:
-            gate = f"24h volume is {volume / 1e6:.1f}M USDT; the minimum is 20M."
+        elif volume < MIN_QUOTE:
+            gate = f"24h volume is {volume / 1e6:.1f}M USDT; the minimum is 10M."
         elif self.book.issued_today(dhaka_day(int(time.time()))) >= 2:
             gate = "Both 4h plans for today are used."
         else:
@@ -625,7 +626,7 @@ class Engine:
                 continue
             if volume is None:
                 continue
-            why = cancel_reason(plan, price, minutes, now, volume >= 20_000_000)
+            why = cancel_reason(plan, price, minutes, now, volume >= MIN_QUOTE)
             if why:
                 self.book.drop_setup(symbol, why)
 
@@ -753,7 +754,7 @@ class Engine:
                 pending = self.book.pending_setups()
             if self.book.setup_issued(plan.key):
                 continue
-            if float(row.get("quote_volume") or 0) < 20_000_000:
+            if float(row.get("quote_volume") or 0) < MIN_QUOTE:
                 continue
             if self._minimum_block(plan.symbol, plan.low, plan.high):
                 continue
@@ -840,7 +841,7 @@ class Engine:
             except Exception as exc:
                 self.last_error = str(exc)
                 continue
-            min_quote = float(limits.get("min_quote", 20_000_000))
+            min_quote = float(limits.get("min_quote", MIN_QUOTE))
             if volume is None or volume < min_quote:
                 continue
             expires = int(setup.get("expires_at") or 0) or None
@@ -915,7 +916,7 @@ class Engine:
             if self.book.two_hour_trade():
                 self._review_two_hour()
                 self._try_two_hour_entries()
-        uni = self._with_open_pairs(self.api.top_movers(MOVERS_PER_SIDE, min_quote_volume=20_000_000))
+        uni = self._with_open_pairs(self.api.top_movers(MOVERS_PER_SIDE, min_quote_volume=MIN_QUOTE))
         self._scan_symbols = [str(row.get("symbol") or "") for row in uni]
         self.api_ok = True
         previous = {row["symbol"]: row for row in self.signals}
@@ -1171,7 +1172,7 @@ class Engine:
             "live_orders": bool(keys["configured"] and self.book.ready()),
             "keys": keys,
             "strategy": "Closed aligned 4h inside-bar breakout, both sides. Retest in the zone after 60s and before 30m. Fixed stop 0.95% behind the mother edge. Target 4R from the fill. Max 2 issued plans per Dhaka day.",
-            "universe": f"Futures top {MOVERS_PER_SIDE} gainers + top {MOVERS_PER_SIDE} losers, 20M+ volume, plus open trades",
+            "universe": f"Futures top {MOVERS_PER_SIDE} gainers + top {MOVERS_PER_SIDE} losers, 10M+ volume, plus open trades",
             "movers_per_side": MOVERS_PER_SIDE,
             "auto_trade": bool(self.auto_trade),
             "signal_rule": self.book.state.get("signal_rule") or "",
@@ -1182,7 +1183,7 @@ class Engine:
             "daily_limit_mode": self.book.daily_limit_mode(),
             "return_unfilled_slot": self.book.return_unfilled_slot(),
             "two_hour_limits": self.book.two_hour_limits(),
-            "min_quote_volume": 20_000_000,
+            "min_quote_volume": MIN_QUOTE,
             "chart_refresh_sec": 1,
             "scan_sec": self.scan_sec,
             "rr_target": 4.0,

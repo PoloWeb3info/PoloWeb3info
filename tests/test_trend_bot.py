@@ -134,7 +134,7 @@ def test_top_movers_picks_gainers_and_losers():
         {"symbol": "BBBUSDT", "lastPrice": "1", "priceChangePercent": "8", "quoteVolume": "25000000"},
         {"symbol": "CCCUSDT", "lastPrice": "1", "priceChangePercent": "-3", "quoteVolume": "25000000"},
         {"symbol": "DDDUSDT", "lastPrice": "1", "priceChangePercent": "-9", "quoteVolume": "25000000"},
-        {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "15000000"},
+        {"symbol": "EEEUSDT", "lastPrice": "1", "priceChangePercent": "40", "quoteVolume": "5000000"},
         {"symbol": "NVDAUSDT", "lastPrice": "1", "priceChangePercent": "50", "quoteVolume": "90000000"},
     ]
     rows = api.top_movers(1)
@@ -406,10 +406,10 @@ def test_opposite_wait_resets_when_the_signal_returns(tmp_path):
     assert book.mark_opposite("ARBUSDT", 1200) == 1200
 
 
-def test_new_trades_require_20m_quote_volume():
+def test_new_trades_require_10m_quote_volume():
     from trend_bot.live import MIN_TRADE_QUOTE_VOLUME
 
-    assert MIN_TRADE_QUOTE_VOLUME == 20_000_000
+    assert MIN_TRADE_QUOTE_VOLUME == 10_000_000
 
 
 def test_restart_keeps_a_four_hour_pending_setup_until_it_expires(tmp_path, monkeypatch):
@@ -480,7 +480,7 @@ def test_chart_shows_the_plan_panel_and_hides_trade_lines():
     assert 'id="chartPlan"' in page
     assert 'class="chart-stage"' in page
     assert page.index('id="chart"') < page.index('id="chartPlan"')
-    assert "app.js?v=111" in page
+    assert "app.js?v=112" in page
     assert "app.css?v=43" in page
     assert "renderChartPlan" in script
     assert 'id="chartVerdict"' in page
@@ -1361,5 +1361,5 @@ def test_chart_shows_only_used_analysis_and_pending_zone():
     chart_fn = source.split("def _chart_live")[1].split("def state")[0]
     assert "save_setup" not in chart_fn
     assert "limit_ioc" not in chart_fn
-    assert "app.js?v=111" in page
+    assert "app.js?v=112" in page
     assert "app.css?v=43" in page
