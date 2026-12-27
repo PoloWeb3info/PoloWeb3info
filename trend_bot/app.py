@@ -99,7 +99,7 @@ async def _auth_gate(request: Request, call_next):
     open_paths = (
         path.startswith("/static")
         or path.startswith("/api/logo/")
-        or path in {"/", "/widget", "/widget.html", "/manifest.webmanifest", "/positions-widget.apk", "/api/health", "/api/login", "/api/widget", "/api/widget/close"}
+        or path in {"/", "/favicon.ico", "/widget", "/widget.html", "/manifest.webmanifest", "/positions-widget.apk", "/api/health", "/api/login", "/api/widget", "/api/widget/close"}
     )
     if open_paths or _authed(request):
         return await call_next(request)
@@ -109,6 +109,11 @@ async def _auth_gate(request: Request, call_next):
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    return FileResponse(STATIC / "icon-192.png")
 
 
 @app.get("/widget")
@@ -136,8 +141,7 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Closed aligned 4h inside-bar breakout, both sides. Retest in the zone after 60s and before 30m. Fixed stop 0.95% behind the mother edge. Target 4R from the fill. Max 2 issued plans per Dhaka day.",
-        "rr_target": 4.0,
+        "strategy": "No automatic entries. Coin list, chart, positions, and the order layer stay.",
     }
 
 
@@ -189,8 +193,6 @@ def widget_feed(key: str = "") -> JSONResponse:
         except Exception as exc:
             engine.last_error = str(exc)
     snap = engine.book.snapshot()
-    with engine.lock:
-        holds = {row.get("symbol"): row.get("hold") or "" for row in engine.signals}
     positions = []
     for pos in snap.get("open") or []:
         positions.append(
@@ -202,7 +204,6 @@ def widget_feed(key: str = "") -> JSONResponse:
                 "stop": pos.get("stop"),
                 "take": pos.get("take"),
                 "pnl": pos.get("unrealized"),
-                "hold": holds.get(pos.get("symbol")) or "HOLD",
             }
         )
     history = []
@@ -253,7 +254,11 @@ def logo(asset: str) -> Response:
 def chart(symbol: str = "BTCUSDT", interval: str = "4h") -> dict:
     symbol = (symbol or "BTCUSDT").upper()
     engine.selected = symbol
-    return engine.chart(symbol, interval)
+    try:
+        return engine.chart(symbol, interval)
+    except Exception as exc:
+        engine.last_error = f"{symbol}: {exc}"
+        return {"symbol": symbol, "interval": interval, "bars": [], "position": None, "price": 0, "error": str(exc)}
 
 
 @app.post("/api/scan")
@@ -291,19 +296,6 @@ async def keys_save(request: Request) -> JSONResponse:
 @app.post("/api/keys/clear")
 def keys_clear() -> dict:
     return engine.clear_keys()
-
-
-@app.post("/api/two-hour-settings")
-async def two_hour_settings(request: Request) -> JSONResponse:
-    body = await request.json()
-    saved = engine.book.save_two_hour_settings(
-        bool(body.get("two_hour_trade")),
-        str(body.get("daily_limit_mode") or "separate"),
-        body.get("two_hour_limits") if isinstance(body.get("two_hour_limits"), dict) else {},
-        None if "return_unfilled_slot" not in body else bool(body.get("return_unfilled_slot")),
-    )
-    engine.two_hour.limits = engine.book.two_hour_limits()
-    return JSONResponse({"ok": True, **saved, "state": engine.state()})
 
 
 def main() -> None:
