@@ -22,6 +22,7 @@ ENTRY_WINDOW_SEC = 5
 CLOCK_DRIFT_SEC = 2
 LOG = logging.getLogger("trend_bot.engine")
 from trend_bot.four_hour import (
+    FOUR_HOURS,
     breakout,
     cancel_reason,
     chart_read,
@@ -70,6 +71,9 @@ class Engine:
         self._day_lock = threading.Lock()
         self._logged_four_close = 0
         self._four_read_ms: dict[str, int] = {}
+        self._four_close_seen: dict[str, int] = {}
+        self._scan_symbols: list[str] = []
+        self._weight_gate = threading.Lock()
         self._seed_bucket = 0
         self._seed_used = 0
         self._sync_at = 0.0
@@ -367,18 +371,85 @@ class Engine:
             self._day_volume[symbol] = (bucket, volume)
         return volume
 
+    def _unread_two_hour(self, now: int) -> int:
+        """2H coins still unread for this close. Each close read is weight 1."""
+        boundary = now - now % 7200
+        symbols = list(getattr(self, "_scan_symbols", []) or []) or [str(row.get("symbol") or "") for row in self.signals]
+        watch = getattr(self, "two_hour", None)
+        if watch is None:
+            return 0
+        unread = 0
+        for symbol in symbols:
+            if not symbol:
+                continue
+            held = watch.bars.get(symbol)
+            if not held or held[0] != boundary:
+                unread += 1
+        return unread
+
+    def _four_weight_ready(self, now: int) -> bool:
+        left_fn = getattr(self.api, "weight_left", None)
+        if left_fn is None:
+            return True
+        boundary = now - now % FOUR_HOURS
+        if now - boundary > 60:
+            return True
+        try:
+            left = int(left_fn())
+        except Exception:
+            return True
+        return left >= 1 + self._unread_two_hour(now)
+
+    def _await_four_weight(self, now: int) -> bool:
+        """4H and 2H share the soft cap. At a shared close, leave the unread 2H reads their weight."""
+        boundary = now - now % FOUR_HOURS
+        if now - boundary > 60:
+            return True
+        deadline = boundary + 45
+        while True:
+            if self._four_weight_ready(int(time.time())):
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.2)
+
+    def _closed_four_bars(self, symbol: str, now: int) -> list[dict]:
+        """After a 4H close, do not judge a series that still ends before the new candle."""
+        bars = self.api.klines(symbol, "4h", 8, max_age=20)
+        boundary = now - now % FOUR_HOURS
+        if now >= boundary and (not bars or int(bars[-1].get("time") or 0) < boundary):
+            bars = self.api.klines(symbol, "4h", 8, max_age=0)
+        return bars
+
     def _four_hour_row(self, row: dict) -> dict:
         symbol = row["symbol"]
         now = int(time.time())
+        weight_ok = self._await_four_weight(now)
         started = time.time()
-        bars = self.api.klines(symbol, "4h", 8, max_age=20)
+        now = int(time.time())
+        if weight_ok:
+            bars = self._closed_four_bars(symbol, now)
+        else:
+            # Keep the 2H reserve. A later scan reads this coin once the minute has room.
+            bars = []
         times = getattr(self, "_four_read_ms", None)
         if times is None:
             self._four_read_ms = {}
             times = self._four_read_ms
         times[symbol] = int((time.time() - started) * 1000)
+        boundary = now - now % FOUR_HOURS
+        saw_close = bool(bars) and int(bars[-1].get("time") or 0) >= boundary
+        if saw_close:
+            seen = getattr(self, "_four_close_seen", None)
+            if seen is None:
+                self._four_close_seen = {}
+                seen = self._four_close_seen
+            seen[symbol] = boundary
         pending = self.book.pending_setups().get(symbol) if self.book.ready() else None
-        plan = breakout(symbol, bars, now)
+        plan = breakout(symbol, bars, now) if saw_close or now >= boundary + 120 else None
+        # A series that still ends before this close is the previous candle. Do not issue it.
+        if now < boundary + 120 and not saw_close:
+            plan = None
         volume = None
         if plan or pending:
             volume = self._cached_day_volume(symbol, now)
@@ -391,7 +462,7 @@ class Engine:
         # Confirmation volume is the prior 1,440 closed minutes. Ticker volume is not a substitute.
         out["quote_volume"] = float(volume) if volume is not None else 0.0
         out["plan"] = plan
-        out["stale"] = False
+        out["stale"] = bool(now < boundary + 120 and not saw_close)
         return out
 
     def _issue_status(self, plan) -> dict:
@@ -702,6 +773,7 @@ class Engine:
                 self._review_two_hour()
                 self._try_two_hour_entries()
         uni = self._with_open_pairs(self.api.top_movers(MOVERS_PER_SIDE, min_quote_volume=20_000_000))
+        self._scan_symbols = [str(row.get("symbol") or "") for row in uni]
         self.api_ok = True
         previous = {row["symbol"]: row for row in self.signals}
         signals: list[dict] = []
@@ -781,6 +853,9 @@ class Engine:
         boundary = now - now % 14400
         logged = getattr(self, "_logged_four_close", 0)
         if logged == boundary or now - boundary > 120 or not signals:
+            return
+        seen = getattr(self, "_four_close_seen", {})
+        if any(seen.get(row["symbol"]) != boundary for row in signals):
             return
         times = getattr(self, "_four_read_ms", {})
         parts = [f"{row['symbol']}+{times.get(row['symbol'], 0)}ms" for row in signals]
