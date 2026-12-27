@@ -157,6 +157,51 @@ def test_four_hour_cache_does_not_serve_the_pre_close_candle():
         binance.time.time = real_time
 
 
+def test_four_hour_close_refetches_a_series_that_ends_before_the_new_candle(tmp_path, monkeypatch):
+    from trend_bot.engine import Engine
+
+    boundary = NOW - NOW % 14400
+    pre = closed_series(boundary - 14400, 14400, forming=True)
+    post = closed_series(boundary, 14400, forming=True)
+    calls = {"n": 0}
+
+    class CloseApi:
+        def klines(self, symbol, interval, limit=250, max_age=None, tries=4):
+            calls["n"] += 1
+            return pre if calls["n"] == 1 else post
+
+        def weight_left(self, soft_cap=REQUEST_WEIGHT_SOFT_CAP):
+            return soft_cap
+
+    monkeypatch.setattr("trend_bot.engine.time.time", lambda: boundary + 1)
+    engine = Engine(tmp_path)
+    engine.api = CloseApi()
+    bars = engine._closed_four_bars("BTCUSDT", boundary + 1)
+    assert calls["n"] == 2
+    assert bars[-1]["time"] == boundary
+    assert bars[-2]["time"] == boundary - 14400
+
+
+def test_shared_close_leaves_weight_for_unread_two_hour_coins(tmp_path, monkeypatch):
+    from trend_bot.engine import Engine
+
+    boundary = NOW - NOW % 14400
+    monkeypatch.setattr("trend_bot.engine.time.time", lambda: boundary + 4)
+    engine = Engine(tmp_path)
+    engine._scan_symbols = ["BTCUSDT", "ETHUSDT"]
+
+    class CapApi:
+        def weight_left(self, soft_cap=REQUEST_WEIGHT_SOFT_CAP):
+            return 2
+
+    engine.api = CapApi()
+    # Two 2H coins are still unread, so a 4H read would leave them short.
+    assert engine._four_weight_ready(boundary + 4) is False
+    engine.two_hour.bars["BTCUSDT"] = (boundary, [])
+    engine.two_hour.bars["ETHUSDT"] = (boundary, [])
+    assert engine._four_weight_ready(boundary + 4) is True
+
+
 def test_real_zero_change_stays_on_the_scan_and_missing_change_is_not_zero():
     api = BinancePublic.__new__(BinancePublic)
     api._cache_lock = threading.Lock()
