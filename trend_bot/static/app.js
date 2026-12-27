@@ -1304,6 +1304,7 @@ function render(state) {
   if ($("twoTradeN")) $("twoTradeN").textContent = state.two_hour_trade ? "on" : "off";
   if ($("twoTradeOn") && document.activeElement !== $("twoTradeOn")) $("twoTradeOn").checked = !!state.two_hour_trade;
   if ($("twoLimitMode") && document.activeElement !== $("twoLimitMode")) $("twoLimitMode").value = state.daily_limit_mode || "separate";
+  if ($("returnUnfilledSlot") && document.activeElement !== $("returnUnfilledSlot")) $("returnUnfilledSlot").checked = !!state.return_unfilled_slot;
   const lim = state.two_hour_limits || {};
   [["twoBreakMin", "break_min"], ["twoBreakMax", "break_max"], ["twoStopGap", "stop_gap"], ["twoRetestDelay", "retest_delay"], ["twoRetestWindow", "retest_window"], ["twoDayCap", "max_issued_per_day"], ["twoCancelR", "cancel_r"]].forEach(([id, key]) => {
     if ($(id) && document.activeElement !== $(id) && lim[key] != null) $(id).value = lim[key];
@@ -1567,6 +1568,7 @@ if ($("saveTwoBtn")) $("saveTwoBtn").onclick = async () => {
     await api("/api/two-hour-settings", { method: "POST", body: JSON.stringify({
       two_hour_trade: $("twoTradeOn").checked,
       daily_limit_mode: $("twoLimitMode").value,
+      return_unfilled_slot: $("returnUnfilledSlot") ? $("returnUnfilledSlot").checked : false,
       two_hour_limits: {
         break_min: Number($("twoBreakMin").value),
         break_max: Number($("twoBreakMax").value),

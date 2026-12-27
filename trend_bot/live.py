@@ -490,8 +490,86 @@ class LiveBook:
         with self.lock:
             return dict(self.state.get("pending_setups") or {})
 
+    def return_unfilled_slot(self) -> bool:
+        return bool(self.state.get("return_unfilled_slot"))
+
+    def _fills_today_locked(self, day: str, tf: str | None) -> int:
+        from trend_bot.four_hour import dhaka_day
+
+        seen = set()
+        count = 0
+        rows = list(self.state.get("open") or []) + list(self.state.get("closed") or [])
+        for row in rows:
+            opened = int(row.get("opened_at") or 0)
+            if opened <= 0 or dhaka_day(opened) != day:
+                continue
+            row_tf = str(row.get("pattern_tf") or "4h")
+            if tf and row_tf != tf:
+                continue
+            trade_id = str(row.get("id") or "")
+            if trade_id:
+                if trade_id in seen:
+                    continue
+                seen.add(trade_id)
+            count += 1
+        return count
+
+    def _pending_today_locked(self, tf: str | None) -> int:
+        count = 0
+        for setup in (self.state.get("pending_setups") or {}).values():
+            row_tf = str(setup.get("pattern_tf") or "4h")
+            if tf and row_tf != tf:
+                continue
+            count += 1
+        return count
+
+    def _held_today_locked(self, day: str, tf: str | None) -> int:
+        pending_keys = {
+            str(setup.get("setup_key") or "")
+            for setup in (self.state.get("pending_setups") or {}).values()
+        }
+        count = 0
+        for hold in self.state.get("slot_holds") or []:
+            if str(hold.get("day") or "") != day:
+                continue
+            row_tf = str(hold.get("tf") or "4h")
+            if tf and row_tf != tf:
+                continue
+            key = str(hold.get("key") or "")
+            if key and key in pending_keys:
+                continue
+            count += 1
+        return count
+
+    def _hold_slot_locked(self, day: str, key: str, tf: str) -> None:
+        holds = [row for row in (self.state.get("slot_holds") or []) if str(row.get("key") or "") != key]
+        holds.append({"key": key, "day": day, "tf": tf})
+        self.state["slot_holds"] = holds[-400:]
+
+    def _release_hold_locked(self, key: str) -> None:
+        if not key:
+            return
+        self.state["slot_holds"] = [
+            row for row in (self.state.get("slot_holds") or []) if str(row.get("key") or "") != key
+        ]
+
+    def _slot_used_locked(self, day: str, tf: str) -> int:
+        if self.daily_limit_mode() == "shared":
+            return (
+                self._fills_today_locked(day, None)
+                + self._pending_today_locked(None)
+                + self._held_today_locked(day, None)
+            )
+        return (
+            self._fills_today_locked(day, tf)
+            + self._pending_today_locked(tf)
+            + self._held_today_locked(day, tf)
+        )
+
     def issued_today(self, day: str) -> int:
         with self.lock:
+            if self.return_unfilled_slot():
+                return self._slot_used_locked(day, "4h")
             four = int(self.state.get("issued_count") or 0) if self.state.get("issued_day") == day else 0
             if self.daily_limit_mode() != "shared":
                 return four
@@ -500,6 +578,8 @@ class LiveBook:
 
     def issued_two_hour_today(self, day: str) -> int:
         with self.lock:
+            if self.return_unfilled_slot():
+                return self._slot_used_locked(day, "2h")
             if self.daily_limit_mode() == "shared":
                 four = int(self.state.get("issued_count") or 0) if self.state.get("issued_day") == day else 0
                 two = int(self.state.get("issued_2h_count") or 0) if self.state.get("issued_2h_day") == day else 0
@@ -520,6 +600,15 @@ class LiveBook:
                 self.state["issued_count"] = 0
             if key in set(self.state.get("issued_setups") or []):
                 return False
+            if self.return_unfilled_slot():
+                if self._slot_used_locked(day, "4h") >= 2:
+                    return False
+                issued = list(self.state.get("issued_setups") or [])
+                issued.append(key)
+                self.state["issued_setups"] = issued[-400:]
+                self._hold_slot_locked(day, key, "4h")
+                self.save()
+                return True
             used = int(self.state.get("issued_count") or 0)
             if self.daily_limit_mode() == "shared" and self.state.get("issued_2h_day") == day:
                 used += int(self.state.get("issued_2h_count") or 0)
@@ -537,6 +626,16 @@ class LiveBook:
         with self.lock:
             if key in set(self.state.get("issued_setups") or []):
                 return False
+            if self.return_unfilled_slot():
+                cap = 2 if self.daily_limit_mode() == "shared" else int(self.two_hour_limits()["max_issued_per_day"])
+                if self._slot_used_locked(day, "2h") >= cap:
+                    return False
+                issued = list(self.state.get("issued_setups") or [])
+                issued.append(key)
+                self.state["issued_setups"] = issued[-400:]
+                self._hold_slot_locked(day, key, "2h")
+                self.save()
+                return True
             cap = int(self.two_hour_limits()["max_issued_per_day"])
             if self.daily_limit_mode() == "shared":
                 if self.state.get("issued_day") != day:
@@ -562,7 +661,7 @@ class LiveBook:
             self.save()
             return True
 
-    def save_two_hour_settings(self, trade: bool, mode: str, limits: dict) -> dict:
+    def save_two_hour_settings(self, trade: bool, mode: str, limits: dict, return_unfilled_slot: bool | None = None) -> dict:
         mode = mode if mode in {"separate", "shared"} else "separate"
         clean = self.two_hour_limits()
         for key in clean:
@@ -572,8 +671,15 @@ class LiveBook:
             self.state["two_hour_trade"] = bool(trade)
             self.state["daily_limit_mode"] = mode
             self.state["two_hour_limits"] = clean
+            if return_unfilled_slot is not None:
+                self.state["return_unfilled_slot"] = bool(return_unfilled_slot)
             self.save()
-        return {"two_hour_trade": bool(trade), "daily_limit_mode": mode, "two_hour_limits": clean}
+        return {
+            "two_hour_trade": bool(trade),
+            "daily_limit_mode": mode,
+            "two_hour_limits": clean,
+            "return_unfilled_slot": self.return_unfilled_slot(),
+        }
 
     def save_setup(self, setup: dict) -> bool:
         symbol = str(setup.get("symbol") or "")
@@ -581,12 +687,22 @@ class LiveBook:
             return False
         if self.setup_consumed(setup):
             self.last_error = f"{symbol}: setup already used, waiting for a new confirmation or level"
+            if self.return_unfilled_slot():
+                with self.lock:
+                    self._release_hold_locked(str(setup.get("setup_key") or ""))
+                    self.save()
             return False
         with self.lock:
             pending = self.state.setdefault("pending_setups", {})
             if symbol in pending:
+                if self.return_unfilled_slot():
+                    self._release_hold_locked(str(setup.get("setup_key") or ""))
+                    self.save()
                 return False
             if any(p.get("symbol") == symbol for p in self.state.get("open") or []):
+                if self.return_unfilled_slot():
+                    self._release_hold_locked(str(setup.get("setup_key") or ""))
+                    self.save()
                 return False
             pending[symbol] = dict(setup)
             self.save()
@@ -595,8 +711,9 @@ class LiveBook:
     def drop_setup(self, symbol: str, why: str = "") -> None:
         with self.lock:
             pending = self.state.setdefault("pending_setups", {})
-            if symbol in pending:
-                pending.pop(symbol, None)
+            setup = pending.pop(symbol, None)
+            if setup is not None:
+                self._release_hold_locked(str(setup.get("setup_key") or ""))
                 self.save()
         if why:
             self.last_error = f"{symbol}: pending setup cancelled, {why}"
@@ -1123,7 +1240,8 @@ class LiveBook:
         with self.lock:
             self.state.setdefault("consumed_setups", []).append(key)
             pending = self.state.setdefault("pending_setups", {})
-            pending.pop(key["symbol"], None)
+            setup = pending.pop(key["symbol"], None) or signal
+            self._release_hold_locked(str(setup.get("setup_key") or signal.get("setup_key") or ""))
             self.state["consumed_setups"] = self.state["consumed_setups"][-400:]
             self.save()
 
