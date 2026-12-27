@@ -145,8 +145,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .coin .pair span { overflow: hidden; text-overflow: ellipsis; }
 .coin .pair img { width: 20px; height: 20px; }
 .coin-price, .coin-pct { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
-.coin-tags { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-left: 28px; color: var(--muted); font-size: 11px; }
-.coin-tags span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coin-tags { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr; gap: 8px; padding-left: 28px; color: var(--muted); font-size: 11px; }
+.coin-tags span { overflow: hidden; white-space: normal; }
 .coin-four.ready, .coin-two.ready { color: #7dd3fc; }
 .coin-four.failed, .coin-four.unissued { color: var(--amber); }
 .coin-empty { margin: 0; padding: 20px 14px; color: var(--muted); font-size: 13px; }

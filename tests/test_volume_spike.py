@@ -110,6 +110,26 @@ def _load(spike, symbol, rows):
     spike.feed.seeded.add(symbol)
 
 
+def test_display_only_blocks_orders_even_if_enabled(tmp_path):
+    from trend_bot.volume_spike import DISPLAY_ONLY
+
+    assert DISPLAY_ONLY is True
+    spike = _runner(tmp_path, True)
+    start = 1_700_000_000
+    flat = _bars(294, start, 100.0, 100.0)
+    now = start + 294 * BAR + 5
+    spike.started_at = start
+    calls = []
+    coins = [{"symbol": "BTCUSDT", "quote_volume": 50_000_000}]
+    _load(spike, "BTCUSDT", flat)
+    spike.step(coins, set(), 8, lambda *args: calls.append(args), now=now)
+    rows, spike_now = _spike(start + BAR, None)
+    _load(spike, "BTCUSDT", rows)
+    spike.step(coins, set(), 8, lambda *args: calls.append(args) or {"symbol": "BTCUSDT"}, now=spike_now)
+    assert calls == []
+    assert spike.window_reading("BTCUSDT", 30)["signal"] == "LONG"
+
+
 def test_off_switch_never_opens(tmp_path):
     spike = _runner(tmp_path, False)
     start = 1_700_000_000
@@ -128,7 +148,8 @@ def test_off_switch_never_opens(tmp_path):
     assert spike.reading("BTCUSDT")["signal"] == "LONG"
 
 
-def test_reset_restart_and_one_signal_once(tmp_path):
+def test_reset_restart_and_one_signal_once(tmp_path, monkeypatch):
+    monkeypatch.setattr("trend_bot.volume_spike.DISPLAY_ONLY", False)
     spike = _runner(tmp_path, True)
     start = 1_700_000_000
     flat = _bars(294, start, 100.0, 100.0)
@@ -185,7 +206,8 @@ def test_reset_restart_and_one_signal_once(tmp_path):
     assert calls == [("BTCUSDT", "LONG"), ("BTCUSDT", "LONG")]
 
 
-def test_higher_volume_first_and_max_eight(tmp_path):
+def test_higher_volume_first_and_max_eight(tmp_path, monkeypatch):
+    monkeypatch.setattr("trend_bot.volume_spike.DISPLAY_ONLY", False)
     spike = _runner(tmp_path, True)
     start = 1_700_000_000
     flat = _bars(294, start, 100.0, 100.0)

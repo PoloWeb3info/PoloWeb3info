@@ -40,10 +40,14 @@ from trend_bot.binance import kline_weight
 
 BAR_SEC = 300
 DAY_BARS = 288
-SEED_LIMIT = 300
+SEED_LIMIT = 320  # 60m needs 300 closed bars; the forming candle does not count. Weight stays 2.
 SEED_PER_TICK = 4
 STALE_GRACE_SEC = 60
 STREAM_URL = "wss://fstream.binance.com/stream?streams="
+
+# Orders from this signal stay off until the user says yes after the backtest.
+# DISPLAY_ONLY keeps calculation and the page on, and blocks every entry.
+DISPLAY_ONLY = True
 
 # PLACEHOLDER values. The backtest supplies the final numbers.
 # ENABLED is the one switch that turns trading on. It stays off until that decision.
@@ -60,7 +64,7 @@ SETTINGS = {
 
 
 def seed_weight(coins: int) -> int:
-    """REST weight to seed `coins` histories once. Each seed is one kline call of limit 300."""
+    """REST weight to seed `coins` histories once. Each seed is one kline call of limit 320."""
     return max(0, int(coins)) * kline_weight(SEED_LIMIT)
 
 
@@ -102,6 +106,21 @@ def closed_bars(bars: list[dict], now: float) -> list[dict]:
             out.append(bar)
     out.sort(key=lambda row: int(row["time"]))
     return out
+
+
+def first_seen(bars: list[dict], now: float, side: str, settings: dict | None = None) -> int:
+    """Close time of the first candle in the current same-side signal streak."""
+    if side not in {"LONG", "SHORT"}:
+        return 0
+    stamp = now
+    first = 0
+    for _ in range(DAY_BARS):
+        reading = evaluate(bars, stamp, settings)
+        if reading.get("signal") != side:
+            break
+        first = int(reading["candle_time"]) + BAR_SEC
+        stamp = first - 1
+    return first
 
 
 def evaluate(bars: list[dict], now: float, settings: dict | None = None) -> dict:
@@ -335,6 +354,7 @@ class VolumeSpike:
         self.state = SignalState(data_dir / "volume_spike.json")
         self.started_at = time.time()
         self.readings: dict[str, dict] = {}
+        self.windows: dict[str, dict] = {}
         self.last_seed_weight = 0
 
     def stop(self) -> None:
@@ -342,6 +362,21 @@ class VolumeSpike:
 
     def reading(self, symbol: str) -> dict:
         return self.readings.get(symbol) or _blank("missing")
+
+    def window_reading(self, symbol: str, minutes: int) -> dict:
+        row = (self.windows.get(symbol) or {}).get(str(minutes))
+        return row or _blank("missing")
+
+    def seeded_count(self) -> int:
+        with self.feed.lock:
+            return len(self.feed.seeded)
+
+    def seed_done(self, symbols: list[str]) -> bool:
+        wanted = [str(symbol).upper() for symbol in symbols if symbol]
+        if not wanted:
+            return False
+        with self.feed.lock:
+            return all(symbol in self.feed.seeded for symbol in wanted)
 
     def step(self, coins: list[dict], open_symbols: set[str], free_slots: int, open_trade, now: float | None = None) -> list[dict]:
         """Evaluate the list. Call open_trade once per new signal. Returns the readings."""
@@ -360,8 +395,18 @@ class VolumeSpike:
                 if self.feed.snapshot(symbol) != before:
                     fallbacks += 1
                     self.last_seed_weight += kline_weight(SEED_LIMIT)
-            reading = evaluate(self.feed.snapshot(symbol), stamp, self.settings)
+            bars = self.feed.snapshot(symbol)
+            reading = evaluate(bars, stamp, self.settings)
             readings[symbol] = reading
+            both = {}
+            for minutes in (30, 60):
+                cfg = dict(self.settings)
+                cfg["window_minutes"] = minutes
+                item = evaluate(bars, stamp, cfg)
+                item["first_seen"] = first_seen(bars, stamp, item.get("signal") or "", cfg) if item.get("signal") else 0
+                item["signal_time"] = (int(item["candle_time"]) + BAR_SEC) if item.get("ready") else 0
+                both[str(minutes)] = item
+            self.windows[symbol] = both
             if not reading["ready"]:
                 continue
             candle_time = int(reading["candle_time"])
@@ -399,7 +444,7 @@ class VolumeSpike:
             sid = self.state.signal_id(symbol, int(reading["candle_time"]), side)
             self.state.seen.add(sid)
             self.state.disarmed.add(symbol)
-            if not self.settings.get("enabled"):
+            if DISPLAY_ONLY or not self.settings.get("enabled"):
                 continue
             if slots <= 0:
                 continue

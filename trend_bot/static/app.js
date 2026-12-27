@@ -77,11 +77,25 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+function dhakaTime(stamp) {
+  const value = Number(stamp || 0);
+  if (!value) return "";
+  return new Date(value * 1000).toLocaleTimeString("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" });
+}
+
+function windowText(label, reading) {
+  if (!reading || !reading.ready) return label + " —";
+  const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
+  const moveValue = Number(reading.move || 0) * 100;
+  const move = (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";
+  const signal = reading.signal || "no signal";
+  const when = reading.signal && reading.signal_time ? " · " + dhakaTime(reading.signal_time) : "";
+  return label + " " + multiple + " · " + move + " · " + signal + when;
+}
+
 function ruleText(coin) {
-  const multiple = coin && coin.volume_multiple != null ? Number(coin.volume_multiple).toFixed(2) + "x" : "—";
-  const move = coin && coin.window_move != null ? ((Number(coin.window_move) > 0 ? "+" : "") + (Number(coin.window_move) * 100).toFixed(2) + "%") : "—";
-  const signal = coin && coin.signal ? coin.signal : "no signal";
-  return multiple + " · " + move + " · " + signal;
+  const windows = (coin && coin.windows) || {};
+  return windowText("30m", windows["30"]) + " · " + windowText("60m", windows["60"]);
 }
 
 function changeClass(pct) {
@@ -384,7 +398,11 @@ function coinMatches(coin) {
 function renderCoins(state) {
   const held = {};
   (state.open || []).forEach((p) => { held[p.symbol] = p; });
-  const coins = (state.coins || []).filter(coinMatches);
+  const coins = (state.coins || []).filter(coinMatches).slice().sort((a, b) => {
+    const aSig = ((a.windows || {})["30"] || {}).signal || ((a.windows || {})["60"] || {}).signal ? 0 : 1;
+    const bSig = ((b.windows || {})["30"] || {}).signal || ((b.windows || {})["60"] || {}).signal ? 0 : 1;
+    return aSig - bSig;
+  });
   $("countAll").textContent = String((state.coins || []).length);
   $("countLive").textContent = String((state.open || []).length);
   document.querySelectorAll("#sigTabs .sig-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.filter === coinFilter));
@@ -399,14 +417,14 @@ function renderCoins(state) {
   coins.forEach((coin, i) => {
     const el = list.children[i];
     el.querySelector(".coin-price").textContent = px(coin.price);
+    const windows = coin.windows || {};
+    const side = ((windows["30"] || {}).signal) || ((windows["60"] || {}).signal) || "";
     const pctEl = el.querySelector(".coin-pct");
-    pctEl.className = "coin-pct " + sideClass(coin.signal);
-    pctEl.textContent = coin.signal || "no signal";
+    pctEl.className = "coin-pct " + sideClass(side);
+    pctEl.textContent = side || "no signal";
     const tag = el.querySelector(".coin-four");
     tag.className = "coin-four";
-    const multiple = coin.volume_multiple == null ? "—" : Number(coin.volume_multiple).toFixed(2) + "x";
-    const move = coin.window_move == null ? "—" : ((Number(coin.window_move) > 0 ? "+" : "") + (Number(coin.window_move) * 100).toFixed(2) + "%");
-    tag.textContent = multiple + " · " + move;
+    tag.textContent = ruleText(coin);
   });
   markSelected();
 }

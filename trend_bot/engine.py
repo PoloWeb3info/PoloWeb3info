@@ -11,7 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
-from trend_bot.volume_spike import SETTINGS, VolumeSpike, expected_weight
+from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, expected_weight
 
 MOVERS_PER_SIDE = 50
 
@@ -259,10 +259,19 @@ class Engine:
             last_scan = self.last_scan_at
             err = self.last_error or self.book.last_error
         for row in coins:
-            reading = self.spike.reading(str(row.get("symbol") or ""))
+            symbol = str(row.get("symbol") or "")
+            reading = self.spike.reading(symbol)
             row["volume_multiple"] = reading.get("volume_multiple")
             row["window_move"] = reading.get("move")
             row["signal"] = reading.get("signal") or ""
+            row["windows"] = {
+                "30": self.spike.window_reading(symbol, 30),
+                "60": self.spike.window_reading(symbol, 60),
+            }
+        coins.sort(key=lambda row: (
+            0 if (row.get("windows") or {}).get("30", {}).get("signal") or (row.get("windows") or {}).get("60", {}).get("signal") else 1,
+            -float(row.get("quote_volume") or 0),
+        ))
         keys = self.keys.public()
         return {
             "ok": True,
@@ -285,8 +294,12 @@ class Engine:
             "error": pause_message() or err,
             "binance_pause": pause_message(),
             "coins": coins,
-            "signal_enabled": bool(SETTINGS.get("enabled")),
+            "signal_enabled": bool(SETTINGS.get("enabled")) and not DISPLAY_ONLY,
+            "signal_display_only": DISPLAY_ONLY,
             "signal_window_minutes": int(SETTINGS.get("window_minutes") or 30),
             "signal_weight": expected_weight(len(coins) or 100),
+            "signal_seeded": self.spike.seeded_count(),
+            "signal_seed_done": self.spike.seed_done([str(row.get("symbol") or "") for row in coins]),
+            "used_weight_1m": int(getattr(self.api, "used_weight_1m", 0) or 0),
             **snap,
         }

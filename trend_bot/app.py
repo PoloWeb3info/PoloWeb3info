@@ -141,7 +141,7 @@ def health() -> dict:
         "version": __version__,
         "paper_mode": False,
         "live_orders_enabled": bool(engine.keys.public()["configured"] and engine.book.ready()),
-        "strategy": "Volume spike signal is off. Coin list, chart, positions, and the order layer stay.",
+        "strategy": "Volume spike signals are display only. Orders from this signal stay off.",
     }
 
 
