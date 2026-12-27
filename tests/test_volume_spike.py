@@ -127,6 +127,18 @@ def test_seed_waits_when_weight_is_already_high(tmp_path):
     assert spike.feed.seed_some(1_700_000_000) == 0
 
 
+def test_stream_watch_list_ignores_coin_order():
+    from trend_bot.volume_spike import CandleFeed
+
+    feed = CandleFeed(_Api())
+    feed.watch(["ETHUSDT", "BTCUSDT"])
+    first = list(feed._wanted)
+    feed.watch(["BTCUSDT", "ETHUSDT"])
+    assert first == ["BTCUSDT", "ETHUSDT"]
+    assert feed._wanted == first
+    feed.stop()
+
+
 def test_request_weight_for_a_full_list():
     assert seed_weight(1) == 2
     weight = expected_weight(100)

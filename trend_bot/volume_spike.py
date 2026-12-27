@@ -236,7 +236,7 @@ class CandleFeed:
         self._thread: threading.Thread | None = None
 
     def watch(self, symbols: list[str]) -> None:
-        wanted = [str(symbol).upper() for symbol in symbols if symbol]
+        wanted = sorted({str(symbol).upper() for symbol in symbols if symbol})
         with self.lock:
             self._wanted = wanted
         if wanted and (self._thread is None or not self._thread.is_alive()):
@@ -350,7 +350,7 @@ class CandleFeed:
                     while not self._stop.is_set():
                         with self.lock:
                             current = list(self._wanted)
-                        if current != symbols:
+                        if sorted(current) != sorted(symbols):
                             break
                         try:
                             raw = socket.recv(timeout=1)
