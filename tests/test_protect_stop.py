@@ -104,6 +104,27 @@ def test_rejected_stop_flattens_and_does_not_leave_the_position(tmp_path):
     assert client.amt == 0
 
 
+def test_stop_retry_after_failed_flatten_keeps_the_position(tmp_path):
+    client = ProtectClient(reject_stop=True, reject_close=True)
+
+    original = client.close_protect
+
+    def stop_once(symbol, side, price, kind):
+        if kind == "STOP_MARKET" and client.reject_stop:
+            client.reject_stop = False
+            raise RuntimeError("stop rejected")
+        return original(symbol, side, price, kind)
+
+    client.close_protect = stop_once
+    book, opened = open_long(tmp_path, client)
+    assert opened is not None
+    assert "stop_missing" not in opened
+    assert book.snapshot()["closed"] == []
+    assert [row["kind"] for row in client.protect] == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
+    assert client.amt != 0
+    assert client.closed == []
+
+
 def test_failed_flatten_is_repaired_with_the_same_stop(tmp_path):
     client = ProtectClient(reject_stop=True, reject_close=True)
     book, opened = open_long(tmp_path, client)

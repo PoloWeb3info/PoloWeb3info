@@ -1003,8 +1003,10 @@ class LiveBook:
             except Exception as exc:
                 self.client.cancel_all(symbol)
                 opened_ms = int(time.time() * 1000) - 60_000
+                flattened = False
                 try:
                     closed_fill = self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+                    flattened = True
                 except Exception as close_exc:
                     self.last_error = f"{symbol}: stop failed and close failed ({exc}; {close_exc})"
                     try:
@@ -1020,9 +1022,10 @@ class LiveBook:
                         self.last_error = f"{symbol}: stop failed and close failed ({exc}; {close_exc}; retry {retry_exc})"
                         return pos
                     # The stop is on after the retry. Continue and place the unchanged target.
-                self._record_protect_flatten(signal, fill_px, closed_fill, qty_s, stop_s, take_s, str(exc), opened_ms)
-                self.last_error = f"{symbol}: stop failed, position closed ({exc})"
-                return None
+                if flattened:
+                    self._record_protect_flatten(signal, fill_px, closed_fill, qty_s, stop_s, take_s, str(exc), opened_ms)
+                    self.last_error = f"{symbol}: stop failed, position closed ({exc})"
+                    return None
             try:
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
             except Exception as exc:
