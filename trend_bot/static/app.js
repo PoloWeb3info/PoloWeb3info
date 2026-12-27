@@ -368,7 +368,7 @@ function render(state) {
     const pnl = Number(t.pnl || 0);
     tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>
       <td>${t.why || ""}</td><td class="${pnl >= 0 ? "long" : "short"}">${pnl.toFixed(2)}</td>
-      <td>${t.r_multiple}</td>`;
+      <td>${t.r_multiple == null || t.r_multiple === "" ? "—" : t.r_multiple}</td>`;
     hist.appendChild(tr);
   });
 }
