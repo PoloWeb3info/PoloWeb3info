@@ -292,7 +292,7 @@ function render(state) {
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 8);
   const keys = state.keys || {};
   $("modeLine").textContent = state.live_orders
-    ? (state.signal_enabled ? "Live orders on · volume spike on" : "Live orders on · volume spike off")
+    ? (state.signal_display_only ? "Signals on · orders from this signal off" : (state.signal_enabled ? "Live orders on · volume spike on" : "Live orders on · volume spike off"))
     : "Waiting for API keys";
   $("modeLine").classList.toggle("paused", !state.live_orders);
   $("keysStatus").textContent = keys.configured
