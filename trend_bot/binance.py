@@ -77,6 +77,7 @@ class BinancePublic:
         self._weight_events: list[tuple[float, int]] = []
         self.used_weight_1m = 0
         self._trade_first: dict[tuple[str, int], float] = {}
+        self._trade_last: dict[str, int] = {}
         self._trade_watch: set[str] = set()
         self._trade_thread: threading.Thread | None = None
         self._trade_stop = threading.Event()
@@ -283,7 +284,12 @@ class BinancePublic:
         minute = stamp // 60000 * 60
         key = (symbol, minute)
         with self._cache_lock:
-            self._trade_first.setdefault(key, price)
+            previous = int(self._trade_last.get(symbol) or 0)
+            # A stream that joins mid-minute can miss the open. Keep the first
+            # print only when an earlier trade proves this minute has started.
+            if previous > 0 and previous < minute * 1000:
+                self._trade_first.setdefault(key, price)
+            self._trade_last[symbol] = stamp
             if len(self._trade_first) > 400:
                 oldest = sorted(self._trade_first, key=lambda item: item[1])[:200]
                 for item in oldest:

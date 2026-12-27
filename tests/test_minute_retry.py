@@ -265,6 +265,32 @@ def test_last_price_is_not_used_when_trade_and_bar_are_missing(tmp_path, monkeyp
     assert client.orders == []
 
 
+def test_stream_trade_is_kept_only_after_a_print_from_before_the_minute():
+    from trend_bot.binance import BinancePublic
+
+    api = BinancePublic.__new__(BinancePublic)
+    api._cache_lock = __import__("threading").Lock()
+    api._trade_first = {}
+    api._trade_last = {}
+    api._get = lambda path, params, tries=1: []
+    late = {
+        "data": {"s": "BTCUSDT", "T": MINUTE * 1000 + 40, "p": "100.4"},
+    }
+    api._note_stream_trade(__import__("json").dumps(late))
+    assert api.first_minute_trade("BTCUSDT", MINUTE) == 0.0
+    api._trade_last = {}
+    api._note_stream_trade(__import__("json").dumps({
+        "data": {"s": "BTCUSDT", "T": MINUTE * 1000 - 8, "p": "99.9"},
+    }))
+    api._note_stream_trade(__import__("json").dumps({
+        "data": {"s": "BTCUSDT", "T": MINUTE * 1000 + 12, "p": "100.1"},
+    }))
+    api._note_stream_trade(__import__("json").dumps({
+        "data": {"s": "BTCUSDT", "T": MINUTE * 1000 + 30, "p": "100.3"},
+    }))
+    assert api.first_minute_trade("BTCUSDT", MINUTE) == 100.1
+
+
 def test_recent_trades_need_a_print_from_before_the_minute():
     from trend_bot.binance import BinancePublic
 
