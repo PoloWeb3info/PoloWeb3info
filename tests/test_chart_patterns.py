@@ -312,9 +312,26 @@ def test_detector_matches_research_on_offline_candles():
 
 
 def test_trading_files_are_unchanged_from_live():
-    # Scan timing may change the public market client. Order and rule files stay put.
+    # Scan timing may change the public market client. The 4H rule file stays put.
+    # The order file may only add the clock check and the minute commit before the IOC.
     diff = subprocess.check_output(
-        ["git", "diff", "--name-only", "5eaf7ec", "--", "trend_bot/four_hour.py", "trend_bot/live.py"],
+        ["git", "diff", "--name-only", "5eaf7ec", "--", "trend_bot/four_hour.py"],
         text=True,
     )
     assert diff.strip() == ""
+    live_diff = subprocess.check_output(
+        ["git", "diff", "5eaf7ec", "--", "trend_bot/live.py"],
+        text=True,
+    )
+    added = [line[1:] for line in live_diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
+    removed = [line[1:] for line in live_diff.splitlines() if line.startswith("-") and not line.startswith("---")]
+    assert removed == []
+    assert added == [
+        "            still_open = getattr(self, \"entry_still_open\", None)",
+        "            if still_open and not still_open(signal):",
+        "                self.last_error = f\"{symbol}: entry window closed, order not sent\"",
+        "                return None",
+        "            commit = getattr(self, \"entry_commit\", None)",
+        "            if commit:",
+        "                commit(signal)",
+    ]

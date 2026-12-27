@@ -19,6 +19,7 @@ RETEST_KLINE_LIMIT = 40
 # Replay fill: minute open, then 0.02% adverse slippage, both inside the zone.
 ENTRY_SLIP = 0.0002
 ENTRY_WINDOW_SEC = 5
+ENTRY_RETRY_SEC = 0.25
 CLOCK_DRIFT_SEC = 2
 LOG = logging.getLogger("trend_bot.engine")
 from trend_bot.four_hour import (
@@ -78,7 +79,12 @@ class Engine:
         self._entry_minutes: set[tuple[str, int]] = set()
         self._exchange_sample: tuple[float, float] | None = None
         self._pending_entry_minute = 0
+        self._minute_missing = False
+        self._entry_rate_limited = False
+        self._logged_minute_bars: set[tuple[str, int]] = set()
         self.book.entry_guard = self.confirm_zone_entry
+        self.book.entry_still_open = self._entry_still_open
+        self.book.entry_commit = self._commit_entry_minute
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -165,12 +171,52 @@ class Engine:
         self._exchange_sample = (local, exchange)
         return exchange
 
+    def _rate_limited(self, exc: Exception) -> bool:
+        status = getattr(getattr(exc, "response", None), "status_code", 0)
+        return status in {418, 429}
+
+    def _klines_once(self, symbol: str) -> list[dict]:
+        try:
+            return self.api.klines(symbol, "1m", 3, max_age=0, tries=1)
+        except TypeError:
+            return self.api.klines(symbol, "1m", 3, max_age=0)
+
     def _minute_open(self, symbol: str, minute: int) -> float:
-        bars = self.api.klines(symbol, "1m", 3, max_age=0)
+        bars = self._klines_once(symbol)
         for bar in bars or []:
             if int(bar.get("time") or 0) == minute:
-                return float(bar.get("open") or 0)
+                opened = float(bar.get("open") or 0)
+                if opened > 0:
+                    self._log_minute_bar(symbol, minute, opened)
+                return opened
         return 0.0
+
+    def _log_minute_bar(self, symbol: str, minute: int, opened: float) -> None:
+        key = (symbol, minute)
+        logged = getattr(self, "_logged_minute_bars", None)
+        if logged is None:
+            self._logged_minute_bars = set()
+            logged = self._logged_minute_bars
+        if key in logged:
+            return
+        logged.add(key)
+        exchange = self._exchange_now()
+        delay_ms = 0 if exchange is None else max(0, int((exchange - minute) * 1000))
+        LOG.info("minute bar %s %s open %s after %sms", symbol, minute, opened, delay_ms)
+
+    def _window_open(self, minute: int) -> bool:
+        exchange = self._exchange_now()
+        return exchange is not None and exchange < minute + ENTRY_WINDOW_SEC
+
+    def _entry_still_open(self, signal: dict) -> bool:
+        minute = int(signal.get("entry_minute") or getattr(self, "_pending_entry_minute", 0) or 0)
+        return minute > 0 and self._window_open(minute)
+
+    def _commit_entry_minute(self, signal: dict) -> None:
+        minute = int(signal.get("entry_minute") or getattr(self, "_pending_entry_minute", 0) or 0)
+        symbol = str(signal.get("symbol") or "")
+        if symbol and minute:
+            self._mark_entry_minute(symbol, minute)
 
     def _skip_entry_minute(self, symbol: str, minute: int, reason: str) -> None:
         key = (symbol, minute)
@@ -184,8 +230,9 @@ class Engine:
             self.book.state.setdefault("pending_setups", {})[symbol] = pending
             self.book.save()
 
-    def _minute_entry(self, setup: dict, plan) -> float | None:
+    def _minute_entry(self, setup: dict, plan, wait: bool = True) -> float | None:
         """Return the minute open only inside the short window at a new minute."""
+        self._minute_missing = False
         local = time.time()
         exchange = self._exchange_now()
         minute = int(local) - int(local) % 60
@@ -205,19 +252,30 @@ class Engine:
         if exchange >= minute + ENTRY_WINDOW_SEC:
             self._skip_entry_minute(plan.symbol, minute, "late scan")
             return None
-        try:
-            opened = self._minute_open(plan.symbol, minute)
-        except Exception as exc:
-            self.last_error = str(exc)
-            self._skip_entry_minute(plan.symbol, minute, "late API reply")
-            return None
-        after = self._exchange_now()
-        if after is None or after >= minute + ENTRY_WINDOW_SEC:
-            self._skip_entry_minute(plan.symbol, minute, "late API reply")
-            return None
-        if opened <= 0:
-            self._skip_entry_minute(plan.symbol, minute, "minute open missing")
-            return None
+        opened = 0.0
+        while True:
+            try:
+                opened = self._minute_open(plan.symbol, minute)
+            except Exception as exc:
+                self.last_error = str(exc)
+                if self._rate_limited(exc):
+                    self._entry_rate_limited = True
+                    return None
+                self._skip_entry_minute(plan.symbol, minute, "late API reply")
+                return None
+            after = self._exchange_now()
+            if after is None or after >= minute + ENTRY_WINDOW_SEC:
+                if opened <= 0:
+                    self._skip_entry_minute(plan.symbol, minute, "minute open missing")
+                else:
+                    self._skip_entry_minute(plan.symbol, minute, "late API reply")
+                return None
+            if opened > 0:
+                break
+            if not wait or getattr(self, "_entry_rate_limited", False):
+                self._minute_missing = True
+                return None
+            time.sleep(ENTRY_RETRY_SEC)
         if not plan.in_zone(opened):
             self._skip_entry_minute(plan.symbol, minute, "minute open outside zone")
             return None
@@ -276,6 +334,7 @@ class Engine:
         checked["fixed_stop"] = True
         checked["hard_notional"] = 30
         checked["size_price"] = plan.high
+        checked["entry_minute"] = self._pending_entry_minute
         return checked
 
     def _with_open_pairs(self, uni: list[dict]) -> list[dict]:
@@ -544,56 +603,7 @@ class Engine:
             self.book.save_setup(setup)
 
     def _try_two_hour_entries(self) -> None:
-        now = int(time.time())
-        limits = self.book.two_hour_limits()
-        pending = [row for row in self.book.pending_setups().values() if str(row.get("pattern_tf") or "") == "2h"]
-        pending.sort(key=lambda row: float(row.get("quote_volume") or 0), reverse=True)
-        for setup in pending:
-            plan = plan_from_setup(setup)
-            if plan is None:
-                continue
-            open_pos = next((p for p in self.book.snapshot().get("open") or [] if p["symbol"] == plan.symbol), None)
-            if open_pos and str(open_pos.get("side") or "") != plan.side:
-                self.book.drop_setup(plan.symbol, "opposite side")
-                continue
-            try:
-                price = float(self.api.last_price(plan.symbol) or 0)
-                minutes = self._retest_minutes(plan.symbol)
-                volume = self._cached_day_volume(plan.symbol, now)
-            except Exception as exc:
-                self.last_error = str(exc)
-                continue
-            if volume is None or volume < float(limits["min_quote"]):
-                continue
-            expires = int(setup.get("expires_at") or 0) or None
-            if cancel_reason(plan, price, minutes, now, True, expires):
-                continue
-            opened_px = self._minute_entry(setup, plan)
-            if opened_px is None:
-                continue
-            minute = self._pending_entry_minute
-            if not entry_ready(
-                plan, opened_px, now, int(limits["retest_delay"]), expires, float(limits["min_risk"]), float(limits["max_risk"])
-            ):
-                self._mark_entry_minute(plan.symbol, minute)
-                continue
-            try:
-                mark = float(self.api.mark_price(plan.symbol) or 0)
-            except Exception as exc:
-                self.last_error = str(exc)
-                continue
-            if mark <= 0 or plan.sign * (mark - plan.stop) <= 0:
-                self.book.drop_setup(plan.symbol, "mark_beyond_stop")
-                continue
-            order = {**setup, "entry": opened_px, "price": opened_px, "entry_ok": True, "quote_volume": volume, "fixed_stop": True, "hard_notional": 30, "size_price": plan.high}
-            try:
-                opened = self.book.open_trade(order)
-            except Exception as exc:
-                self.last_error = str(exc)
-                opened = None
-            self._mark_entry_minute(plan.symbol, minute)
-            if opened:
-                self.book.drop_setup(plan.symbol)
+        self._run_pending_entries("2h")
 
     def _issue_four_hour(self, signals: list[dict]) -> None:
         now = int(time.time())
@@ -634,15 +644,63 @@ class Engine:
             self.book.save_setup(plan.as_setup(float(row.get("quote_volume") or 0)))
 
     def _try_four_hour_entries(self) -> None:
+        self._run_pending_entries("4h")
+
+    def _run_pending_entries(self, tf: str) -> None:
+        """Check every pending coin once, then retry only the coins whose minute bar is still missing."""
+        self._entry_rate_limited = False
+        waiting = self._entry_round(tf, wait=False)
+        while waiting and not self._entry_rate_limited:
+            minute = int(time.time()) - int(time.time()) % 60
+            exchange = self._exchange_now()
+            if exchange is not None:
+                minute = int(exchange) - int(exchange) % 60
+            if exchange is None or exchange >= minute + ENTRY_WINDOW_SEC:
+                break
+            left = (minute + ENTRY_WINDOW_SEC) - exchange
+            pause = ENTRY_RETRY_SEC if left > ENTRY_RETRY_SEC else max(0.0, left - 0.01)
+            if pause <= 0:
+                break
+            time.sleep(pause)
+            try:
+                self._sync_book()
+            except Exception as exc:
+                self.last_error = str(exc)
+            if tf == "2h":
+                self._review_two_hour()
+            else:
+                self._review_four_hour()
+            waiting = self._entry_round(tf, wait=False, only=set(waiting))
+            exchange = self._exchange_now()
+            if waiting and exchange is not None and exchange >= minute + ENTRY_WINDOW_SEC - 0.001:
+                break
+        if waiting and not self._entry_rate_limited:
+            exchange = self._exchange_now()
+            minute = int(exchange) - int(exchange) % 60 if exchange is not None else int(time.time()) - int(time.time()) % 60
+            left = 0.0 if exchange is None else (minute + ENTRY_WINDOW_SEC) - exchange
+            if left > 0:
+                time.sleep(left)
+            for symbol in waiting:
+                self._skip_entry_minute(symbol, minute, "minute open missing")
+
+    def _entry_round(self, tf: str, wait: bool, only: set[str] | None = None) -> list[str]:
         now = int(time.time())
-        pending = list(self.book.pending_setups().values())
+        limits = self.book.two_hour_limits() if tf == "2h" else {}
+        pending = [
+            row for row in self.book.pending_setups().values()
+            if str(row.get("pattern_tf") or "4h") == tf and (only is None or row.get("symbol") in only)
+        ]
         pending.sort(key=lambda row: float(row.get("quote_volume") or 0), reverse=True)
+        missing = []
         for setup in pending:
-            if str(setup.get("pattern_tf") or "4h") != "4h":
-                continue
             plan = plan_from_setup(setup)
             if plan is None:
                 continue
+            if tf == "2h":
+                open_pos = next((p for p in self.book.snapshot().get("open") or [] if p["symbol"] == plan.symbol), None)
+                if open_pos and str(open_pos.get("side") or "") != plan.side:
+                    self.book.drop_setup(plan.symbol, "opposite side")
+                    continue
             try:
                 price = float(self.api.last_price(plan.symbol) or 0)
                 minutes = self._retest_minutes(plan.symbol)
@@ -650,15 +708,30 @@ class Engine:
             except Exception as exc:
                 self.last_error = str(exc)
                 continue
-            if volume is None or volume < 20_000_000:
+            min_quote = float(limits.get("min_quote", 20_000_000))
+            if volume is None or volume < min_quote:
                 continue
-            if cancel_reason(plan, price, minutes, now, True):
+            expires = int(setup.get("expires_at") or 0) or None
+            if cancel_reason(plan, price, minutes, now, True, expires if tf == "2h" else None):
                 continue
-            opened_px = self._minute_entry(setup, plan)
+            opened_px = self._minute_entry(setup, plan, wait=wait)
             if opened_px is None:
+                if getattr(self, "_minute_missing", False):
+                    missing.append(plan.symbol)
+                if getattr(self, "_entry_rate_limited", False):
+                    break
                 continue
             minute = self._pending_entry_minute
-            if not entry_ready(plan, opened_px, now):
+            ready = entry_ready(
+                plan,
+                opened_px,
+                now,
+                int(limits.get("retest_delay", 60)),
+                expires,
+                float(limits.get("min_risk", 0.009)),
+                float(limits.get("max_risk", 0.0125)),
+            ) if tf == "2h" else entry_ready(plan, opened_px, now)
+            if not ready:
                 self._mark_entry_minute(plan.symbol, minute)
                 continue
             try:
@@ -687,6 +760,7 @@ class Engine:
             self._mark_entry_minute(plan.symbol, minute)
             if opened:
                 self.book.drop_setup(plan.symbol)
+        return missing
 
     def _scan(self) -> None:
         if self.book.ready():
@@ -784,7 +858,9 @@ class Engine:
             return
         times = getattr(self, "_four_read_ms", {})
         parts = [f"{row['symbol']}+{times.get(row['symbol'], 0)}ms" for row in signals]
+        used = int(getattr(self.api, "used_weight_1m", 0) or 0)
         LOG.info("4h close read %s coins in %ss: %s", len(signals), now - boundary, " ".join(parts))
+        LOG.info("4h close used weight %s", used)
         self._logged_four_close = boundary
 
     def _sync_book(self, force: bool = False) -> None:

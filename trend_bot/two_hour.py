@@ -275,6 +275,7 @@ class TwoHourWatch:
             read_at = self.read_at.get(symbol, now)
             parts.append(f"{symbol}+{read_at - boundary}s")
         LOG.info("2h close read %s coins in %ss: %s", len(symbols), now - boundary, " ".join(parts))
+        LOG.info("2h close used weight %s", int(getattr(self.api, "used_weight_1m", 0) or 0))
         self._logged_close = boundary
 
     def _watch(self, symbol: str, bars: list[dict], now: int, price: float) -> None:
