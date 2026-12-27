@@ -1,0 +1,413 @@
+"""Volume spike momentum on closed 5m candles.
+
+Formula the backtest must match:
+- Use only closed 5m candles. A candle is closed when open_time + 300 <= now.
+- Window is WINDOW_MINUTES (30 or 60), so N = WINDOW_MINUTES / 5 bars.
+- Current window is the last N closed candles.
+- Window quote volume V is the sum of those N quote volumes.
+- Previous 24h is the 288 closed candles immediately before that window.
+- Same-length windows are the non-overlapping N-bar blocks that tile those 288 candles
+  (48 windows for 30m, 24 for 60m). Average A is the mean of those window sums.
+  That equals (sum of previous 24h quote volume) / number of windows.
+- Volume multiple is V / A. A missing bar, a gap, A <= 0, or a last close older than
+  one 5m interval plus 60 seconds means no signal.
+- Move is close(t) / close(t - W) - 1. close(t) is the last closed 5m close.
+  close(t - W) is the close of the candle that ended when the current window started.
+- LONG when multiple >= VOLUME_MULTIPLE and move >= MIN_MOVE.
+- SHORT when multiple >= VOLUME_MULTIPLE and move <= -MIN_MOVE.
+- Exact thresholds count: 2.0x and +2% is LONG; 2.0x and -2% is SHORT.
+
+Reset the backtest must match:
+- One signal id is symbol + last closed candle open time + side. That id opens at most once.
+- After a signal, that coin gives no new signal on either side until a closed 5m candle
+  has multiple below VOLUME_MULTIPLE. A move back inside the band does not reset it.
+- A restart does not trade a candle that closed at or before process start. The first fresh
+  reading after start is recorded. If that reading is a signal, the coin stays disarmed
+  until a later no-signal candle.
+- When more new signals exist than free slots, higher 24h quote volume is taken first.
+  A signal skipped for slots is still consumed and the coin stays disarmed until reset.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+from trend_bot.ban_guard import paused
+from trend_bot.binance import kline_weight
+
+BAR_SEC = 300
+DAY_BARS = 288
+SEED_LIMIT = 300
+SEED_PER_TICK = 4
+STALE_GRACE_SEC = 60
+STREAM_URL = "wss://fstream.binance.com/stream?streams="
+
+# PLACEHOLDER values. The backtest supplies the final numbers.
+# ENABLED is the one switch that turns trading on. It stays off until that decision.
+SETTINGS = {
+    "enabled": False,
+    "window_minutes": 30,  # PLACEHOLDER: 30 or 60
+    "volume_multiple": 2.0,  # PLACEHOLDER
+    "min_move": 0.02,  # PLACEHOLDER
+    "stop_pct": 0.01,  # PLACEHOLDER
+    "target_pct": 0.02,  # PLACEHOLDER
+    "trail_pct": 0.0,  # PLACEHOLDER: 0 means trailing stop off
+    "max_hold_sec": 0,  # PLACEHOLDER: 0 means no max hold
+}
+
+
+def seed_weight(coins: int) -> int:
+    """REST weight to seed `coins` histories once. Each seed is one kline call of limit 300."""
+    return max(0, int(coins)) * kline_weight(SEED_LIMIT)
+
+
+def expected_weight(coins: int = 100) -> dict:
+    """Steady state uses the websocket. REST is the gentle seed and a stale fallback."""
+    per_seed = kline_weight(SEED_LIMIT)
+    return {
+        "kline_limit": SEED_LIMIT,
+        "weight_per_seed": per_seed,
+        "seed_coins": int(coins),
+        "seed_total": seed_weight(coins),
+        "seed_per_tick": SEED_PER_TICK,
+        "seed_weight_per_tick": SEED_PER_TICK * per_seed,
+        "stream_weight": 0,
+        "stale_fallback_weight": per_seed,
+    }
+
+
+def _blank(reason: str) -> dict:
+    return {
+        "ready": False,
+        "reason": reason,
+        "volume_multiple": None,
+        "move": None,
+        "signal": "",
+        "candle_time": 0,
+        "close": 0.0,
+    }
+
+
+def closed_bars(bars: list[dict], now: float) -> list[dict]:
+    out = []
+    for bar in bars or []:
+        try:
+            stamp = int(bar["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if stamp + BAR_SEC <= now:
+            out.append(bar)
+    out.sort(key=lambda row: int(row["time"]))
+    return out
+
+
+def evaluate(bars: list[dict], now: float, settings: dict | None = None) -> dict:
+    cfg = settings or SETTINGS
+    window = int(cfg["window_minutes"])
+    if window not in {30, 60}:
+        return _blank("window")
+    n = window // 5
+    closed = closed_bars(bars, now)
+    need = DAY_BARS + n
+    if len(closed) < need:
+        return _blank("missing")
+    closed = closed[-need:]
+    for prev, cur in zip(closed, closed[1:]):
+        if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
+            return _blank("missing")
+    last_close_at = int(closed[-1]["time"]) + BAR_SEC
+    if now - last_close_at > BAR_SEC + STALE_GRACE_SEC:
+        return _blank("stale")
+    current = closed[-n:]
+    previous = closed[:-n]
+    try:
+        window_sums = []
+        for i in range(DAY_BARS // n):
+            chunk = previous[i * n : (i + 1) * n]
+            window_sums.append(sum(float(bar["quote_volume"]) for bar in chunk))
+        average = sum(window_sums) / len(window_sums)
+        volume = sum(float(bar["quote_volume"]) for bar in current)
+        prior_close = float(closed[-n - 1]["close"])
+        last_close = float(current[-1]["close"])
+    except (KeyError, TypeError, ValueError):
+        return _blank("missing")
+    if average <= 0 or prior_close <= 0 or last_close <= 0:
+        return _blank("missing")
+    multiple = volume / average
+    move = last_close / prior_close - 1.0
+    signal = ""
+    if multiple >= float(cfg["volume_multiple"]) and move >= float(cfg["min_move"]):
+        signal = "LONG"
+    elif multiple >= float(cfg["volume_multiple"]) and move <= -float(cfg["min_move"]):
+        signal = "SHORT"
+    return {
+        "ready": True,
+        "reason": "",
+        "volume_multiple": multiple,
+        "move": move,
+        "signal": signal,
+        "candle_time": int(closed[-1]["time"]),
+        "close": last_close,
+    }
+
+
+def levels(side: str, price: float, settings: dict | None = None) -> tuple[float, float]:
+    cfg = settings or SETTINGS
+    stop_pct = float(cfg["stop_pct"])
+    target_pct = float(cfg["target_pct"])
+    if side == "LONG":
+        return price * (1.0 - stop_pct), price * (1.0 + target_pct)
+    return price * (1.0 + stop_pct), price * (1.0 - target_pct)
+
+
+class SignalState:
+    """Seen signal ids and coins waiting for a no-signal reset. Survives restart."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.seen: set[str] = set()
+        self.disarmed: set[str] = set()
+        self.startup_floor: dict[str, int] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        self.seen = set(raw.get("seen") or [])
+        self.disarmed = set(raw.get("disarmed") or [])
+        floors = raw.get("startup_floor") or {}
+        self.startup_floor = {str(k): int(v) for k, v in floors.items()}
+
+    def save(self) -> None:
+        payload = {
+            "seen": sorted(self.seen)[-4000:],
+            "disarmed": sorted(self.disarmed),
+            "startup_floor": self.startup_floor,
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def signal_id(self, symbol: str, candle_time: int, side: str) -> str:
+        return f"{symbol}:{int(candle_time)}:{side}"
+
+
+class CandleFeed:
+    """Seed 5m history gently, then keep closed candles from the kline stream."""
+
+    def __init__(self, api) -> None:
+        self.api = api
+        self.lock = threading.Lock()
+        self.bars: dict[str, list[dict]] = {}
+        self.seeded: set[str] = set()
+        self._wanted: list[str] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def watch(self, symbols: list[str]) -> None:
+        wanted = [str(symbol).upper() for symbol in symbols if symbol]
+        with self.lock:
+            self._wanted = wanted
+        if wanted and (self._thread is None or not self._thread.is_alive()):
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, name="trend-bot-klines", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def seed_some(self, now: float | None = None) -> int:
+        """Fetch history for a few unseeded coins. Returns REST weight used."""
+        if paused():
+            return 0
+        stamp = time.time() if now is None else now
+        with self.lock:
+            pending = [symbol for symbol in self._wanted if symbol not in self.seeded]
+        used = 0
+        for symbol in pending[:SEED_PER_TICK]:
+            if paused():
+                break
+            try:
+                rows = self.api.klines(symbol, "5m", SEED_LIMIT, max_age=0, tries=1)
+            except Exception:
+                break
+            closed = closed_bars(rows, stamp)
+            with self.lock:
+                self.bars[symbol] = closed[-SEED_LIMIT:]
+                self.seeded.add(symbol)
+            used += kline_weight(SEED_LIMIT)
+        return used
+
+    def refresh_stale(self, symbol: str, now: float) -> None:
+        if paused() or symbol not in self.seeded:
+            return
+        reading_bars = self.snapshot(symbol)
+        closed = closed_bars(reading_bars, now)
+        if closed and now - (int(closed[-1]["time"]) + BAR_SEC) <= BAR_SEC + STALE_GRACE_SEC:
+            return
+        try:
+            rows = self.api.klines(symbol, "5m", SEED_LIMIT, max_age=0, tries=1)
+        except Exception:
+            return
+        with self.lock:
+            self.bars[symbol] = closed_bars(rows, now)[-SEED_LIMIT:]
+
+    def snapshot(self, symbol: str) -> list[dict]:
+        with self.lock:
+            return list(self.bars.get(symbol) or [])
+
+    def note_closed(self, symbol: str, bar: dict) -> None:
+        symbol = str(symbol).upper()
+        with self.lock:
+            rows = [row for row in self.bars.get(symbol) or [] if int(row["time"]) != int(bar["time"])]
+            rows.append(bar)
+            rows.sort(key=lambda row: int(row["time"]))
+            self.bars[symbol] = rows[-SEED_LIMIT:]
+            self.seeded.add(symbol)
+
+    def _loop(self) -> None:
+        try:
+            from websockets.sync.client import connect
+        except Exception:
+            return
+        while not self._stop.is_set():
+            with self.lock:
+                symbols = list(self._wanted)
+            if not symbols:
+                time.sleep(0.2)
+                continue
+            streams = "/".join(f"{symbol.lower()}@kline_5m" for symbol in symbols)
+            try:
+                with connect(STREAM_URL + streams, open_timeout=5, close_timeout=1) as socket:
+                    while not self._stop.is_set():
+                        with self.lock:
+                            current = list(self._wanted)
+                        if current != symbols:
+                            break
+                        try:
+                            raw = socket.recv(timeout=1)
+                        except TimeoutError:
+                            continue
+                        self._note_stream(raw)
+            except Exception:
+                time.sleep(0.5)
+
+    def _note_stream(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except Exception:
+            return
+        row = message.get("data") if isinstance(message, dict) and "data" in message else message
+        if not isinstance(row, dict):
+            return
+        kline = row.get("k") if isinstance(row.get("k"), dict) else row
+        if not kline.get("x"):
+            return
+        symbol = str(row.get("s") or kline.get("s") or "").upper()
+        try:
+            bar = {
+                "time": int(kline["t"]) // 1000,
+                "open": float(kline["o"]),
+                "high": float(kline["h"]),
+                "low": float(kline["l"]),
+                "close": float(kline["c"]),
+                "volume": float(kline["v"]),
+                "quote_volume": float(kline["q"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            return
+        if symbol:
+            self.note_closed(symbol, bar)
+
+
+class VolumeSpike:
+    def __init__(self, data_dir: Path, api, settings: dict | None = None) -> None:
+        self.settings = dict(settings or SETTINGS)
+        self.feed = CandleFeed(api)
+        self.state = SignalState(data_dir / "volume_spike.json")
+        self.started_at = time.time()
+        self.readings: dict[str, dict] = {}
+        self.last_seed_weight = 0
+
+    def stop(self) -> None:
+        self.feed.stop()
+
+    def reading(self, symbol: str) -> dict:
+        return self.readings.get(symbol) or _blank("missing")
+
+    def step(self, coins: list[dict], open_symbols: set[str], free_slots: int, open_trade, now: float | None = None) -> list[dict]:
+        """Evaluate the list. Call open_trade once per new signal. Returns the readings."""
+        stamp = time.time() if now is None else now
+        symbols = [str(row.get("symbol") or "") for row in coins if row.get("symbol")]
+        self.feed.watch(symbols)
+        self.last_seed_weight = self.feed.seed_some(stamp)
+        volumes = {str(row.get("symbol")): float(row.get("quote_volume") or 0) for row in coins}
+        candidates = []
+        readings = {}
+        fallbacks = 0
+        for symbol in symbols:
+            if fallbacks < SEED_PER_TICK:
+                before = self.feed.snapshot(symbol)
+                self.feed.refresh_stale(symbol, stamp)
+                if self.feed.snapshot(symbol) != before:
+                    fallbacks += 1
+                    self.last_seed_weight += kline_weight(SEED_LIMIT)
+            reading = evaluate(self.feed.snapshot(symbol), stamp, self.settings)
+            readings[symbol] = reading
+            if not reading["ready"]:
+                continue
+            candle_time = int(reading["candle_time"])
+            close_at = candle_time + BAR_SEC
+            floor = self.state.startup_floor.get(symbol)
+            if floor is None:
+                self.state.startup_floor[symbol] = candle_time
+                if reading["signal"]:
+                    self.state.seen.add(self.state.signal_id(symbol, candle_time, reading["signal"]))
+                    self.state.disarmed.add(symbol)
+                continue
+            if candle_time <= floor or close_at <= self.started_at:
+                if reading["signal"]:
+                    self.state.seen.add(self.state.signal_id(symbol, candle_time, reading["signal"]))
+                    self.state.disarmed.add(symbol)
+                elif float(reading["volume_multiple"]) < float(self.settings["volume_multiple"]):
+                    self.state.disarmed.discard(symbol)
+                continue
+            if float(reading["volume_multiple"]) < float(self.settings["volume_multiple"]):
+                self.state.disarmed.discard(symbol)
+            if not reading["signal"]:
+                continue
+            side = reading["signal"]
+            sid = self.state.signal_id(symbol, candle_time, side)
+            if sid in self.state.seen or symbol in self.state.disarmed or symbol in open_symbols:
+                self.state.seen.add(sid)
+                self.state.disarmed.add(symbol)
+                continue
+            candidates.append((volumes.get(symbol, 0.0), symbol, side, reading))
+        self.readings = readings
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        opened = []
+        slots = max(0, int(free_slots))
+        for _volume, symbol, side, reading in candidates:
+            sid = self.state.signal_id(symbol, int(reading["candle_time"]), side)
+            self.state.seen.add(sid)
+            self.state.disarmed.add(symbol)
+            if not self.settings.get("enabled"):
+                continue
+            if slots <= 0:
+                continue
+            price = float(reading["close"])
+            stop, take = levels(side, price, self.settings)
+            trade = open_trade(symbol, side, price, stop, take)
+            if trade:
+                slots -= 1
+                opened.append(trade)
+        self.state.save()
+        return opened

@@ -125,7 +125,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .coin-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: #2a3a5c transparent; scrollbar-width: thin; }
 .coin {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 66px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 4px 8px;
   align-items: center;
   width: 100%;

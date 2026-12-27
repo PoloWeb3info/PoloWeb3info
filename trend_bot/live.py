@@ -495,6 +495,8 @@ class LiveBook:
             return None
         stop_s = _floor_step(stop, filters["tick"])
         take_s = _floor_step(take, filters["tick"])
+        stop_frac = abs(entry - float(stop_s)) / entry
+        take_frac = abs(float(take_s) - entry) / entry
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"
         margin_needed = self.margin_usdt
@@ -517,6 +519,12 @@ class LiveBook:
             if float(qty_s) <= 0 or fill_px <= 0:
                 self._flatten_fill(symbol, close_side, qty_s or format(filled_qty, "f"), "fill price missing")
                 return None
+            if side == "LONG":
+                stop_s = _floor_step(fill_px * (1.0 - stop_frac), filters["tick"])
+                take_s = _floor_step(fill_px * (1.0 + take_frac), filters["tick"])
+            else:
+                stop_s = _floor_step(fill_px * (1.0 + stop_frac), filters["tick"])
+                take_s = _floor_step(fill_px * (1.0 - take_frac), filters["tick"])
             if not fill_still_open(side, fill_px, float(stop_s), float(take_s)):
                 self._flatten_fill(symbol, close_side, qty_s, "fill already through the stop or target")
                 return None
@@ -587,6 +595,41 @@ class LiveBook:
             "mark": fill_px,
             "live": True,
         }
+
+    def trail_stop(self, symbol: str, trail_pct: float) -> None:
+        """Move the stop only in the trade's favor. The target stays. Off when trail_pct is 0."""
+        if trail_pct <= 0 or not self.client:
+            return
+        with self.lock:
+            pos = next((p for p in self.state["open"] if p["symbol"] == symbol), None)
+        if not pos:
+            return
+        mark = float(pos.get("mark") or 0)
+        if mark <= 0:
+            return
+        filters = self.client.filters(symbol)
+        if pos["side"] == "LONG":
+            wanted = mark * (1.0 - trail_pct)
+            if wanted <= float(pos["stop"]):
+                return
+        else:
+            wanted = mark * (1.0 + trail_pct)
+            if wanted >= float(pos["stop"]):
+                return
+        stop_s = _floor_step(wanted, filters["tick"])
+        close_side = "SELL" if pos["side"] == "LONG" else "BUY"
+        take_s = _floor_step(float(pos["take"]), filters["tick"])
+        self.client.cancel_all(symbol)
+        self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
+        try:
+            self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
+        except Exception as exc:
+            self.last_error = f"{symbol}: trail kept the stop, target retry later ({exc})"
+        with self.lock:
+            current = next((p for p in self.state["open"] if p["symbol"] == symbol), None)
+            if current:
+                current["stop"] = float(stop_s)
+                self.save()
 
     def close_symbol(self, symbol: str, why: str = "MANUAL") -> dict | None:
         if not self.client:

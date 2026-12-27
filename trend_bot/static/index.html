@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=44" />
+  <link rel="stylesheet" href="/static/app.css?v=46" />
 </head>
 <body>
   <div id="login" class="login">
@@ -91,7 +91,7 @@
       </div>
       <details class="rules">
         <summary>Order size · <span id="sizeRule">$3 · 10x</span></summary>
-        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Nothing on this page opens a trade. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
+        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the volume multiple, the move over the window, and LONG, SHORT, or no signal. The volume spike switch is off. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
       </details>
     </section>
 
@@ -133,6 +133,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=114"></script>
+  <script src="/static/app.js?v=116"></script>
 </body>
 </html>

@@ -77,6 +77,13 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+function ruleText(coin) {
+  const multiple = coin && coin.volume_multiple != null ? Number(coin.volume_multiple).toFixed(2) + "x" : "—";
+  const move = coin && coin.window_move != null ? ((Number(coin.window_move) > 0 ? "+" : "") + (Number(coin.window_move) * 100).toFixed(2) + "%") : "—";
+  const signal = coin && coin.signal ? coin.signal : "no signal";
+  return multiple + " · " + move + " · " + signal;
+}
+
 function changeClass(pct) {
   if (pct > 0) return "long";
   if (pct < 0) return "short";
@@ -190,26 +197,6 @@ function clearPriceLines() {
   priceLines = [];
 }
 
-function addPriceLine(price, color, title) {
-  if (!price || price <= 0 || !candleSeries) return;
-  priceLines.push(candleSeries.createPriceLine({
-    price,
-    color,
-    lineWidth: 2,
-    lineStyle: 0,
-    axisLabelVisible: true,
-    title,
-  }));
-}
-
-function drawPositionLines(pos) {
-  clearPriceLines();
-  if (!pos) return;
-  addPriceLine(Number(pos.entry), "#c9d4ee", "Entry");
-  addPriceLine(Number(pos.stop), "#ff6b7a", "Stop");
-  addPriceLine(Number(pos.take), "#3dd68c", "Target");
-}
-
 async function loadChart(symbol, fit) {
   selected = symbol;
   markSelected();
@@ -247,9 +234,10 @@ async function loadChart(symbol, fit) {
     candleSeries.setData(bars);
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const pos = data.position;
-    $("chartSig").textContent = pos ? (pos.side + " open · " + viewTf) : (viewTf + " · live");
-    $("chartSig").className = pos ? sideClass(pos.side) : "muted";
-    drawPositionLines(pos);
+    const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};
+    $("chartSig").textContent = ruleText(reading);
+    $("chartSig").className = sideClass(reading.signal);
+    clearPriceLines();
     sizeChart();
     if (viewLocked) restoreChartView();
     if ((fit || switched) && !viewLocked) {
@@ -289,7 +277,9 @@ function render(state) {
   $("avgR").textContent = String(st.avg_r || 0);
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 8);
   const keys = state.keys || {};
-  $("modeLine").textContent = state.live_orders ? "Live orders on · no automatic entries" : "Waiting for API keys";
+  $("modeLine").textContent = state.live_orders
+    ? (state.signal_enabled ? "Live orders on · volume spike on" : "Live orders on · volume spike off")
+    : "Waiting for API keys";
   $("modeLine").classList.toggle("paused", !state.live_orders);
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
@@ -408,16 +398,15 @@ function renderCoins(state) {
   }
   coins.forEach((coin, i) => {
     const el = list.children[i];
-    const missingChange = coin.change_pct == null || coin.change_pct === "";
-    const pct = missingChange ? 0 : Number(coin.change_pct);
     el.querySelector(".coin-price").textContent = px(coin.price);
     const pctEl = el.querySelector(".coin-pct");
-    pctEl.className = "coin-pct " + (missingChange ? "" : changeClass(pct));
-    pctEl.textContent = missingChange ? "—" : (pct > 0 ? "+" : "") + pct.toFixed(2) + "%";
+    pctEl.className = "coin-pct " + sideClass(coin.signal);
+    pctEl.textContent = coin.signal || "no signal";
     const tag = el.querySelector(".coin-four");
-    const open = held[coin.symbol];
-    tag.className = "coin-four " + (open ? sideClass(open.side) : "");
-    tag.textContent = open ? `Open ${open.side} ${pnlMoney(open.unrealized)}` : "";
+    tag.className = "coin-four";
+    const multiple = coin.volume_multiple == null ? "—" : Number(coin.volume_multiple).toFixed(2) + "x";
+    const move = coin.window_move == null ? "—" : ((Number(coin.window_move) > 0 ? "+" : "") + (Number(coin.window_move) * 100).toFixed(2) + "%");
+    tag.textContent = multiple + " · " + move;
   });
   markSelected();
 }

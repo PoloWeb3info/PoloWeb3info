@@ -1,0 +1,268 @@
+"""Volume spike formula, reset, restart, stale data, slots, and the off switch."""
+
+from trend_bot.live import LiveBook
+from trend_bot.volume_spike import SETTINGS, VolumeSpike, evaluate, expected_weight, seed_weight
+
+BAR = 300
+
+
+def _bars(count, start, quote, price, last_close=None):
+    rows = []
+    for i in range(count):
+        close = price if last_close is None or i < count - 1 else last_close
+        rows.append({
+            "time": start + i * BAR,
+            "open": price,
+            "high": max(price, close),
+            "low": min(price, close),
+            "close": close,
+            "volume": 1.0,
+            "quote_volume": float(quote),
+        })
+    return rows
+
+
+def _spike(start, now_close, quote=200.0, last_close=102.0):
+    """294 closed 5m bars. Previous 24h quote is 100 per bar. Last 6 bars are the window."""
+    rows = _bars(288, start, 100.0, 100.0)
+    window_start = start + 288 * BAR
+    rows.extend(_bars(6, window_start, quote, 100.0, last_close=last_close))
+    now = window_start + 6 * BAR + 5
+    assert now_close is None or True
+    return rows, now
+
+
+def test_formula_long_short_and_exact_thresholds():
+    start = 1_700_000_000
+    rows, now = _spike(start, None, quote=200.0, last_close=102.0)
+    long_read = evaluate(rows, now)
+    assert long_read["ready"] is True
+    assert long_read["volume_multiple"] == 2.0
+    assert abs(long_read["move"] - 0.02) < 1e-12
+    assert long_read["signal"] == "LONG"
+
+    short_rows, short_now = _spike(start, None, quote=200.0, last_close=98.0)
+    short_read = evaluate(short_rows, short_now)
+    assert short_read["signal"] == "SHORT"
+    assert abs(short_read["move"] + 0.02) < 1e-12
+
+    under_vol, under_now = _spike(start, None, quote=199.9, last_close=102.0)
+    assert evaluate(under_vol, under_now)["signal"] == ""
+
+    under_move, move_now = _spike(start, None, quote=200.0, last_close=101.99)
+    assert evaluate(under_move, move_now)["signal"] == ""
+
+    shifted = [dict(bar) for bar in rows]
+    shifted[-7]["close"] = 100.0
+    shifted[-6]["open"] = 110.0
+    assert abs(evaluate(shifted, now)["move"] - 0.02) < 1e-12
+
+    forming = list(rows)
+    forming.append({
+        "time": int(rows[-1]["time"]) + BAR,
+        "open": 102.0,
+        "high": 110.0,
+        "low": 102.0,
+        "close": 110.0,
+        "volume": 1.0,
+        "quote_volume": 9000.0,
+    })
+    assert evaluate(forming, now)["signal"] == "LONG"
+
+
+def test_missing_and_stale_data_give_no_signal():
+    start = 1_700_000_000
+    rows, now = _spike(start, None)
+    assert evaluate(rows[:10], now)["signal"] == ""
+    assert evaluate(rows[:10], now)["reason"] == "missing"
+    stale = evaluate(rows, now + BAR + 120)
+    assert stale["ready"] is False
+    assert stale["reason"] == "stale"
+    assert stale["signal"] == ""
+
+
+def test_request_weight_for_a_full_list():
+    assert seed_weight(1) == 2
+    weight = expected_weight(100)
+    assert weight["weight_per_seed"] == 2
+    assert weight["seed_total"] == 200
+    assert weight["stream_weight"] == 0
+    assert weight["seed_weight_per_tick"] == 8
+
+
+class _Api:
+    def klines(self, symbol, interval, limit, max_age=0, tries=1):
+        return []
+
+
+def _runner(tmp_path, enabled):
+    settings = dict(SETTINGS)
+    settings["enabled"] = enabled
+    spike = VolumeSpike(tmp_path, _Api(), settings)
+    spike.feed.watch = lambda symbols: None
+    spike.feed.seed_some = lambda now=None: 0
+    spike.feed.refresh_stale = lambda symbol, now: None
+    return spike
+
+
+def _load(spike, symbol, rows):
+    spike.feed.bars[symbol] = rows
+    spike.feed.seeded.add(symbol)
+
+
+def test_off_switch_never_opens(tmp_path):
+    spike = _runner(tmp_path, False)
+    start = 1_700_000_000
+    flat = _bars(294, start, 100.0, 100.0)
+    now = start + 294 * BAR + 5
+    spike.started_at = now - 10_000
+    calls = []
+    coins = [{"symbol": "BTCUSDT", "quote_volume": 50_000_000}]
+    _load(spike, "BTCUSDT", flat)
+    spike.step(coins, set(), 8, lambda *args: calls.append(args), now=now)
+    spike_rows, spike_now = _spike(start + BAR, None)
+    # New closed window after the startup candle.
+    _load(spike, "BTCUSDT", spike_rows)
+    spike.step(coins, set(), 8, lambda *args: calls.append(args) or {"symbol": "BTCUSDT"}, now=spike_now)
+    assert calls == []
+    assert spike.reading("BTCUSDT")["signal"] == "LONG"
+
+
+def test_reset_restart_and_one_signal_once(tmp_path):
+    spike = _runner(tmp_path, True)
+    start = 1_700_000_000
+    flat = _bars(294, start, 100.0, 100.0)
+    now = start + 294 * BAR + 5
+    spike.started_at = start
+    calls = []
+
+    def opener(symbol, side, entry, stop, take):
+        calls.append((symbol, side))
+        return {"symbol": symbol, "side": side}
+
+    coins = [{"symbol": "BTCUSDT", "quote_volume": 40_000_000}]
+    _load(spike, "BTCUSDT", flat)
+    spike.step(coins, set(), 8, opener, now=now)
+    assert calls == []
+
+    rows, spike_now = _spike(start + BAR, None, last_close=102.0)
+    spike.started_at = start
+    _load(spike, "BTCUSDT", rows)
+    spike.step(coins, set(), 8, opener, now=spike_now)
+    assert calls == [("BTCUSDT", "LONG")]
+    spike.step(coins, set(), 8, opener, now=spike_now)
+    assert calls == [("BTCUSDT", "LONG")]
+
+    # Same coin stays disarmed while the spike continues on a later candle.
+    later, later_now = _spike(start + 2 * BAR, None, last_close=103.0)
+    _load(spike, "BTCUSDT", later)
+    spike.step(coins, set(), 8, opener, now=later_now)
+    assert calls == [("BTCUSDT", "LONG")]
+
+    # Multiple still at 2x does not reset, even when the move is back inside 2%.
+    held, held_now = _spike(start + 3 * BAR, None, quote=200.0, last_close=100.5)
+    _load(spike, "BTCUSDT", held)
+    spike.step(coins, set(), 8, opener, now=held_now)
+    still, still_now = _spike(start + 4 * BAR, None, last_close=102.0)
+    _load(spike, "BTCUSDT", still)
+    spike.step(coins, set(), 8, opener, now=still_now)
+    assert calls == [("BTCUSDT", "LONG")]
+
+    # Reset only when the volume multiple falls below the threshold.
+    reset = _bars(294, start + 5 * BAR, 100.0, 100.0)
+    reset_now = start + 5 * BAR + 294 * BAR + 5
+    _load(spike, "BTCUSDT", reset)
+    spike.step(coins, set(), 8, opener, now=reset_now)
+    again, again_now = _spike(start + 6 * BAR, None, last_close=102.0)
+    _load(spike, "BTCUSDT", again)
+    spike.step(coins, set(), 8, opener, now=again_now)
+    assert calls == [("BTCUSDT", "LONG"), ("BTCUSDT", "LONG")]
+
+    restarted = _runner(tmp_path, True)
+    restarted.started_at = again_now + 1
+    _load(restarted, "BTCUSDT", again)
+    restarted.step(coins, set(), 8, opener, now=again_now + 2)
+    assert calls == [("BTCUSDT", "LONG"), ("BTCUSDT", "LONG")]
+
+
+def test_higher_volume_first_and_max_eight(tmp_path):
+    spike = _runner(tmp_path, True)
+    start = 1_700_000_000
+    flat = _bars(294, start, 100.0, 100.0)
+    now = start + 294 * BAR + 5
+    spike.started_at = start
+    coins = [
+        {"symbol": "LOWUSDT", "quote_volume": 12_000_000},
+        {"symbol": "HIGHUSDT", "quote_volume": 90_000_000},
+    ]
+    for symbol in ("LOWUSDT", "HIGHUSDT"):
+        _load(spike, symbol, flat)
+    calls = []
+    spike.step(coins, set(), 8, lambda *args: calls.append(args[0]) or {"symbol": args[0]}, now=now)
+    rows, spike_now = _spike(start + BAR, None)
+    for symbol in ("LOWUSDT", "HIGHUSDT"):
+        _load(spike, symbol, rows)
+    spike.step(coins, set(), 1, lambda *args: calls.append(args[0]) or {"symbol": args[0]}, now=spike_now)
+    assert calls == ["HIGHUSDT"]
+
+    blocked = _runner(tmp_path / "full", True)
+    blocked.started_at = start
+    for symbol in ("LOWUSDT", "HIGHUSDT"):
+        _load(blocked, symbol, flat)
+    blocked.step(coins, set(), 8, lambda *args: None, now=now)
+    for symbol in ("LOWUSDT", "HIGHUSDT"):
+        _load(blocked, symbol, rows)
+    opened = []
+    blocked.step(coins, {f"P{i}" for i in range(8)}, 0, lambda *args: opened.append(args) or {"ok": True}, now=spike_now)
+    assert opened == []
+
+
+def test_stop_and_target_rebuild_from_the_fill(tmp_path):
+    class Fill(LiveBook):
+        pass
+
+    class Client:
+        def __init__(self):
+            self.protect = []
+            self.amt = 0.0
+
+        def filters(self, symbol):
+            return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+        def set_isolated(self, symbol):
+            return None
+
+        def set_leverage(self, symbol, leverage):
+            return None
+
+        def positions(self):
+            if abs(self.amt) <= 0:
+                return []
+            return [{"symbol": "BTCUSDT", "positionAmt": self.amt, "entryPrice": 99.5, "markPrice": 99.5, "unRealizedProfit": 0}]
+
+        def account(self):
+            return {"totalWalletBalance": 100, "availableBalance": 100}
+
+        def market_order(self, symbol, side, qty, reduce_only=False):
+            self.amt = 0.0 if reduce_only else float(qty)
+            return {"avgPrice": "99.5", "executedQty": qty}
+
+        def close_protect(self, symbol, side, price, kind):
+            self.protect.append(float(price))
+            return {"ok": True}
+
+        def cancel_all(self, symbol):
+            return None
+
+        def algo_orders(self, symbol):
+            return []
+
+    book = LiveBook(tmp_path / "live.json")
+    book.client = Client()
+    book.wallet = 100
+    book.available = 100
+    opened = book.open_signal("BTCUSDT", "LONG", 100.0, 99.0, 104.0, 50_000_000)
+    assert opened is not None, book.last_error
+    assert opened["entry"] == 99.5
+    assert opened["stop"] == 98.5
+    assert opened["take"] == 103.48

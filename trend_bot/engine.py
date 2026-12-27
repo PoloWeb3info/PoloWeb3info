@@ -11,6 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
+from trend_bot.volume_spike import SETTINGS, VolumeSpike, expected_weight
 
 MOVERS_PER_SIDE = 50
 
@@ -34,6 +35,7 @@ class Engine:
         self._sync_at = 0.0
         self._marks_at = 0.0
         self._chart_cache: dict[tuple[str, str], dict] = {}
+        self.spike = VolumeSpike(data_dir, self.api)
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -73,17 +75,43 @@ class Engine:
         except Exception:
             pass
         self.book.disconnect()
+        self.spike.stop()
 
     def _loop(self) -> None:
         while self.running:
             try:
                 self.scan()
+                self._run_signal()
             except Exception as exc:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
 
+    def _run_signal(self) -> None:
+        """One new volume-spike signal may call the entry point. Scan itself does not."""
+        with self.lock:
+            coins = list(self.coins)
+        opened = {p["symbol"] for p in self.book.snapshot().get("open") or []}
+        free = max(0, int(self.book.max_open) - len(opened))
+        self.spike.step(coins, opened, free, self.open_from_signal)
+        self._manage_holds()
+
+    def _manage_holds(self) -> None:
+        hold = int(SETTINGS.get("max_hold_sec") or 0)
+        trail = float(SETTINGS.get("trail_pct") or 0)
+        if hold <= 0 and trail <= 0:
+            return
+        if not self.book.ready():
+            return
+        now = time.time()
+        for pos in list(self.book.snapshot().get("open") or []):
+            if hold > 0 and now - float(pos.get("opened_at") or now) >= hold:
+                self.book.close_symbol(pos["symbol"], "MAX_HOLD")
+                continue
+            if trail > 0:
+                self.book.trail_stop(pos["symbol"], trail)
+
     def open_from_signal(self, coin: str, side: str, entry: float, stop: float, take: float) -> dict | None:
-        """One entry point for a later signal. Nothing in the live loop calls this."""
+        """One entry point. The volume-spike runner calls this once per new signal."""
         volume = 0.0
         symbol = str(coin or "").upper()
         with self.lock:
@@ -138,12 +166,17 @@ class Engine:
         uni = self._with_open_pairs(self.api.top_movers(MOVERS_PER_SIDE, min_quote_volume=MIN_QUOTE))
         coins = []
         for row in uni:
+            symbol = str(row.get("symbol") or "")
+            reading = self.spike.reading(symbol)
             coins.append({
-                "symbol": str(row.get("symbol") or ""),
+                "symbol": symbol,
                 "price": float(row.get("price") or 0),
                 "change_pct": row.get("change_pct"),
                 "quote_volume": float(row.get("quote_volume") or 0),
                 "bucket": str(row.get("bucket") or ""),
+                "volume_multiple": reading.get("volume_multiple"),
+                "window_move": reading.get("move"),
+                "signal": reading.get("signal") or "",
             })
         self.api_ok = True
         if not self.last_error.startswith("Exchange position"):
@@ -225,6 +258,11 @@ class Engine:
             selected = self.selected
             last_scan = self.last_scan_at
             err = self.last_error or self.book.last_error
+        for row in coins:
+            reading = self.spike.reading(str(row.get("symbol") or ""))
+            row["volume_multiple"] = reading.get("volume_multiple")
+            row["window_move"] = reading.get("move")
+            row["signal"] = reading.get("signal") or ""
         keys = self.keys.public()
         return {
             "ok": True,
@@ -247,5 +285,8 @@ class Engine:
             "error": pause_message() or err,
             "binance_pause": pause_message(),
             "coins": coins,
+            "signal_enabled": bool(SETTINGS.get("enabled")),
+            "signal_window_minutes": int(SETTINGS.get("window_minutes") or 30),
+            "signal_weight": expected_weight(len(coins) or 100),
             **snap,
         }
