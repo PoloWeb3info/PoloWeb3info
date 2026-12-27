@@ -223,16 +223,25 @@ def test_dot_0401_fills_and_river_0601_does_not(tmp_path, monkeypatch):
     assert [row["kind"] for row in client.protect] == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
 
 
-def test_meusdt_late_opens_inside_the_zone_fill_at_1802(tmp_path, monkeypatch):
-    clock = {"now": MINUTE + 0.2}
-    # 18:02 opened on the zone low, so the slipped short price leaves the zone.
-    # 18:03 opened at 0.02975, inside the zone, and that is the replay fill.
-    api = ClockApi(clock, {"MEUSDT": 0.02975}, {"MEUSDT": 3})
-    setup = short_setup("MEUSDT", 0.02973, 0.02977, 0.030052815)
-    engine, client = ready(tmp_path, monkeypatch, api, [setup])
-    engine.book.client.filters = lambda symbol: {"step": "0.1", "tick": "0.00001", "min_qty": 0.1, "min_notional": 5}
-    engine._try_four_hour_entries()
-    assert len(client.orders) == 1
-    assert client.orders[0]["symbol"] == "MEUSDT"
-    assert [row["kind"] for row in client.protect] == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
-    assert clock["now"] < MINUTE + ENTRY_WINDOW_SEC
+def test_meusdt_late_opens_inside_the_zone(tmp_path, monkeypatch):
+    # 18:02, 18:03 and 18:04 opened inside the zone and the bar arrived 3 seconds late.
+    # 18:02 opened on the zone low, so the unchanged short slip leaves the zone.
+    # 18:03 and 18:04 stay inside the zone after the slip and fill.
+    cases = ((0.02973, False), (0.02975, True), (0.02974, True))
+    for opened, fills in cases:
+        clock = {"now": MINUTE + 0.2}
+        api = ClockApi(clock, {"MEUSDT": opened}, {"MEUSDT": 3})
+        setup = short_setup("MEUSDT", 0.02973, 0.02977, 0.030052815)
+        engine, client = ready(tmp_path / str(opened), monkeypatch, api, [setup])
+        engine.book.client.filters = lambda symbol: {"step": "0.1", "tick": "0.00001", "min_qty": 0.1, "min_notional": 5}
+        engine._try_four_hour_entries()
+        assert api.calls.count(("MEUSDT", "1m")) >= 2, opened
+        assert clock["now"] >= MINUTE + 3, opened
+        if fills:
+            assert len(client.orders) == 1, opened
+            assert client.orders[0]["symbol"] == "MEUSDT"
+            assert [row["kind"] for row in client.protect] == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
+            assert clock["now"] < MINUTE + ENTRY_WINDOW_SEC
+        else:
+            assert client.orders == []
+            assert engine.book.pending_setups()["MEUSDT"]["entry_minute"] == MINUTE
