@@ -226,7 +226,8 @@ class TwoHourWatch:
         ]
         if not pending:
             return
-        # Stay under the soft weight cap. Unread coins are retried on the next step, still before the entry minute when the cap allows.
+        # 4H and 2H share the soft cap. At a shared close the 4H read leaves this pass its weight.
+        # Unread coins are retried on the next step, still before the entry minute when the cap allows.
         allowed = []
         for symbol in pending:
             if not self._weight_allows(len(allowed) + 1):
