@@ -1,5 +1,7 @@
 """Volume spike formula, reset, restart, stale data, slots, and the off switch."""
 
+import time
+
 from trend_bot.live import LiveBook
 from trend_bot.volume_spike import SETTINGS, VolumeSpike, evaluate, expected_weight, seed_weight
 
@@ -79,6 +81,50 @@ def test_missing_and_stale_data_give_no_signal():
     assert stale["ready"] is False
     assert stale["reason"] == "stale"
     assert stale["signal"] == ""
+
+
+def test_restart_reuses_fresh_cached_candles(tmp_path):
+    now = int(time.time())
+    start = now - (now % BAR) - 320 * BAR
+    rows = _bars(320, start, 100.0, 100.0)
+
+    class CountingApi:
+        def __init__(self):
+            self.calls = 0
+            self.used_weight_1m = 0
+
+        def klines(self, symbol, interval, limit, max_age=0, tries=1):
+            self.calls += 1
+            return rows
+
+    api = CountingApi()
+    first = VolumeSpike(tmp_path, api)
+    first.feed.watch = lambda symbols: None
+    first.feed._wanted = ["BTCUSDT"]
+    first.feed.seed_some(now)
+    assert api.calls == 1
+    assert (tmp_path / "volume_spike_bars.json").exists()
+
+    api.calls = 0
+    second = VolumeSpike(tmp_path, api)
+    second.feed.watch = lambda symbols: None
+    second.feed._wanted = ["BTCUSDT"]
+    assert second.feed.seed_some(now) == 0
+    assert api.calls == 0
+    assert "BTCUSDT" in second.feed.seeded
+
+
+def test_seed_waits_when_weight_is_already_high(tmp_path):
+    class BusyApi:
+        used_weight_1m = 800
+
+        def klines(self, symbol, interval, limit, max_age=0, tries=1):
+            raise AssertionError("seed must wait while weight is high")
+
+    spike = VolumeSpike(tmp_path, BusyApi())
+    spike.feed.watch = lambda symbols: None
+    spike.feed._wanted = ["BTCUSDT"]
+    assert spike.feed.seed_some(1_700_000_000) == 0
 
 
 def test_request_weight_for_a_full_list():

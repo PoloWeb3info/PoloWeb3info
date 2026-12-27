@@ -300,6 +300,7 @@ class Engine:
             "signal_weight": expected_weight(len(coins) or 100),
             "signal_seeded": self.spike.seeded_count(),
             "signal_seed_done": self.spike.seed_done([str(row.get("symbol") or "") for row in coins]),
+            "signal_stream_updates": int(self.spike.feed.stream_updates),
             "used_weight_1m": int(getattr(self.api, "used_weight_1m", 0) or 0),
             **snap,
         }

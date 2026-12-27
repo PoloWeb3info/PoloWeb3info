@@ -42,6 +42,7 @@ BAR_SEC = 300
 DAY_BARS = 288
 SEED_LIMIT = 320  # 60m needs 300 closed bars; the forming candle does not count. Weight stays 2.
 SEED_PER_TICK = 4
+SEED_WEIGHT_PAUSE = 800  # Hold the seed while the IP minute is already busy.
 STALE_GRACE_SEC = 60
 STREAM_URL = "wss://fstream.binance.com/stream?streams="
 
@@ -222,11 +223,14 @@ class SignalState:
 class CandleFeed:
     """Seed 5m history gently, then keep closed candles from the kline stream."""
 
-    def __init__(self, api) -> None:
+    def __init__(self, api, cache_path: Path | None = None) -> None:
         self.api = api
+        self.cache_path = cache_path
         self.lock = threading.Lock()
         self.bars: dict[str, list[dict]] = {}
         self.seeded: set[str] = set()
+        self.stream_updates = 0
+        self._load_cache()
         self._wanted: list[str] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -243,9 +247,42 @@ class CandleFeed:
     def stop(self) -> None:
         self._stop.set()
 
+    def _fresh(self, symbol: str, now: float) -> bool:
+        closed = closed_bars(self.bars.get(symbol) or [], now)
+        if len(closed) < DAY_BARS + 12:
+            return False
+        return now - (int(closed[-1]["time"]) + BAR_SEC) <= BAR_SEC + STALE_GRACE_SEC
+
+    def _load_cache(self) -> None:
+        if not self.cache_path or not self.cache_path.exists():
+            return
+        try:
+            raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        now = time.time()
+        for symbol, rows in (raw.get("bars") or {}).items():
+            if not isinstance(rows, list):
+                continue
+            self.bars[str(symbol).upper()] = rows[-SEED_LIMIT:]
+            if self._fresh(str(symbol).upper(), now):
+                self.seeded.add(str(symbol).upper())
+
+    def save_cache(self) -> None:
+        if not self.cache_path:
+            return
+        with self.lock:
+            payload = {"bars": self.bars}
+        tmp = self.cache_path.with_suffix(".tmp")
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(self.cache_path)
+
     def seed_some(self, now: float | None = None) -> int:
         """Fetch history for a few unseeded coins. Returns REST weight used."""
         if paused():
+            return 0
+        if int(getattr(self.api, "used_weight_1m", 0) or 0) >= SEED_WEIGHT_PAUSE:
             return 0
         stamp = time.time() if now is None else now
         with self.lock:
@@ -263,6 +300,8 @@ class CandleFeed:
                 self.bars[symbol] = closed[-SEED_LIMIT:]
                 self.seeded.add(symbol)
             used += kline_weight(SEED_LIMIT)
+        if used:
+            self.save_cache()
         return used
 
     def refresh_stale(self, symbol: str, now: float) -> None:
@@ -291,6 +330,8 @@ class CandleFeed:
             rows.sort(key=lambda row: int(row["time"]))
             self.bars[symbol] = rows[-SEED_LIMIT:]
             self.seeded.add(symbol)
+            self.stream_updates += 1
+        self.save_cache()
 
     def _loop(self) -> None:
         try:
@@ -350,7 +391,7 @@ class CandleFeed:
 class VolumeSpike:
     def __init__(self, data_dir: Path, api, settings: dict | None = None) -> None:
         self.settings = dict(settings or SETTINGS)
-        self.feed = CandleFeed(api)
+        self.feed = CandleFeed(api, data_dir / "volume_spike_bars.json")
         self.state = SignalState(data_dir / "volume_spike.json")
         self.started_at = time.time()
         self.readings: dict[str, dict] = {}
