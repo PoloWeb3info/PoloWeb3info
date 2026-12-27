@@ -464,6 +464,53 @@ class LiveBook:
             self.save()
         for pos in gone:
             self.consume_setup(pos)
+        self._repair_protections()
+
+    def _repair_protections(self) -> None:
+        """A filled position must keep a stop. A missing 4R target is retried, not replaced."""
+        if not self.client:
+            return
+        reader = getattr(self.client, "algo_orders", None)
+        with self.lock:
+            opens = [dict(pos) for pos in self.state.get("open") or [] if pos.get("stop_missing") or pos.get("take_missing")]
+        for pos in opens:
+            symbol = str(pos.get("symbol") or "")
+            close_side = "SELL" if pos.get("side") == "LONG" else "BUY"
+            rows = reader(symbol) if reader else None
+            if rows is None and reader is not None:
+                self.last_error = f"{symbol}: could not read protections, repair skipped"
+                continue
+            kinds = []
+            for order in rows or []:
+                kinds.append(str(order.get("orderType") or order.get("type") or ""))
+            has_stop = any("STOP" in kind and "TAKE_PROFIT" not in kind for kind in kinds)
+            has_take = any("TAKE_PROFIT" in kind for kind in kinds)
+            if pos.get("stop_missing") and not has_stop:
+                try:
+                    self.client.close_protect(symbol, close_side, str(pos.get("stop")), "STOP_MARKET")
+                    has_stop = True
+                except Exception as exc:
+                    self.last_error = f"{symbol}: stop repair failed ({exc})"
+                    try:
+                        self.client.market_order(symbol, close_side, str(pos.get("qty")), reduce_only=True)
+                    except Exception as close_exc:
+                        self.last_error = f"{symbol}: stop repair failed and close failed ({exc}; {close_exc})"
+                    continue
+            if has_stop and pos.get("take_missing") and not has_take:
+                try:
+                    self.client.close_protect(symbol, close_side, str(pos.get("take")), "TAKE_PROFIT_MARKET")
+                    has_take = True
+                except Exception as exc:
+                    self.last_error = f"{symbol}: target retry failed, stop remains ({exc})"
+            with self.lock:
+                current = next((row for row in self.state.get("open") or [] if row.get("symbol") == symbol), None)
+                if not current:
+                    continue
+                if has_stop:
+                    current.pop("stop_missing", None)
+                if has_take:
+                    current.pop("take_missing", None)
+                self.save()
 
     def sync_marks(self) -> bool:
         """Refresh mark price and unrealized PnL. False means a full sync should close or adopt positions."""
@@ -950,21 +997,41 @@ class LiveBook:
                     self._reject_filled_entry(signal, close_side, qty_s, fill_px, "rounded stop left the tested risk band", opened_ms)
                     return None
             risk_usdt = abs(fill_px - float(stop_s)) * float(qty_s)
+            take_missing = False
             try:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
-                self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
             except Exception as exc:
                 self.client.cancel_all(symbol)
                 opened_ms = int(time.time() * 1000) - 60_000
+                flattened = False
                 try:
                     closed_fill = self.client.market_order(symbol, close_side, qty_s, reduce_only=True)
+                    flattened = True
                 except Exception as close_exc:
-                    self.consume_setup(signal)
-                    self.last_error = f"{symbol}: protective order failed and close failed ({exc}; {close_exc})"
+                    self.last_error = f"{symbol}: stop failed and close failed ({exc}; {close_exc})"
+                    try:
+                        self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
+                    except Exception as retry_exc:
+                        # Keep the filled position in the book so the next sync can place the stop or flatten.
+                        pos = self._open_record(signal, symbol, side, fill_px, stop_s, take_s, qty_s, margin_needed, risk_usdt)
+                        pos["stop_missing"] = True
+                        with self.lock:
+                            self.state["open"].append(pos)
+                            self.save()
+                        self.consume_setup(signal)
+                        self.last_error = f"{symbol}: stop failed and close failed ({exc}; {close_exc}; retry {retry_exc})"
+                        return pos
+                    # The stop is on after the retry. Continue and place the unchanged target.
+                if flattened:
+                    self._record_protect_flatten(signal, fill_px, closed_fill, qty_s, stop_s, take_s, str(exc), opened_ms)
+                    self.last_error = f"{symbol}: stop failed, position closed ({exc})"
                     return None
-                self._record_protect_flatten(signal, fill_px, closed_fill, qty_s, stop_s, take_s, str(exc), opened_ms)
-                self.last_error = f"{symbol}: protective order failed, position closed ({exc})"
-                return None
+            try:
+                self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
+            except Exception as exc:
+                # The stop is already on the exchange. Keep it. The 4R target stays unchanged and is retried later.
+                take_missing = True
+                self.last_error = f"{symbol}: target order failed, stop remains ({exc})"
         except Exception as exc:
             self.last_error = f"{symbol}: {exc}"
             return None
@@ -990,11 +1057,37 @@ class LiveBook:
             "resistance": float(signal.get("resistance") or 0),
             "live": True,
         }
+        if take_missing:
+            pos["take_missing"] = True
         with self.lock:
             self.state["open"].append(pos)
             self.save()
         self.consume_setup(signal)
         return pos
+
+    def _open_record(self, signal, symbol, side, fill_px, stop_s, take_s, qty_s, margin_needed, risk_usdt) -> dict:
+        return {
+            "id": f"{symbol}-{int(time.time())}",
+            "symbol": symbol,
+            "side": side,
+            "entry": fill_px,
+            "stop": float(stop_s),
+            "take": float(take_s),
+            "qty": float(qty_s),
+            "margin": round(margin_needed, 4),
+            "leverage": self.leverage,
+            "risk_usdt": risk_usdt,
+            "rr": float(signal.get("rr") or 2),
+            "opened_at": int(time.time()),
+            "mark": fill_px,
+            "reason": signal.get("reason") or "",
+            "pattern": signal.get("pattern") or "",
+            "pattern_time": int(signal.get("pattern_time") or 0),
+            "pattern_tf": signal.get("pattern_tf") or "15m",
+            "support": float(signal.get("support") or 0),
+            "resistance": float(signal.get("resistance") or 0),
+            "live": True,
+        }
 
     def close_symbol(self, symbol: str, why: str = "MANUAL") -> dict | None:
         if not self.client:
