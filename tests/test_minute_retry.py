@@ -223,6 +223,58 @@ def test_dot_0401_fills_and_river_0601_does_not(tmp_path, monkeypatch):
     assert [row["kind"] for row in client.protect] == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
 
 
+def test_first_trade_fills_when_the_kline_bar_is_still_missing(tmp_path, monkeypatch):
+    clock = {"now": MINUTE + 0.2}
+    api = ClockApi(clock, {"BTCUSDT": 100.1}, {"BTCUSDT": 30})
+    api.trade_at = 1.0
+    api.trade_px = 100.1
+
+    def first_minute_trade(symbol, minute):
+        if clock["now"] < minute + api.trade_at:
+            return 0.0
+        return api.trade_px
+
+    api.first_minute_trade = first_minute_trade
+    setup = plan("BTCUSDT", "LONG", 100.0, 100.2, 99.05, NOW).as_setup(30_000_000, "4h")
+    engine, client = ready(tmp_path, monkeypatch, api, [setup])
+    engine._try_four_hour_entries()
+    assert len(client.orders) == 1
+    assert clock["now"] < MINUTE + ENTRY_WINDOW_SEC
+    assert clock["now"] >= MINUTE + 1
+
+
+def test_trade_from_the_previous_minute_is_not_used(tmp_path, monkeypatch):
+    clock = {"now": MINUTE + 0.2}
+    api = ClockApi(clock, {"BTCUSDT": 100.1}, {"BTCUSDT": 30})
+    api.first_minute_trade = lambda symbol, minute: 0.0
+    setup = plan("BTCUSDT", "LONG", 100.0, 100.2, 99.05, NOW).as_setup(30_000_000, "4h")
+    engine, client = ready(tmp_path, monkeypatch, api, [setup])
+    engine._try_four_hour_entries()
+    assert client.orders == []
+    assert engine.book.pending_setups()["BTCUSDT"]["entry_minute"] == MINUTE
+
+
+def test_last_price_is_not_used_when_trade_and_bar_are_missing(tmp_path, monkeypatch):
+    clock = {"now": MINUTE + 0.2}
+    api = ClockApi(clock, {"BTCUSDT": 100.1}, {"BTCUSDT": 30})
+    api.first_minute_trade = lambda symbol, minute: 0.0
+    api.last_price = lambda symbol: 100.1
+    setup = plan("BTCUSDT", "LONG", 100.0, 100.2, 99.05, NOW).as_setup(30_000_000, "4h")
+    engine, client = ready(tmp_path, monkeypatch, api, [setup])
+    engine._try_four_hour_entries()
+    assert client.orders == []
+
+
+def test_agg_trade_rejects_a_print_outside_the_minute():
+    from trend_bot.binance import BinancePublic
+
+    api = BinancePublic.__new__(BinancePublic)
+    api._get = lambda path, params, tries=1: [{"p": "100.1", "T": (MINUTE - 1) * 1000}]
+    assert api.first_minute_trade("BTCUSDT", MINUTE) == 0.0
+    api._get = lambda path, params, tries=1: [{"p": "100.1", "T": MINUTE * 1000 + 20}]
+    assert api.first_minute_trade("BTCUSDT", MINUTE) == 100.1
+
+
 def test_meusdt_late_opens_inside_the_zone(tmp_path, monkeypatch):
     # 18:02, 18:03 and 18:04 opened inside the zone and the bar arrived 3 seconds late.
     # 18:02 opened on the zone low, so the unchanged short slip leaves the zone.

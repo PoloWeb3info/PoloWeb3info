@@ -45,6 +45,8 @@ def request_weight(path: str, params: dict | None = None) -> int:
         return 1
     if path.endswith("/exchangeInfo"):
         return 1
+    if path.endswith("/aggTrades"):
+        return 20
     return 1
 
 
@@ -218,6 +220,22 @@ class BinancePublic:
         with self._cache_lock:
             self._kline_cache[key] = (time.time(), bars)
         return bars
+
+    def first_minute_trade(self, symbol: str, minute: int) -> float:
+        """First trade of this minute. 0 means that trade is not published yet."""
+        raw = self._get(
+            "/fapi/v1/aggTrades",
+            {"symbol": symbol, "startTime": int(minute) * 1000, "limit": 1},
+            tries=1,
+        )
+        if not raw:
+            return 0.0
+        row = raw[0]
+        stamp = int(row.get("T") or 0)
+        if stamp < int(minute) * 1000 or stamp >= (int(minute) + 60) * 1000:
+            return 0.0
+        price = float(row.get("p") or 0)
+        return price if price > 0 else 0.0
 
     def last_price(self, symbol: str) -> float:
         row = self._get("/fapi/v1/ticker/price", {"symbol": symbol})
