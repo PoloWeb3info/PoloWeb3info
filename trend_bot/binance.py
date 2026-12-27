@@ -9,6 +9,8 @@ from typing import Any
 
 import httpx
 
+from trend_bot.ban_guard import check, note_limit
+
 REST = "https://fapi.binance.com"
 SKIP = {
     "USDCUSDT",
@@ -87,25 +89,18 @@ class BinancePublic:
         self._client.close()
 
     def _get(self, path: str, params: dict | None = None, tries: int = 4) -> Any:
-        delay = 0.8
-        last_error: Exception | None = None
-        for _ in range(tries):
-            r = self._client.get(REST + path, params=params)
-            self._note_weight(path, params, r)
-            if r.status_code == 429:
-                last_error = httpx.HTTPStatusError(
-                    f"Too many requests for {path}",
-                    request=r.request,
-                    response=r,
-                )
-                time.sleep(delay)
-                delay = min(delay * 2, 4)
-                continue
-            r.raise_for_status()
-            return r.json()
-        if last_error:
-            raise last_error
-        raise RuntimeError(f"Binance request failed for {path}")
+        check()
+        r = self._client.get(REST + path, params=params)
+        self._note_weight(path, params, r)
+        if r.status_code in {418, 429}:
+            note_limit(r.status_code, r.headers, r.text)
+            raise httpx.HTTPStatusError(
+                f"Binance {r.status_code} for {path}",
+                request=r.request,
+                response=r,
+            )
+        r.raise_for_status()
+        return r.json()
 
     def _tickers(self) -> list:
         now = time.time()

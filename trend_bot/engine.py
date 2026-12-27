@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from trend_bot.ban_guard import pause_message, paused
 from trend_bot.binance import BinancePublic
 
 # Live universe stays the current movers board. Research used a fixed pair basket.
@@ -894,6 +895,14 @@ class Engine:
         return missing
 
     def _scan(self) -> None:
+        if paused():
+            self.last_error = pause_message()
+            if self.book.ready() and self.book.state.get("open"):
+                try:
+                    self._sync_book(force=True)
+                except Exception as exc:
+                    self.last_error = str(exc)
+            return
         if self.book.ready():
             try:
                 self._sync_book(force=True)
@@ -1139,7 +1148,9 @@ class Engine:
         return board
 
     def state(self) -> dict:
-        if self.book.ready():
+        if paused():
+            self.last_error = pause_message()
+        if self.book.ready() and (not paused() or self.book.state.get("open")):
             try:
                 self._sync_book()
             except Exception as exc:
@@ -1183,7 +1194,8 @@ class Engine:
             "last_scan_at": last_scan,
             "scan_age_sec": int(time.time() - last_scan) if last_scan else None,
             "api_ok": self.api_ok,
-            "error": err,
+            "error": pause_message() or err,
+            "binance_pause": pause_message(),
             "longs": longs,
             "shorts": shorts,
             "signals": signals,
