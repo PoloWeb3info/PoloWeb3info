@@ -234,9 +234,11 @@ def test_single_try_sends_one_request_on_429(monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):
         api.klines("BTCUSDT", "2h", 16, max_age=0, tries=1)
     assert len(sent) == 1
-    with pytest.raises(httpx.HTTPStatusError):
+    from trend_bot.ban_guard import BinancePaused
+
+    with pytest.raises(BinancePaused):
         api.klines("BTCUSDT", "4h", 8, max_age=0)
-    assert len(sent) == 5
+    assert len(sent) == 1
 
 
 def test_two_hour_breakout_creates_no_plan_slot_or_order(tmp_path, monkeypatch):
