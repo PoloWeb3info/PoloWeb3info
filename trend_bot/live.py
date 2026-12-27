@@ -735,6 +735,13 @@ class LiveBook:
             if not price_in_zone(float(limit_px), zone_low, zone_high):
                 self.last_error = f"{symbol}: zone limit price is outside the entry zone, order not sent"
                 return None
+            still_open = getattr(self, "entry_still_open", None)
+            if still_open and not still_open(signal):
+                self.last_error = f"{symbol}: entry window closed, order not sent"
+                return None
+            commit = getattr(self, "entry_commit", None)
+            if commit:
+                commit(signal)
             opened_ms = int(time.time() * 1000) - 5_000
             filled = self.client.limit_ioc(symbol, order_side, qty_s, limit_px)
             filled_qty = float(filled.get("executedQty") or 0)
