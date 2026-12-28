@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=53" />
+  <link rel="stylesheet" href="/static/app.css?v=54" />
 </head>
 <body>
   <div id="login" class="login">
@@ -123,6 +123,18 @@
     </section>
 
     <section id="tab-settings" class="panel hidden">
+      <h2>Trade settings</h2>
+      <p class="muted">Changes apply to new trades only. A trade already open keeps its stop and target.</p>
+      <div class="settings">
+        <label>Live trade <select id="setLive"><option value="on">On</option><option value="off">Off</option></select></label>
+        <label>BUY trades <select id="setBuy"><option value="on">On</option><option value="off">Off</option></select></label>
+        <label>SELL trades <select id="setSell"><option value="on">On</option><option value="off">Off</option></select></label>
+        <label>Stop loss, dollars <input id="setStop" inputmode="decimal" /></label>
+        <label>Target, dollars <input id="setTake" inputmode="decimal" /></label>
+        <div class="toolbar"><button id="saveTradeBtn">Save trade settings</button></div>
+        <p id="tradeSettingsStatus" class="muted"></p>
+        <p id="tradeSettingsErr" class="err"></p>
+      </div>
       <h2>Binance API</h2>
       <p class="muted">Keys stay on this server. The secret is never shown again after save.</p>
       <div class="settings">
@@ -138,6 +150,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=127"></script>
+  <script src="/static/app.js?v=128"></script>
 </body>
 </html>

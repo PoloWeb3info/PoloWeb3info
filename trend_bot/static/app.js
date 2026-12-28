@@ -424,6 +424,13 @@ function render(state) {
     ? (state.signal_display_only ? "Signals on · orders from this signal off" : (state.signal_enabled ? "Live orders on · volume spike on" : "Live orders on · volume spike off"))
     : "Waiting for API keys";
   $("modeLine").classList.toggle("paused", !state.live_orders);
+  if ($("setLive") && document.activeElement !== $("setStop") && document.activeElement !== $("setTake")) {
+    $("setLive").value = state.trade_switch ? "on" : "off";
+    $("setBuy").value = state.buy_trades ? "on" : "off";
+    $("setSell").value = state.sell_trades ? "on" : "off";
+    $("setStop").value = state.stop_usd;
+    $("setTake").value = state.take_usd;
+  }
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
     : "No API keys saved. Live orders stay off until keys work.";
@@ -811,6 +818,33 @@ document.querySelectorAll(".tab").forEach((btn) => {
     });
   };
 });
+
+$("saveTradeBtn").onclick = async () => {
+  $("tradeSettingsErr").textContent = "";
+  $("saveTradeBtn").disabled = true;
+  try {
+    const res = await fetch("/api/trade-settings", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        live: $("setLive").value === "on",
+        buy: $("setBuy").value === "on",
+        sell: $("setSell").value === "on",
+        stop_usd: Number($("setStop").value),
+        take_usd: Number($("setTake").value),
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      $("tradeSettingsErr").textContent = data.error || "Could not save trade settings";
+      return;
+    }
+    $("tradeSettingsStatus").textContent = "Saved. New trades use these settings.";
+    await refresh();
+  } finally {
+    $("saveTradeBtn").disabled = false;
+  }
+};
 
 $("saveKeysBtn").onclick = async () => {
   $("keysErr").textContent = "";

@@ -381,6 +381,27 @@ def test_sell_signal_seen_while_sell_is_off_is_not_traded_after_sell_turns_on(tm
     engine.spike.stop()
 
 
+def test_trade_settings_reject_bad_dollars_and_sell_on_does_not_trade_an_old_sell(tmp_path):
+    from trend_bot.engine import Engine
+    from trend_bot.signal_trade import exit_dollars
+
+    engine = Engine(tmp_path)
+    try:
+        engine.save_trade_settings({"live": True, "buy": True, "sell": False, "stop_usd": 0.6, "take_usd": 0.2})
+        raise AssertionError("bad dollars were saved")
+    except ValueError:
+        pass
+    engine.sides_path.write_text('{"buy": true, "sell": false}')
+    engine.spike.live_events["BTCUSDT"] = [{"side": "SHORT", "start_time": int(time.time()), "price": 100.0}]
+    saved = engine.save_trade_settings({"live": True, "buy": True, "sell": True, "stop_usd": 0.2, "take_usd": 0.6})
+    assert saved["sell"] is True
+    assert saved["stop_usd"] == 0.2
+    signal_id = engine.spike.state.signal_id("BTCUSDT", int(engine.spike.live_events["BTCUSDT"][0]["start_time"]), "SHORT")
+    assert signal_id in engine.orders.seen
+    assert exit_dollars(engine.exits_path) == (0.2, 0.6)
+    engine.spike.stop()
+
+
 def test_flip_is_allowed_when_eight_trades_are_open(tmp_path):
     from trend_bot.signal_trade import skip_reason
 

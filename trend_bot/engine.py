@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import threading
 import time
@@ -12,7 +13,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
-from trend_bot.signal_trade import SignalOrders, TradeLog, side_trade_on, skip_reason, trade_switch_on
+from trend_bot.signal_trade import SignalOrders, TradeLog, exit_dollars, side_trade_on, skip_reason, trade_switch_on
 from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, _analysis, chart_limit, chart_marks, expected_weight, history_marks
 
 MOVERS_PER_SIDE = 50
@@ -40,6 +41,8 @@ class Engine:
         self.spike = VolumeSpike(data_dir, self.api)
         self.switch_path = data_dir / "trade_switch.json"
         self.sides_path = data_dir / "trade_sides.json"
+        self.exits_path = data_dir / "trade_exits.json"
+        self.book.exits_path = self.exits_path
         self.trade_log = TradeLog(data_dir / "signal_trades.jsonl")
         self.orders = SignalOrders(data_dir / "signal_orders.json", self.trade_log)
         self.trade_armed_coins: set[str] = set()
@@ -236,6 +239,53 @@ class Engine:
                 self.trade_armed_coins.clear()
             self.stream_was_down = False
             self.trade_log.write({"status": "stream recovered, coins rearmed"})
+
+    def save_trade_settings(self, body: dict) -> dict:
+        """Save live, side, and dollar settings. They apply to the next new trade only."""
+        if not isinstance(body, dict):
+            raise ValueError("settings missing")
+        for name in ("live", "buy", "sell"):
+            if not isinstance(body.get(name), bool):
+                raise ValueError(f"{name} must be on or off")
+        try:
+            stop = float(body.get("stop_usd"))
+            take = float(body.get("take_usd"))
+        except (TypeError, ValueError):
+            raise ValueError("stop and target must be dollar amounts")
+        if not (0 < stop <= 5 and 0 < take <= 20 and take > stop):
+            raise ValueError("stop must be above 0 and below the target, and both must stay within the dollar limits")
+        was_sell = side_trade_on(self.sides_path, "SHORT")
+        self._write_json(self.switch_path, {"enabled": body["live"]})
+        self._write_json(self.sides_path, {"buy": body["buy"], "sell": body["sell"]})
+        self._write_json(self.exits_path, {"stop_usd": stop, "take_usd": take})
+        if body["sell"] and not was_sell:
+            self._remember_sell_signals()
+        return {
+            "live": trade_switch_on(self.switch_path),
+            "buy": side_trade_on(self.sides_path, "LONG"),
+            "sell": side_trade_on(self.sides_path, "SHORT"),
+            "stop_usd": exit_dollars(self.exits_path)[0],
+            "take_usd": exit_dollars(self.exits_path)[1],
+        }
+
+    def _write_json(self, path: Path, payload: dict) -> None:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        tmp.replace(path)
+
+    def _remember_sell_signals(self) -> None:
+        """A SELL that arrived while SELL trades were off must not open when SELL turns on."""
+        now = time.time()
+        symbols = set(self.spike.history.walk) | set(self.spike.live_events)
+        for symbol in symbols:
+            walked = self.spike.history.walk.get(symbol) or {}
+            events = list(walked.get("events") or []) + list(self.spike.live_events.get(symbol) or [])
+            for event in events:
+                if str(event.get("side") or "") != "SHORT":
+                    continue
+                start = int(event.get("start_time") or 0)
+                if start and now - float(event.get("trigger_time") or start) < 24 * 3600:
+                    self.orders.remember(self.spike.state.signal_id(symbol, start, "SHORT"))
 
     def trade_enabled(self) -> bool:
         return (not DISPLAY_ONLY) and bool(SETTINGS.get("enabled")) and trade_switch_on(self.switch_path)
@@ -660,8 +710,8 @@ class Engine:
             "trade_switch": trade_switch_on(self.switch_path),
             "buy_trades": side_trade_on(self.sides_path, "LONG"),
             "sell_trades": side_trade_on(self.sides_path, "SHORT"),
-            "stop_usd": 0.20,
-            "take_usd": 0.60,
+            "stop_usd": exit_dollars(self.exits_path)[0],
+            "take_usd": exit_dollars(self.exits_path)[1],
             "daily_loss_limit": bool(self.book.daily_loss_limit),
             "prepared_coins": len(self.prepared),
             "armed_coins": len(self.trade_armed_coins),

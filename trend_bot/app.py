@@ -282,6 +282,16 @@ async def close_pos(request: Request) -> dict:
     return {"ok": bool(rec), "trade": rec, "state": board.add_to_state(engine.state())}
 
 
+@app.post("/api/trade-settings")
+async def trade_settings(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        saved = engine.save_trade_settings(body if isinstance(body, dict) else {})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, **saved})
+
+
 @app.get("/api/keys")
 def keys_status() -> dict:
     return {"ok": True, **engine.keys.public(), "live_orders": engine.book.ready()}
