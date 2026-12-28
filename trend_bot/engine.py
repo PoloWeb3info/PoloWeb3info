@@ -98,7 +98,14 @@ class Engine:
         self.prepare_thread.start()
 
     def stop(self) -> None:
+        """Stop new entries, then wait for the order already being sent and its stop."""
         self.running = False
+        self.book.shutting_down = True
+        deadline = time.time() + 15
+        while self.book.order_lock.locked() and time.time() < deadline:
+            time.sleep(0.05)
+        if self.order_thread and self.order_thread.is_alive():
+            self.order_thread.join(timeout=max(0.0, deadline - time.time()))
         try:
             self.api.close()
         except Exception:

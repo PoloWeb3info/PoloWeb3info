@@ -463,7 +463,7 @@ def test_stop_and_target_rebuild_from_the_fill(tmp_path):
         def account(self):
             return {"totalWalletBalance": 100, "availableBalance": 100}
 
-        def market_order(self, symbol, side, qty, reduce_only=False):
+        def market_order(self, symbol, side, qty, reduce_only=False, client_order_id=None):
             self.amt = 0.0 if reduce_only else float(qty)
             return {"avgPrice": "99.5", "executedQty": qty}
 

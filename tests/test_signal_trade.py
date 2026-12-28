@@ -200,7 +200,7 @@ class FakeExchange:
     def account(self):
         return {"totalWalletBalance": 100, "availableBalance": 100}
 
-    def market_order(self, symbol, side, qty, reduce_only=False):
+    def market_order(self, symbol, side, qty, reduce_only=False, client_order_id=None):
         if self.fail_entry and not reduce_only:
             raise RuntimeError("429 rate limit")
         self.orders.append((side, qty, reduce_only))
@@ -275,7 +275,7 @@ def test_daily_loss_limit_stays_off(tmp_path):
 def test_ack_without_a_fill_is_queried_and_not_sent_again(tmp_path):
     client = FakeExchange()
 
-    def ack(symbol, side, qty, reduce_only=False):
+    def ack(symbol, side, qty, reduce_only=False, client_order_id=None):
         client.orders.append((side, qty, reduce_only))
         if reduce_only:
             client.amt = 0.0
