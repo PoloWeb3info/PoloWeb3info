@@ -78,6 +78,9 @@ class BinancePublic:
         self._weight_lock = threading.Lock()
         self._weight_events: list[tuple[float, int]] = []
         self.used_weight_1m = 0
+        self._clock_offset: float | None = None
+        self._clock_offset_at = 0.0
+        self._clock_live = False
         self._trade_first: dict[tuple[str, int], float] = {}
         self._trade_last: dict[str, int] = {}
         self._trade_watch: set[str] = set()
@@ -101,6 +104,26 @@ class BinancePublic:
             )
         r.raise_for_status()
         return r.json()
+
+    def clock_offset(self) -> float | None:
+        """Server clock minus Binance clock, in seconds. None until a read works."""
+        if not self._clock_live:
+            return self._clock_offset
+        now = time.time()
+        if now - self._clock_offset_at < 60:
+            return self._clock_offset
+        self._clock_offset_at = now
+        try:
+            before = time.time()
+            raw = self._get("/fapi/v1/time")
+            after = time.time()
+            server = float(raw.get("serverTime") or 0) / 1000.0
+            if server <= 0:
+                return self._clock_offset
+            self._clock_offset = (before + after) / 2.0 - server
+        except Exception:
+            return self._clock_offset
+        return self._clock_offset
 
     def _tickers(self) -> list:
         now = time.time()
