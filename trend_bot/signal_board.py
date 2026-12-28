@@ -177,10 +177,8 @@ class SignalBoard:
         except Exception:
             return {}
 
-    def add_to_state(self, state: dict, now: float | None = None) -> dict:
-        """Add the signals, the server clock, and signal coins that left the gainer/loser list."""
-        stamp = time.time() if now is None else now
-        signals = self.rows(stamp)
+    def add_missing(self, state: dict, signals: list[dict]) -> list[dict]:
+        """The listed coins, plus signal and open-trade coins that left the gainer/loser list."""
         coins = list(state.get("coins") or [])
         listed = {str(row.get("symbol") or "") for row in coins}
         wanted = [str(pos.get("symbol") or "") for pos in state.get("open") or []] + [row["symbol"] for row in signals]
@@ -197,7 +195,26 @@ class SignalBoard:
                 "signal": "",
                 "spike": None,
             })
-        return {**state, "coins": coins, "signals": signals, "now": stamp}
+        return coins
+
+    def add_to_state(self, state: dict, now: float | None = None) -> dict:
+        """Add the signals, the server clock, and signal coins that left the gainer/loser list."""
+        stamp = time.time() if now is None else now
+        signals = self.rows(stamp)
+        return {**state, "coins": self.add_missing(state, signals), "signals": signals, "now": stamp}
+
+    def last_reading(self, symbol: str, current: float, tick: str = "", now: float | None = None) -> tuple[str, str] | None:
+        """Side and analysis line of the coin's newest signal, for a coin the engine has no reading for."""
+        signals = self.for_symbol(symbol, now)
+        if not signals:
+            return None
+        last = signals[-1]
+        price = float(last.get("price") or 0)
+        change = current / price - 1.0 if price > 0 and current > 0 else 0.0
+        return last["side"], _analysis(
+            last["side"], int(signal_at(last)), price, change,
+            last.get("volume_multiple"), last.get("day_change"), tick,
+        )
 
     def add_to_chart(self, payload: dict, now: float | None = None) -> dict:
         """Draw the same signals the tabs list, one arrow each."""
@@ -206,16 +223,10 @@ class SignalBoard:
         signals = [row for row in merge(payload.get("signals") or [], self.for_symbol(symbol, stamp)) if tab_of(row, stamp)]
         out = {**payload, "signals": signals}
         out["marks"] = history_marks({"signals": signals}, payload.get("bars") or [], str(payload.get("interval") or ""))
-        if signals and not payload.get("signal"):
-            last = signals[-1]
-            price = float(last.get("price") or 0)
-            current = float(payload.get("price") or 0)
-            change = current / price - 1.0 if price > 0 and current > 0 else 0.0
-            out["signal"] = last["side"]
-            out["analysis"] = _analysis(
-                last["side"], int(signal_at(last)), price, change,
-                last.get("volume_multiple"), last.get("day_change"), payload.get("price_tick"),
-            )
+        if not payload.get("signal"):
+            known = self.last_reading(symbol, float(payload.get("price") or 0), payload.get("price_tick") or "", stamp)
+            if known:
+                out["signal"], out["analysis"] = known
         return out
 
 
