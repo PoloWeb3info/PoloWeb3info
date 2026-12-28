@@ -11,6 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
+from trend_bot.signal_trade import SignalOrders, TradeLog, skip_reason, trade_switch_on
 from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, _analysis, chart_limit, chart_marks, expected_weight, history_marks
 
 MOVERS_PER_SIDE = 50
@@ -36,7 +37,18 @@ class Engine:
         self._marks_at = 0.0
         self._chart_cache: dict[tuple[str, str], dict] = {}
         self.spike = VolumeSpike(data_dir, self.api)
+        self.switch_path = data_dir / "trade_switch.json"
+        self.trade_log = TradeLog(data_dir / "signal_trades.jsonl")
+        self.orders = SignalOrders(data_dir / "signal_orders.json", self.trade_log)
+        self.trade_armed_coins: set[str] = set()
+        self.trade_checked_at: dict[str, float] = {}
         self._connect_saved_keys()
+        try:
+            self.book.recover_unmanaged()
+        except Exception as exc:
+            self.last_error = str(exc)
+        for signal_id in list(self.orders.intents):
+            self.orders.finish(signal_id, "restart, not resent")
 
     def _connect_saved_keys(self) -> None:
         key, secret = self.keys.load()
@@ -84,7 +96,15 @@ class Engine:
                 self._run_signal()
             except Exception as exc:
                 self.last_error = str(exc)
-            time.sleep(self.scan_sec)
+            deadline = time.time() + self.scan_sec
+            while self.running and time.time() < deadline:
+                time.sleep(0.5)
+                try:
+                    with self.lock:
+                        coins = list(self.coins)
+                    self._trade_running(coins)
+                except Exception as exc:
+                    self.last_error = str(exc)
 
     def _run_signal(self) -> None:
         """One new volume-spike signal may call the entry point. Scan itself does not."""
@@ -93,6 +113,7 @@ class Engine:
         opened = {p["symbol"] for p in self.book.snapshot().get("open") or []}
         free = max(0, int(self.book.max_open) - len(opened))
         self.spike.step(coins, opened, free, self.open_from_signal)
+        self._trade_running(coins)
         self._manage_holds()
 
     def _manage_holds(self) -> None:
@@ -109,6 +130,135 @@ class Engine:
                 continue
             if trail > 0:
                 self.book.trail_stop(pos["symbol"], trail)
+
+    def trade_enabled(self) -> bool:
+        return (not DISPLAY_ONLY) and bool(SETTINGS.get("enabled")) and trade_switch_on(self.switch_path)
+
+    def _coin_history_ready(self, symbol: str, now: float) -> bool:
+        from trend_bot.volume_spike import DAY_MINUTES, closed_bars
+
+        closed = closed_bars(self.spike.history.snapshot(symbol), now)
+        forming, _updated = self.spike.feed.forming_bar(symbol)
+        if not forming or len(closed) < int(DAY_MINUTES):
+            return False
+        return int(closed[-1]["time"]) == int(forming["time"]) - 60
+
+    def _mark_existing(self, symbol: str, event: dict | None) -> None:
+        if event:
+            self.orders.remember(self.spike.state.signal_id(symbol, int(event.get("start_time") or 0), str(event.get("side") or "")))
+        replay = self.spike.history.replay(symbol, time.time(), self.spike.settings)
+        current = replay.get("current") if replay.get("ready") else None
+        if current and current.get("side"):
+            self.orders.remember(self.spike.state.signal_id(symbol, int(current.get("start_time") or 0), str(current.get("side") or "")))
+
+    def _trade_running(self, coins: list[dict]) -> None:
+        """Order only a signal that fired on the running candle after this coin was armed."""
+        from trend_bot.signal_trade import TRADE_WINDOW_SEC
+
+        now = time.time()
+        for row in coins:
+            symbol = str(row.get("symbol") or "")
+            if not symbol:
+                continue
+            if not self._coin_history_ready(symbol, now):
+                continue
+            event = self.spike.consider_running(symbol, now)
+            if symbol not in self.trade_armed_coins:
+                self._mark_existing(symbol, event)
+                self.trade_armed_coins.add(symbol)
+                self.trade_checked_at[symbol] = now
+                self.trade_log.write({"status": "armed", "symbol": symbol, "marked": bool(event)})
+                continue
+            gap = now - float(self.trade_checked_at.get(symbol) or 0)
+            self.trade_checked_at[symbol] = now
+            if not event:
+                continue
+            if gap > TRADE_WINDOW_SEC:
+                signal_id = self.spike.state.signal_id(symbol, int(event.get("start_time") or 0), str(event.get("side") or ""))
+                self.orders.remember(signal_id)
+                self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "status": "skipped", "reason": "signal missed during a gap"})
+                continue
+            self._maybe_order(symbol, event, row, now)
+
+    def _maybe_order(self, symbol: str, event: dict, row: dict, now: float) -> None:
+        side = str(event.get("side") or "")
+        signal_id = self.spike.state.signal_id(symbol, int(event.get("start_time") or 0), side)
+        forming, stream_at = self.spike.feed.forming_bar(symbol)
+        price = float((forming or {}).get("close") or row.get("price") or 0)
+        bid = ask = 0.0
+        try:
+            bid, ask = self.api.book_ticker(symbol)
+        except Exception as exc:
+            self.last_error = str(exc)
+        opened = self.book.snapshot().get("open") or []
+        held = next((pos for pos in opened if pos.get("symbol") == symbol), None)
+        slots = max(0, int(self.book.max_open) - len(opened))
+        if held and held.get("side") != side:
+            slots += 1
+        filters = None
+        try:
+            filters = self.book.client.known_filters(symbol) if self.book.client else None
+            if not filters and self.book.client:
+                filters = self.book.client.filters(symbol)
+        except Exception:
+            filters = None
+        min_reason = ""
+        if not filters:
+            min_reason = "exchange filters unavailable"
+        else:
+            from trend_bot.orders import minimum_order_reason
+
+            min_reason = minimum_order_reason(price, float(filters["step"]), float(filters["min_qty"]), float(filters["min_notional"]))
+        reason = skip_reason(
+            switch_on=self.trade_enabled(),
+            started_at=float(self.spike.started_at),
+            trigger_time=float(event.get("trigger_time") or 0),
+            now=now,
+            signal_price=float(event.get("price") or 0),
+            last_price=price,
+            bid=bid,
+            ask=ask,
+            stream_age=now - float(stream_at or 0),
+            paused=paused(),
+            slots=slots,
+            min_reason=min_reason,
+        )
+        if reason:
+            self.orders.remember(signal_id)
+            self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "side": side, "status": "skipped", "reason": reason, "price": event.get("price")})
+            return
+        if not self.orders.claim(signal_id):
+            self.trade_log.write({"signal_id": signal_id, "status": "duplicate"})
+            return
+        if held and held.get("side") != side:
+            closed = self.book.close_symbol(symbol, "OPPOSITE")
+            self.book.sync()
+            still = [pos for pos in self.book.client.positions() if pos.get("symbol") == symbol] if self.book.client else []
+            if still:
+                self.orders.finish(signal_id, "flip close not confirmed")
+                self.trade_log.write({"signal_id": signal_id, "status": "flip close not confirmed"})
+                return
+            self.trade_log.write({"signal_id": signal_id, "status": "closed opposite", "closed": bool(closed)})
+        elif held:
+            self.orders.finish(signal_id, "already open")
+            return
+        trade = self.open_from_signal(symbol, side, float(event.get("price") or 0), 0.0, 0.0)
+        if not trade:
+            self.orders.finish(signal_id, self.book.last_error or "order failed")
+            return
+        self.orders.finish(signal_id, "opened")
+        self.trade_log.write({
+            "signal_id": signal_id,
+            "symbol": symbol,
+            "side": side,
+            "status": "opened",
+            "signal_price": event.get("price"),
+            "trigger_time": event.get("trigger_time"),
+            "fill": trade.get("entry"),
+            "stop": trade.get("stop"),
+            "take": trade.get("take"),
+            "qty": trade.get("qty"),
+        })
 
     def open_from_signal(self, coin: str, side: str, entry: float, stop: float, take: float) -> dict | None:
         """One entry point. The volume-spike runner calls this once per new signal."""
@@ -374,8 +524,12 @@ class Engine:
             "error": pause_message() or err,
             "binance_pause": pause_message(),
             "coins": coins,
-            "signal_enabled": bool(SETTINGS.get("enabled")) and not DISPLAY_ONLY,
-            "signal_display_only": DISPLAY_ONLY,
+            "signal_enabled": self.trade_enabled(),
+            "signal_display_only": not self.trade_enabled(),
+            "trade_switch": trade_switch_on(self.switch_path),
+            "stop_usd": 0.20,
+            "take_usd": 0.60,
+            "daily_loss_limit": bool(self.book.daily_loss_limit),
             "signal_window_minutes": int(SETTINGS.get("window_minutes") or 15),
             "signal_weight": expected_weight(len(coins) or 100),
             "signal_seeded": self.spike.seeded_count(),

@@ -327,6 +327,10 @@ class BinancePublic:
             self._trade_first.setdefault(key, price)
         return price
 
+    def book_ticker(self, symbol: str) -> tuple[float, float]:
+        row = self._get("/fapi/v1/ticker/bookTicker", {"symbol": symbol})
+        return float(row.get("bidPrice") or 0), float(row.get("askPrice") or 0)
+
     def last_price(self, symbol: str) -> float:
         row = self._get("/fapi/v1/ticker/price", {"symbol": symbol})
         return float(row["price"])

@@ -23,6 +23,9 @@ class ProtectClient:
     def set_leverage(self, symbol, leverage):
         return None
 
+    def symbol_risk(self, symbol):
+        return {"marginType": "isolated", "leverage": "10"}
+
     def positions(self):
         if abs(self.amt) <= 0:
             return []

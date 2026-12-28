@@ -55,14 +55,13 @@ STREAM_INTERVAL = "1m"
 STREAM_URL = "wss://fstream.binance.com/market/stream"
 STREAM_CHUNK = 40
 
-# Orders from this signal stay off until the user says yes after the backtest.
-# DISPLAY_ONLY keeps calculation and the page on, and blocks every entry.
-DISPLAY_ONLY = True
+# The master switch file turns orders on. Missing or unreadable means off.
+# DISPLAY_ONLY stays False so that file is the one switch.
+DISPLAY_ONLY = False
 
-# PLACEHOLDER values. The backtest supplies the final numbers.
-# ENABLED is the one switch that turns trading on. It stays off until that decision.
+# ENABLED must be True for the master switch to be able to order.
 SETTINGS = {
-    "enabled": False,
+    "enabled": True,
     "window_minutes": 15,
     "day_minutes": 1440,
     "volume_multiple": 2.0,
@@ -195,6 +194,80 @@ def evaluate(bars: list[dict], now: float, settings: dict | None = None, ticker_
         "day_change": day_change,
         "signal": "",
         "candle_time": int(closed[-1]["time"]),
+        "close": last_close,
+        "status": "",
+        "rising": minutes_above,
+        "start_time": 0,
+        "end_time": 0,
+        "note": "",
+    }
+
+
+def evaluate_running(closed: list[dict], forming: dict, now: float, settings: dict | None = None) -> dict:
+    """Metrics for the running 1m candle. The 15m window includes that candle."""
+    cfg = settings or SETTINGS
+    window = int(cfg["window_minutes"])
+    day = int(cfg.get("day_minutes") or DAY_MINUTES)
+    if not forming or window <= 0 or day <= window:
+        return _blank("missing")
+    try:
+        form_time = int(forming["time"])
+    except (KeyError, TypeError, ValueError):
+        return _blank("missing")
+    if form_time + BAR_SEC <= now:
+        return _blank("waiting")
+    history = [bar for bar in closed if int(bar["time"]) < form_time]
+    if len(history) < day or int(history[-1]["time"]) != form_time - BAR_SEC:
+        return _blank("missing")
+    bars = history + [forming]
+    if len(bars) < window + 1:
+        return _blank("missing")
+    recent_window = bars[-(window + 1) :]
+    for prev, cur in zip(recent_window, recent_window[1:]):
+        if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
+            return _blank("missing")
+    try:
+        recent = bars[-window:]
+        volume = sum(float(bar["quote_volume"]) for bar in recent)
+        prior_close = float(bars[-(window + 1)]["close"])
+        last_close = float(forming["close"])
+        last_quote = float(forming["quote_volume"])
+        day_quote = sum(float(bar["quote_volume"]) for bar in bars[-day:])
+    except (KeyError, TypeError, ValueError):
+        return _blank("missing")
+    base_minutes = day - window
+    prior = day_quote - volume
+    if prior <= 0 or prior_close <= 0 or last_close <= 0 or base_minutes <= 0:
+        return _blank("missing")
+    base = prior / base_minutes
+    if base <= 0:
+        return _blank("missing")
+    day_change = None
+    if len(bars) > day:
+        earlier = bars[-(day + 1)]
+        try:
+            earlier_close = float(earlier["close"])
+        except (KeyError, TypeError, ValueError):
+            earlier_close = 0.0
+        if earlier_close > 0 and form_time - int(earlier["time"]) == day * BAR_SEC:
+            day_change = last_close / earlier_close - 1.0
+    burst = float(cfg["burst_multiple"])
+    minutes_above = 0
+    for bar in reversed(bars):
+        if float(bar["quote_volume"]) + 1e-12 >= burst * base:
+            minutes_above += 1
+        else:
+            break
+    return {
+        "ready": True,
+        "reason": "",
+        "volume_multiple": volume / (base * window),
+        "minute_multiple": last_quote / base,
+        "base": base,
+        "move": last_close / prior_close - 1.0,
+        "day_change": day_change,
+        "signal": "",
+        "candle_time": form_time,
         "close": last_close,
         "status": "",
         "rising": minutes_above,
@@ -649,6 +722,8 @@ class CandleFeed:
         self.cache_path = cache_path
         self.lock = threading.Lock()
         self.bars: dict[str, list[dict]] = {}
+        self.forming: dict[str, dict] = {}
+        self.forming_at: dict[str, float] = {}
         self.seeded: set[str] = set()
         self.stream_updates = 0
         self.fallback_updates = 0
@@ -784,6 +859,18 @@ class CandleFeed:
         with self.lock:
             return list(self.bars.get(symbol) or [])
 
+    def forming_bar(self, symbol: str) -> tuple[dict | None, float]:
+        symbol = str(symbol).upper()
+        with self.lock:
+            bar = self.forming.get(symbol)
+            return (dict(bar) if bar else None), float(self.forming_at.get(symbol) or 0)
+
+    def note_forming(self, symbol: str, bar: dict, now: float | None = None) -> None:
+        symbol = str(symbol).upper()
+        with self.lock:
+            self.forming[symbol] = dict(bar)
+            self.forming_at[symbol] = time.time() if now is None else float(now)
+
     def note_closed(self, symbol: str, bar: dict) -> None:
         symbol = str(symbol).upper()
         with self.lock:
@@ -791,6 +878,8 @@ class CandleFeed:
             rows.append(bar)
             rows.sort(key=lambda row: int(row["time"]))
             self.bars[symbol] = rows[-SEED_LIMIT:]
+            self.forming.pop(symbol, None)
+            self.forming_at.pop(symbol, None)
             self.seeded.add(symbol)
             self.stream_updates += 1
             close_at = int(bar["time"]) + BAR_SEC
@@ -851,8 +940,6 @@ class CandleFeed:
         if not isinstance(row, dict):
             return
         kline = row.get("k") if isinstance(row.get("k"), dict) else row
-        if not kline.get("x"):
-            return
         symbol = str(row.get("s") or kline.get("s") or "").upper()
         try:
             bar = {
@@ -866,8 +953,12 @@ class CandleFeed:
             }
         except (KeyError, TypeError, ValueError):
             return
-        if symbol:
-            self.note_closed(symbol, bar)
+        if not symbol:
+            return
+        if not kline.get("x"):
+            self.note_forming(symbol, bar)
+            return
+        self.note_closed(symbol, bar)
 
 
 class SignalHistory:
@@ -1056,6 +1147,7 @@ class VolumeSpike:
         self.runs: dict[str, dict] = {}
         self.events: dict[str, list] = {}
         self.last_seed_weight = 0
+        self.live_events: dict[str, list[dict]] = {}
         self._load_runs()
 
     def stop(self) -> None:
@@ -1089,7 +1181,78 @@ class VolumeSpike:
     def chart_history(self, symbol: str, now: float | None = None) -> dict:
         stamp = time.time() if now is None else now
         self.history.ensure(symbol, self.feed.snapshot(symbol), stamp)
-        return self.history.replay(symbol, stamp, self.settings)
+        return self.with_live(symbol, self.history.replay(symbol, stamp, self.settings))
+
+    def with_live(self, symbol: str, replay: dict) -> dict:
+        """Put the running-candle signal on the same replay the chart and the order use."""
+        live = list(self.live_events.get(symbol) or [])
+        if not live or not replay.get("ready"):
+            return replay
+        merged = dict(replay)
+        signals = list(replay.get("signals") or [])
+        known = {(int(row.get("start_time") or 0), str(row.get("side") or "")) for row in signals}
+        for event in live:
+            key = (int(event.get("start_time") or 0), str(event.get("side") or ""))
+            if key in known:
+                for row in signals:
+                    if (int(row.get("start_time") or 0), str(row.get("side") or "")) == key:
+                        row["price"] = event.get("price")
+                        row["trigger_time"] = event.get("trigger_time")
+                continue
+            signals.append({
+                "side": event.get("side") or "",
+                "start_time": int(event.get("start_time") or 0),
+                "price": event.get("price"),
+                "flip": bool(event.get("flip")),
+                "volume_multiple": event.get("volume_multiple"),
+                "move": event.get("move"),
+                "day_change": event.get("day_change"),
+                "trigger_time": event.get("trigger_time"),
+            })
+            known.add(key)
+        signals.sort(key=lambda row: int(row.get("start_time") or 0))
+        merged["signals"] = signals
+        last = live[-1]
+        merged["current"] = {
+            "side": last.get("side"),
+            "start_time": int(last.get("start_time") or 0),
+            "price": last.get("price"),
+            "flip": bool(last.get("flip")),
+            "volume_multiple": last.get("volume_multiple"),
+            "move": last.get("move"),
+            "day_change": last.get("day_change"),
+            "trigger_time": last.get("trigger_time"),
+            "status": "current",
+        }
+        return merged
+
+    def consider_running(self, symbol: str, now: float | None = None) -> dict | None:
+        """Fire once when the running candle first completes the 15m rule."""
+        stamp = time.time() if now is None else now
+        symbol = str(symbol).upper()
+        forming, updated = self.feed.forming_bar(symbol)
+        if not forming:
+            return None
+        closed = closed_bars(self.history.snapshot(symbol), stamp)
+        point = evaluate_running(closed, forming, stamp, self.settings)
+        if not point.get("ready"):
+            return None
+        prefix = closed + [forming]
+        replay = self.history.replay(symbol, stamp, self.settings)
+        current = (replay.get("current") if replay.get("ready") else None)
+        live = self.live_events.get(symbol) or []
+        if live:
+            current = live[-1]
+        current, event = apply_pass(current, point, prefix, self.settings)
+        if not event:
+            return None
+        event = dict(event)
+        event["trigger_time"] = stamp
+        event["stream_at"] = updated
+        event["price"] = float(point.get("close") or 0)
+        event["start_time"] = int(forming["time"])
+        self.live_events.setdefault(symbol, []).append(event)
+        return event
 
     def seeded_count(self) -> int:
         with self.feed.lock:
@@ -1133,6 +1296,8 @@ class VolumeSpike:
             hist_closed = closed_bars(self.history.snapshot(symbol), stamp)
             have_history = len(hist_closed) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
             replay = self.history.replay(symbol, stamp, self.settings) if have_history else {"ready": False}
+            if replay.get("ready"):
+                replay = self.with_live(symbol, replay)
             reading = reading_from_replay(replay, prices.get(symbol, 0.0), late)
             reading["first_seen"] = int(reading["start_time"]) if reading.get("signal") else 0
             reading["signal_time"] = int(reading["start_time"]) if reading.get("signal") else 0
@@ -1180,15 +1345,7 @@ class VolumeSpike:
             sid = self.state.signal_id(symbol, int(reading["candle_time"]), side)
             self.state.seen.add(sid)
             self.state.disarmed.add(symbol)
-            if DISPLAY_ONLY or not self.settings.get("enabled"):
-                continue
-            if slots <= 0:
-                continue
-            price = float(reading["close"])
-            stop, take = levels(side, price, self.settings)
-            trade = open_trade(symbol, side, price, stop, take)
-            if trade:
-                slots -= 1
-                opened.append(trade)
+            # Closed-candle replay never opens a trade. Only a running-candle trigger may.
+            continue
         self.state.save()
         return opened
