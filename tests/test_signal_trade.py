@@ -303,6 +303,7 @@ def test_opposite_signal_closes_then_opens_the_other_side(tmp_path):
     engine.coins = [{"symbol": "BTCUSDT", "price": 100.0, "quote_volume": 50_000_000}]
     engine.api.book_ticker = lambda symbol: (99.99, 100.01)
     engine.switch_path.write_text('{"enabled": true}')
+    engine.sides_path.write_text('{"buy": true, "sell": true}')
     engine.spike.feed.connected = True
     engine.spike.feed.last_message_at = time.time()
     opened = engine.book.open_signal("BTCUSDT", "LONG", 100.0, 0, 0, 50_000_000)
@@ -320,6 +321,64 @@ def test_opposite_signal_closes_then_opens_the_other_side(tmp_path):
     sides = [pos["side"] for pos in engine.book.snapshot()["open"]]
     assert sides == ["SHORT"]
     assert any(order[2] is True for order in client.orders)
+
+
+def _armed_engine(tmp_path, sides=None):
+    from trend_bot.engine import Engine
+
+    engine = Engine(tmp_path)
+    client = FakeExchange()
+    engine.book.client = client
+    engine.book.wallet = 100
+    engine.book.available = 100
+    engine.coins = [{"symbol": "BTCUSDT", "price": 100.0, "quote_volume": 50_000_000}]
+    engine.api.book_ticker = lambda symbol: (99.99, 100.01)
+    engine.switch_path.write_text('{"enabled": true}')
+    if sides is not None:
+        engine.sides_path.write_text(sides)
+    engine.spike.feed.connected = True
+    engine.spike.feed.last_beat_at = time.time()
+    engine.spike.feed.last_message_at = time.time()
+    engine.trade_armed_coins.add("BTCUSDT")
+    engine.trade_checked_at["BTCUSDT"] = time.time()
+    engine.spike.started_at = time.time() - 30
+    engine.spike.feed.note_forming("BTCUSDT", {"time": int(time.time()) // 60 * 60, "close": 100.0, "quote_volume": 1}, time.time())
+    return engine, client
+
+
+def test_missing_side_setting_blocks_a_sell_and_still_allows_a_buy(tmp_path):
+    engine, client = _armed_engine(tmp_path)
+    now = time.time()
+    engine._maybe_order(
+        "BTCUSDT",
+        {"side": "SHORT", "start_time": int(now), "price": 100.0, "trigger_time": now},
+        engine.coins[0],
+        now,
+    )
+    assert engine.book.snapshot().get("open") == []
+    assert client.orders == []
+    engine._maybe_order(
+        "BTCUSDT",
+        {"side": "LONG", "start_time": int(now) + 1, "price": 100.0, "trigger_time": now},
+        engine.coins[0],
+        now,
+    )
+    sides = [pos["side"] for pos in engine.book.snapshot()["open"]]
+    assert sides == ["LONG"]
+    engine.spike.stop()
+
+
+def test_sell_signal_seen_while_sell_is_off_is_not_traded_after_sell_turns_on(tmp_path):
+    engine, client = _armed_engine(tmp_path, '{"buy": true, "sell": false}')
+    now = time.time()
+    event = {"side": "SHORT", "start_time": int(now), "price": 100.0, "trigger_time": now}
+    engine._maybe_order("BTCUSDT", event, engine.coins[0], now)
+    assert client.orders == []
+    engine.sides_path.write_text('{"buy": true, "sell": true}')
+    engine._maybe_order("BTCUSDT", event, engine.coins[0], time.time())
+    assert engine.book.snapshot().get("open") == []
+    assert client.orders == []
+    engine.spike.stop()
 
 
 def test_flip_is_allowed_when_eight_trades_are_open(tmp_path):
