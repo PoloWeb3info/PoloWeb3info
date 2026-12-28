@@ -129,8 +129,9 @@ class BinanceSigned:
             else:
                 self._algo_cache.clear()
 
-    def set_leverage(self, symbol: str, leverage: int) -> None:
-        self._request("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(leverage)})
+    def set_leverage(self, symbol: str, leverage: int) -> dict:
+        reply = self._request("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(leverage)})
+        return reply if isinstance(reply, dict) else {}
 
     def set_isolated(self, symbol: str) -> None:
         try:
@@ -328,6 +329,7 @@ class LiveBook:
         self.risk_pct = risk_pct
         self.leverage = leverage
         self.margin_usdt = margin_usdt
+        self._lev_cap: dict[str, tuple[int, float]] = {}
         self.max_open = max_open
         self.daily_loss_limit = False
         self.exits_path = path.parent / "trade_exits.json"
@@ -462,7 +464,12 @@ class LiveBook:
                 notional = abs(float(row.get("notional") or 0))
                 if notional <= 0 and pos["mark"]:
                     notional = abs(amt) * float(pos["mark"])
-                pos["margin"] = (notional / lev) if lev else float(pos.get("margin") or self.margin_usdt)
+                if int(lev) == 5:
+                    pos["margin"] = 6.0
+                elif int(lev) == 10:
+                    pos["margin"] = 3.0
+                else:
+                    pos["margin"] = (notional / lev) if lev else float(pos.get("margin") or self.margin_usdt)
                 still.append(pos)
             self.state["open"] = still
             self.state["closed"] = self.state["closed"][-400:]
@@ -559,6 +566,74 @@ class LiveBook:
             self._sending.discard(str(coin or "").upper())
             self.order_lock.release()
 
+    def _clear_leverage_refusal(self, exc: Exception) -> int | None:
+        """The refused leverage cap, only when Binance clearly named a leverage limit."""
+        text = str(exc).lower()
+        if any(word in text for word in ("timeout", "timed out", "429", "418", "rate limit", "-1003", "banned")):
+            return None
+        if "cannot exceed" not in text and "max leverage" not in text and "not valid" not in text and "restricted from using leverage" not in text:
+            return None
+        digits = ""
+        for ch in text:
+            if ch.isdigit():
+                digits += ch
+            elif digits:
+                break
+        return int(digits) if digits else 0
+
+    def _choose_leverage(self, symbol: str) -> tuple[int, float] | None:
+        """Try 10x. Fall back to 5x only after a clear leverage refusal. Confirm the reply."""
+        remembered = self._lev_cap.get(symbol)
+        if remembered and remembered[1] > time.time() and remembered[0] < 10:
+            return self._confirm_leverage(symbol, remembered[0])
+        try:
+            self.client.set_isolated(symbol)
+            reply = self.client.set_leverage(symbol, 10)
+        except Exception as exc:
+            cap = self._clear_leverage_refusal(exc)
+            if cap is None:
+                self.last_error = f"{symbol}: {exc}"
+                return None
+            if cap and cap < 5:
+                self.last_error = f"{symbol}: max leverage {cap}x"
+                return None
+            self._lev_cap[symbol] = (5, time.time() + 30 * 60)
+            return self._confirm_leverage(symbol, 5)
+        got = int(float((reply or {}).get("leverage") or 0))
+        if got and got != 10:
+            self.last_error = f"{symbol}: max leverage {got}x"
+            return None
+        if not got:
+            risk = self.client.symbol_risk(symbol) if hasattr(self.client, "symbol_risk") else {}
+            got = int(float(risk.get("leverage") or 0))
+        if got != 10:
+            self.last_error = f"{symbol}: isolated margin and 10x were not confirmed"
+            return None
+        self._lev_cap.pop(symbol, None)
+        return 10, 3.0
+
+    def _confirm_leverage(self, symbol: str, leverage: int) -> tuple[int, float] | None:
+        try:
+            self.client.set_isolated(symbol)
+            reply = self.client.set_leverage(symbol, leverage)
+        except Exception as exc:
+            cap = self._clear_leverage_refusal(exc)
+            if cap is None:
+                self.last_error = f"{symbol}: {exc}"
+                return None
+            shown = cap or leverage
+            self.last_error = f"{symbol}: max leverage {shown}x"
+            return None
+        got = int(float((reply or {}).get("leverage") or 0))
+        if not got:
+            risk = self.client.symbol_risk(symbol) if hasattr(self.client, "symbol_risk") else {}
+            got = int(float(risk.get("leverage") or 0))
+        if got != leverage:
+            self.last_error = f"{symbol}: max leverage {got or leverage}x"
+            return None
+        margin = 6.0 if leverage == 5 else 3.0
+        return leverage, margin
+
     def _open_signal(self, coin: str, side: str, entry: float, stop: float, take: float, quote_volume: float) -> dict | None:
         symbol = str(coin or "").upper()
         side = str(side or "").upper()
@@ -647,17 +722,20 @@ class LiveBook:
         if blocked:
             self.last_error = blocked
             return None
-        margin_needed = self.margin_usdt
+        chosen = self._choose_leverage(symbol)
+        if not chosen:
+            return None
+        trade_lev, margin_needed = chosen
+        self._trade_leverage = trade_lev
+        if self.available < margin_needed:
+            self.last_error = f"Available balance below ${margin_needed:.2f} margin"
+            return None
         try:
-            ready = getattr(self, "prepared", set())
-            if symbol not in ready:
-                self.client.set_isolated(symbol)
-                self.client.set_leverage(symbol, int(self.leverage))
             risk = self.client.symbol_risk(symbol) if hasattr(self.client, "symbol_risk") else {}
             margin = str(risk.get("marginType") or "").lower()
             leverage = int(float(risk.get("leverage") or 0))
-            if margin != "isolated" or leverage != int(self.leverage):
-                self.last_error = f"{symbol}: isolated margin and {int(self.leverage)}x were not confirmed"
+            if margin != "isolated" or leverage != int(trade_lev):
+                self.last_error = f"{symbol}: isolated margin and {int(trade_lev)}x were not confirmed"
                 return None
             opened_ms = int(time.time() * 1000) - 5_000
             client_id = self._new_client_id()
@@ -1109,7 +1187,10 @@ class LiveBook:
                     self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
             except Exception as exc:
                 self.last_error = f"{symbol}: target missing after adopt ({exc})"
-        pos = self._open_record(symbol, side, entry, stop_s, take_s, _floor_step(qty, filters["step"]), self.margin_usdt, abs(entry - float(stop_s)) * qty)
+        lev = float(row.get("leverage") or self.leverage or 10)
+        margin = 6.0 if int(lev) == 5 else float(self.margin_usdt)
+        self._trade_leverage = lev
+        pos = self._open_record(symbol, side, entry, stop_s, take_s, _floor_step(qty, filters["step"]), margin, abs(entry - float(stop_s)) * qty)
         pending = (self.state.get("pending_entries") or {}).get(symbol) or {}
         opened = self._opening_order(symbol)
         if pending.get("id"):
@@ -1294,7 +1375,7 @@ class LiveBook:
             "take": float(take_s),
             "qty": float(qty_s),
             "margin": round(margin_needed, 4),
-            "leverage": self.leverage,
+            "leverage": float(getattr(self, "_trade_leverage", self.leverage) or self.leverage),
             "risk_usdt": risk_usdt,
             "opened_at": int(time.time()),
             "mark": fill_px,

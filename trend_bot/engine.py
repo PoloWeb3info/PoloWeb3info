@@ -296,15 +296,12 @@ class Engine:
             if not symbol or symbol in self.prepared or symbol in self.prepare_skip:
                 continue
             try:
-                self.book.client.set_isolated(symbol)
-                self.book.client.set_leverage(symbol, int(self.book.leverage))
-                risk = self.book.client.symbol_risk(symbol)
-                margin = str(risk.get("marginType") or "").lower()
-                leverage = int(float(risk.get("leverage") or 0))
-                if margin == "isolated" and leverage == int(self.book.leverage):
+                chosen = self.book._choose_leverage(symbol)
+                if chosen:
                     self.prepared.add(symbol)
                 else:
                     self.prepare_skip.add(symbol)
+                    self.last_error = self.book.last_error
             except Exception as exc:
                 self.prepare_skip.add(symbol)
                 self.last_error = f"{symbol}: {exc}"
@@ -524,6 +521,9 @@ class Engine:
         with self.lock:
             listed = any(str(item.get("symbol") or "") == symbol for item in self.coins)
         if not listed and not held:
+            # A coin can leave the list for one scan. Keep the signal while it is still inside the 5-second window.
+            if now - float(event.get("trigger_time") or 0) <= TRADE_WINDOW_SEC:
+                return
             self.orders.remember(signal_id)
             self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "side": side, "status": "skipped", "reason": "coin left the list", "price": event.get("price")})
             return

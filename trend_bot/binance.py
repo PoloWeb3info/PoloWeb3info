@@ -278,6 +278,18 @@ class BinancePublic:
             )
         gainers = sorted((r for r in pool if r["change_pct"] is not None and r["change_pct"] > 0), key=lambda x: x["change_pct"], reverse=True)[:n]
         losers = sorted((r for r in pool if r["change_pct"] is not None and r["change_pct"] < 0), key=lambda x: x["change_pct"])[:n]
+        # A coin inside the signal range stays tradeable even when its rank is past the top 50.
+        seen = {row["symbol"] for row in gainers + losers}
+        for row in pool:
+            change = row["change_pct"]
+            if row["symbol"] in seen or change is None:
+                continue
+            if 2.0 <= change <= 10.0 or -10.0 <= change <= -2.0:
+                if change > 0:
+                    gainers.append(row)
+                else:
+                    losers.append(row)
+                seen.add(row["symbol"])
         # A real 0.00% print is neither a gainer nor a loser. Dropping it removes the coin from the trading scan.
         flat = [r for r in pool if r["change_pct"] == 0]
         missing = [r for r in pool if r["change_pct"] is None]
