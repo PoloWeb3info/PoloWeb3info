@@ -119,6 +119,7 @@ class Engine:
         self.prepare_thread.start()
         self.api._clock_live = True
         self.api.clock_offset()
+        self.api.start_ticker_stream()
 
     def stop(self) -> None:
         """Stop new entries, then wait for the order already being sent and its stop."""
