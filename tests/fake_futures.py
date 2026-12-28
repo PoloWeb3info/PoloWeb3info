@@ -128,7 +128,7 @@ class FakeFutures:
         row = {
             "orderId": order_id, "clientOrderId": q.get("newClientOrderId") or f"auto-{order_id}", "symbol": symbol,
             "side": q["side"], "avgPrice": f"{price:.10f}", "executedQty": str(qty), "cumQuote": str(qty * price),
-            "status": "FILLED" if part == 1.0 else "EXPIRED",
+            "status": "FILLED" if part == 1.0 else "EXPIRED", "reduceOnly": q.get("reduceOnly") == "true",
         }
         self.orders[order_id] = row
         return row

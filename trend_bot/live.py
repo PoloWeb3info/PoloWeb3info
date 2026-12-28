@@ -365,12 +365,17 @@ class LiveBook:
                 if unmanaged:
                     self._adopt_unmanaged(live_rows, unmanaged)
             with self.lock:
+                still = []
                 for pos in self.state["open"]:
                     row = live_rows.get(pos["symbol"])
+                    if row and not self._still_same_trade(pos, row):
+                        continue
+                    still.append(pos)
                     if not row:
                         continue
                     pos["mark"] = float(row.get("markPrice") or pos.get("mark") or pos["entry"])
                     pos["qty"] = abs(float(row.get("positionAmt") or 0))
+                self.state["open"] = still
                 self.save()
             self._repair_protections()
             return
@@ -389,20 +394,14 @@ class LiveBook:
                     self._remember_closed(still_closed)
                     continue
                 amt = float(row.get("positionAmt") or 0)
-                side_now = "LONG" if amt > 0 else "SHORT"
-                qty_now = abs(amt)
-                saved_qty = abs(float(pos.get("qty") or 0))
-                if pos.get("side") != side_now or (saved_qty > 0 and abs(qty_now - saved_qty) > max(saved_qty * 0.02, 1e-8)):
-                    if self._ours(pos["symbol"], row):
-                        pos["side"] = side_now
-                    else:
-                        self.last_error = f"{pos['symbol']}: saved trade no longer matches the exchange position, left alone"
-                        continue
+                if not self._still_same_trade(pos, row):
+                    self.last_error = f"{pos['symbol']}: saved trade no longer matches the exchange position, left alone"
+                    continue
                 exchange_entry = float(row.get("entryPrice") or 0)
                 if exchange_entry > 0:
                     pos["entry"] = exchange_entry
                 pos["mark"] = float(row.get("markPrice") or pos["entry"])
-                pos["qty"] = qty_now
+                pos["qty"] = abs(amt)
                 pos["unrealized"] = float(row.get("unRealizedProfit") or 0)
                 lev = float(row.get("leverage") or pos.get("leverage") or self.leverage or 10)
                 pos["leverage"] = lev
@@ -482,7 +481,7 @@ class LiveBook:
                 return False
             for pos in opened:
                 row = live_rows.get(pos["symbol"])
-                if not row:
+                if not row or not self._still_same_trade(pos, row):
                     return False
                 exchange_entry = float(row.get("entryPrice") or 0)
                 if exchange_entry > 0:
@@ -932,6 +931,30 @@ class LiveBook:
             return False
         return abs(filled - qty) <= max(qty * 0.02, 1e-8)
 
+    def _same_size(self, pos: dict, row: dict) -> bool:
+        amt = float(row.get("positionAmt") or 0)
+        saved = abs(float(pos.get("qty") or 0))
+        side = "LONG" if amt > 0 else "SHORT"
+        return pos.get("side") == side and (saved <= 0 or abs(abs(amt) - saved) <= max(saved * 0.02, 1e-8))
+
+    def _still_same_trade(self, pos: dict, row: dict) -> bool:
+        """The rest of a part-closed bot trade is still the same trade. A new hand trade is not."""
+        if self._same_size(pos, row):
+            return True
+        amt = float(row.get("positionAmt") or 0)
+        saved = abs(float(pos.get("qty") or 0))
+        side = "LONG" if amt > 0 else "SHORT"
+        if pos.get("side") != side or abs(amt) <= 0:
+            return False
+        if abs(amt) > saved:
+            return self._ours(pos["symbol"], row)
+        order = self._opening_order(pos["symbol"])
+        if not isinstance(order, dict):
+            return bool(str(pos.get("client_order_id") or "").startswith("tb"))
+        if str(order.get("side") or "") != ("BUY" if amt > 0 else "SELL"):
+            return False
+        return str(order.get("clientOrderId") or "").startswith("tb")
+
     def _opening_order(self, symbol: str) -> dict | None:
         reader = getattr(self.client, "all_orders", None)
         if not reader:
@@ -1131,7 +1154,7 @@ class LiveBook:
                 continue
             if filled > 0:
                 continue
-            if isinstance(order, dict) and status in {"EXPIRED", "CANCELED", "REJECTED"} and filled <= 0:
+            if isinstance(order, dict) and (status in {"CANCELED", "REJECTED"} or status.startswith("EXPIRED")) and filled <= 0:
                 self._clear_pending(symbol)
                 continue
             missing_at = float((row or {}).get("missing_at") or 0)
