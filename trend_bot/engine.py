@@ -197,22 +197,29 @@ class Engine:
             self._feed_was_connected = False
 
     def _history_complete(self, symbol: str) -> bool:
-        """History is complete only when the closed candles are continuous up to the running candle."""
-        from trend_bot.volume_spike import BAR_SEC, DAY_MINUTES, closed_bars
+        """True when the closed candles are continuous up to the running candle."""
+        from trend_bot.volume_spike import BAR_SEC, DAY_MINUTES
 
         now = time.time()
-        closed = closed_bars(self.spike.history.snapshot(symbol), now)
+        rows = self.spike.history.snapshot(symbol)
+        while rows and int(rows[-1]["time"]) + BAR_SEC > now:
+            rows.pop()
+        if len(rows) < int(DAY_MINUTES):
+            return False
+        last = int(rows[-1]["time"])
+        # Sorted unique minutes: the span shows a gap without walking every candle.
+        if last - int(rows[0]["time"]) != BAR_SEC * (len(rows) - 1):
+            return False
         forming, _updated = self.spike.feed.forming_bar(symbol)
-        if len(closed) < int(DAY_MINUTES):
-            return False
-        if forming and int(closed[-1]["time"]) != int(forming["time"]) - BAR_SEC:
-            return False
-        if not forming and int(closed[-1]["time"]) + BAR_SEC < int(now) - 2 * BAR_SEC:
-            return False
-        for prev, cur in zip(closed, closed[1:]):
-            if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
-                return False
-        return True
+        if not forming:
+            return last + BAR_SEC >= int(now) - 2 * BAR_SEC
+        behind = int(forming["time"]) - last
+        if behind == 2 * BAR_SEC:
+            # The socket is one candle ahead of the check. Keep an already armed coin armed.
+            closed = self.spike.feed.snapshot(symbol)
+            if closed and int(closed[-1]["time"]) == last + BAR_SEC:
+                return symbol in self._message_armed
+        return behind == BAR_SEC
 
     def _unarm(self, symbol: str) -> None:
         with self.trade_lock:
@@ -226,6 +233,11 @@ class Engine:
             self._unarm(symbol)
             return
         if symbol not in self._pending_first and symbol in self._message_armed:
+            return
+        # Replay before arming. Without it an old signal can look new.
+        self.spike.history.replay(symbol, time.time(), self.spike.settings)
+        if not self.spike.history.walk.get(symbol):
+            self._unarm(symbol)
             return
         self._pending_first.discard(symbol)
         event = self.spike.consider_running(symbol)
