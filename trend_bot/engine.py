@@ -12,7 +12,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
-from trend_bot.signal_trade import SignalOrders, TradeLog, skip_reason, trade_switch_on
+from trend_bot.signal_trade import SignalOrders, TradeLog, side_trade_on, skip_reason, trade_switch_on
 from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, _analysis, chart_limit, chart_marks, expected_weight, history_marks
 
 MOVERS_PER_SIDE = 50
@@ -39,6 +39,7 @@ class Engine:
         self._chart_cache: dict[tuple[str, str], dict] = {}
         self.spike = VolumeSpike(data_dir, self.api)
         self.switch_path = data_dir / "trade_switch.json"
+        self.sides_path = data_dir / "trade_sides.json"
         self.trade_log = TradeLog(data_dir / "signal_trades.jsonl")
         self.orders = SignalOrders(data_dir / "signal_orders.json", self.trade_log)
         self.trade_armed_coins: set[str] = set()
@@ -348,6 +349,8 @@ class Engine:
         )
         if not self.spike.stream_healthy():
             reason = reason or "stream disconnected"
+        if not side_trade_on(self.sides_path, side):
+            reason = reason or ("SELL trades off" if side == "SHORT" else "BUY trades off")
         if reason:
             self.orders.remember(signal_id)
             self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "side": side, "status": "skipped", "reason": reason, "price": event.get("price")})
@@ -389,6 +392,9 @@ class Engine:
         """One entry point. The volume-spike runner calls this once per new signal."""
         volume = 0.0
         symbol = str(coin or "").upper()
+        if not side_trade_on(self.sides_path, side):
+            self.last_error = f"{symbol}: {'SELL' if side == 'SHORT' else 'BUY'} trades off"
+            return None
         with self.lock:
             row = next((item for item in self.coins if item.get("symbol") == symbol), None)
         if row:
@@ -652,6 +658,8 @@ class Engine:
             "signal_enabled": self.trade_enabled(),
             "signal_display_only": not self.trade_enabled(),
             "trade_switch": trade_switch_on(self.switch_path),
+            "buy_trades": side_trade_on(self.sides_path, "LONG"),
+            "sell_trades": side_trade_on(self.sides_path, "SHORT"),
             "stop_usd": 0.20,
             "take_usd": 0.60,
             "daily_loss_limit": bool(self.book.daily_loss_limit),

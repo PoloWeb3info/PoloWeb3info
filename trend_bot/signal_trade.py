@@ -25,6 +25,22 @@ def trade_switch_on(path: Path) -> bool:
     return bool(isinstance(raw, dict) and raw.get("enabled") is True)
 
 
+def side_trade_on(path: Path, side: str) -> bool:
+    """BUY trades default on. SELL trades stay off unless the saved file clearly turns them on."""
+    side = str(side or "").upper()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return side == "LONG"
+    if not isinstance(raw, dict):
+        return side == "LONG"
+    if side == "SHORT":
+        return raw.get("sell") is True
+    if side == "LONG":
+        return raw.get("buy") is not False
+    return False
+
+
 def dollar_exits(side: str, fill: float, qty: float, tick: str, stop_usd: float = STOP_USD, take_usd: float = TAKE_USD) -> tuple[str, str]:
     """Stop and target prices whose distance times filled quantity is the dollar exit."""
     from trend_bot.live import _floor_step
