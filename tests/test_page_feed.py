@@ -198,6 +198,9 @@ def test_trade_settings_keep_an_unsaved_edit_and_the_field_names():
 def test_coin_off_the_list_gets_a_short_live_read(feed):
     feed.engine.coins = []
     minute = int(time.time()) // 60 * 60
+    feed.tail("AUSDT", "1m", minute)
+    assert feed.engine.api.calls == []  # Still streamed, so memory is current.
+    feed.engine.spike.feed.forming_at["AUSDT"] = time.time() - 60
     assert feed.tail("AUSDT", "1m", minute)["bars"][-1][0] >= minute
     symbol, interval, limit = feed.engine.api.calls[-1]
     assert (symbol, interval) == ("AUSDT", "1m") and limit <= 3

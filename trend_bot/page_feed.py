@@ -250,8 +250,9 @@ class PageFeed:
         now = time.time()
         if closed and now - int(closed[-1]["time"]) >= BAR_SEC + FRESH_SEC:
             return []
-        if symbol not in {row.get("symbol") for row in self.engine.coins}:
-            return []  # Off the list there is no stream, so the memory stands still.
+        listed = symbol in {row.get("symbol") for row in self.engine.coins}
+        if not listed and now - float(spike.feed.forming_at.get(symbol) or 0) > 15:
+            return []  # A coin that is off the list and no longer streamed stands still in memory.
         if closed and int(closed[-1]["time"]) + BAR_SEC > now:
             closed = closed[:-1]
         if not closed:
