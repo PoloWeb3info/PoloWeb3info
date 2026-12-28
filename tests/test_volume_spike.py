@@ -180,6 +180,7 @@ def test_quiet_volume_says_why_in_bengali():
     assert reading["signal"] == ""
     assert "2x দরকার" in reading["note"]
     assert reading["note"].startswith("15m volume")
+    assert "2.0x" not in reading["note"]
 
 
 def test_replay_matches_the_live_rule_at_each_minute():

@@ -295,8 +295,12 @@ def why_no_signal(point: dict, prefix: list[dict], settings: dict | None = None)
     if abs(change) + 1e-12 < low:
         return f"24h change {_pct(change)}, 2%-এর কম"
     volume = float(point.get("volume_multiple") or 0)
-    if volume + 1e-12 < float(cfg["volume_multiple"]):
-        return f"15m volume {volume:.1f}x, 2x দরকার"
+    need = float(cfg["volume_multiple"])
+    if volume + 1e-12 < need:
+        shown = f"{volume:.1f}"
+        if float(shown) + 1e-12 >= need:
+            shown = f"{volume:.2f}"
+        return f"15m volume {shown}x, 2x দরকার"
     if not _burst_tail(prefix, int(cfg["burst_candles"]), float(point.get("base") or 0), float(cfg["burst_multiple"])):
         return "শেষ ৩টি 1m ক্যান্ডেল 3x এর নিচে"
     move = float(point.get("move") or 0)
