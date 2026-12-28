@@ -199,6 +199,49 @@ function unlockChartView() {
   if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: true });
 }
 
+function dhakaStamp(ts) {
+  if (!ts) return "—";
+  return new Date(Number(ts) * 1000).toLocaleString("en-GB", {
+    timeZone: "Asia/Dhaka", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
+function renderSignalList(data) {
+  const box = $("signalList");
+  if (!box) return;
+  if (!data || !data.history_ready) {
+    box.textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
+    return;
+  }
+  const rows = data.signals || [];
+  if (!rows.length) {
+    box.textContent = "গত ২৪ ঘণ্টায় এই কয়েনে কোনো সিগন্যাল নেই";
+    return;
+  }
+  box.innerHTML = rows.map((row, index) => {
+    const side = row.side === "SHORT" ? "SHORT" : "LONG";
+    const end = row.status === "live" ? "লাইভ" : dhakaStamp(row.end_time);
+    const move = Number(row.move || 0) * 100;
+    const moveText = (move > 0 ? "+" : "") + move.toFixed(2) + "%";
+    const klass = side === "LONG" ? "long" : "short";
+    return `<button type="button" data-signal="${index}"><span class="${klass}">${side}</span> · শুরু ${dhakaStamp(row.start_time)} · শেষ ${end} · ${Number(row.minutes || 0)} মিনিট · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x · মুভ ${moveText}</button>`;
+  }).join("");
+  box.querySelectorAll("button").forEach((button) => {
+    button.onclick = () => focusSignal(rows[Number(button.dataset.signal)]);
+  });
+}
+
+function focusSignal(row) {
+  if (!chart || !row) return;
+  const span = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 }[timeframe] || 60;
+  const start = Number(row.start_time || 0);
+  const end = Number(row.end_time || row.start_time || 0);
+  const pad = Math.max(span * 8, 60 * 20);
+  viewLocked = true;
+  chart.timeScale().setVisibleRange({ from: start - pad, to: Math.max(end, start) + pad });
+  rememberChartView();
+}
+
 function lockChartView(box) {
   if (!box || box.dataset.viewLock === "on") return;
   box.dataset.viewLock = "on";
@@ -241,6 +284,7 @@ async function loadChart(symbol, fit) {
     candleSeries.setData([]);
     if (volumeSeries) volumeSeries.setData([]);
     candleSeries.setMarkers([]);
+    if ($("signalList")) $("signalList").textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
     clearPriceLines();
     unlockChartView();
     $("chartSig").textContent = "Loading · " + viewTf;
@@ -266,6 +310,7 @@ async function loadChart(symbol, fit) {
       })));
     }
     candleSeries.setMarkers(data.marks || []);
+    renderSignalList(data);
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const pos = data.position;
     const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};

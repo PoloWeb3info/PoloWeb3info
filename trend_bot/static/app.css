@@ -358,6 +358,10 @@ tr:hover { background: #18233a; }
 .chart-plan .pass { color: #3dd68c; font-weight: 800; }
 .chart-plan .fail { color: #ff6b7a; font-weight: 800; }
 .chart-plan .wait { color: #f0c14b; font-weight: 800; }
+.signal-list { margin: 0 12px 8px; display: flex; flex-direction: column; gap: 4px; color: #c9d4ee; font-size: 12px; }
+.signal-list button { text-align: left; background: #0d1526; color: #e8eefc; border: 1px solid #243049; border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+.signal-list .long { color: #3dd68c; }
+.signal-list .short { color: #ff6b7a; }
 .chart-head { padding: 10px 12px 8px; display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
 #chartSig { font-size: 13px; }
 .chart-tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }

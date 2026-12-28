@@ -11,7 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
-from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, chart_marks, expected_weight
+from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, chart_limit, chart_marks, expected_weight, history_marks
 
 MOVERS_PER_SIDE = 50
 
@@ -241,7 +241,14 @@ class Engine:
             raise
 
     def _chart_live(self, symbol: str, interval: str) -> dict:
-        bars = self.api.klines(symbol, interval, 250, max_age=2)
+        # Cache until the candle closes. klines() already drops a closed cached bar.
+        # The 1m chart uses the selected coin's cached 48h history when that history is ready.
+        replay = self.spike.chart_history(symbol)
+        hist = self.spike.history.snapshot(symbol) if interval == "1m" else []
+        if interval == "1m" and len(hist) >= chart_limit("1m"):
+            bars = hist[-chart_limit("1m") :]
+        else:
+            bars = self.api.klines(symbol, interval, chart_limit(interval), max_age=120)
         live_px = 0.0
         with self.lock:
             row = next((item for item in self.coins if item.get("symbol") == symbol), None)
@@ -253,7 +260,7 @@ class Engine:
             except Exception:
                 live_px = 0.0
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
-        feed_bars = self.spike.feed.snapshot(symbol)
+        marks = history_marks(replay, bars, interval) if replay.get("ready") else self._signal_marks(symbol, bars, interval)
         payload = {
             "symbol": symbol,
             "interval": interval,
@@ -261,7 +268,9 @@ class Engine:
             "position": pos,
             "price": live_px or (float(bars[-1]["close"]) if bars else 0.0),
             "live": True,
-            "marks": self._signal_marks(symbol, bars, interval),
+            "marks": marks,
+            "signals": replay.get("signals") or [],
+            "history_ready": bool(replay.get("ready")),
             "analysis": self._chart_analysis(symbol),
         }
         self._chart_cache[(symbol, interval)] = payload

@@ -4,7 +4,21 @@ import json
 import time
 
 from trend_bot.live import LiveBook
-from trend_bot.volume_spike import SETTINGS, VolumeSpike, chart_marks, evaluate, expected_weight, seed_weight, walk_signals
+from trend_bot.volume_spike import (
+    SETTINGS,
+    SignalHistory,
+    VolumeSpike,
+    candle_day_quote,
+    chart_limit,
+    chart_marks,
+    evaluate,
+    expected_weight,
+    history_marks,
+    replay_history,
+    seed_weight,
+    step_signal,
+    walk_signals,
+)
 
 BAR = 60
 BASE = 1000.0
@@ -92,6 +106,7 @@ def test_live_while_each_new_minute_stays_at_least_3x_and_ends_below():
     spike.settings = dict(SETTINGS)
     spike.runs = {}
     spike.events = {}
+    spike._remember_event = lambda symbol, run: VolumeSpike._remember_event(spike, symbol, run)
     start = spike.advance("BTCUSDT", evaluate(rows, now, ticker_quote=ticker))
     assert start["status"] == "live"
     assert start["start_time"] == rows[-1]["time"]
@@ -110,6 +125,8 @@ def test_live_while_each_new_minute_stays_at_least_3x_and_ends_below():
     assert ended["signal"] == ""
     assert ended["status"] == "ended"
     assert ended["end_time"] == drop["time"]
+    assert len(spike.events["BTCUSDT"]) == 1
+    assert spike.events["BTCUSDT"][0]["status"] == "ended"
 
     again = dict(drop)
     again["time"] = int(drop["time"]) + BAR
@@ -129,6 +146,7 @@ def test_late_or_missing_candle_is_not_a_current_signal():
     spike.settings = dict(SETTINGS)
     spike.runs = {"BTCUSDT": {"status": "live", "side": "LONG", "start_time": rows[-1]["time"], "candle_time": rows[-1]["time"]}}
     spike.events = {}
+    spike._remember_event = lambda symbol, run: VolumeSpike._remember_event(spike, symbol, run)
     late = spike.advance("BTCUSDT", late_point)
     assert late["ready"] is False
     assert late["reason"] == "waiting"
@@ -147,6 +165,125 @@ def test_chart_marks_land_on_the_candle_that_contains_the_start():
     assert marks
     assert marks[0]["time"] == chart[0]["time"]
     assert marks[0]["shape"] == "arrowUp"
+
+
+def _history_bars():
+    """48h of quiet 1m candles, then one LONG that stays live and then ends."""
+    start = 1_700_000_000
+    quiet = 1440 + 20
+    rows = _bars(quiet, start, BASE, 100.0)
+    signal_at = start + quiet * BAR
+    rows.extend(_bars(12, signal_at, 1750.0, 100.0))
+    rows.extend(_bars(3, signal_at + 12 * BAR, 3000.0, 100.0, last_close=102.0))
+    live_at = signal_at + 15 * BAR
+    rows.extend(_bars(2, live_at, 4000.0, 102.0))
+    end_at = live_at + 2 * BAR
+    rows.append({
+        "time": end_at, "open": 102.0, "high": 102.0, "low": 102.0, "close": 102.0,
+        "volume": 1.0, "quote_volume": BASE,
+    })
+    now = end_at + BAR + 5
+    return rows, now, live_at - BAR
+
+
+def test_replay_matches_the_live_rule_at_each_minute():
+    rows, now, start_time = _history_bars()
+    replay = replay_history(rows, now)
+    assert replay["ready"] is True
+    live = None
+    day = 1440
+    for index in range(day - 1, len(rows)):
+        prefix = rows[: index + 1]
+        stamp = int(rows[index]["time"]) + BAR
+        quote = candle_day_quote(rows, index, day)
+        point = evaluate(prefix, stamp, ticker_quote=quote)
+        live, _finished, _blocked = step_signal(live, point, prefix)
+        hit = next((item for item in replay["minutes"] if item["time"] == rows[index]["time"] and item.get("status") == "live"), None)
+        if live:
+            assert hit is not None
+            assert hit["side"] == live["side"]
+        else:
+            assert hit is None
+    assert any(item["start_time"] == start_time and item["side"] == "LONG" for item in replay["signals"])
+    assert all(item["time"] != rows[-1]["time"] for item in replay["dots"])
+
+
+def test_replay_does_not_use_a_later_candle():
+    rows, now, _start = _history_bars()
+    before = replay_history(rows[:-1], int(rows[-2]["time"]) + BAR + 5)
+    changed = [dict(bar) for bar in rows]
+    changed[-1]["quote_volume"] = 50_000.0
+    changed[-1]["close"] = 130.0
+    after = replay_history(changed, now)
+    earlier = [dot for dot in before["dots"]]
+    assert earlier
+    assert [dot for dot in after["dots"] if dot["time"] < rows[-1]["time"]] == earlier
+
+
+def test_move_above_ten_percent_leaves_no_dot():
+    rows, now, start_time = _history_bars()
+    spiked = [dict(bar) for bar in rows]
+    # Replace the start candle with a move beyond 10%. The three burst candles stay.
+    for bar in spiked:
+        if int(bar["time"]) == start_time:
+            bar["close"] = 111.0
+            bar["high"] = 111.0
+    replay = replay_history(spiked, now)
+    assert all(dot["time"] != start_time for dot in replay["dots"])
+    assert all(item["start_time"] != start_time for item in replay["signals"])
+
+
+def test_higher_timeframe_keeps_one_dot_and_both_sides():
+    host = 1_700_000_000
+    chart = [{"time": host, "open": 1, "high": 1, "low": 1, "close": 1}]
+    replay = {
+        "dots": [
+            {"time": host + 60, "side": "LONG"},
+            {"time": host + 120, "side": "LONG"},
+            {"time": host + 180, "side": "SHORT"},
+        ],
+        "events": [],
+    }
+    marks = history_marks(replay, chart, "5m")
+    dots = [mark for mark in marks if mark["shape"] == "circle" and mark["text"] == ""]
+    assert len(dots) == 2
+    assert {mark["time"] for mark in dots} == {host}
+    assert {mark["color"] for mark in dots} == {"#3dd68c", "#ff6b7a"}
+
+
+def test_chart_loads_a_full_day_on_one_and_five_minutes():
+    assert chart_limit("1m") >= 1440
+    assert chart_limit("5m") >= 288
+
+
+def test_history_cache_survives_restart_and_pulls_only_that_coin(tmp_path):
+    now = 1_700_000_000 + 3000 * BAR
+    latest = now - (now % BAR) - BAR
+
+    class CountingApi:
+        used_weight_1m = 0
+
+        def __init__(self):
+            self.calls = []
+
+        def klines(self, symbol, interval, limit, max_age=0, tries=1, end_time=None):
+            self.calls.append((symbol, interval, limit, end_time))
+            end = latest if end_time is None else (int(end_time) // 1000) - BAR
+            start = end - (limit - 1) * BAR
+            return _bars(limit, start, BASE, 100.0)
+
+    api = CountingApi()
+    first = SignalHistory(tmp_path / "volume_spike_history.json", api)
+    first.ensure("BTCUSDT", [], now)
+    assert {call[0] for call in api.calls} == {"BTCUSDT"}
+    assert len(api.calls) == 2
+    assert first.snapshot("BTCUSDT")
+
+    api.calls = []
+    second = SignalHistory(tmp_path / "volume_spike_history.json", api)
+    second.ensure("BTCUSDT", [], now)
+    assert api.calls == []
+    assert len(second.snapshot("BTCUSDT")) >= 1440
 
 
 def test_restart_reuses_fresh_cached_candles(tmp_path):
