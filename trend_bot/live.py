@@ -950,7 +950,8 @@ class LiveBook:
             return self._ours(pos["symbol"], row)
         order = self._opening_order(pos["symbol"])
         if not isinstance(order, dict):
-            return bool(str(pos.get("client_order_id") or "").startswith("tb"))
+            # The order read failed. Decide on the next sync, and do not treat this as the saved trade now.
+            return False
         if str(order.get("side") or "") != ("BUY" if amt > 0 else "SELL"):
             return False
         return str(order.get("clientOrderId") or "").startswith("tb")
@@ -965,7 +966,7 @@ class LiveBook:
             return None
         opening = []
         for row in rows or []:
-            if str(row.get("reduceOnly") or "").lower() == "true":
+            if str(row.get("reduceOnly") or "").lower() == "true" or row.get("closePosition") in {True, "true", "TRUE"}:
                 continue
             if float(row.get("executedQty") or 0) <= 0:
                 continue
@@ -1039,8 +1040,11 @@ class LiveBook:
                 self.last_error = f"{symbol}: target missing after adopt ({exc})"
         pos = self._open_record(symbol, side, entry, stop_s, take_s, _floor_step(qty, filters["step"]), self.margin_usdt, abs(entry - float(stop_s)) * qty)
         pending = (self.state.get("pending_entries") or {}).get(symbol) or {}
+        opened = self._opening_order(symbol)
         if pending.get("id"):
             pos["client_order_id"] = pending.get("id")
+        elif isinstance(opened, dict) and str(opened.get("clientOrderId") or "").startswith("tb"):
+            pos["client_order_id"] = opened.get("clientOrderId")
         with self.lock:
             if not any(item.get("symbol") == symbol for item in self.state["open"]):
                 self.state["open"].append(pos)
@@ -1321,6 +1325,13 @@ class LiveBook:
             time.sleep(0.4)
             leftover = [r for r in self.client.positions() if r.get("symbol") == symbol and abs(float(r.get("positionAmt") or 0)) > 0]
         if leftover:
+            left = abs(float(leftover[0].get("positionAmt") or 0))
+            with self.lock:
+                current = next((p for p in self.state["open"] if p["symbol"] == symbol), None)
+                if current:
+                    current["qty"] = left
+                    self.save()
+            self._repair_protections()
             self.last_error = f"{symbol}: close did not flatten the position"
             return None
         px = float(pos.get("mark") or pos["entry"])

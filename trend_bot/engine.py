@@ -59,6 +59,7 @@ class Engine:
         self._message_armed: set[str] = set()
         self._seen_since_connect: set[str] = set()
         self._pending_first: set[str] = set()
+        self._history_was_short: set[str] = set()
         self.book.prepared = self.prepared
         self.spike.on_signal = self._on_live_signal
         self.spike.feed.on_connect = self._on_stream_connect
@@ -450,7 +451,16 @@ class Engine:
                 continue
             if not self._history_complete(symbol):
                 self._unarm(symbol)
+                self._history_was_short.add(symbol)
                 continue
+            if symbol in self._history_was_short:
+                # The gap is filled. Replay the full history before this coin can trade again.
+                self.spike.history.walk.pop(symbol, None)
+                self.spike.history.replay_cache.pop(symbol, None)
+                replay = self.spike.history.replay(symbol, time.time(), self.spike.settings)
+                self.spike.note_closed_signal(symbol, replay.get("current"))
+                self._history_was_short.discard(symbol)
+                self._unarm(symbol)
             if symbol in self.trade_armed_coins:
                 continue
             if not self.spike.history.walk.get(symbol):
