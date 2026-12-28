@@ -52,6 +52,37 @@ button.ghost { background: transparent; color: var(--text); }
 .err { color: var(--red); min-height: 1.2em; }
 .settings { max-width: 520px; display: grid; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 .settings label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+.settings p, .settings .toolbar { margin: 0; }
+.settings p:empty { display: none; }
+.settings + h2 { margin-top: 24px !important; }
+.settings label.switch { display: flex; justify-content: space-between; align-items: center; min-height: 32px; color: var(--text); font-size: 14px; cursor: pointer; }
+.switch input {
+  position: relative;
+  flex: 0 0 auto;
+  width: 74px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+.switch input::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform .15s;
+}
+.switch input::after { content: "Off"; position: absolute; top: 0; right: 13px; color: var(--muted); font-size: 12px; font-weight: 800; line-height: 28px; }
+.switch input:checked { border-color: var(--green); background: rgba(61, 214, 140, .18); }
+.switch input:checked::before { transform: translateX(44px); background: var(--green); }
+.switch input:checked::after { content: "On"; right: auto; left: 15px; color: var(--green); }
 .top {
   display: flex;
   gap: 10px 22px;
