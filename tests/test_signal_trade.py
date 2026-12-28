@@ -25,6 +25,20 @@ def _bars(count, start, quote, price):
     return rows
 
 
+def test_quiet_coin_is_not_a_disconnect_when_the_socket_is_alive(tmp_path):
+    from trend_bot.volume_spike import VolumeSpike
+
+    spike = VolumeSpike(tmp_path, type("Api", (), {"klines": lambda *args, **kwargs: []})())
+    spike.feed.connected = True
+    spike.feed.last_message_at = time.time()
+    assert spike.stream_healthy() is True
+    spike.feed.last_message_at = time.time() - 4
+    assert spike.stream_healthy() is False
+    spike.feed.connected = False
+    spike.feed.last_message_at = time.time()
+    assert spike.stream_healthy() is False
+
+
 def test_fast_replay_matches_the_signal_and_continue_stays_cheap():
     from tests.test_volume_spike import _history, _pass_tail
     from trend_bot.volume_spike import continue_replay, replay_history
@@ -287,6 +301,8 @@ def test_opposite_signal_closes_then_opens_the_other_side(tmp_path):
     engine.coins = [{"symbol": "BTCUSDT", "price": 100.0, "quote_volume": 50_000_000}]
     engine.api.book_ticker = lambda symbol: (99.99, 100.01)
     engine.switch_path.write_text('{"enabled": true}')
+    engine.spike.feed.connected = True
+    engine.spike.feed.last_message_at = time.time()
     opened = engine.book.open_signal("BTCUSDT", "LONG", 100.0, 0, 0, 50_000_000)
     assert opened is not None
     engine.trade_armed_coins.add("BTCUSDT")

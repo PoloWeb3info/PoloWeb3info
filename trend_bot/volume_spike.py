@@ -762,6 +762,9 @@ class CandleFeed:
         self.listener_calls = 0
         self.listener_errors = 0
         self.listener_error = ""
+        self.connected = False
+        self.last_message_at = 0.0
+        self.reconnects = 0
 
     def watch(self, symbols: list[str]) -> None:
         wanted = sorted({str(symbol).upper() for symbol in symbols if symbol})
@@ -928,6 +931,8 @@ class CandleFeed:
                 continue
             try:
                 with connect(STREAM_URL, open_timeout=5, close_timeout=1) as socket:
+                    self.connected = True
+                    self.last_message_at = time.time()
                     subscribed: set[str] = set()
                     request_id = 1
                     while not self._stop.is_set():
@@ -938,8 +943,12 @@ class CandleFeed:
                             raw = socket.recv(timeout=1)
                         except TimeoutError:
                             continue
+                        self.last_message_at = time.time()
                         self._note_stream(raw)
+                    self.connected = False
             except Exception:
+                self.connected = False
+                self.reconnects += 1
                 time.sleep(0.5)
 
     def _sync_streams(self, socket, subscribed: set[str], wanted: set[str], request_id: int) -> int:
@@ -970,6 +979,10 @@ class CandleFeed:
         kline = row.get("k") if isinstance(row.get("k"), dict) else row
         symbol = str(row.get("s") or kline.get("s") or "").upper()
         try:
+            event_at = float(row.get("E") or 0) / 1000.0
+        except (TypeError, ValueError):
+            event_at = 0.0
+        try:
             bar = {
                 "time": int(kline["t"]) // 1000,
                 "open": float(kline["o"]),
@@ -985,17 +998,17 @@ class CandleFeed:
             return
         if not kline.get("x"):
             self.note_forming(symbol, bar)
-            self._tell(symbol, bar, False)
+            self._tell(symbol, bar, False, event_at)
             return
         self.note_closed(symbol, bar)
-        self._tell(symbol, bar, True)
+        self._tell(symbol, bar, True, event_at)
 
-    def _tell(self, symbol: str, bar: dict, closed: bool) -> None:
+    def _tell(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
         if not self.listener:
             return
         self.listener_calls += 1
         try:
-            self.listener(symbol, bar, closed)
+            self.listener(symbol, bar, closed, event_at)
         except Exception as exc:
             self.listener_errors += 1
             self.listener_error = f"{symbol}: {exc}"
@@ -1193,11 +1206,35 @@ class VolumeSpike:
         self.last_seed_weight = 0
         self.live_events: dict[str, list[dict]] = {}
         self.state_at: dict[str, float] = {}
+        self.check_delays: list[tuple[float, float, str]] = []
         self.on_signal = None
         self.feed.listener = self.on_stream
         self._load_runs()
 
-    def on_stream(self, symbol: str, bar: dict, closed: bool) -> None:
+    def stream_healthy(self, now: float | None = None) -> bool:
+        """Quiet coins are fine while the socket is alive. A silent socket is a disconnect."""
+        stamp = time.time() if now is None else now
+        if not self.feed.connected:
+            return False
+        return stamp - float(self.feed.last_message_at or 0) <= 3.0
+
+    def delay_report(self, now: float | None = None) -> dict:
+        stamp = time.time() if now is None else now
+        rows = [delay for at, delay, _symbol in self.check_delays if stamp - at <= 300]
+        if not rows:
+            return {"count": 0, "median_sec": None, "p95_sec": None, "window_sec": 300}
+        ordered = sorted(rows)
+        mid = ordered[len(ordered) // 2]
+        p95 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
+        return {
+            "count": len(ordered),
+            "median_sec": round(mid, 4),
+            "p95_sec": round(p95, 4),
+            "window_sec": 300,
+            "coins": len({symbol for at, _delay, symbol in self.check_delays if stamp - at <= 300}),
+        }
+
+    def on_stream(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
         """Update this coin from its own stream event. Do not replay the history."""
         symbol = str(symbol).upper()
         now = time.time()
@@ -1207,11 +1244,15 @@ class VolumeSpike:
             walked = self.history.walk.get(symbol)
             if walked:
                 self.history.replay(symbol, now, self.settings)
-        if closed:
+        else:
+            event = self.consider_running(symbol, now)
+            if event_at > 0:
+                self.check_delays.append((now, max(0.0, time.time() - event_at), symbol))
+                if len(self.check_delays) > 60000:
+                    self.check_delays = self.check_delays[-40000:]
+            if event and self.on_signal:
+                self.on_signal(symbol, event)
             return
-        event = self.consider_running(symbol, now)
-        if event and self.on_signal:
-            self.on_signal(symbol, event)
 
     def stop(self) -> None:
         self.feed.stop()

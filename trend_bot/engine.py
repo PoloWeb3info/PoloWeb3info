@@ -48,6 +48,7 @@ class Engine:
         self.order_thread: threading.Thread | None = None
         self.prepared: set[str] = set()
         self.prepare_skip: set[str] = set()
+        self.stream_was_down = False
         self.book.prepared = self.prepared
         self.spike.on_signal = self._on_live_signal
         self._connect_saved_keys()
@@ -104,6 +105,7 @@ class Engine:
     def _loop(self) -> None:
         while self.running:
             try:
+                self._note_stream_health()
                 self.scan()
                 self._run_signal()
             except Exception as exc:
@@ -222,6 +224,18 @@ class Engine:
             return None
         return round(max(ages), 3)
 
+    def _note_stream_health(self) -> None:
+        """A disconnect rearms every coin so a signal missed while down is not traded later."""
+        healthy = self.spike.stream_healthy()
+        if not healthy:
+            self.stream_was_down = True
+            return
+        if self.stream_was_down:
+            with self.trade_lock:
+                self.trade_armed_coins.clear()
+            self.stream_was_down = False
+            self.trade_log.write({"status": "stream recovered, coins rearmed"})
+
     def trade_enabled(self) -> bool:
         return (not DISPLAY_ONLY) and bool(SETTINGS.get("enabled")) and trade_switch_on(self.switch_path)
 
@@ -332,6 +346,8 @@ class Engine:
             slots=slots,
             min_reason=min_reason,
         )
+        if not self.spike.stream_healthy():
+            reason = reason or "stream disconnected"
         if reason:
             self.orders.remember(signal_id)
             self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "side": side, "status": "skipped", "reason": reason, "price": event.get("price")})
@@ -646,6 +662,9 @@ class Engine:
             "stream_listener_calls": int(self.spike.feed.listener_calls),
             "stream_listener_errors": int(self.spike.feed.listener_errors),
             "stream_listener_error": self.spike.feed.listener_error,
+            "stream_healthy": self.spike.stream_healthy(),
+            "stream_reconnects": int(self.spike.feed.reconnects),
+            "check_delay": self.spike.delay_report(),
             "signal_window_minutes": int(SETTINGS.get("window_minutes") or 15),
             "signal_weight": expected_weight(len(coins) or 100),
             "signal_seeded": self.spike.seeded_count(),
