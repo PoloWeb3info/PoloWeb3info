@@ -1,5 +1,6 @@
 """Volume spike formula, reset, restart, stale data, slots, and the off switch."""
 
+import json
 import time
 
 from trend_bot.live import LiveBook
@@ -140,7 +141,54 @@ def test_seed_waits_when_weight_is_already_high(tmp_path):
 def test_kline_stream_uses_the_market_endpoint():
     from trend_bot.volume_spike import STREAM_URL
 
-    assert STREAM_URL.startswith("wss://fstream.binance.com/market/stream?streams=")
+    assert STREAM_URL == "wss://fstream.binance.com/market/stream"
+
+
+def test_closed_candles_do_not_rewrite_the_cache_on_the_stream(tmp_path):
+    from trend_bot.volume_spike import CandleFeed
+
+    path = tmp_path / "volume_spike_bars.json"
+    feed = CandleFeed(_Api(), path)
+    writes = []
+    feed.save_cache = lambda: writes.append(1)
+    bar = {
+        "time": 1_700_000_000,
+        "open": 1.0,
+        "high": 1.0,
+        "low": 1.0,
+        "close": 1.0,
+        "volume": 1.0,
+        "quote_volume": 1.0,
+    }
+    for i in range(40):
+        feed.note_closed(f"C{i}USDT", dict(bar, time=1_700_000_000 + i))
+    assert writes == []
+    assert feed.stream_updates == 40
+    feed.flush_cache(force=True)
+    assert writes == [1]
+
+
+def test_stream_list_change_subscribes_without_a_new_socket():
+    from trend_bot.volume_spike import CandleFeed
+
+    class Socket:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+    feed = CandleFeed(_Api())
+    socket = Socket()
+    subscribed = set()
+    next_id = feed._sync_streams(socket, subscribed, {"BTCUSDT", "ETHUSDT"}, 1)
+    assert subscribed == {"BTCUSDT", "ETHUSDT"}
+    assert socket.sent[0]["method"] == "SUBSCRIBE"
+    next_id = feed._sync_streams(socket, subscribed, {"BTCUSDT", "SOLUSDT"}, next_id)
+    methods = [row["method"] for row in socket.sent]
+    assert methods == ["SUBSCRIBE", "SUBSCRIBE", "UNSUBSCRIBE"]
+    assert subscribed == {"BTCUSDT", "SOLUSDT"}
+    assert next_id == 4
 
 
 def test_stream_watch_list_ignores_coin_order():

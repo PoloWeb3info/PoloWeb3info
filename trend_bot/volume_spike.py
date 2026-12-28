@@ -44,7 +44,8 @@ SEED_LIMIT = 320  # 60m needs 300 closed bars; the forming candle does not count
 SEED_PER_TICK = 4
 SEED_WEIGHT_PAUSE = 800  # Hold the seed while the IP minute is already busy.
 STALE_GRACE_SEC = 60
-STREAM_URL = "wss://fstream.binance.com/market/stream?streams="
+STREAM_URL = "wss://fstream.binance.com/market/stream"
+STREAM_CHUNK = 40
 
 # Orders from this signal stay off until the user says yes after the backtest.
 # DISPLAY_ONLY keeps calculation and the page on, and blocks every entry.
@@ -234,6 +235,8 @@ class CandleFeed:
         self.close_seen: dict[int, dict[str, float]] = {}
         self._load_cache()
         self._wanted: list[str] = []
+        self._dirty = False
+        self._saved_at = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -248,6 +251,7 @@ class CandleFeed:
 
     def stop(self) -> None:
         self._stop.set()
+        self.flush_cache(force=True)
 
     def _fresh(self, symbol: str, now: float) -> bool:
         closed = closed_bars(self.bars.get(symbol) or [], now)
@@ -279,6 +283,17 @@ class CandleFeed:
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(self.cache_path)
+        self._dirty = False
+        self._saved_at = time.time()
+
+    def flush_cache(self, now: float | None = None, force: bool = False) -> None:
+        """Write the candle cache from the scan thread. The stream thread must not do this."""
+        if not self.cache_path or not self._dirty:
+            return
+        stamp = time.time() if now is None else now
+        if not force and stamp - self._saved_at < 2:
+            return
+        self.save_cache()
 
     def seed_some(self, now: float | None = None) -> int:
         """Fetch history for a few unseeded coins. Returns REST weight used."""
@@ -328,6 +343,7 @@ class CandleFeed:
                 self.fallback_updates += 1
                 self.close_seen.setdefault(close_at, {})[symbol] = time.time()
                 self.close_seen[close_at][symbol + ":src"] = "fallback"
+                self._dirty = True
 
     def close_report(self) -> dict:
         with self.lock:
@@ -357,7 +373,7 @@ class CandleFeed:
             close_at = int(bar["time"]) + BAR_SEC
             self.close_seen.setdefault(close_at, {})[symbol] = time.time()
             self.close_seen[close_at][symbol + ":src"] = "stream"
-        self.save_cache()
+            self._dirty = True
 
     def _loop(self) -> None:
         try:
@@ -370,14 +386,14 @@ class CandleFeed:
             if not symbols:
                 time.sleep(0.2)
                 continue
-            streams = "/".join(f"{symbol.lower()}@kline_5m" for symbol in symbols)
             try:
-                with connect(STREAM_URL + streams, open_timeout=5, close_timeout=1) as socket:
+                with connect(STREAM_URL, open_timeout=5, close_timeout=1) as socket:
+                    subscribed: set[str] = set()
+                    request_id = 1
                     while not self._stop.is_set():
                         with self.lock:
-                            current = list(self._wanted)
-                        if sorted(current) != sorted(symbols):
-                            break
+                            current = set(self._wanted)
+                        request_id = self._sync_streams(socket, subscribed, current, request_id)
                         try:
                             raw = socket.recv(timeout=1)
                         except TimeoutError:
@@ -385,6 +401,23 @@ class CandleFeed:
                         self._note_stream(raw)
             except Exception:
                 time.sleep(0.5)
+
+    def _sync_streams(self, socket, subscribed: set[str], wanted: set[str], request_id: int) -> int:
+        """Add or drop symbols on the open socket. A list change must not drop the close burst."""
+        added = sorted(wanted - subscribed)
+        removed = sorted(subscribed - wanted)
+        for method, symbols in (("SUBSCRIBE", added), ("UNSUBSCRIBE", removed)):
+            for i in range(0, len(symbols), STREAM_CHUNK):
+                chunk = symbols[i : i + STREAM_CHUNK]
+                socket.send(json.dumps({
+                    "method": method,
+                    "params": [f"{symbol.lower()}@kline_5m" for symbol in chunk],
+                    "id": request_id,
+                }))
+                request_id += 1
+        subscribed.difference_update(removed)
+        subscribed.update(added)
+        return request_id
 
     def _note_stream(self, raw: str) -> None:
         try:
@@ -504,6 +537,7 @@ class VolumeSpike:
                 continue
             candidates.append((volumes.get(symbol, 0.0), symbol, side, reading))
         self.readings = readings
+        self.feed.flush_cache(stamp)
         candidates.sort(key=lambda item: item[0], reverse=True)
         opened = []
         slots = max(0, int(free_slots))
