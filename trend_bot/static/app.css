@@ -212,6 +212,20 @@ tr:hover { background: #18233a; }
 }
 .chart-stage #chart { min-width: 0; width: 100%; }
 .chart-plot { position: relative; min-width: 0; width: 100%; }
+.signal-levels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+.signal-level {
+  position: absolute;
+  width: 22px;
+  height: 0;
+  border-top: 2px solid currentColor;
+}
+.signal-level.long { color: #3dd68c; }
+.signal-level.short { color: #ff6b7a; }
 .zone-bands {
   position: absolute;
   inset: 0;

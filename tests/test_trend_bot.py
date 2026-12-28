@@ -132,7 +132,8 @@ def test_dashboard_has_no_analysis_boxes():
 
     page = Path("trend_bot/static/index.html").read_text()
     script = Path("trend_bot/static/app.js").read_text()
-    assert "app.js?v=123" in page
+    assert "app.js?v=124" in page
+    assert "signalLevels" in page
     assert "signalNote" in page
     assert "signalList" in page
     assert "setMarkers" in script
@@ -144,6 +145,8 @@ def test_dashboard_has_no_analysis_boxes():
         assert banned not in script
     assert "volume multiple" in page
     assert "createPriceLine" not in script
+    assert "drawSignalLevels" in script
+    assert "circle" not in script
     assert "drawPositionLines" not in script
     assert 'id="chart"' in page
     assert "restoreChartView" in script

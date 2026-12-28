@@ -1,4 +1,4 @@
-"""1m volume spike start, 10% block, live, end, and late candles."""
+"""1m volume spike: 24h change band, first pass, flip, expiry, arrows, and late candles."""
 
 import json
 import time
@@ -78,7 +78,8 @@ def test_first_pass_gives_one_signal_and_a_later_same_side_pass_is_ignored():
     assert replay["ready"] is True
     assert replay["current"]["side"] == "LONG"
     assert replay["current"]["start_time"] == first
-    assert [dot["time"] for dot in replay["dots"]] == [first]
+    assert [row["start_time"] for row in replay["signals"]] == [first]
+    assert abs(replay["current"]["day_change"] - 0.02) < 1e-9
 
     # Volume falls under 3x. The side stays, and there is no end.
     rows.append({
@@ -88,7 +89,7 @@ def test_first_pass_gives_one_signal_and_a_later_same_side_pass_is_ignored():
     stayed = replay_history(rows, first + 2 * BAR + 5)
     assert stayed["current"]["side"] == "LONG"
     assert stayed["current"]["start_time"] == first
-    assert len(stayed["dots"]) == 1
+    assert len(stayed["signals"]) == 1
 
     # A later LONG pass is ignored.
     quiet_until = int(rows[-1]["time"]) + BAR
@@ -96,20 +97,21 @@ def test_first_pass_gives_one_signal_and_a_later_same_side_pass_is_ignored():
     again = _pass_tail(rows, 104.1, quote=6000.0)
     ignored = replay_history(rows, again + BAR + 5)
     assert ignored["current"]["start_time"] == first
-    assert [dot["time"] for dot in ignored["dots"]] == [first]
+    assert [row["start_time"] for row in ignored["signals"]] == [first]
 
 
 def test_opposite_pass_flips_the_side():
     rows = _history()
     first = _pass_tail(rows, 102.0)
     rows.extend(_bars(20, first + BAR, BASE, 102.0))
-    flip_at = _pass_tail(rows, 99.9, quote=6000.0)
+    flip_at = _pass_tail(rows, 97.9, quote=6000.0)
     replay = replay_history(rows, flip_at + BAR + 5)
     assert replay["current"]["side"] == "SHORT"
     assert replay["current"]["start_time"] == flip_at
     assert replay["current"]["flip"] is True
-    assert [(dot["time"], dot["side"]) for dot in replay["dots"]] == [(first, "LONG"), (flip_at, "SHORT")]
+    assert [(row["start_time"], row["side"]) for row in replay["signals"]] == [(first, "LONG"), (flip_at, "SHORT")]
     assert replay["signals"][-1]["flip"] is True
+    assert replay["current"]["day_change"] <= -0.02
 
 
 def test_signal_expires_after_24h_and_the_next_pass_is_new():
@@ -126,20 +128,58 @@ def test_signal_expires_after_24h_and_the_next_pass_is_new():
     assert fresh["current"]["flip"] is False
 
 
-def test_move_beyond_ten_percent_is_not_a_signal():
+def test_day_change_beyond_ten_percent_is_not_a_signal():
     rows = _history()
     start = _pass_tail(rows, 111.0)
     replay = replay_history(rows, start + BAR + 5)
     assert replay["current"] is None
-    assert replay["dots"] == []
-    assert replay["blocked"] is True
+    assert replay["signals"] == []
     reading = reading_from_replay(replay, 111.0, False)
-    assert reading["note"] == "10% এর বেশি move, entry নয়"
+    assert reading["note"] == "24h change +11.00%, 10%-এর বেশি"
     assert reading["signal"] == ""
 
     edge = _history()
     edge_at = _pass_tail(edge, 110.0)
     assert replay_history(edge, edge_at + BAR + 5)["current"]["side"] == "LONG"
+
+
+def test_small_fifteen_minute_move_still_signals_when_the_day_change_is_in_range():
+    rows = _history()
+    rows.extend(_bars(20, int(rows[-1]["time"]) + BAR, BASE, 104.0))
+    start = _pass_tail(rows, 104.2)
+    replay = replay_history(rows, start + BAR + 5)
+    assert replay["current"]["side"] == "LONG"
+    assert replay["point"]["move"] < 0.02
+    assert replay["current"]["day_change"] > 0.02
+
+
+def test_day_change_under_two_percent_is_not_a_signal():
+    rows = _history()
+    start = _pass_tail(rows, 101.0)
+    replay = replay_history(rows, start + BAR + 5)
+    assert replay["current"] is None
+    reading = reading_from_replay(replay, 101.0, False)
+    assert reading["note"] == "24h change +1.00%, 2%-এর কম"
+
+
+def test_existing_signal_stays_when_the_day_change_leaves_the_range():
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    rows.extend(_bars(30, first + BAR, BASE, 115.0))
+    replay = replay_history(rows, int(rows[-1]["time"]) + BAR + 5)
+    assert replay["current"]["side"] == "LONG"
+    assert replay["current"]["start_time"] == first
+    assert replay["point"]["day_change"] > 0.10
+
+
+def test_quiet_volume_says_why_in_bengali():
+    rows = _history()
+    rows.extend(_bars(20, int(rows[-1]["time"]) + BAR, BASE, 104.0))
+    replay = replay_history(rows, int(rows[-1]["time"]) + BAR + 5)
+    reading = reading_from_replay(replay, 104.0, False)
+    assert reading["signal"] == ""
+    assert "2x দরকার" in reading["note"]
+    assert reading["note"].startswith("15m volume")
 
 
 def test_replay_matches_the_live_rule_at_each_minute():
@@ -170,7 +210,7 @@ def test_late_candle_is_waiting_not_the_old_side():
     assert late["ready"] is False
 
 
-def test_chart_dot_lands_on_the_candle_that_contains_the_signal():
+def test_chart_arrow_lands_on_the_candle_that_contains_the_signal():
     rows = _history()
     first = _pass_tail(rows, 102.0)
     now = first + BAR + 5
@@ -179,25 +219,28 @@ def test_chart_dot_lands_on_the_candle_that_contains_the_signal():
     marks = chart_marks(rows, chart, "5m", now)
     assert len(marks) == 1
     assert marks[0]["time"] == host
-    assert marks[0]["shape"] == "circle"
+    assert marks[0]["shape"] == "arrowUp"
+    assert marks[0]["position"] == "belowBar"
     assert marks[0]["color"] == "#3dd68c"
-    assert all(mark["shape"] != "arrowUp" for mark in marks)
+    assert marks[0]["price"] == 102.0
+    assert all(mark["shape"] != "circle" for mark in marks)
 
 
-def test_higher_timeframe_keeps_one_dot_and_both_sides():
+def test_one_signal_never_draws_two_arrows():
     host = 1_700_000_000
     chart = [{"time": host, "open": 1, "high": 1, "low": 1, "close": 1}]
     replay = {
-        "dots": [
-            {"time": host + 60, "side": "LONG"},
-            {"time": host + 120, "side": "LONG"},
-            {"time": host + 180, "side": "SHORT"},
+        "signals": [
+            {"start_time": host + 60, "side": "LONG", "price": 1.25},
+            {"start_time": host + 60, "side": "LONG", "price": 1.25},
+            {"start_time": host + 180, "side": "SHORT", "price": 1.10},
         ],
     }
     marks = history_marks(replay, chart, "5m")
     assert len(marks) == 2
     assert {mark["time"] for mark in marks} == {host}
-    assert {mark["color"] for mark in marks} == {"#3dd68c", "#ff6b7a"}
+    assert {mark["shape"] for mark in marks} == {"arrowUp", "arrowDown"}
+    assert {mark["price"] for mark in marks} == {1.25, 1.10}
 
 
 def test_chart_loads_a_full_day_on_one_and_five_minutes():

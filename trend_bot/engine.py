@@ -11,7 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
-from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, chart_limit, chart_marks, expected_weight, history_marks
+from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, _analysis, chart_limit, chart_marks, expected_weight, history_marks
 
 MOVERS_PER_SIDE = 50
 
@@ -208,6 +208,30 @@ class Engine:
             self._sync_book(force=True)
         self._marks_at = time.time()
 
+    def _price_tick(self, symbol: str) -> str:
+        try:
+            known = self.book.client.known_filters(symbol)
+        except Exception:
+            known = None
+        if not known:
+            return ""
+        return str(known.get("tick") or "")
+
+    def _priced_reading(self, symbol: str, reading: dict) -> dict:
+        if not reading or not reading.get("signal"):
+            return reading
+        priced = dict(reading)
+        priced["note"] = _analysis(
+            priced.get("signal") or "",
+            int(priced.get("start_time") or 0),
+            float(priced.get("start_price") or 0),
+            priced.get("change"),
+            priced.get("volume_multiple"),
+            priced.get("day_change"),
+            self._price_tick(symbol),
+        )
+        return priced
+
     def _signal_marks(self, symbol: str, chart_bars: list[dict], interval: str) -> list[dict]:
         from trend_bot.volume_spike import INTERVAL_SEC, _mark
 
@@ -235,6 +259,7 @@ class Engine:
             reading = reading_from_replay(replay, price, late)
         else:
             reading = self.spike.reading(symbol)
+        reading = self._priced_reading(symbol, reading)
         if reading.get("reason") == "waiting":
             parts.append("waiting for data")
         elif reading.get("note"):
@@ -287,6 +312,7 @@ class Engine:
             "signals": replay.get("signals") or [],
             "history_ready": bool(replay.get("ready")),
             "analysis": self._chart_analysis(symbol, replay),
+            "price_tick": self._price_tick(symbol),
         }
         self._chart_cache[(symbol, interval)] = payload
         return payload
@@ -307,7 +333,7 @@ class Engine:
             err = self.last_error or self.book.last_error
         for row in coins:
             symbol = str(row.get("symbol") or "")
-            reading = self.spike.reading(symbol)
+            reading = self._priced_reading(symbol, self.spike.reading(symbol))
             row["volume_multiple"] = reading.get("volume_multiple")
             row["window_move"] = reading.get("move")
             row["signal"] = reading.get("signal") or ""
