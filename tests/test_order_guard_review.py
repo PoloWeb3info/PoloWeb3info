@@ -112,7 +112,7 @@ def test_partial_lookup_does_not_widen_the_stop(tmp_path):
     assert (entry - stop) * amt < 0.25
 
 
-def test_entry_that_never_reached_binance_gives_its_slot_back(tmp_path):
+def test_entry_that_never_reached_binance_gives_its_slot_back(tmp_path, monkeypatch):
     exchange = FakeFutures({COIN: 1.0, "BBBUSDT": 1.0})
     exchange.faults[("entry", 1)] = no_reply
     exchange.faults[("query", 1)] = no_reply
@@ -120,6 +120,9 @@ def test_entry_that_never_reached_binance_gives_its_slot_back(tmp_path):
     book = make_book(tmp_path, exchange)
     book.max_open = 1
     assert buy(book) is None
+    settle(book, 10)
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 90)  # The slot is held for about a minute.
     settle(book, 10)
     assert exchange.pos == {}
     assert buy(book, "BBBUSDT") is not None, book.last_error
