@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -39,13 +40,21 @@ def exit_dollars(path: Path) -> tuple[float, float]:
 
 
 def side_trade_on(path: Path, side: str) -> bool:
-    """BUY trades default on. SELL trades stay off unless the saved file clearly turns them on."""
+    """BUY trades default on. SELL trades stay off unless the saved file clearly turns them on.
+
+    A sides file that exists but cannot be read turns both sides off.
+    """
     side = str(side or "").upper()
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return side == "LONG"
-    if not isinstance(raw, dict):
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        if not isinstance(raw, dict):
+            return False
+    else:
+        raw = None
+    if raw is None:
         return side == "LONG"
     if side == "SHORT":
         return raw.get("sell") is True
@@ -95,6 +104,7 @@ class SignalOrders:
         self.log = log
         self.seen: set[str] = set()
         self.intents: dict[str, dict] = {}
+        self._lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -108,28 +118,35 @@ class SignalOrders:
         self.intents = dict(raw.get("intents") or {})
 
     def save(self) -> None:
+        with self._lock:
+            self._save_locked()
+
+    def _save_locked(self) -> None:
         payload = {"seen": sorted(self.seen), "intents": self.intents}
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(self.path)
 
     def remember(self, signal_id: str) -> None:
-        self.seen.add(signal_id)
-        self.save()
+        with self._lock:
+            self.seen.add(signal_id)
+            self._save_locked()
 
     def claim(self, signal_id: str) -> bool:
         """True only for the first claim. The claim is saved before any order."""
-        if signal_id in self.seen or signal_id in self.intents:
-            return False
-        self.seen.add(signal_id)
-        self.intents[signal_id] = {"status": "claimed", "at": time.time()}
-        self.save()
-        return True
+        with self._lock:
+            if signal_id in self.seen or signal_id in self.intents:
+                return False
+            self.seen.add(signal_id)
+            self.intents[signal_id] = {"status": "claimed", "at": time.time()}
+            self._save_locked()
+            return True
 
     def finish(self, signal_id: str, status: str) -> None:
-        self.intents.pop(signal_id, None)
-        self.seen.add(signal_id)
-        self.save()
+        with self._lock:
+            self.intents.pop(signal_id, None)
+            self.seen.add(signal_id)
+            self._save_locked()
         self.log.write({"signal_id": signal_id, "status": status})
 
 

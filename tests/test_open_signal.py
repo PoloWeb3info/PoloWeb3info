@@ -33,7 +33,7 @@ class FakeClient:
     def account(self):
         return {"totalWalletBalance": 100, "availableBalance": 100}
 
-    def market_order(self, symbol, side, qty, reduce_only=False):
+    def market_order(self, symbol, side, qty, reduce_only=False, client_order_id=None):
         self.orders.append((side, qty, reduce_only))
         if reduce_only:
             self.amt = 0.0

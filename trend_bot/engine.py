@@ -53,8 +53,28 @@ class Engine:
         self.prepared: set[str] = set()
         self.prepare_skip: set[str] = set()
         self.stream_was_down = False
+        self._feed_was_connected = False
+        self._seen_reconnects = 0
+        self._seen_connect_seq = 0
+        self._message_armed: set[str] = set()
+        self._seen_since_connect: set[str] = set()
+        self._pending_first: set[str] = set()
         self.book.prepared = self.prepared
         self.spike.on_signal = self._on_live_signal
+        self.spike.feed.on_connect = self._on_stream_connect
+        self.spike.after_check = self._after_stream_check
+        inner = self.spike.feed.listener
+
+        def _before_message(symbol, bar, closed, event_at=0.0):
+            # Note the connection before this message can arm or trade.
+            self._note_connect_edge()
+            symbol = str(symbol or "").upper()
+            if symbol and symbol not in self._seen_since_connect:
+                self._seen_since_connect.add(symbol)
+                self._pending_first.add(symbol)
+            inner(symbol, bar, closed, event_at)
+
+        self.spike.feed.listener = _before_message
         self._connect_saved_keys()
         try:
             self.book.recover_unmanaged()
@@ -98,7 +118,14 @@ class Engine:
         self.prepare_thread.start()
 
     def stop(self) -> None:
+        """Stop new entries, then wait for the order already being sent and its stop."""
         self.running = False
+        self.book.shutting_down = True
+        deadline = time.time() + 15
+        while self.book.order_lock.locked() and time.time() < deadline:
+            time.sleep(0.05)
+        if self.order_thread and self.order_thread.is_alive():
+            self.order_thread.join(timeout=max(0.0, deadline - time.time()))
         try:
             self.api.close()
         except Exception:
@@ -109,12 +136,27 @@ class Engine:
     def _loop(self) -> None:
         while self.running:
             try:
+                self._retry_saved_keys()
                 self._note_stream_health()
                 self.scan()
                 self._run_signal()
             except Exception as exc:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
+
+    def _retry_saved_keys(self) -> None:
+        """A failed first connect is tried again while keys are saved and there is no client."""
+        if self.book.ready():
+            return
+        key, secret = self.keys.load()
+        if not key or not secret:
+            return
+        self._connect_saved_keys()
+        if self.book.ready():
+            try:
+                self.book.recover_unmanaged()
+            except Exception as exc:
+                self.last_error = str(exc)
 
     def _order_loop(self) -> None:
         while self.running:
@@ -127,9 +169,54 @@ class Engine:
             except Exception as exc:
                 self.last_error = str(exc)
 
+    def _on_stream_connect(self) -> None:
+        """A new socket starts unarmed. The first message after it only marks what is already there."""
+        with self.trade_lock:
+            self.trade_armed_coins.clear()
+            self._message_armed.clear()
+            self._seen_since_connect.clear()
+            self._pending_first.clear()
+        self.stream_was_down = False
+        self._feed_was_connected = True
+        self._seen_reconnects = int(self.spike.feed.reconnects)
+        self._seen_connect_seq = int(getattr(self.spike.feed, "connect_seq", 0) or 0)
+        self.trade_log.write({"status": "stream connected, coins unarmed"})
+
+    def _note_connect_edge(self) -> None:
+        connected = bool(self.spike.feed.connected)
+        reconnects = int(self.spike.feed.reconnects)
+        seq = int(getattr(self.spike.feed, "connect_seq", 0) or 0)
+        if connected and (
+            not self._feed_was_connected
+            or reconnects != self._seen_reconnects
+            or seq != self._seen_connect_seq
+        ):
+            self._on_stream_connect()
+        elif not connected:
+            self.stream_was_down = True
+            self._feed_was_connected = False
+
+    def _after_stream_check(self, symbol: str) -> None:
+        """The first message after a connect only arms the coin."""
+        symbol = str(symbol or "").upper()
+        if symbol not in self._pending_first:
+            return
+        self._pending_first.discard(symbol)
+        with self.trade_lock:
+            self.trade_armed_coins.add(symbol)
+            self._message_armed.add(symbol)
+            self.trade_checked_at[symbol] = time.time()
+
     def _on_live_signal(self, symbol: str, event: dict) -> None:
         """A stream update completed the rule. Arming happens first, then a later signal may order."""
+        self._note_connect_edge()
         with self.trade_lock:
+            if symbol in self._pending_first or symbol not in self._message_armed:
+                self._mark_existing(symbol, event)
+                self.trade_armed_coins.add(symbol)
+                self.trade_checked_at[symbol] = time.time()
+                self.trade_log.write({"status": "armed", "symbol": symbol, "marked": True})
+                return
             if symbol not in self.trade_armed_coins:
                 self._mark_existing(symbol, event)
                 self.trade_armed_coins.add(symbol)
@@ -229,15 +316,15 @@ class Engine:
         return round(max(ages), 3)
 
     def _note_stream_health(self) -> None:
-        """A disconnect rearms every coin so a signal missed while down is not traded later."""
+        """A disconnect unarms every coin. The next message only marks, it does not trade."""
+        self._note_connect_edge()
         healthy = self.spike.stream_healthy()
         if not healthy:
             self.stream_was_down = True
+            self._feed_was_connected = bool(self.spike.feed.connected)
             return
         if self.stream_was_down:
-            with self.trade_lock:
-                self.trade_armed_coins.clear()
-            self.stream_was_down = False
+            self._on_stream_connect()
             self.trade_log.write({"status": "stream recovered, coins rearmed"})
 
     def save_trade_settings(self, body: dict) -> dict:
@@ -254,12 +341,15 @@ class Engine:
             raise ValueError("stop and target must be dollar amounts")
         if not (0 < stop <= 5 and 0 < take <= 20 and take > stop):
             raise ValueError("stop must be above 0 and below the target, and both must stay within the dollar limits")
+        # $3 margin at 10x is about $30. Liquidation is near a $3 loss, so the stop must stay below that.
+        if stop >= 2.5:
+            raise ValueError("stop must stay below the liquidation loss at $3 margin and 10x")
         was_sell = side_trade_on(self.sides_path, "SHORT")
+        if body["sell"] and not was_sell:
+            self._remember_sell_signals()
         self._write_json(self.switch_path, {"enabled": body["live"]})
         self._write_json(self.sides_path, {"buy": body["buy"], "sell": body["sell"]})
         self._write_json(self.exits_path, {"stop_usd": stop, "take_usd": take})
-        if body["sell"] and not was_sell:
-            self._remember_sell_signals()
         return {
             "live": trade_switch_on(self.switch_path),
             "buy": side_trade_on(self.sides_path, "LONG"),
@@ -337,7 +427,7 @@ class Engine:
             if not self._coin_history_ready(symbol, now):
                 continue
             event = self.spike.consider_running(symbol, now)
-            if symbol not in self.trade_armed_coins:
+            if symbol not in self.trade_armed_coins or symbol not in self._message_armed:
                 self._mark_existing(symbol, event)
                 self.trade_armed_coins.add(symbol)
                 self.trade_checked_at[symbol] = now
@@ -355,6 +445,8 @@ class Engine:
             self._maybe_order(symbol, event, row, now)
 
     def _maybe_order(self, symbol: str, event: dict, row: dict, now: float) -> None:
+        from trend_bot.signal_trade import TRADE_WINDOW_SEC
+
         side = str(event.get("side") or "")
         signal_id = self.spike.state.signal_id(symbol, int(event.get("start_time") or 0), side)
         forming, stream_at = self.spike.feed.forming_bar(symbol)
@@ -426,7 +518,20 @@ class Engine:
         elif held:
             self.orders.finish(signal_id, "already open")
             return
-        trade = self.open_from_signal(symbol, side, float(event.get("price") or 0), 0.0, 0.0)
+        # The account sync can take longer than the 5-second window. Check again just before the send.
+        late = time.time() - float(event.get("trigger_time") or 0) > TRADE_WINDOW_SEC
+        if late or not self.trade_enabled() or not side_trade_on(self.sides_path, side):
+            why = "signal missed, older than a few seconds" if late else (
+                "master switch off" if not self.trade_enabled() else ("SELL trades off" if side == "SHORT" else "BUY trades off")
+            )
+            self.orders.finish(signal_id, why)
+            self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "side": side, "status": "skipped", "reason": why})
+            return
+        self.book.entry_trigger = float(event.get("trigger_time") or 0)
+        try:
+            trade = self.open_from_signal(symbol, side, float(event.get("price") or 0), 0.0, 0.0, event)
+        finally:
+            self.book.entry_trigger = 0.0
         if not trade:
             self.orders.finish(signal_id, self.book.last_error or "order failed")
             return
@@ -444,12 +549,20 @@ class Engine:
             "qty": trade.get("qty"),
         })
 
-    def open_from_signal(self, coin: str, side: str, entry: float, stop: float, take: float) -> dict | None:
+    def open_from_signal(self, coin: str, side: str, entry: float, stop: float, take: float, event: dict | None = None) -> dict | None:
         """One entry point. The volume-spike runner calls this once per new signal."""
+        from trend_bot.signal_trade import TRADE_WINDOW_SEC
+
         volume = 0.0
         symbol = str(coin or "").upper()
+        if self.switch_path.exists() and not self.trade_enabled():
+            self.last_error = f"{symbol}: master switch off"
+            return None
         if not side_trade_on(self.sides_path, side):
             self.last_error = f"{symbol}: {'SELL' if side == 'SHORT' else 'BUY'} trades off"
+            return None
+        if event and time.time() - float(event.get("trigger_time") or 0) > TRADE_WINDOW_SEC:
+            self.last_error = f"{symbol}: signal missed, older than a few seconds"
             return None
         with self.lock:
             row = next((item for item in self.coins if item.get("symbol") == symbol), None)
@@ -489,9 +602,10 @@ class Engine:
     def _scan(self) -> None:
         if paused():
             self.last_error = pause_message()
-            if self.book.ready() and self.book.state.get("open"):
+            pending = bool((self.book.state.get("pending_entries") or {}))
+            if self.book.ready() and (self.book.state.get("open") or pending):
                 try:
-                    self._sync_book(force=True)
+                    self._sync_book(force=False)
                 except Exception as exc:
                     self.last_error = str(exc)
             return
@@ -530,7 +644,10 @@ class Engine:
         if not self.book.ready():
             return
         now = time.time()
-        if not force and now - self._sync_at < 1:
+        gap = 30.0 if paused() else 1.0
+        if not force and now - self._sync_at < gap:
+            return
+        if paused() and now - self._sync_at < 30.0 and not (self.book.state.get("pending_entries") or {}):
             return
         self.book.sync()
         self._sync_at = now
@@ -541,8 +658,10 @@ class Engine:
         now = time.time()
         if now - self._marks_at < 0.8:
             return
+        if paused() and time.time() - self._sync_at < 30.0:
+            return
         if not self.book.sync_marks():
-            self._sync_book(force=True)
+            self._sync_book(force=not paused())
         self._marks_at = time.time()
 
     def _price_tick(self, symbol: str) -> str:
@@ -667,7 +786,8 @@ class Engine:
     def state(self) -> dict:
         if paused():
             self.last_error = pause_message()
-        if self.book.ready() and (not paused() or self.book.state.get("open")):
+        # The page reuses the last account read from the scan. It does not fetch the account again.
+        if self.book.ready() and paused() and (self.book.state.get("open") or self.book.state.get("pending_entries")):
             try:
                 self._sync_book()
             except Exception as exc:

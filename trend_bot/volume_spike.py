@@ -769,6 +769,8 @@ class CandleFeed:
         self.last_message_at = 0.0
         self.last_beat_at = 0.0
         self.reconnects = 0
+        self.connect_seq = 0
+        self.on_connect = None
 
     def watch(self, symbols: list[str]) -> None:
         wanted = sorted({str(symbol).upper() for symbol in symbols if symbol})
@@ -936,8 +938,12 @@ class CandleFeed:
             try:
                 with connect(STREAM_URL, open_timeout=5, close_timeout=1) as socket:
                     self.connected = True
+                    self.connect_seq += 1
                     self.last_message_at = time.time()
                     self.last_beat_at = time.time()
+                    # Un-arm before any message from this connection is read.
+                    if self.on_connect:
+                        self.on_connect()
                     subscribed: set[str] = set()
                     request_id = 1
                     while not self._stop.is_set():
@@ -1150,11 +1156,18 @@ class SignalHistory:
 
     def covered(self, symbol: str, now: float) -> bool:
         with self.lock:
-            rows = self.bars.get(str(symbol).upper()) or []
-            if len(rows) < HISTORY_BARS - 5:
+            rows = list(self.bars.get(str(symbol).upper()) or [])
+        if len(rows) < HISTORY_BARS - 5:
+            return False
+        last = int(rows[-1]["time"])
+        if last + BAR_SEC < int(now) - BAR_SEC:
+            return False
+        # A saved file can end on a recent candle and still hide a gap in the middle.
+        start = max(1, len(rows) - HISTORY_BARS)
+        for i in range(start, len(rows)):
+            if int(rows[i]["time"]) - int(rows[i - 1]["time"]) != BAR_SEC:
                 return False
-            last = int(rows[-1]["time"])
-        return last + BAR_SEC >= int(now) - BAR_SEC
+        return True
 
     def ensure(self, symbol: str, feed_bars: list[dict], now: float) -> list[dict]:
         """Load 48h once for this coin, then follow the live 1m feed."""
@@ -1263,9 +1276,12 @@ class VolumeSpike:
         self.events: dict[str, list] = {}
         self.last_seed_weight = 0
         self.live_events: dict[str, list[dict]] = {}
+        self.last_signals_path = data_dir / "volume_spike_last_signals.json"
+        self.saved_signals: dict[str, dict] = self._load_last_signals()
         self.state_at: dict[str, float] = {}
         self.check_delays: list[tuple[float, float, str, bool]] = []
         self.on_signal = None
+        self.after_check = None
         self._checks: queue.Queue = queue.Queue()
         self._check_stop = threading.Event()
         self.feed.listener = self._queue_stream
@@ -1366,11 +1382,15 @@ class VolumeSpike:
             if walked:
                 self.history.replay(symbol, now, self.settings)
             self._note_delay(symbol, event_at, True)
+            if self.after_check:
+                self.after_check(symbol)
             return
         event = self.consider_running(symbol, now)
         self._note_delay(symbol, event_at, False)
         if event and self.on_signal:
             self.on_signal(symbol, event)
+        if self.after_check:
+            self.after_check(symbol)
 
     def _note_delay(self, symbol: str, event_at: float, closed: bool) -> None:
         if event_at <= 0:
@@ -1473,10 +1493,7 @@ class VolumeSpike:
         walked = self.history.walk.get(symbol)
         if not walked:
             return None
-        current = walked.get("current")
-        live = self.live_events.get(symbol) or []
-        if live:
-            current = live[-1]
+        current = self._newest_signal(symbol, walked.get("current"))
         current, event = apply_pass(current, point, prefix, self.settings)
         if not event:
             return None
@@ -1486,7 +1503,66 @@ class VolumeSpike:
         event["price"] = float(point.get("close") or 0)
         event["start_time"] = int(forming["time"])
         self.live_events.setdefault(symbol, []).append(event)
+        self._save_last_signal(symbol, event)
         return event
+
+    def _load_last_signals(self) -> dict[str, dict]:
+        try:
+            raw = json.loads(self.last_signals_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        out = {}
+        for symbol, row in raw.items():
+            if isinstance(row, dict) and row.get("side"):
+                out[str(symbol).upper()] = dict(row)
+        return out
+
+    def _save_last_signal(self, symbol: str, event: dict) -> None:
+        symbol = str(symbol).upper()
+        row = {
+            "side": event.get("side"),
+            "start_time": int(event.get("start_time") or 0),
+            "price": event.get("price"),
+            "trigger_time": event.get("trigger_time") or event.get("start_time"),
+        }
+        previous = self.saved_signals.get(symbol) or {}
+        if int(previous.get("start_time") or 0) > int(row["start_time"] or 0):
+            return
+        self.saved_signals[symbol] = row
+        tmp = self.last_signals_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.saved_signals), encoding="utf-8")
+        tmp.replace(self.last_signals_path)
+
+    def note_closed_signal(self, symbol: str, current: dict | None) -> None:
+        """Remember a closed-candle signal so a later same-side pass cannot trade again."""
+        if not current or not current.get("side"):
+            return
+        self._save_last_signal(symbol, current)
+
+    def _newest_signal(self, symbol: str, walked: dict | None) -> dict | None:
+        """Newest of the saved signal, the live signal, and the closed-candle signal."""
+        symbol = str(symbol).upper()
+        choices = []
+        saved = self.saved_signals.get(symbol)
+        if saved:
+            choices.append(saved)
+        live = self.live_events.get(symbol) or []
+        if live:
+            choices.append(live[-1])
+        if walked:
+            choices.append(walked)
+        if not choices:
+            return None
+
+        def stamp(row: dict) -> float:
+            try:
+                return float(row.get("trigger_time") or row.get("start_time") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        return max(choices, key=stamp)
 
     def seeded_count(self) -> int:
         with self.feed.lock:
@@ -1544,6 +1620,7 @@ class VolumeSpike:
             else:
                 replay = {"ready": False}
             if replay.get("ready"):
+                self.note_closed_signal(symbol, replay.get("current"))
                 replay = self.with_live(symbol, replay)
             reading = reading_from_replay(replay, prices.get(symbol, 0.0), late)
             reading["first_seen"] = int(reading["start_time"]) if reading.get("signal") else 0
