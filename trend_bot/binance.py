@@ -209,7 +209,7 @@ class BinancePublic:
             self._ticker_base_at = pulled_at
             merged = {str(row.get("symbol") or ""): row for row in rows if row.get("symbol")}
             # A stream update that arrived during the pull stays. A coin missing from REST is delisted.
-            if self._ticker_stream_at >= pulled_at - 1:
+            if float(getattr(self, "_ticker_stream_at", 0) or 0) >= pulled_at - 1:
                 for row in self._ticker_stream_rows or []:
                     symbol = str(row.get("symbol") or "")
                     if symbol in merged:
