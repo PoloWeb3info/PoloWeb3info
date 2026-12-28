@@ -66,8 +66,6 @@ SETTINGS = {
     "window_minutes": 15,
     "day_minutes": 1440,
     "volume_multiple": 2.0,
-    "burst_multiple": 3.0,
-    "burst_candles": 3,
     "min_day_change": 0.02,  # 24h change must be at least this, in the signal's direction.
     "max_day_change": 0.10,  # No new signal when the 24h change is beyond this.
     "hold_minutes": HOLD_MINUTES,
@@ -103,13 +101,11 @@ def _blank(reason: str) -> dict:
         "ready": False,
         "reason": reason,
         "volume_multiple": None,
-        "minute_multiple": None,
         "move": None,
         "signal": "",
         "candle_time": 0,
         "close": 0.0,
         "status": "",
-        "rising": 0,
         "start_time": 0,
         "end_time": 0,
         "note": "",
@@ -150,7 +146,6 @@ def evaluate_at(closed: list[dict], index: int, stamp: float, settings: dict | N
         volume = sum(float(closed[cursor]["quote_volume"]) for cursor in range(index - window + 1, index + 1))
         prior_close = float(closed[index - window]["close"])
         last_close = float(closed[index]["close"])
-        last_quote = float(closed[index]["quote_volume"])
         quote = float(day_quote or 0)
     except (KeyError, TypeError, ValueError):
         return _blank("missing")
@@ -162,7 +157,6 @@ def evaluate_at(closed: list[dict], index: int, stamp: float, settings: dict | N
     if base <= 0:
         return _blank("missing")
     multiple = volume / (base * window)
-    minute_multiple = last_quote / base
     move = last_close / prior_close - 1.0
     day_change = None
     if index >= day:
@@ -173,18 +167,10 @@ def evaluate_at(closed: list[dict], index: int, stamp: float, settings: dict | N
             earlier_close = 0.0
         if earlier_close > 0 and int(closed[index]["time"]) - int(earlier["time"]) == day * BAR_SEC:
             day_change = last_close / earlier_close - 1.0
-    burst = float(cfg["burst_multiple"])
-    minutes_above = 0
-    for cursor in range(index, -1, -1):
-        if float(closed[cursor]["quote_volume"]) + 1e-12 >= burst * base:
-            minutes_above += 1
-        else:
-            break
     return {
         "ready": True,
         "reason": "",
         "volume_multiple": multiple,
-        "minute_multiple": minute_multiple,
         "base": base,
         "move": move,
         "day_change": day_change,
@@ -192,7 +178,6 @@ def evaluate_at(closed: list[dict], index: int, stamp: float, settings: dict | N
         "candle_time": int(closed[index]["time"]),
         "close": last_close,
         "status": "",
-        "rising": minutes_above,
         "start_time": 0,
         "end_time": 0,
         "note": "",
@@ -240,7 +225,6 @@ def evaluate_running(closed: list[dict], forming: dict, now: float, settings: di
         volume = sum(float(bar["quote_volume"]) for bar in recent)
         prior_close = float(bars[-(window + 1)]["close"])
         last_close = float(forming["close"])
-        last_quote = float(forming["quote_volume"])
         day_quote = 0.0
         for bar in bars[-day:]:
             day_quote += float(bar["quote_volume"])
@@ -262,18 +246,10 @@ def evaluate_running(closed: list[dict], forming: dict, now: float, settings: di
             earlier_close = 0.0
         if earlier_close > 0 and form_time - int(earlier["time"]) == day * BAR_SEC:
             day_change = last_close / earlier_close - 1.0
-    burst = float(cfg["burst_multiple"])
-    minutes_above = 0
-    for bar in reversed(bars):
-        if float(bar["quote_volume"]) + 1e-12 >= burst * base:
-            minutes_above += 1
-        else:
-            break
     return {
         "ready": True,
         "reason": "",
         "volume_multiple": volume / (base * window),
-        "minute_multiple": last_quote / base,
         "base": base,
         "move": last_close / prior_close - 1.0,
         "day_change": day_change,
@@ -281,20 +257,10 @@ def evaluate_running(closed: list[dict], forming: dict, now: float, settings: di
         "candle_time": form_time,
         "close": last_close,
         "status": "",
-        "rising": minutes_above,
         "start_time": 0,
         "end_time": 0,
         "note": "",
     }
-
-
-def _burst_tail(closed: list[dict], count: int, base: float, burst: float) -> bool:
-    if count < 1 or len(closed) < count or base <= 0:
-        return False
-    try:
-        return all(float(bar["quote_volume"]) + 1e-12 >= burst * base for bar in closed[-count:])
-    except (KeyError, TypeError, ValueError):
-        return False
 
 
 def _pct(move) -> str:
@@ -351,9 +317,7 @@ def pass_side(point: dict, prefix: list[dict], settings: dict | None = None) -> 
     want = day_side(point.get("day_change"), cfg)
     if not want:
         return ""
-    volume_ok = float(point.get("volume_multiple") or 0) + 1e-12 >= float(cfg["volume_multiple"])
-    burst_ok = _burst_tail(prefix, int(cfg["burst_candles"]), float(point.get("base") or 0), float(cfg["burst_multiple"]))
-    if not (volume_ok and burst_ok):
+    if float(point.get("volume_multiple") or 0) + 1e-12 < float(cfg["volume_multiple"]):
         return ""
     move = float(point.get("move") or 0)
     if want == "LONG" and move > 0:
@@ -385,8 +349,6 @@ def why_no_signal(point: dict, prefix: list[dict], settings: dict | None = None)
         if float(shown) + 1e-12 >= need:
             shown = f"{volume:.2f}"
         return f"15m volume {shown}x, 2x দরকার"
-    if not _burst_tail(prefix, int(cfg["burst_candles"]), float(point.get("base") or 0), float(cfg["burst_multiple"])):
-        return "শেষ ৩টি 1m ক্যান্ডেল 3x এর নিচে"
     move = float(point.get("move") or 0)
     if change > 0 and move <= 0:
         return "15m দাম বাড়েনি"
@@ -396,7 +358,7 @@ def why_no_signal(point: dict, prefix: list[dict], settings: dict | None = None)
 
 
 def apply_pass(current: dict | None, point: dict, prefix: list[dict], settings: dict | None = None) -> tuple[dict | None, dict | None]:
-    """Keep, start, or flip the current side. A 1m candle below 3x does not change it.
+    """Keep, start, or flip the current side. A later pass on the same side does not change it.
 
     Returns (current side or None, new signal event or None).
     """
@@ -416,7 +378,6 @@ def apply_pass(current: dict | None, point: dict, prefix: list[dict], settings: 
         "candle_time": candle,
         "price": float(point.get("close") or 0),
         "volume_multiple": point.get("volume_multiple"),
-        "minute_multiple": point.get("minute_multiple"),
         "move": point.get("move"),
         "day_change": point.get("day_change"),
         "flip": bool(current),
@@ -643,12 +604,10 @@ def reading_from_replay(replay: dict, price: float, late: bool) -> dict:
     reading["ready"] = bool(point.get("ready"))
     reading["reason"] = "" if reading["ready"] else "missing"
     reading["volume_multiple"] = point.get("volume_multiple")
-    reading["minute_multiple"] = point.get("minute_multiple")
     reading["move"] = point.get("move")
     reading["day_change"] = point.get("day_change")
     reading["candle_time"] = int(point.get("candle_time") or 0)
     reading["close"] = float(point.get("close") or 0)
-    reading["rising"] = int(point.get("rising") or 0)
     current = replay.get("current")
     if current:
         start_price = float(current.get("price") or 0)
@@ -671,12 +630,8 @@ def reading_from_replay(replay: dict, price: float, late: bool) -> dict:
 
 
 def why_from_point(point: dict, settings: dict | None = None) -> str:
-    """Same reason as why_no_signal, using the rising count already on the point."""
-    cfg = settings or SETTINGS
-    fake = [{"quote_volume": 0.0}] * int(cfg["burst_candles"])
-    if int(point.get("rising") or 0) >= int(cfg["burst_candles"]):
-        fake = [{"quote_volume": float(point.get("base") or 0) * float(cfg["burst_multiple"])}] * int(cfg["burst_candles"])
-    return why_no_signal(point, fake, cfg)
+    """Same reason as why_no_signal."""
+    return why_no_signal(point, [], settings)
 
 
 def _one_event_per_start(events: list) -> list:
