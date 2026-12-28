@@ -358,7 +358,7 @@ async function loadChart(symbol, fit) {
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const pos = data.position;
     const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};
-    $("chartSig").textContent = ruleText(reading);
+    $("chartSig").textContent = reading.signal || (reading.ready ? "no signal" : "waiting for data");
     $("chartSig").className = sideClass(reading.signal);
     $("signalNote").textContent = data.analysis || "সিগন্যাল নেই";
     clearPriceLines();
@@ -366,16 +366,10 @@ async function loadChart(symbol, fit) {
     if (viewLocked) restoreChartView();
     drawSignalLevels();
     if ((fit || switched) && !viewLocked) {
-      const scale = chart.timeScale();
-      const narrow = window.innerWidth < 760;
-      const shown = narrow ? 36 : 64;
-      if (bars.length > shown) {
-        scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + (narrow ? 13 : 8) });
-      } else {
-        scale.fitContent();
-      }
+      chart.timeScale().fitContent();
       chartFitted = viewKey;
     }
+    drawSignalLevels();
   } catch (err) {
     $("chartSig").textContent = "Chart read failed";
   } finally {
