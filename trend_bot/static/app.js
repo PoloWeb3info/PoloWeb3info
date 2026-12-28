@@ -83,18 +83,19 @@ function dhakaTime(stamp) {
   return new Date(value * 1000).toLocaleTimeString("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" });
 }
 
+function pctText(value) {
+  const moveValue = Number(value || 0) * 100;
+  return (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";
+}
+
 function windowText(label, reading) {
-  if (!reading || !reading.ready) return label + (reading && reading.reason === "waiting" ? " waiting for data" : " —");
+  if (!reading || !reading.ready) return (reading && reading.reason === "waiting" ? "waiting for data" : "ইতিহাস লোড হচ্ছে");
   const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
-  const minute = Number(reading.minute_multiple || 0).toFixed(2) + "x";
-  const moveValue = Number(reading.move || 0) * 100;
-  const move = (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";
-  let signal = reading.signal || "no signal";
-  if (reading.status === "live" && reading.signal) signal = reading.signal + " live";
-  else if (reading.status === "ended") signal = "ended " + dhakaTime(reading.end_time);
-  else if (reading.status === "blocked") signal = reading.note || "no signal";
-  const when = reading.signal && reading.signal_time ? " · " + dhakaTime(reading.signal_time) : "";
-  return label + " " + multiple + " · 1m " + minute + " · " + move + " · " + signal + when;
+  const move = pctText(reading.move);
+  if (reading.status === "blocked") return (reading.note || "no signal") + " · " + label + " " + multiple + " · " + move;
+  if (!reading.signal) return "no signal · " + label + " " + multiple + " · " + move;
+  const when = reading.start_time ? dhakaTime(reading.start_time) : "";
+  return reading.signal + " · " + when + " · " + px(reading.start_price) + " · " + pctText(reading.change) + " · " + label + " " + multiple + " · " + move;
 }
 
 function ruleText(coin) {
@@ -220,11 +221,11 @@ function renderSignalList(data) {
   }
   box.innerHTML = rows.map((row, index) => {
     const side = row.side === "SHORT" ? "SHORT" : "LONG";
-    const end = row.status === "live" ? "লাইভ" : dhakaStamp(row.end_time);
     const move = Number(row.move || 0) * 100;
     const moveText = (move > 0 ? "+" : "") + move.toFixed(2) + "%";
     const klass = side === "LONG" ? "long" : "short";
-    return `<button type="button" data-signal="${index}"><span class="${klass}">${side}</span> · শুরু ${dhakaStamp(row.start_time)} · শেষ ${end} · ${Number(row.minutes || 0)} মিনিট · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x · মুভ ${moveText}</button>`;
+    const flip = row.flip ? " · উল্টো" : "";
+    return `<button type="button" data-signal="${index}"><span class="${klass}">${side}</span>${flip} · ${dhakaStamp(row.start_time)} · দাম ${px(row.price)} · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x · মুভ ${moveText}</button>`;
   }).join("");
   box.querySelectorAll("button").forEach((button) => {
     button.onclick = () => focusSignal(rows[Number(button.dataset.signal)]);
@@ -235,7 +236,7 @@ function focusSignal(row) {
   if (!chart || !row) return;
   const span = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 }[timeframe] || 60;
   const start = Number(row.start_time || 0);
-  const end = Number(row.end_time || row.start_time || 0);
+  const end = Number(row.start_time || 0);
   const pad = Math.max(span * 8, 60 * 20);
   viewLocked = true;
   chart.timeScale().setVisibleRange({ from: start - pad, to: Math.max(end, start) + pad });

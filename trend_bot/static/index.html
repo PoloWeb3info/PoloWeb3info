@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=49" />
+  <link rel="stylesheet" href="/static/app.css?v=50" />
 </head>
 <body>
   <div id="login" class="login">
@@ -93,7 +93,7 @@
       </div>
       <details class="rules">
         <summary>Order size · <span id="sizeRule">$3 · 10x</span></summary>
-        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the 15m volume multiple, the latest 1m multiple, the move, LONG, SHORT, ended, or no signal, and the signal time in Asia/Dhaka. A signal starts when the last 15 minutes are at least 2x the 24h base and the last 3 closed 1m candles are each at least 3x. It stays live while each new 1m candle stays at least 3x, and it ends on the first candle below 3x. A 15m move beyond 10% is not an entry. Signals are display only. Orders from this signal stay off. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
+        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the current side, when it started in Asia/Dhaka, the price then, the change since, the 15m volume multiple, and the move. A signal is given the first time the last 15 minutes are at least 2x the 24h base, the last 3 closed 1m candles are each at least 3x, and the 15m move is 2% to 10%. Later passes on the same side are ignored. The opposite side replaces it. A signal expires 24h after its candle. A 15m move beyond 10% is not a signal. Signals are display only. Orders from this signal stay off. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
       </details>
     </section>
 
@@ -135,6 +135,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=122"></script>
+  <script src="/static/app.js?v=123"></script>
 </body>
 </html>

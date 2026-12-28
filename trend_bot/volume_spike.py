@@ -38,10 +38,12 @@ DAY_MINUTES = 1440
 SEED_LIMIT = 90  # Recent 1m candles only. Weight stays 1. The 24h base comes from the ticker.
 SEED_PER_TICK = 8
 SEED_WEIGHT_PAUSE = 800  # Hold the seed while the IP minute is already busy.
-HISTORY_PAGE = 1500  # Binance max klines per call. Two pages cover 48h of 1m candles.
-HISTORY_BARS = 2880
+HISTORY_PAGE = 1500  # Binance max klines per call. Three pages cover 72h of 1m candles.
+HISTORY_BARS = 4320  # 24h shown, plus 24h to settle the side, plus the 24h base.
 SHOW_MINUTES = 1440
-HISTORY_WEIGHT_PAUSE = 900  # Do not start a 48h pull while the IP minute is already busy.
+HOLD_MINUTES = 1440  # A signal expires this long after its candle if the other side has not passed.
+HISTORY_WEIGHT_PAUSE = 700  # Do not start a history pull while the IP minute is already busy.
+HISTORY_SEED_PER_TICK = 1  # One coin per scan. Three pages are weight 30.
 CHART_LIMIT = {"1m": 1440, "5m": 288, "15m": 192, "1h": 48, "2h": 36, "4h": 42}
 STALE_GRACE_SEC = 15
 FALLBACK_GRACE_SEC = 3
@@ -64,6 +66,7 @@ SETTINGS = {
     "burst_candles": 3,
     "min_move": 0.02,
     "max_move": 0.10,  # No entry when the 15m move is beyond this.
+    "hold_minutes": HOLD_MINUTES,
     "stop_pct": 0.01,  # PLACEHOLDER
     "target_pct": 0.02,  # PLACEHOLDER
     "trail_pct": 0.0,  # PLACEHOLDER: 0 means trailing stop off
@@ -197,159 +200,79 @@ def _burst_tail(closed: list[dict], count: int, base: float, burst: float) -> bo
         return False
 
 
-def _analysis(side: str, multiple, minute_multiple, move, rising: int, status: str, reason: str) -> str:
+def _pct(move) -> str:
     move_pct = float(move or 0) * 100
-    move_text = ("+" if move_pct > 0 else "") + f"{move_pct:.2f}%"
-    state = "লাইভ" if status == "live" else "শেষ"
+    return ("+" if move_pct > 0 else "") + f"{move_pct:.2f}%"
+
+
+def _analysis(side: str, started: int, price: float, change, multiple, move) -> str:
+    when = time.strftime("%H:%M", time.gmtime(int(started) + 6 * 3600)) if started else "—"
     return (
-        f"{side} · 15m ভলিউম {float(multiple or 0):.2f}x · 1m {float(minute_multiple or 0):.2f}x · "
-        f"{int(rising)} মিনিট 3x এর উপরে · মুভ {move_text} · {state} · {reason}"
+        f"{side} · শুরু {when} ঢাকা · দাম {float(price or 0):.6g} · পরিবর্তন {_pct(change)} · "
+        f"15m ভলিউম {float(multiple or 0):.2f}x · মুভ {_pct(move)}"
     )
 
 
-def walk_signals(bars: list[dict], now: float, settings: dict | None = None, ticker_quote: float | None = None) -> dict:
-    """Start, continue, and end. Closed 1m candles only."""
-    cfg = settings or SETTINGS
-    base = evaluate(bars, now, cfg, ticker_quote)
-    if not base.get("ready"):
-        return {"reading": base, "events": []}
-    closed = closed_bars(bars, now)
-    window = int(cfg["window_minutes"])
-    burst_need = int(cfg["burst_candles"])
-    burst = float(cfg["burst_multiple"])
-    max_move = float(cfg["max_move"])
-    min_move = float(cfg["min_move"])
-    need_mult = float(cfg["volume_multiple"])
-    events = []
-    live = None
-    blocked = None
-    for i in range(window, len(closed)):
-        prefix = closed[: i + 1]
-        stamp = int(closed[i]["time"]) + BAR_SEC
-        point = evaluate(prefix, stamp, cfg, ticker_quote)
-        if not point.get("ready"):
-            continue
-        move = float(point.get("move") or 0)
-        minute_multiple = float(point.get("minute_multiple") or 0)
-        if live:
-            if minute_multiple + 1e-12 >= burst and abs(move) <= max_move + 1e-12:
-                live["rising"] = int(point.get("rising") or 0)
-                live["volume_multiple"] = point.get("volume_multiple")
-                live["minute_multiple"] = minute_multiple
-                live["move"] = move
-                live["candle_time"] = int(closed[i]["time"])
-                continue
-            live["status"] = "ended"
-            live["end_time"] = int(closed[i]["time"])
-            live["end_reason"] = "move" if abs(move) > max_move + 1e-12 else "volume"
-            live["volume_multiple"] = point.get("volume_multiple")
-            live["minute_multiple"] = minute_multiple
-            live["move"] = move
-            events.append(live)
-            live = None
-            blocked = None
-            continue
-        volume_ok = float(point.get("volume_multiple") or 0) + 1e-12 >= need_mult
-        burst_ok = _burst_tail(prefix, burst_need, float(point.get("base") or 0), burst)
-        move_ok = abs(move) + 1e-12 >= min_move
-        if not (volume_ok and burst_ok and move_ok):
-            blocked = None
-            continue
-        if abs(move) > max_move + 1e-12:
-            blocked = {
-                "side": "LONG" if move > 0 else "SHORT",
-                "volume_multiple": point.get("volume_multiple"),
-                "minute_multiple": minute_multiple,
-                "move": move,
-                "rising": point.get("rising") or burst_need,
-                "candle_time": int(closed[i]["time"]),
-                "status": "blocked",
-                "note": BLOCK_NOTE,
-            }
-            continue
-        side = "LONG" if move > 0 else "SHORT"
-        live = {
-            "side": side,
-            "start_time": int(closed[i]["time"]),
-            "candle_time": int(closed[i]["time"]),
-            "status": "live",
-            "rising": int(point.get("rising") or burst_need),
-            "volume_multiple": point.get("volume_multiple"),
-            "minute_multiple": minute_multiple,
-            "move": move,
-            "end_time": 0,
-            "end_reason": "",
-        }
-        blocked = None
-    reading = dict(base)
-    reading["signal"] = ""
-    reading["status"] = ""
-    reading["note"] = ""
-    reading["start_time"] = 0
-    reading["end_time"] = 0
-    if live:
-        reading["signal"] = live["side"]
-        reading["status"] = "live"
-        reading["rising"] = live["rising"]
-        reading["start_time"] = live["start_time"]
-        reading["volume_multiple"] = live["volume_multiple"]
-        reading["minute_multiple"] = live["minute_multiple"]
-        reading["move"] = live["move"]
-        reading["note"] = _analysis(
-            live["side"], live["volume_multiple"], live["minute_multiple"], live["move"], live["rising"], "live",
-            "প্রতিটি নতুন 1m ক্যান্ডেল 3x এর উপরে",
-        )
-        events.append(live)
-    elif blocked and int(blocked["candle_time"]) == int(closed[-1]["time"]):
-        reading["status"] = "blocked"
-        reading["note"] = BLOCK_NOTE
-        reading["move"] = blocked["move"]
-        reading["volume_multiple"] = blocked["volume_multiple"]
-        reading["minute_multiple"] = blocked["minute_multiple"]
-        reading["rising"] = blocked["rising"]
-    elif events:
-        last = events[-1]
-        reading["status"] = "ended"
-        reading["end_time"] = int(last.get("end_time") or 0)
-        reading["start_time"] = int(last.get("start_time") or 0)
-        reading["rising"] = int(last.get("rising") or 0)
-        reading["volume_multiple"] = last.get("volume_multiple")
-        reading["minute_multiple"] = last.get("minute_multiple")
-        reading["move"] = last.get("move")
-        reading["note"] = _analysis(
-            last["side"], last.get("volume_multiple"), last.get("minute_multiple"), last.get("move"), last.get("rising") or 0, "ended",
-            "1m ভলিউম 3x এর নিচে" if last.get("end_reason") != "move" else BLOCK_NOTE,
-        )
-    return {"reading": reading, "events": events}
-
-
-def walk_signals_latest(point: dict, settings: dict | None = None) -> dict | None:
-    """Start on this closed candle only. A new signal needs the full start again."""
+def pass_side(point: dict, prefix: list[dict], settings: dict | None = None) -> str:
+    """LONG or SHORT when this closed candle passes the start rule. Empty otherwise."""
     cfg = settings or SETTINGS
     if not point.get("ready"):
-        return None
+        return ""
     move = float(point.get("move") or 0)
     volume_ok = float(point.get("volume_multiple") or 0) + 1e-12 >= float(cfg["volume_multiple"])
-    burst_ok = int(point.get("rising") or 0) >= int(cfg["burst_candles"])
+    burst_ok = _burst_tail(prefix, int(cfg["burst_candles"]), float(point.get("base") or 0), float(cfg["burst_multiple"]))
     move_ok = abs(move) + 1e-12 >= float(cfg["min_move"])
     if not (volume_ok and burst_ok and move_ok):
-        return None
+        return ""
     if abs(move) > float(cfg["max_move"]) + 1e-12:
-        point["status"] = "blocked"
-        point["note"] = BLOCK_NOTE
-        return None
-    return {
-        "side": "LONG" if move > 0 else "SHORT",
-        "start_time": int(point["candle_time"]),
-        "candle_time": int(point["candle_time"]),
-        "status": "live",
-        "rising": int(point.get("rising") or 0),
+        return ""
+    return "LONG" if move > 0 else "SHORT"
+
+
+def blocked_pass(point: dict, prefix: list[dict], settings: dict | None = None) -> bool:
+    """Volume and burst passed, but the 15m move is beyond 10%."""
+    cfg = settings or SETTINGS
+    if not point.get("ready"):
+        return False
+    move = float(point.get("move") or 0)
+    volume_ok = float(point.get("volume_multiple") or 0) + 1e-12 >= float(cfg["volume_multiple"])
+    burst_ok = _burst_tail(prefix, int(cfg["burst_candles"]), float(point.get("base") or 0), float(cfg["burst_multiple"]))
+    return bool(volume_ok and burst_ok and abs(move) > float(cfg["max_move"]) + 1e-12)
+
+
+def apply_pass(current: dict | None, point: dict, prefix: list[dict], settings: dict | None = None) -> tuple[dict | None, dict | None]:
+    """Keep, start, or flip the current side. A 1m candle below 3x does not change it.
+
+    Returns (current side or None, new signal event or None).
+    """
+    cfg = settings or SETTINGS
+    candle = int(point.get("candle_time") or 0)
+    hold = int(cfg.get("hold_minutes") or HOLD_MINUTES) * BAR_SEC
+    if current and candle >= int(current.get("start_time") or 0) + hold:
+        current = None
+    side = pass_side(point, prefix, cfg)
+    if not side:
+        return current, None
+    if current and current.get("side") == side:
+        return current, None
+    event = {
+        "side": side,
+        "start_time": candle,
+        "candle_time": candle,
+        "price": float(point.get("close") or 0),
         "volume_multiple": point.get("volume_multiple"),
         "minute_multiple": point.get("minute_multiple"),
-        "move": move,
-        "end_time": 0,
-        "end_reason": "",
+        "move": point.get("move"),
+        "flip": bool(current),
+        "status": "current",
     }
+    return event, event
+
+
+def walk_signals(bars: list[dict], now: float, settings: dict | None = None, ticker_quote: float | None = None) -> dict:
+    """Replay the side rule. Production history uses each candle's own 24h base."""
+    del ticker_quote
+    return replay_history(bars, now, settings)
 
 
 def chart_limit(interval: str) -> int:
@@ -372,60 +295,23 @@ def candle_day_quote(closed: list[dict], index: int, day: int) -> float | None:
         return None
 
 
-def step_signal(live: dict | None, point: dict, prefix: list[dict], settings: dict | None = None) -> tuple[dict | None, dict | None, bool]:
-    """One closed candle. Same start, live, and end rule as the live signal.
+def replay_history(bars: list[dict], now: float, settings: dict | None = None) -> dict:
+    """Replay the side rule. Each candle uses only its own prior 24h.
 
-    Returns (live run or None, finished event or None, blocked on this candle).
+    The walk starts a full day before the shown window, so the first dot in
+    the last 24h is not a repeat of a signal that is still inside its hold.
     """
     cfg = settings or SETTINGS
-    if not point.get("ready"):
-        return live, None, False
-    move = float(point.get("move") or 0)
-    minute_multiple = float(point.get("minute_multiple") or 0)
-    burst = float(cfg["burst_multiple"])
-    max_move = float(cfg["max_move"])
-    candle = int(point.get("candle_time") or 0)
-    if live:
-        if minute_multiple + 1e-12 >= burst and abs(move) <= max_move + 1e-12:
-            live = dict(live)
-            live["candle_time"] = candle
-            live["rising"] = int(point.get("rising") or 0)
-            live["volume_multiple"] = point.get("volume_multiple")
-            live["minute_multiple"] = minute_multiple
-            live["move"] = move
-            return live, None, False
-        ended = dict(live)
-        ended["status"] = "ended"
-        ended["end_time"] = candle
-        ended["end_reason"] = "move" if abs(move) > max_move + 1e-12 else "volume"
-        ended["candle_time"] = candle
-        ended["volume_multiple"] = point.get("volume_multiple")
-        ended["minute_multiple"] = minute_multiple
-        ended["move"] = move
-        ended["rising"] = int(point.get("rising") or 0)
-        return None, ended, False
-    started = walk_signals_latest(dict(point), cfg)
-    if started:
-        return started, None, False
-    blocked = abs(move) > max_move + 1e-12 and float(point.get("volume_multiple") or 0) + 1e-12 >= float(cfg["volume_multiple"])
-    if blocked:
-        burst_ok = _burst_tail(prefix, int(cfg["burst_candles"]), float(point.get("base") or 0), burst)
-        move_ok = abs(move) + 1e-12 >= float(cfg["min_move"])
-        blocked = bool(burst_ok and move_ok)
-    return None, None, blocked
-
-
-def replay_history(bars: list[dict], now: float, settings: dict | None = None) -> dict:
-    """Replay the live rule on closed 1m candles. Each candle uses only its own prior 24h."""
-    cfg = settings or SETTINGS
     day = int(cfg.get("day_minutes") or DAY_MINUTES)
+    hold = int(cfg.get("hold_minutes") or HOLD_MINUTES)
     closed = closed_bars(bars, now)
-    live = None
+    # Need the 24h base, then a hold period to settle the side, then the shown day.
+    if len(closed) < day + hold + SHOW_MINUTES:
+        return {"ready": False, "current": None, "events": [], "dots": [], "signals": [], "point": None}
+    current = None
     events: list[dict] = []
-    dots: list[dict] = []
-    minutes: list[dict] = []
-    if len(closed) < day:
-        return {"ready": False, "events": [], "dots": [], "minutes": [], "signals": []}
+    last_point = None
+    last_prefix: list[dict] = []
     for index in range(day - 1, len(closed)):
         prefix = closed[: index + 1]
         stamp = int(closed[index]["time"]) + BAR_SEC
@@ -433,60 +319,48 @@ def replay_history(bars: list[dict], now: float, settings: dict | None = None) -
         if day_quote is None:
             continue
         point = evaluate(prefix, stamp, cfg, day_quote)
-        live, finished, blocked = step_signal(live, point, prefix, cfg)
-        candle = int(closed[index]["time"])
-        if finished:
-            events.append(finished)
-        if live:
-            dots.append({"time": candle, "side": live["side"]})
-            minutes.append({
-                "time": candle,
-                "side": live["side"],
-                "start_time": int(live["start_time"]),
-                "volume_multiple": live.get("volume_multiple"),
-                "minute_multiple": live.get("minute_multiple"),
-                "move": live.get("move"),
-                "status": "live",
-            })
-        elif blocked:
-            minutes.append({"time": candle, "side": "", "status": "blocked"})
-    if live:
-        events.append(dict(live))
-    cutoff = int(closed[-1]["time"]) - (SHOW_MINUTES - 1) * BAR_SEC
-    dots = [dot for dot in dots if int(dot["time"]) >= cutoff]
-    signals = []
-    for event in events:
-        start = int(event.get("start_time") or 0)
-        end = int(event.get("end_time") or event.get("candle_time") or start)
-        last_live = end - BAR_SEC if event.get("status") == "ended" else int(event.get("candle_time") or start)
-        if last_live < cutoff and start < cutoff:
+        last_point = point
+        last_prefix = prefix
+        if not point.get("ready"):
+            candle = int(closed[index]["time"])
+            if current and candle >= int(current.get("start_time") or 0) + hold * BAR_SEC:
+                current = None
             continue
-        signals.append({
-            "side": event.get("side") or "",
-            "start_time": start,
-            "end_time": int(event.get("end_time") or 0),
-            "status": event.get("status") or "",
-            "minutes": max(1, int((last_live - start) / BAR_SEC) + 1),
-            "volume_multiple": event.get("volume_multiple"),
-            "move": event.get("move"),
-        })
-    return {"ready": True, "events": events, "dots": dots, "minutes": minutes, "signals": signals}
+        current, event = apply_pass(current, point, prefix, cfg)
+        if event:
+            events.append(event)
+    if current and last_point and int(last_point.get("candle_time") or 0) >= int(current.get("start_time") or 0) + hold * BAR_SEC:
+        current = None
+    cutoff = int(closed[-1]["time"]) - (SHOW_MINUTES - 1) * BAR_SEC
+    shown = [event for event in events if int(event.get("start_time") or 0) >= cutoff]
+    dots = [{"time": int(event["start_time"]), "side": event["side"]} for event in shown]
+    signals = [{
+        "side": event.get("side") or "",
+        "start_time": int(event.get("start_time") or 0),
+        "price": event.get("price"),
+        "flip": bool(event.get("flip")),
+        "volume_multiple": event.get("volume_multiple"),
+        "move": event.get("move"),
+    } for event in shown]
+    return {
+        "ready": True,
+        "current": dict(current) if current else None,
+        "events": events,
+        "dots": dots,
+        "signals": signals,
+        "point": last_point,
+        "blocked": bool(last_point and last_prefix and blocked_pass(last_point, last_prefix, cfg)),
+    }
 
 
 def chart_marks(bars: list[dict], chart_bars: list[dict], interval: str, now: float, settings: dict | None = None, ticker_quote: float | None = None) -> list[dict]:
-    """Map 1m start and end times onto the candle that contains that time."""
-    span = INTERVAL_SEC.get(interval) or BAR_SEC
-    marks = []
-    walked = walk_signals(bars, now, settings, ticker_quote)
-    for event in walked["events"]:
-        marks.append(_mark(chart_bars, span, int(event["start_time"]), event["side"], "start"))
-        if event.get("status") == "ended" and event.get("end_time"):
-            marks.append(_mark(chart_bars, span, int(event["end_time"]), event["side"], "end"))
-    return [mark for mark in marks if mark]
+    """One dot on each signal candle, mapped onto the candle that contains that minute."""
+    del ticker_quote
+    return history_marks(replay_history(bars, now, settings), chart_bars, interval)
 
 
 def history_marks(replay: dict, chart_bars: list[dict], interval: str) -> list[dict]:
-    """Live-minute dots, plus the start arrow and the end mark."""
+    """Dots only on the candles where a signal or a flip was given."""
     span = INTERVAL_SEC.get(interval) or BAR_SEC
     seen: set[tuple[int, str]] = set()
     marks = []
@@ -496,13 +370,10 @@ def history_marks(replay: dict, chart_bars: list[dict], interval: str) -> list[d
         if host is None or (host, side) in seen:
             continue
         seen.add((host, side))
-        marks.append(_mark(chart_bars, span, int(dot["time"]), side, "dot"))
-    for event in replay.get("events") or []:
-        marks.append(_mark(chart_bars, span, int(event.get("start_time") or 0), event.get("side") or "", "start"))
-        if event.get("status") == "ended" and event.get("end_time"):
-            marks.append(_mark(chart_bars, span, int(event["end_time"]), event.get("side") or "", "end"))
-    marks = [mark for mark in marks if mark]
-    marks.sort(key=lambda mark: (int(mark["time"]), 0 if mark.get("shape") == "circle" and not mark.get("text") else 1))
+        mark = _mark(chart_bars, span, int(dot["time"]), side, "dot")
+        if mark:
+            marks.append(mark)
+    marks.sort(key=lambda mark: int(mark["time"]))
     return marks
 
 
@@ -527,6 +398,43 @@ def _mark(chart_bars: list[dict], span: int, stamp: int, side: str, kind: str) -
     if kind == "start":
         return {"time": host, "position": "aboveBar", "color": "#ff6b7a", "shape": "arrowDown", "text": "SHORT"}
     return {"time": host, "position": "aboveBar" if side == "LONG" else "belowBar", "color": "#c9d4ee", "shape": "circle", "text": "end"}
+
+
+def reading_from_replay(replay: dict, price: float, late: bool) -> dict:
+    """List and chart reading from the same replay. Late data is waiting, not an old side."""
+    if late:
+        return _blank("waiting")
+    if not replay.get("ready"):
+        return _blank("missing")
+    point = replay.get("point") or {}
+    reading = _blank("")
+    reading["ready"] = bool(point.get("ready"))
+    reading["reason"] = "" if reading["ready"] else "missing"
+    reading["volume_multiple"] = point.get("volume_multiple")
+    reading["minute_multiple"] = point.get("minute_multiple")
+    reading["move"] = point.get("move")
+    reading["candle_time"] = int(point.get("candle_time") or 0)
+    reading["close"] = float(point.get("close") or 0)
+    reading["rising"] = int(point.get("rising") or 0)
+    current = replay.get("current")
+    if current:
+        start_price = float(current.get("price") or 0)
+        now_price = float(price or reading["close"] or 0)
+        change = (now_price / start_price - 1.0) if start_price > 0 and now_price > 0 else 0.0
+        reading["signal"] = current.get("side") or ""
+        reading["status"] = "current"
+        reading["start_time"] = int(current.get("start_time") or 0)
+        reading["start_price"] = start_price
+        reading["change"] = change
+        reading["signal_time"] = reading["start_time"]
+        reading["note"] = _analysis(
+            reading["signal"], reading["start_time"], start_price, change,
+            reading.get("volume_multiple"), reading.get("move"),
+        )
+    elif replay.get("blocked"):
+        reading["status"] = "blocked"
+        reading["note"] = BLOCK_NOTE
+    return reading
 
 
 def _one_event_per_start(events: list) -> list:
@@ -887,9 +795,9 @@ class SignalHistory:
                     continue
             merged = [current[stamp] for stamp in sorted(current)]
             self.bars[symbol] = merged[-HISTORY_BARS:]
-            # Keep a few recently opened coins so a pair switch does not refetch 48h.
-            if len(self.bars) > 4:
-                keep = [symbol] + [key for key in self.bars if key != symbol][-3:]
+            # The live list needs every coin. Drop only coins that left the list long ago.
+            if len(self.bars) > 140:
+                keep = [symbol] + [key for key in self.bars if key != symbol][-139:]
                 self.bars = {key: self.bars[key] for key in keep if key in self.bars}
 
     def snapshot(self, symbol: str) -> list[dict]:
@@ -934,22 +842,50 @@ class SignalHistory:
         latest = self.api.klines(symbol, "1m", HISTORY_PAGE, max_age=30, tries=2)
         spent = 10
         self.merge(symbol, latest or [])
-        if latest:
-            end_time = int(latest[0]["time"]) * 1000 - 1
-            older = self.api.klines(symbol, "1m", HISTORY_PAGE, max_age=3600, tries=2, end_time=end_time)
+        cursor = latest
+        for _page in range(2):
+            if not cursor:
+                break
+            end_time = int(cursor[0]["time"]) * 1000 - 1
+            cursor = self.api.klines(symbol, "1m", HISTORY_PAGE, max_age=3600, tries=2, end_time=end_time)
             spent += 10
-            self.merge(symbol, older or [])
+            self.merge(symbol, cursor or [])
+        return spent
+
+    def seed_missing(self, symbols: list[str], feed, now: float) -> int:
+        """Pull history for one listed coin that does not have it yet."""
+        weight = float(getattr(self.api, "used_weight_1m", 0) or 0)
+        if weight >= HISTORY_WEIGHT_PAUSE:
+            return 0
+        spent = 0
+        pulled = 0
+        for symbol in symbols:
+            symbol = str(symbol).upper()
+            self.merge(symbol, feed.snapshot(symbol))
+            if self.covered(symbol, now):
+                continue
+            if now - self._pulled_at.get(symbol, 0) < 30:
+                continue
+            self._pulled_at[symbol] = now
+            spent += self._pull(symbol)
+            self.merge(symbol, feed.snapshot(symbol))
+            pulled += 1
+            if pulled >= HISTORY_SEED_PER_TICK:
+                break
+        if pulled:
+            self._save()
         return spent
 
     def replay(self, symbol: str, now: float, settings: dict | None = None) -> dict:
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
+        minute = int(now) // BAR_SEC
         cached = self.replay_cache.get(symbol)
-        if cached and cached[0] == stamp:
+        if cached and cached[0] == (stamp, minute):
             return cached[1]
         result = replay_history(rows, now, settings)
-        self.replay_cache[symbol] = (stamp, result)
+        self.replay_cache[symbol] = ((stamp, minute), result)
         return result
 
 
@@ -996,73 +932,6 @@ class VolumeSpike:
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(self.runs_path)
 
-    def advance(self, symbol: str, point: dict) -> dict:
-        """Apply start, live, and end to the latest closed 1m candle."""
-        reading = dict(point)
-        reading["signal"] = ""
-        reading["status"] = ""
-        reading["note"] = ""
-        reading["start_time"] = 0
-        reading["end_time"] = 0
-        if not point.get("ready"):
-            return reading
-        run = self.runs.get(symbol)
-        candle = int(point.get("candle_time") or 0)
-        move = float(point.get("move") or 0)
-        minute_multiple = float(point.get("minute_multiple") or 0)
-        burst = float(self.settings["burst_multiple"])
-        max_move = float(self.settings["max_move"])
-        if run and run.get("status") == "live" and int(run.get("candle_time") or 0) < candle:
-            if minute_multiple + 1e-12 >= burst and abs(move) <= max_move + 1e-12:
-                run["candle_time"] = candle
-                run["rising"] = int(point.get("rising") or 0)
-                run["volume_multiple"] = point.get("volume_multiple")
-                run["minute_multiple"] = minute_multiple
-                run["move"] = move
-            else:
-                run["status"] = "ended"
-                run["end_time"] = candle
-                run["end_reason"] = "move" if abs(move) > max_move + 1e-12 else "volume"
-                run["candle_time"] = candle
-                run["volume_multiple"] = point.get("volume_multiple")
-                run["minute_multiple"] = minute_multiple
-                run["move"] = move
-                run["rising"] = int(point.get("rising") or 0)
-                self._remember_event(symbol, run)
-        elif not run or run.get("status") != "live":
-            started = walk_signals_latest(point, self.settings)
-            if started:
-                self.runs[symbol] = started
-                self._remember_event(symbol, started)
-                run = started
-        run = self.runs.get(symbol)
-        if run and run.get("status") == "live":
-            reading["signal"] = run["side"]
-            reading["status"] = "live"
-            reading["start_time"] = run["start_time"]
-            reading["rising"] = run.get("rising") or 0
-            reading["note"] = _analysis(run["side"], run.get("volume_multiple"), run.get("minute_multiple"), run.get("move"), run.get("rising") or 0, "live", "প্রতিটি নতুন 1m ক্যান্ডেল 3x এর উপরে")
-        elif run and run.get("status") == "ended":
-            reading["status"] = "ended"
-            reading["start_time"] = run.get("start_time") or 0
-            reading["end_time"] = run.get("end_time") or 0
-            reading["rising"] = run.get("rising") or 0
-            reading["note"] = _analysis(run["side"], run.get("volume_multiple"), run.get("minute_multiple"), run.get("move"), run.get("rising") or 0, "ended", "1m ভলিউম 3x এর নিচে" if run.get("end_reason") != "move" else BLOCK_NOTE)
-        elif point.get("status") == "blocked":
-            reading["status"] = "blocked"
-            reading["note"] = BLOCK_NOTE
-        return reading
-
-    def _remember_event(self, symbol: str, run: dict) -> None:
-        """Keep one chart event per start. Ending updates that event."""
-        events = self.events.setdefault(symbol, [])
-        key = (int(run.get("start_time") or 0), str(run.get("side") or ""))
-        for index, event in enumerate(events):
-            if (int(event.get("start_time") or 0), str(event.get("side") or "")) == key:
-                events[index] = dict(run)
-                return
-        events.append(dict(run))
-
     def chart_history(self, symbol: str, now: float | None = None) -> dict:
         stamp = time.time() if now is None else now
         self.history.ensure(symbol, self.feed.snapshot(symbol), stamp)
@@ -1085,10 +954,13 @@ class VolumeSpike:
         symbols = [str(row.get("symbol") or "") for row in coins if row.get("symbol")]
         self.feed.watch(symbols)
         self.last_seed_weight = self.feed.seed_some(stamp)
+        self.last_seed_weight += self.history.seed_missing(symbols, self.feed, stamp)
+        prices = {str(row.get("symbol")): float(row.get("price") or 0) for row in coins}
         volumes = {str(row.get("symbol")): float(row.get("quote_volume") or 0) for row in coins}
         candidates = []
         readings = {}
         fallbacks = 0
+        saved = {}
         for symbol in symbols:
             if fallbacks < SEED_PER_TICK:
                 before = self.feed.snapshot(symbol)
@@ -1097,14 +969,23 @@ class VolumeSpike:
                     fallbacks += 1
                     self.last_seed_weight += kline_weight(SEED_LIMIT)
             bars = self.feed.snapshot(symbol)
+            self.history.merge(symbol, bars)
             ticker_quote = volumes.get(symbol, 0.0)
-            point = evaluate(bars, stamp, self.settings, ticker_quote)
-            reading = self.advance(symbol, point)
-            reading["first_seen"] = (int(reading["start_time"]) + BAR_SEC) if reading.get("signal") else 0
-            reading["signal_time"] = (int(reading["start_time"]) + BAR_SEC) if reading.get("signal") else 0
+            self.ticker_quote[symbol] = ticker_quote
+            closed = closed_bars(bars, stamp)
+            late = bool(closed) and stamp >= int(closed[-1]["time"]) + BAR_SEC + BAR_SEC
+            if not closed:
+                late = True
+            hist_closed = closed_bars(self.history.snapshot(symbol), stamp)
+            have_history = len(hist_closed) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
+            replay = self.history.replay(symbol, stamp, self.settings) if have_history else {"ready": False}
+            reading = reading_from_replay(replay, prices.get(symbol, 0.0), late)
+            reading["first_seen"] = int(reading["start_time"]) if reading.get("signal") else 0
+            reading["signal_time"] = int(reading["start_time"]) if reading.get("signal") else 0
             readings[symbol] = reading
             self.windows[symbol] = {"15": reading}
-            self.ticker_quote[symbol] = ticker_quote
+            if replay.get("ready"):
+                saved[symbol] = replay.get("current")
             if not reading["ready"]:
                 continue
             candle_time = int(reading["candle_time"])
@@ -1135,6 +1016,7 @@ class VolumeSpike:
                 continue
             candidates.append((volumes.get(symbol, 0.0), symbol, side, reading))
         self.readings = readings
+        self.runs = {symbol: current for symbol, current in saved.items() if current}
         self._save_runs()
         self.feed.flush_cache(stamp)
         candidates.sort(key=lambda item: item[0], reverse=True)

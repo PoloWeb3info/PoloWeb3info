@@ -219,13 +219,28 @@ class Engine:
                 marks.append(_mark(chart_bars, span, int(event["end_time"]), event.get("side") or "", "end"))
         return [mark for mark in marks if mark]
 
-    def _chart_analysis(self, symbol: str) -> str:
+    def _chart_analysis(self, symbol: str, replay: dict | None = None) -> str:
+        from trend_bot.volume_spike import closed_bars, reading_from_replay
+
         parts = []
-        reading = self.spike.reading(symbol)
+        if replay and replay.get("ready"):
+            bars = self.spike.feed.snapshot(symbol)
+            closed = closed_bars(bars, time.time())
+            late = (not closed) or time.time() >= int(closed[-1]["time"]) + 120
+            price = 0.0
+            with self.lock:
+                row = next((item for item in self.coins if item.get("symbol") == symbol), None)
+            if row:
+                price = float(row.get("price") or 0)
+            reading = reading_from_replay(replay, price, late)
+        else:
+            reading = self.spike.reading(symbol)
         if reading.get("reason") == "waiting":
             parts.append("waiting for data")
         elif reading.get("note"):
             parts.append(str(reading.get("note")))
+        elif not reading.get("ready"):
+            parts.append("waiting for data")
         return " · ".join(parts)
 
     def chart(self, symbol: str, interval: str = "4h") -> dict:
@@ -260,7 +275,7 @@ class Engine:
             except Exception:
                 live_px = 0.0
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
-        marks = history_marks(replay, bars, interval) if replay.get("ready") else self._signal_marks(symbol, bars, interval)
+        marks = history_marks(replay, bars, interval) if replay.get("ready") else []
         payload = {
             "symbol": symbol,
             "interval": interval,
@@ -271,7 +286,7 @@ class Engine:
             "marks": marks,
             "signals": replay.get("signals") or [],
             "history_ready": bool(replay.get("ready")),
-            "analysis": self._chart_analysis(symbol),
+            "analysis": self._chart_analysis(symbol, replay),
         }
         self._chart_cache[(symbol, interval)] = payload
         return payload

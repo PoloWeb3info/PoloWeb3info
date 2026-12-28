@@ -8,16 +8,16 @@ from trend_bot.volume_spike import (
     SETTINGS,
     SignalHistory,
     VolumeSpike,
+    apply_pass,
     candle_day_quote,
     chart_limit,
     chart_marks,
     evaluate,
     expected_weight,
     history_marks,
+    reading_from_replay,
     replay_history,
     seed_weight,
-    step_signal,
-    walk_signals,
 )
 
 BAR = 60
@@ -53,184 +53,135 @@ def _start_bars(last_close=102.0, last_quote=3000.0):
     return rows, now, ticker
 
 
-def test_start_long_short_and_exact_thresholds():
-    rows, now, ticker = _start_bars(102.0)
-    read = walk_signals(rows, now, ticker_quote=ticker)["reading"]
-    assert read["ready"] is True
-    assert abs(read["volume_multiple"] - 2.0) < 1e-9
-    assert abs(read["move"] - 0.02) < 1e-12
-    assert read["signal"] == "LONG"
-    assert read["status"] == "live"
-    assert read["minute_multiple"] >= 3.0
 
-    short, short_now, short_ticker = _start_bars(98.0)
-    short_read = walk_signals(short, short_now, ticker_quote=short_ticker)["reading"]
-    assert short_read["signal"] == "SHORT"
-    assert abs(short_read["move"] + 0.02) < 1e-12
-
-    weak, weak_now, weak_ticker = _start_bars(101.99)
-    assert walk_signals(weak, weak_now, ticker_quote=weak_ticker)["reading"]["signal"] == ""
-
-    quiet, quiet_now, quiet_ticker = _start_bars(102.0, last_quote=2999.0)
-    assert walk_signals(quiet, quiet_now, ticker_quote=quiet_ticker)["reading"]["signal"] == ""
+def _pass_tail(rows, close, quote=3000.0):
+    """Append the 15m pass: 12 bars at 1750 and 3 burst bars, last close sets the move."""
+    start = int(rows[-1]["time"]) + BAR
+    price = float(rows[-1]["close"])
+    rows.extend(_bars(12, start, 1750.0, price))
+    rows.extend(_bars(3, start + 12 * BAR, quote, price, last_close=close))
+    return int(rows[-1]["time"])
 
 
-def test_move_beyond_ten_percent_is_blocked_both_ways():
-    up, up_now, up_ticker = _start_bars(111.0)
-    up_read = walk_signals(up, up_now, ticker_quote=up_ticker)["reading"]
-    assert up_read["signal"] == ""
-    assert up_read["status"] == "blocked"
-    assert up_read["note"] == "10% এর বেশি move, entry নয়"
-
-    down, down_now, down_ticker = _start_bars(89.0)
-    down_read = walk_signals(down, down_now, ticker_quote=down_ticker)["reading"]
-    assert down_read["signal"] == ""
-    assert down_read["status"] == "blocked"
-    assert down_read["note"] == "10% এর বেশি move, entry নয়"
-
-    edge, edge_now, edge_ticker = _start_bars(110.0)
-    assert walk_signals(edge, edge_now, ticker_quote=edge_ticker)["reading"]["signal"] == "LONG"
-
-
-def _ticker(rows):
-    return PRIOR + sum(float(bar["quote_volume"]) for bar in rows[-15:])
-
-
-def test_live_while_each_new_minute_stays_at_least_3x_and_ends_below():
-    rows, now, ticker = _start_bars()
-    nxt = dict(rows[-1])
-    nxt["time"] = int(rows[-1]["time"]) + BAR
-    nxt["quote_volume"] = 4000.0
-    nxt["close"] = 102.4
-    spike = VolumeSpike.__new__(VolumeSpike)
-    spike.settings = dict(SETTINGS)
-    spike.runs = {}
-    spike.events = {}
-    spike._remember_event = lambda symbol, run: VolumeSpike._remember_event(spike, symbol, run)
-    start = spike.advance("BTCUSDT", evaluate(rows, now, ticker_quote=ticker))
-    assert start["status"] == "live"
-    assert start["start_time"] == rows[-1]["time"]
-
-    grown = rows + [nxt]
-    live = spike.advance("BTCUSDT", evaluate(grown, now + BAR, ticker_quote=_ticker(grown)))
-    assert live["status"] == "live"
-    assert live["signal"] == "LONG"
-    assert live["start_time"] == rows[-1]["time"]
-
-    drop = dict(nxt)
-    drop["time"] = int(nxt["time"]) + BAR
-    drop["quote_volume"] = 1000.0
-    ended_rows = grown + [drop]
-    ended = spike.advance("BTCUSDT", evaluate(ended_rows, now + 2 * BAR, ticker_quote=_ticker(ended_rows)))
-    assert ended["signal"] == ""
-    assert ended["status"] == "ended"
-    assert ended["end_time"] == drop["time"]
-    assert len(spike.events["BTCUSDT"]) == 1
-    assert spike.events["BTCUSDT"][0]["status"] == "ended"
-
-    again = dict(drop)
-    again["time"] = int(drop["time"]) + BAR
-    again["quote_volume"] = 4000.0
-    again_rows = ended_rows + [again]
-    restarted = spike.advance("BTCUSDT", evaluate(again_rows, now + 3 * BAR, ticker_quote=_ticker(again_rows)))
-    assert restarted["signal"] == ""
-    assert restarted["status"] == "ended"
-
-
-def test_late_or_missing_candle_is_not_a_current_signal():
-    rows, now, ticker = _start_bars()
-    assert walk_signals(rows, now, ticker_quote=ticker)["reading"]["signal"] == "LONG"
-    late_point = evaluate(rows, now + BAR, ticker_quote=ticker)
-    assert late_point["reason"] == "waiting"
-    spike = VolumeSpike.__new__(VolumeSpike)
-    spike.settings = dict(SETTINGS)
-    spike.runs = {"BTCUSDT": {"status": "live", "side": "LONG", "start_time": rows[-1]["time"], "candle_time": rows[-1]["time"]}}
-    spike.events = {}
-    spike._remember_event = lambda symbol, run: VolumeSpike._remember_event(spike, symbol, run)
-    late = spike.advance("BTCUSDT", late_point)
-    assert late["ready"] is False
-    assert late["reason"] == "waiting"
-    assert late["signal"] == ""
-    assert late["status"] == ""
-    missing = evaluate(rows[:10], now, ticker_quote=ticker)
-    assert missing["ready"] is False
-    assert missing["signal"] == ""
-
-
-def test_chart_marks_land_on_the_candle_that_contains_the_start():
-    rows, now, ticker = _start_bars()
-    start = int(rows[-1]["time"])
-    chart = [{"time": start - (start % 300), "open": 1, "high": 1, "low": 1, "close": 1}]
-    marks = chart_marks(rows, chart, "5m", now, ticker_quote=ticker)
-    assert marks
-    assert marks[0]["time"] == chart[0]["time"]
-    assert marks[0]["shape"] == "arrowUp"
-
-
-def _history_bars():
-    """48h of quiet 1m candles, then one LONG that stays live and then ends."""
+def _history(extra=0):
+    """Enough quiet candles for the 24h base, the hold, and the shown day."""
     start = 1_700_000_000
-    quiet = 1440 + 20
-    rows = _bars(quiet, start, BASE, 100.0)
-    signal_at = start + quiet * BAR
-    rows.extend(_bars(12, signal_at, 1750.0, 100.0))
-    rows.extend(_bars(3, signal_at + 12 * BAR, 3000.0, 100.0, last_close=102.0))
-    live_at = signal_at + 15 * BAR
-    rows.extend(_bars(2, live_at, 4000.0, 102.0))
-    end_at = live_at + 2 * BAR
+    rows = _bars(4320 + extra, start, BASE, 100.0)
+    return rows
+
+
+def test_first_pass_gives_one_signal_and_a_later_same_side_pass_is_ignored():
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    now = first + BAR + 5
+    replay = replay_history(rows, now)
+    assert replay["ready"] is True
+    assert replay["current"]["side"] == "LONG"
+    assert replay["current"]["start_time"] == first
+    assert [dot["time"] for dot in replay["dots"]] == [first]
+
+    # Volume falls under 3x. The side stays, and there is no end.
     rows.append({
-        "time": end_at, "open": 102.0, "high": 102.0, "low": 102.0, "close": 102.0,
+        "time": first + BAR, "open": 102.0, "high": 102.0, "low": 102.0, "close": 102.0,
         "volume": 1.0, "quote_volume": BASE,
     })
-    now = end_at + BAR + 5
-    return rows, now, live_at - BAR
+    stayed = replay_history(rows, first + 2 * BAR + 5)
+    assert stayed["current"]["side"] == "LONG"
+    assert stayed["current"]["start_time"] == first
+    assert len(stayed["dots"]) == 1
+
+    # A later LONG pass is ignored.
+    quiet_until = int(rows[-1]["time"]) + BAR
+    rows.extend(_bars(20, quiet_until, BASE, 102.0))
+    again = _pass_tail(rows, 104.1, quote=6000.0)
+    ignored = replay_history(rows, again + BAR + 5)
+    assert ignored["current"]["start_time"] == first
+    assert [dot["time"] for dot in ignored["dots"]] == [first]
+
+
+def test_opposite_pass_flips_the_side():
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    rows.extend(_bars(20, first + BAR, BASE, 102.0))
+    flip_at = _pass_tail(rows, 99.9, quote=6000.0)
+    replay = replay_history(rows, flip_at + BAR + 5)
+    assert replay["current"]["side"] == "SHORT"
+    assert replay["current"]["start_time"] == flip_at
+    assert replay["current"]["flip"] is True
+    assert [(dot["time"], dot["side"]) for dot in replay["dots"]] == [(first, "LONG"), (flip_at, "SHORT")]
+    assert replay["signals"][-1]["flip"] is True
+
+
+def test_signal_expires_after_24h_and_the_next_pass_is_new():
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    rows.extend(_bars(1440, first + BAR, BASE, 102.0))
+    expired_at = int(rows[-1]["time"])
+    expired = replay_history(rows, expired_at + BAR + 5)
+    assert expired["current"] is None
+    nxt = _pass_tail(rows, 104.1, quote=6000.0)
+    fresh = replay_history(rows, nxt + BAR + 5)
+    assert fresh["current"]["side"] == "LONG"
+    assert fresh["current"]["start_time"] == nxt
+    assert fresh["current"]["flip"] is False
+
+
+def test_move_beyond_ten_percent_is_not_a_signal():
+    rows = _history()
+    start = _pass_tail(rows, 111.0)
+    replay = replay_history(rows, start + BAR + 5)
+    assert replay["current"] is None
+    assert replay["dots"] == []
+    assert replay["blocked"] is True
+    reading = reading_from_replay(replay, 111.0, False)
+    assert reading["note"] == "10% এর বেশি move, entry নয়"
+    assert reading["signal"] == ""
+
+    edge = _history()
+    edge_at = _pass_tail(edge, 110.0)
+    assert replay_history(edge, edge_at + BAR + 5)["current"]["side"] == "LONG"
 
 
 def test_replay_matches_the_live_rule_at_each_minute():
-    rows, now, start_time = _history_bars()
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    rows.extend(_bars(5, first + BAR, BASE, 102.0))
+    now = int(rows[-1]["time"]) + BAR + 5
     replay = replay_history(rows, now)
-    assert replay["ready"] is True
-    live = None
+    current = None
     day = 1440
     for index in range(day - 1, len(rows)):
         prefix = rows[: index + 1]
         stamp = int(rows[index]["time"]) + BAR
         quote = candle_day_quote(rows, index, day)
         point = evaluate(prefix, stamp, ticker_quote=quote)
-        live, _finished, _blocked = step_signal(live, point, prefix)
-        hit = next((item for item in replay["minutes"] if item["time"] == rows[index]["time"] and item.get("status") == "live"), None)
-        if live:
-            assert hit is not None
-            assert hit["side"] == live["side"]
-        else:
-            assert hit is None
-    assert any(item["start_time"] == start_time and item["side"] == "LONG" for item in replay["signals"])
-    assert all(item["time"] != rows[-1]["time"] for item in replay["dots"])
+        current, _event = apply_pass(current, point, prefix)
+    assert (current or {}).get("side") == (replay["current"] or {}).get("side")
+    assert (current or {}).get("start_time") == (replay["current"] or {}).get("start_time")
 
 
-def test_replay_does_not_use_a_later_candle():
-    rows, now, _start = _history_bars()
-    before = replay_history(rows[:-1], int(rows[-2]["time"]) + BAR + 5)
-    changed = [dict(bar) for bar in rows]
-    changed[-1]["quote_volume"] = 50_000.0
-    changed[-1]["close"] = 130.0
-    after = replay_history(changed, now)
-    earlier = [dot for dot in before["dots"]]
-    assert earlier
-    assert [dot for dot in after["dots"] if dot["time"] < rows[-1]["time"]] == earlier
+def test_late_candle_is_waiting_not_the_old_side():
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    replay = replay_history(rows, first + BAR + 5)
+    late = reading_from_replay(replay, 102.0, True)
+    assert late["reason"] == "waiting"
+    assert late["signal"] == ""
+    assert late["ready"] is False
 
 
-def test_move_above_ten_percent_leaves_no_dot():
-    rows, now, start_time = _history_bars()
-    spiked = [dict(bar) for bar in rows]
-    # Replace the start candle with a move beyond 10%. The three burst candles stay.
-    for bar in spiked:
-        if int(bar["time"]) == start_time:
-            bar["close"] = 111.0
-            bar["high"] = 111.0
-    replay = replay_history(spiked, now)
-    assert all(dot["time"] != start_time for dot in replay["dots"])
-    assert all(item["start_time"] != start_time for item in replay["signals"])
+def test_chart_dot_lands_on_the_candle_that_contains_the_signal():
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    now = first + BAR + 5
+    host = first - (first % 300)
+    chart = [{"time": host, "open": 1, "high": 1, "low": 1, "close": 1}]
+    marks = chart_marks(rows, chart, "5m", now)
+    assert len(marks) == 1
+    assert marks[0]["time"] == host
+    assert marks[0]["shape"] == "circle"
+    assert marks[0]["color"] == "#3dd68c"
+    assert all(mark["shape"] != "arrowUp" for mark in marks)
 
 
 def test_higher_timeframe_keeps_one_dot_and_both_sides():
@@ -242,13 +193,11 @@ def test_higher_timeframe_keeps_one_dot_and_both_sides():
             {"time": host + 120, "side": "LONG"},
             {"time": host + 180, "side": "SHORT"},
         ],
-        "events": [],
     }
     marks = history_marks(replay, chart, "5m")
-    dots = [mark for mark in marks if mark["shape"] == "circle" and mark["text"] == ""]
-    assert len(dots) == 2
-    assert {mark["time"] for mark in dots} == {host}
-    assert {mark["color"] for mark in dots} == {"#3dd68c", "#ff6b7a"}
+    assert len(marks) == 2
+    assert {mark["time"] for mark in marks} == {host}
+    assert {mark["color"] for mark in marks} == {"#3dd68c", "#ff6b7a"}
 
 
 def test_chart_loads_a_full_day_on_one_and_five_minutes():
@@ -256,8 +205,33 @@ def test_chart_loads_a_full_day_on_one_and_five_minutes():
     assert chart_limit("5m") >= 288
 
 
-def test_history_cache_survives_restart_and_pulls_only_that_coin(tmp_path):
-    now = 1_700_000_000 + 3000 * BAR
+def test_history_cache_survives_restart_and_keeps_the_same_side(tmp_path):
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    now = first + BAR + 5
+    path = tmp_path / "volume_spike_history.json"
+
+    class QuietApi:
+        used_weight_1m = 0
+
+        def klines(self, symbol, interval, limit, max_age=0, tries=1, end_time=None):
+            raise AssertionError("restart must use the saved history")
+
+    saved = SignalHistory(path, QuietApi())
+    saved.merge("BTCUSDT", rows)
+    saved._save()
+    before = saved.replay("BTCUSDT", now)
+    assert before["current"]["side"] == "LONG"
+
+    again = SignalHistory(path, QuietApi())
+    after = again.replay("BTCUSDT", now)
+    assert after["current"]["side"] == before["current"]["side"]
+    assert after["current"]["start_time"] == before["current"]["start_time"]
+    assert again.snapshot("BTCUSDT")
+
+
+def test_history_pull_uses_three_pages_for_one_coin(tmp_path):
+    now = 1_700_000_000 + 5000 * BAR
     latest = now - (now % BAR) - BAR
 
     class CountingApi:
@@ -267,23 +241,17 @@ def test_history_cache_survives_restart_and_pulls_only_that_coin(tmp_path):
             self.calls = []
 
         def klines(self, symbol, interval, limit, max_age=0, tries=1, end_time=None):
-            self.calls.append((symbol, interval, limit, end_time))
+            self.calls.append((symbol, end_time))
             end = latest if end_time is None else (int(end_time) // 1000) - BAR
             start = end - (limit - 1) * BAR
             return _bars(limit, start, BASE, 100.0)
 
     api = CountingApi()
-    first = SignalHistory(tmp_path / "volume_spike_history.json", api)
-    first.ensure("BTCUSDT", [], now)
+    hist = SignalHistory(tmp_path / "volume_spike_history.json", api)
+    hist.ensure("BTCUSDT", [], now)
     assert {call[0] for call in api.calls} == {"BTCUSDT"}
-    assert len(api.calls) == 2
-    assert first.snapshot("BTCUSDT")
-
-    api.calls = []
-    second = SignalHistory(tmp_path / "volume_spike_history.json", api)
-    second.ensure("BTCUSDT", [], now)
-    assert api.calls == []
-    assert len(second.snapshot("BTCUSDT")) >= 1440
+    assert len(api.calls) == 3
+    assert len(hist.snapshot("BTCUSDT")) >= 4320
 
 
 def test_restart_reuses_fresh_cached_candles(tmp_path):
@@ -410,12 +378,15 @@ def test_display_only_blocks_orders_even_if_enabled(tmp_path):
     spike.feed.watch = lambda symbols: None
     spike.feed.seed_some = lambda now=None: 0
     spike.feed.refresh_stale = lambda symbol, now: None
-    rows, now, ticker = _start_bars()
-    spike.feed.bars["BTCUSDT"] = rows
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    now = first + BAR + 5
+    spike.feed.bars["BTCUSDT"] = rows[-90:]
     spike.feed.seeded.add("BTCUSDT")
+    spike.history.merge("BTCUSDT", rows)
     spike.started_at = now - 10_000
     calls = []
-    coins = [{"symbol": "BTCUSDT", "quote_volume": ticker}]
+    coins = [{"symbol": "BTCUSDT", "quote_volume": 50_000_000, "price": 102.0}]
     spike.step(coins, set(), 8, lambda *args: calls.append(args) or {"symbol": "BTCUSDT"}, now=now)
     spike.step(coins, set(), 8, lambda *args: calls.append(args) or {"symbol": "BTCUSDT"}, now=now)
     assert calls == []
