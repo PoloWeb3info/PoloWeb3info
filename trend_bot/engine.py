@@ -140,13 +140,13 @@ class Engine:
                 self._prepare_ahead()
             except Exception as exc:
                 self.last_error = str(exc)
-            time.sleep(0.4)
+            time.sleep(1.0)
 
     def _prepare_ahead(self) -> None:
         """Set isolated margin and 10x before a signal, so the order path only confirms them."""
         if not self.book.client or paused():
             return
-        if int(getattr(self.api, "used_weight_1m", 0) or 0) >= 700:
+        if int(getattr(self.api, "used_weight_1m", 0) or 0) >= 500:
             return
         with self.lock:
             symbols = [str(row.get("symbol") or "") for row in self.coins]
@@ -168,7 +168,7 @@ class Engine:
                 self.prepare_skip.add(symbol)
                 self.last_error = f"{symbol}: {exc}"
             prepared_now += 1
-            if prepared_now >= 4:
+            if prepared_now >= 1:
                 break
 
     def _run_signal(self) -> None:
@@ -198,7 +198,13 @@ class Engine:
 
     def _oldest_state_age(self) -> float | None:
         now = time.time()
-        ages = [now - stamp for stamp in self.spike.state_at.values() if stamp]
+        with self.lock:
+            symbols = [str(row.get("symbol") or "") for row in self.coins]
+        ages = []
+        for symbol in symbols:
+            stamp = float(self.spike.state_at.get(symbol) or 0)
+            if stamp:
+                ages.append(now - stamp)
         if not ages:
             return None
         return round(max(ages), 3)
