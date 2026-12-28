@@ -1192,28 +1192,30 @@ class SignalHistory:
 
     def replay(self, symbol: str, now: float, settings: dict | None = None) -> dict:
         minute = int(now) // BAR_SEC
-        cached = self.replay_cache.get(symbol)
-        walked = self.walk.get(symbol)
-        if cached and walked and cached[0][1] == minute and int(walked.get("last") or 0) == int(cached[0][0]):
-            return cached[1]
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
+        first = int(closed[0]["time"]) if closed else 0
         cached = self.replay_cache.get(symbol)
-        if cached and cached[0] == (stamp, minute):
+        walked = self.walk.get(symbol)
+        # A filled gap can replace older candles without moving the last close or the count.
+        if cached and walked and cached[0] == (stamp, minute, len(closed), first):
             return cached[1]
         walked = self.walk.get(symbol)
-        if walked and closed and int(walked.get("last") or 0) <= stamp:
+        # Candles filled into an earlier gap sit before the last replayed close. Walk them from the start.
+        filled = bool(walked) and int(walked.get("first") or 0) != first
+        if walked and closed and int(walked.get("last") or 0) <= stamp and not filled:
             result = continue_replay(walked, rows, now, settings)
         else:
             result = replay_history(rows, now, settings)
         if result.get("ready"):
             self.walk[symbol] = {
                 "last": stamp,
+                "first": first,
                 "current": result.get("current"),
                 "events": list(result.get("events") or []),
             }
-        self.replay_cache[symbol] = ((stamp, minute), result)
+        self.replay_cache[symbol] = ((stamp, minute, len(closed), first), result)
         return result
 
 
@@ -1613,11 +1615,7 @@ class VolumeSpike:
             if not closed:
                 late = True
             have_history = len(hist) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
-            walked = self.history.walk.get(symbol)
-            cached = self.history.replay_cache.get(symbol)
-            if walked and cached:
-                replay = cached[1]
-            elif have_history:
+            if have_history:
                 replay = self.history.replay(symbol, stamp, self.settings)
             else:
                 replay = {"ready": False}

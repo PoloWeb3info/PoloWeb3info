@@ -115,6 +115,25 @@ def test_hand_trade_keeps_its_slot_and_the_cap_holds(tmp_path):
     assert len(exchange.pos) == 8 and set(exchange.without_stop()) == {names[0]}
 
 
+def test_coin_below_10x_is_skipped_and_does_not_trade(tmp_path):
+    """A coin whose leverage limit is below 10x is skipped. It does not trade at another leverage or size."""
+    exchange = FakeFutures({COIN: 1.0})
+    book = make_book(tmp_path, exchange)
+
+    def capped(symbol, leverage):
+        raise RuntimeError(f"Leverage {leverage} is not valid for this symbol")
+
+    book.client.set_leverage = capped
+    book.client.symbol_risk = lambda symbol: {"marginType": "isolated", "leverage": "5", "positionAmt": "0"}
+    assert buy(book) is None
+    assert exchange.entries == []
+    assert book.state["open"] == []
+    book.client.set_leverage = lambda symbol, leverage: None
+    assert buy(book) is None
+    assert exchange.entries == []
+    assert "10x" in (book.last_error or "")
+
+
 def test_buy_that_passed_inside_a_gap_is_not_traded_again(tmp_path):
     """The first BUY passed while the socket was down. The gap is filled later, then the coin passes again."""
     t = minute()
