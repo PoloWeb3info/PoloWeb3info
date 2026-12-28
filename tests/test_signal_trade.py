@@ -30,13 +30,15 @@ def test_quiet_coin_is_not_a_disconnect_when_the_socket_is_alive(tmp_path):
 
     spike = VolumeSpike(tmp_path, type("Api", (), {"klines": lambda *args, **kwargs: []})())
     spike.feed.connected = True
-    spike.feed.last_message_at = time.time()
+    spike.feed.last_message_at = time.time() - 30
+    spike.feed.last_beat_at = time.time()
     assert spike.stream_healthy() is True
-    spike.feed.last_message_at = time.time() - 4
+    spike.feed.last_beat_at = time.time() - 4
     assert spike.stream_healthy() is False
     spike.feed.connected = False
-    spike.feed.last_message_at = time.time()
+    spike.feed.last_beat_at = time.time()
     assert spike.stream_healthy() is False
+    spike.stop()
 
 
 def test_fast_replay_matches_the_signal_and_continue_stays_cheap():

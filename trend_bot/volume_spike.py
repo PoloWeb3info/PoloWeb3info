@@ -30,6 +30,7 @@ Restart and slots:
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import time
 from pathlib import Path
@@ -766,6 +767,7 @@ class CandleFeed:
         self.listener_error = ""
         self.connected = False
         self.last_message_at = 0.0
+        self.last_beat_at = 0.0
         self.reconnects = 0
 
     def watch(self, symbols: list[str]) -> None:
@@ -935,6 +937,7 @@ class CandleFeed:
                 with connect(STREAM_URL, open_timeout=5, close_timeout=1) as socket:
                     self.connected = True
                     self.last_message_at = time.time()
+                    self.last_beat_at = time.time()
                     subscribed: set[str] = set()
                     request_id = 1
                     while not self._stop.is_set():
@@ -944,8 +947,11 @@ class CandleFeed:
                         try:
                             raw = socket.recv(timeout=1)
                         except TimeoutError:
+                            # A quiet market sends no kline. The socket is still alive.
+                            self.last_beat_at = time.time()
                             continue
                         self.last_message_at = time.time()
+                        self.last_beat_at = time.time()
                         self._note_stream(raw)
                     self.connected = False
             except Exception:
@@ -1031,7 +1037,19 @@ class SignalHistory:
         self._saved_stamp: dict[str, int] = {}
         self._load()
 
+    def _dir(self) -> Path:
+        return self.path.with_suffix("")
+
     def _load(self) -> None:
+        folder = self._dir()
+        if folder.is_dir():
+            for file in folder.glob("*.json"):
+                try:
+                    rows = json.loads(file.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if isinstance(rows, list) and rows:
+                    self.bars[file.stem.upper()] = rows[-HISTORY_BARS:]
         if not self.path.exists():
             return
         try:
@@ -1054,18 +1072,32 @@ class SignalHistory:
                 except (KeyError, TypeError, ValueError):
                     continue
             cleaned.sort(key=lambda row: int(row["time"]))
-            if cleaned:
-                self.bars[str(symbol).upper()] = cleaned[-HISTORY_BARS:]
+            symbol = str(symbol).upper()
+            if cleaned and symbol not in self.bars:
+                self.bars[symbol] = cleaned[-HISTORY_BARS:]
 
     def _save(self) -> None:
-        payload = {"bars": {symbol: rows[-HISTORY_BARS:] for symbol, rows in self.bars.items()}}
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        tmp.replace(self.path)
+        for symbol in list(self.bars):
+            self._save_symbol(symbol)
+
+    def _save_symbol(self, symbol: str) -> None:
+        """Write one coin. A full history dump holds the process for seconds."""
+        symbol = str(symbol).upper()
+        with self.lock:
+            rows = list(self.bars.get(symbol) or [])
+        if not rows:
+            return
+        folder = self._dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = folder / f"{symbol}.tmp"
+        tmp.write_text(json.dumps(rows[-HISTORY_BARS:], separators=(",", ":")), encoding="utf-8")
+        tmp.replace(folder / f"{symbol}.json")
 
     def merge(self, symbol: str, rows: list[dict]) -> None:
         symbol = str(symbol).upper()
         if not rows:
+            return
+        if len(rows) == 1 and self._merge_one(symbol, rows[0]):
             return
         with self.lock:
             current = {int(row["time"]): row for row in self.bars.get(symbol) or []}
@@ -1089,16 +1121,40 @@ class SignalHistory:
                 keep = [symbol] + [key for key in self.bars if key != symbol][-139:]
                 self.bars = {key: self.bars[key] for key in keep if key in self.bars}
 
+    def _merge_one(self, symbol: str, row: dict) -> bool:
+        try:
+            bar = {
+                "time": int(row["time"]),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row.get("volume") or 0),
+                "quote_volume": float(row["quote_volume"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            return True
+        with self.lock:
+            current = self.bars.get(symbol) or []
+            if current and int(current[-1]["time"]) == bar["time"]:
+                self.bars[symbol] = current[:-1] + [bar]
+                return True
+            if not current or bar["time"] > int(current[-1]["time"]):
+                self.bars[symbol] = (current + [bar])[-HISTORY_BARS:]
+                return True
+        return False
+
     def snapshot(self, symbol: str) -> list[dict]:
         with self.lock:
             return list(self.bars.get(str(symbol).upper()) or [])
 
     def covered(self, symbol: str, now: float) -> bool:
-        rows = self.snapshot(symbol)
-        closed = closed_bars(rows, now)
-        if len(closed) < HISTORY_BARS - 5:
-            return False
-        return int(closed[-1]["time"]) + BAR_SEC >= int(now) - BAR_SEC
+        with self.lock:
+            rows = self.bars.get(str(symbol).upper()) or []
+            if len(rows) < HISTORY_BARS - 5:
+                return False
+            last = int(rows[-1]["time"])
+        return last + BAR_SEC >= int(now) - BAR_SEC
 
     def ensure(self, symbol: str, feed_bars: list[dict], now: float) -> list[dict]:
         """Load 48h once for this coin, then follow the live 1m feed."""
@@ -1108,7 +1164,7 @@ class SignalHistory:
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
         if stamp and self._saved_stamp.get(symbol) != stamp and self.covered(symbol, now):
-            self._save()
+            self._save_symbol(symbol)
             self._saved_stamp[symbol] = stamp
         if self.covered(symbol, now):
             return rows
@@ -1120,7 +1176,7 @@ class SignalHistory:
         self._pulled_at[symbol] = now
         self.last_weight = self._pull(symbol)
         self.merge(symbol, feed_bars)
-        self._save()
+        self._save_symbol(symbol)
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         if closed:
@@ -1150,6 +1206,8 @@ class SignalHistory:
         pulled = 0
         for symbol in symbols:
             symbol = str(symbol).upper()
+            if self.covered(symbol, now):
+                continue
             self.merge(symbol, feed.snapshot(symbol))
             if self.covered(symbol, now):
                 continue
@@ -1158,12 +1216,10 @@ class SignalHistory:
             self._pulled_at[symbol] = now
             spent += self._pull(symbol)
             self.merge(symbol, feed.snapshot(symbol))
+            self._save_symbol(symbol)
             pulled += 1
             if pulled >= HISTORY_SEED_PER_TICK:
                 break
-        if pulled and now - getattr(self, "_saved_at", 0) >= 20:
-            self._save()
-            self._saved_at = now
         return spent
 
     def replay(self, symbol: str, now: float, settings: dict | None = None) -> dict:
@@ -1208,33 +1264,63 @@ class VolumeSpike:
         self.last_seed_weight = 0
         self.live_events: dict[str, list[dict]] = {}
         self.state_at: dict[str, float] = {}
-        self.check_delays: list[tuple[float, float, str]] = []
+        self.check_delays: list[tuple[float, float, str, bool]] = []
         self.on_signal = None
-        self.feed.listener = self.on_stream
+        self._checks: queue.Queue = queue.Queue()
+        self._check_stop = threading.Event()
+        self.feed.listener = self._queue_stream
+        self._check_thread = threading.Thread(target=self._check_loop, name="trend-bot-checks", daemon=True)
+        self._check_thread.start()
         self._load_runs()
 
     def stream_healthy(self, now: float | None = None) -> bool:
-        """Quiet coins are fine while the socket is alive. A silent socket is a disconnect."""
+        """Quiet coins are fine while the socket loop is alive. A silent loop is a disconnect."""
         stamp = time.time() if now is None else now
         if not self.feed.connected:
             return False
-        return stamp - float(self.feed.last_message_at or 0) <= 3.0
+        beat = float(self.feed.last_beat_at or self.feed.last_message_at or 0)
+        return stamp - beat <= 3.0
 
     def delay_report(self, now: float | None = None) -> dict:
         stamp = time.time() if now is None else now
-        rows = [delay for at, delay, _symbol in self.check_delays if stamp - at <= 300]
+        window = [row for row in self.check_delays if stamp - row[0] <= 300]
+        rows = [row[1] for row in window]
         if not rows:
             return {"count": 0, "median_sec": None, "p95_sec": None, "window_sec": 300}
         ordered = sorted(rows)
         mid = ordered[len(ordered) // 2]
         p95 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
+        closed = [row[1] for row in window if row[3]]
+        busy = [row[1] for row in window if row[2] == "BTCUSDT"]
         return {
             "count": len(ordered),
             "median_sec": round(mid, 4),
             "p95_sec": round(p95, 4),
+            "max_sec": round(ordered[-1], 4),
             "window_sec": 300,
-            "coins": len({symbol for at, _delay, symbol in self.check_delays if stamp - at <= 300}),
+            "coins": len({row[2] for row in window}),
+            "closed_count": len(closed),
+            "closed_p95_sec": round(sorted(closed)[min(len(closed) - 1, int(len(closed) * 0.95))], 4) if closed else None,
+            "btc_count": len(busy),
+            "btc_p95_sec": round(sorted(busy)[min(len(busy) - 1, int(len(busy) * 0.95))], 4) if busy else None,
+            "queued": self._checks.qsize(),
         }
+
+    def _queue_stream(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
+        """Socket thread only stores the event. The check runs on its own thread."""
+        self._checks.put((symbol, bar, closed, event_at))
+
+    def _check_loop(self) -> None:
+        while not self._check_stop.is_set():
+            try:
+                symbol, bar, closed, event_at = self._checks.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                self.on_stream(symbol, bar, closed, event_at)
+            except Exception as exc:
+                self.feed.listener_errors += 1
+                self.feed.listener_error = f"{symbol}: {exc}"
 
     def on_stream(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
         """Update this coin from its own stream event. Do not replay the history."""
@@ -1246,17 +1332,23 @@ class VolumeSpike:
             walked = self.history.walk.get(symbol)
             if walked:
                 self.history.replay(symbol, now, self.settings)
-        else:
-            event = self.consider_running(symbol, now)
-            if event_at > 0:
-                self.check_delays.append((now, max(0.0, time.time() - event_at), symbol))
-                if len(self.check_delays) > 60000:
-                    self.check_delays = self.check_delays[-40000:]
-            if event and self.on_signal:
-                self.on_signal(symbol, event)
+            self._note_delay(symbol, event_at, True)
             return
+        event = self.consider_running(symbol, now)
+        self._note_delay(symbol, event_at, False)
+        if event and self.on_signal:
+            self.on_signal(symbol, event)
+
+    def _note_delay(self, symbol: str, event_at: float, closed: bool) -> None:
+        if event_at <= 0:
+            return
+        now = time.time()
+        self.check_delays.append((now, max(0.0, now - event_at), symbol, closed))
+        if len(self.check_delays) > 60000:
+            self.check_delays = self.check_delays[-40000:]
 
     def stop(self) -> None:
+        self._check_stop.set()
         self.feed.stop()
 
     def reading(self, symbol: str) -> dict:
