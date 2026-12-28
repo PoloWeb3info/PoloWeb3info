@@ -268,6 +268,7 @@ class LiveBook:
         self.margin_usdt = margin_usdt
         self.max_open = max_open
         self.daily_loss_limit = False
+        self.exits_path = path.parent / "trade_exits.json"
         self.lock = threading.Lock()
         self.client: BinanceSigned | None = None
         self.order_lock = threading.Lock()
@@ -489,9 +490,10 @@ class LiveBook:
             float(preview["min_notional"]),
         )
         if preview_qty > 0:
-            from trend_bot.signal_trade import dollar_exits
+            from trend_bot.signal_trade import dollar_exits, exit_dollars
 
-            stop_s, take_s = dollar_exits(side, entry, preview_qty, preview["tick"])
+            stop_usd, take_usd = exit_dollars(self.exits_path)
+            stop_s, take_s = dollar_exits(side, entry, preview_qty, preview["tick"], stop_usd, take_usd)
             stop, take = float(stop_s), float(take_s)
         if stop <= 0 or take <= 0:
             self.last_error = f"{symbol}: entry, stop, and target are required"
@@ -554,9 +556,10 @@ class LiveBook:
             if float(qty_s) <= 0 or fill_px <= 0:
                 self._flatten_fill(symbol, close_side, qty_s or format(filled_qty, "f"), "fill price missing")
                 return None
-            from trend_bot.signal_trade import dollar_exits
+            from trend_bot.signal_trade import dollar_exits, exit_dollars
 
-            stop_s, take_s = dollar_exits(side, fill_px, float(qty_s), filters["tick"])
+            stop_usd, take_usd = exit_dollars(self.exits_path)
+            stop_s, take_s = dollar_exits(side, fill_px, float(qty_s), filters["tick"], stop_usd, take_usd)
             if not fill_still_open(side, fill_px, float(stop_s), float(take_s)):
                 self._flatten_fill(symbol, close_side, qty_s, "fill already through the stop or target")
                 return None
@@ -645,9 +648,10 @@ class LiveBook:
             side = "LONG" if amt > 0 else "SHORT"
             close_side = "SELL" if side == "LONG" else "BUY"
             filters = self.client.filters(symbol)
-            from trend_bot.signal_trade import dollar_exits
+            from trend_bot.signal_trade import dollar_exits, exit_dollars
 
-            stop_s, take_s = dollar_exits(side, entry, qty, filters["tick"])
+            stop_usd, take_usd = exit_dollars(self.exits_path)
+            stop_s, take_s = dollar_exits(side, entry, qty, filters["tick"], stop_usd, take_usd)
             try:
                 self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
             except Exception as exc:

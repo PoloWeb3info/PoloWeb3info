@@ -303,6 +303,7 @@ def test_opposite_signal_closes_then_opens_the_other_side(tmp_path):
     engine.coins = [{"symbol": "BTCUSDT", "price": 100.0, "quote_volume": 50_000_000}]
     engine.api.book_ticker = lambda symbol: (99.99, 100.01)
     engine.switch_path.write_text('{"enabled": true}')
+    engine.sides_path.write_text('{"buy": true, "sell": true}')
     engine.spike.feed.connected = True
     engine.spike.feed.last_message_at = time.time()
     opened = engine.book.open_signal("BTCUSDT", "LONG", 100.0, 0, 0, 50_000_000)
@@ -320,6 +321,85 @@ def test_opposite_signal_closes_then_opens_the_other_side(tmp_path):
     sides = [pos["side"] for pos in engine.book.snapshot()["open"]]
     assert sides == ["SHORT"]
     assert any(order[2] is True for order in client.orders)
+
+
+def _armed_engine(tmp_path, sides=None):
+    from trend_bot.engine import Engine
+
+    engine = Engine(tmp_path)
+    client = FakeExchange()
+    engine.book.client = client
+    engine.book.wallet = 100
+    engine.book.available = 100
+    engine.coins = [{"symbol": "BTCUSDT", "price": 100.0, "quote_volume": 50_000_000}]
+    engine.api.book_ticker = lambda symbol: (99.99, 100.01)
+    engine.switch_path.write_text('{"enabled": true}')
+    if sides is not None:
+        engine.sides_path.write_text(sides)
+    engine.spike.feed.connected = True
+    engine.spike.feed.last_beat_at = time.time()
+    engine.spike.feed.last_message_at = time.time()
+    engine.trade_armed_coins.add("BTCUSDT")
+    engine.trade_checked_at["BTCUSDT"] = time.time()
+    engine.spike.started_at = time.time() - 30
+    engine.spike.feed.note_forming("BTCUSDT", {"time": int(time.time()) // 60 * 60, "close": 100.0, "quote_volume": 1}, time.time())
+    return engine, client
+
+
+def test_missing_side_setting_blocks_a_sell_and_still_allows_a_buy(tmp_path):
+    engine, client = _armed_engine(tmp_path)
+    now = time.time()
+    engine._maybe_order(
+        "BTCUSDT",
+        {"side": "SHORT", "start_time": int(now), "price": 100.0, "trigger_time": now},
+        engine.coins[0],
+        now,
+    )
+    assert engine.book.snapshot().get("open") == []
+    assert client.orders == []
+    engine._maybe_order(
+        "BTCUSDT",
+        {"side": "LONG", "start_time": int(now) + 1, "price": 100.0, "trigger_time": now},
+        engine.coins[0],
+        now,
+    )
+    sides = [pos["side"] for pos in engine.book.snapshot()["open"]]
+    assert sides == ["LONG"]
+    engine.spike.stop()
+
+
+def test_sell_signal_seen_while_sell_is_off_is_not_traded_after_sell_turns_on(tmp_path):
+    engine, client = _armed_engine(tmp_path, '{"buy": true, "sell": false}')
+    now = time.time()
+    event = {"side": "SHORT", "start_time": int(now), "price": 100.0, "trigger_time": now}
+    engine._maybe_order("BTCUSDT", event, engine.coins[0], now)
+    assert client.orders == []
+    engine.sides_path.write_text('{"buy": true, "sell": true}')
+    engine._maybe_order("BTCUSDT", event, engine.coins[0], time.time())
+    assert engine.book.snapshot().get("open") == []
+    assert client.orders == []
+    engine.spike.stop()
+
+
+def test_trade_settings_reject_bad_dollars_and_sell_on_does_not_trade_an_old_sell(tmp_path):
+    from trend_bot.engine import Engine
+    from trend_bot.signal_trade import exit_dollars
+
+    engine = Engine(tmp_path)
+    try:
+        engine.save_trade_settings({"live": True, "buy": True, "sell": False, "stop_usd": 0.6, "take_usd": 0.2})
+        raise AssertionError("bad dollars were saved")
+    except ValueError:
+        pass
+    engine.sides_path.write_text('{"buy": true, "sell": false}')
+    engine.spike.live_events["BTCUSDT"] = [{"side": "SHORT", "start_time": int(time.time()), "price": 100.0}]
+    saved = engine.save_trade_settings({"live": True, "buy": True, "sell": True, "stop_usd": 0.2, "take_usd": 0.6})
+    assert saved["sell"] is True
+    assert saved["stop_usd"] == 0.2
+    signal_id = engine.spike.state.signal_id("BTCUSDT", int(engine.spike.live_events["BTCUSDT"][0]["start_time"]), "SHORT")
+    assert signal_id in engine.orders.seen
+    assert exit_dollars(engine.exits_path) == (0.2, 0.6)
+    engine.spike.stop()
 
 
 def test_flip_is_allowed_when_eight_trades_are_open(tmp_path):
