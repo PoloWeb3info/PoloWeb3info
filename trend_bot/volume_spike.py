@@ -240,7 +240,9 @@ def evaluate_running(closed: list[dict], forming: dict, now: float, settings: di
         prior_close = float(bars[-(window + 1)]["close"])
         last_close = float(forming["close"])
         last_quote = float(forming["quote_volume"])
-        day_quote = sum(float(bar["quote_volume"]) for bar in bars[-day:])
+        day_quote = 0.0
+        for bar in bars[-day:]:
+            day_quote += float(bar["quote_volume"])
     except (KeyError, TypeError, ValueError):
         return _blank("missing")
     base_minutes = day - window
@@ -1393,15 +1395,17 @@ class VolumeSpike:
                     fallbacks += 1
                     self.last_seed_weight += kline_weight(SEED_LIMIT)
             bars = self.feed.snapshot(symbol)
-            self.history.merge(symbol, bars)
+            hist = self.history.snapshot(symbol)
+            if bars and (not hist or int(hist[-1]["time"]) < int(bars[-1]["time"])):
+                self.history.merge(symbol, bars)
+                hist = self.history.snapshot(symbol)
             ticker_quote = volumes.get(symbol, 0.0)
             self.ticker_quote[symbol] = ticker_quote
             closed = closed_bars(bars, stamp)
             late = bool(closed) and stamp >= int(closed[-1]["time"]) + BAR_SEC + BAR_SEC
             if not closed:
                 late = True
-            hist_closed = closed_bars(self.history.snapshot(symbol), stamp)
-            have_history = len(hist_closed) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
+            have_history = len(hist) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
             walked = self.history.walk.get(symbol)
             cached = self.history.replay_cache.get(symbol)
             if walked and cached:
