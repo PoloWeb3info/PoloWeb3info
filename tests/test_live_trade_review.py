@@ -161,6 +161,10 @@ def test_restart_keeps_a_trade_that_already_has_its_stop(tmp_path):
     """The process died after the stop was placed and before the trade was saved."""
     exchange = FakeFutures({COIN: 1.0})
     exchange.pos[COIN] = (29.0, 1.0)
+    exchange.orders[1] = {
+        "orderId": 1, "clientOrderId": "tb" + "a" * 16, "symbol": COIN, "side": "BUY",
+        "avgPrice": "1.0", "executedQty": "29", "cumQuote": "29", "status": "FILLED",
+    }
     exchange.algo[COIN] = [{"orderType": "STOP_MARKET", "side": "SELL", "triggerPrice": "0.9931"}]
     book = make_book(tmp_path, exchange)
     book.recover_unmanaged()

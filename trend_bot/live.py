@@ -292,6 +292,10 @@ class LiveBook:
         self.last_error = ""
         self.wallet = 0.0
         self.available = 0.0
+        self.entry_trigger = 0.0
+        self._pause_read_at = 0.0
+        self._entry_positions: list[dict] | None = None
+        self._missing_watch: dict[str, dict] = {}
         self.state = {"open": [], "closed": [], "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
@@ -343,12 +347,23 @@ class LiveBook:
     def sync(self) -> None:
         if not self.client:
             return
+        self._recheck_pending()
         if paused():
             with self.lock:
                 has_open = bool(self.state.get("open"))
-            if not has_open:
+                pending = bool(self.state.get("pending_entries"))
+            if not has_open and not pending:
                 return
+            now = time.time()
+            if not pending and now - self._pause_read_at < 30:
+                return
+            self._pause_read_at = now
             live_rows = {str(r.get("symbol")): r for r in self.client.positions()}
+            if pending:
+                known = {p["symbol"] for p in self.state.get("open") or []}
+                unmanaged = [sym for sym in live_rows if sym not in known]
+                if unmanaged:
+                    self._adopt_unmanaged(live_rows, unmanaged)
             with self.lock:
                 for pos in self.state["open"]:
                     row = live_rows.get(pos["symbol"])
@@ -394,6 +409,7 @@ class LiveBook:
             self.save()
         if unmanaged:
             self._adopt_unmanaged(live_rows, unmanaged)
+        self._adopt_pending_positions(live_rows)
         self._repair_protections()
 
     def _repair_protections(self) -> None:
@@ -417,7 +433,7 @@ class LiveBook:
             has_take = any("TAKE_PROFIT" in kind for kind in kinds)
             if not has_stop:
                 try:
-                    self.client.close_protect(symbol, close_side, str(pos.get("stop")), "STOP_MARKET")
+                    self.client.close_protect(symbol, close_side, self._plain_price(symbol, pos.get("stop")), "STOP_MARKET")
                     has_stop = True
                 except Exception as exc:
                     self.last_error = f"{symbol}: stop repair failed ({exc})"
@@ -428,9 +444,13 @@ class LiveBook:
                     continue
             if has_stop and not has_take:
                 try:
-                    self.client.close_protect(symbol, close_side, str(pos.get("take")), "TAKE_PROFIT_MARKET")
+                    take_s = self._plain_price(symbol, pos.get("take"))
+                    self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
                     has_take = True
                 except Exception as exc:
+                    if self._target_already_passed(exc):
+                        self.close_symbol(symbol, "TARGET")
+                        continue
                     self.last_error = f"{symbol}: target retry failed, stop remains ({exc})"
             with self.lock:
                 current = next((row for row in self.state.get("open") or [] if row.get("symbol") == symbol), None)
@@ -490,6 +510,7 @@ class LiveBook:
             self.last_error = "Add Binance API key and secret first"
             return None
         self.sync()
+        self._entry_positions = self._read_positions()
         with self.lock:
             if any(p["symbol"] == symbol for p in self.state["open"]):
                 return None
@@ -528,7 +549,7 @@ class LiveBook:
         if float(quote_volume or 0) < MIN_TRADE_QUOTE_VOLUME:
             self.last_error = f"{symbol}: 24h volume below 10M, trade skipped"
             return None
-        leftover = [r for r in self.client.positions() if r.get("symbol") == symbol]
+        leftover = [r for r in (self._entry_positions or []) if r.get("symbol") == symbol]
         if leftover:
             self.last_error = f"{symbol}: exchange already has this position"
             return None
@@ -551,6 +572,10 @@ class LiveBook:
             return None
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"
+        blocked = self._send_blocked(symbol, side)
+        if blocked:
+            self.last_error = blocked
+            return None
         margin_needed = self.margin_usdt
         try:
             ready = getattr(self, "prepared", set())
@@ -581,6 +606,10 @@ class LiveBook:
                 if send_error and not self._entry_known_missing(symbol, client_id):
                     self.last_error = f"{symbol}: entry status unknown ({send_error})"
                     return None
+                if self._entry_known_missing(symbol, client_id):
+                    self._mark_pending_missing(symbol)
+                    self.last_error = f"{symbol}: market order did not fill" + (f" ({send_error})" if send_error else "")
+                    return None
                 self._clear_pending(symbol)
                 self.last_error = f"{symbol}: market order did not fill" + (f" ({send_error})" if send_error else "")
                 return None
@@ -591,6 +620,10 @@ class LiveBook:
                 quote = float(filled.get("cumQuote") or 0)
                 if executed > 0 and quote > 0:
                     fill_px = quote / executed
+            position_qty = self._position_qty_from(symbol, self._read_positions())
+            if position_qty > 0:
+                filled_qty = position_qty
+                qty_s = _floor_step(filled_qty, filters["step"])
             if float(qty_s) <= 0 or fill_px <= 0:
                 self._flatten_fill(symbol, close_side, qty_s or format(filled_qty, "f"), "fill price missing")
                 return None
@@ -603,6 +636,8 @@ class LiveBook:
                 return None
             if float(qty_s) * fill_px > FILL_HARD_NOTIONAL:
                 self._flatten_until_done(symbol, close_side, qty_s, stop_s)
+                if self._position_qty(symbol) == 0:
+                    self._clear_pending(symbol)
                 self.last_error = f"{symbol}: fill notional above ${FILL_HARD_NOTIONAL:.2f}"
                 return None
             risk_usdt = abs(fill_px - float(stop_s)) * float(qty_s)
@@ -633,6 +668,11 @@ class LiveBook:
             try:
                 self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
             except Exception as exc:
+                if self._target_already_passed(exc):
+                    self._flatten_until_done(symbol, close_side, qty_s, stop_s)
+                    self._clear_pending(symbol)
+                    self.last_error = f"{symbol}: price already through the target, closed"
+                    return None
                 take_missing = True
                 self.last_error = f"{symbol}: target order failed, stop remains ({exc})"
         except Exception as exc:
@@ -651,35 +691,42 @@ class LiveBook:
         return pos
 
     def _fill_or_query(self, symbol: str, filled: dict, client_id: str | None = None) -> dict:
-        """Use the order result. If the fill is missing, read the order once. Do not send again."""
-        qty = float((filled or {}).get("executedQty") or 0)
-        price = float((filled or {}).get("avgPrice") or 0)
-        if qty > 0 and price > 0:
-            return filled
+        """Read until the order is final. A partial lookup must not size the stop."""
         order_id = (filled or {}).get("orderId")
-        reader = getattr(self.client, "query_order", None)
-        if order_id and reader:
-            try:
-                queried = reader(symbol, int(order_id))
-            except Exception:
-                queried = None
-            if isinstance(queried, dict) and float(queried.get("executedQty") or 0) > 0:
-                return queried
-        by_client = getattr(self.client, "query_client_order", None)
-        if client_id and by_client:
-            try:
-                queried = by_client(symbol, client_id)
-            except Exception:
-                queried = None
-            if isinstance(queried, dict) and float(queried.get("executedQty") or 0) > 0:
-                return queried
-        rows = [row for row in self.client.positions() if row.get("symbol") == symbol]
+        last = filled or {}
+        for _ in range(8):
+            status = str(last.get("status") or "")
+            qty = float(last.get("executedQty") or 0)
+            price = float(last.get("avgPrice") or 0)
+            if status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"} and (qty <= 0 or price > 0 or status != "FILLED"):
+                if status == "FILLED" and qty > 0 and price > 0:
+                    return last
+                if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                    return last
+            if status == "FILLED" and qty > 0 and price <= 0:
+                quote = float(last.get("cumQuote") or 0)
+                if quote > 0:
+                    last = dict(last)
+                    last["avgPrice"] = str(quote / qty)
+                    return last
+            queried = self._query_entry(symbol, order_id, client_id)
+            if isinstance(queried, dict):
+                last = queried
+                order_id = queried.get("orderId") or order_id
+                if str(queried.get("status") or "") == "FILLED":
+                    continue
+                if str(queried.get("status") or "") in {"CANCELED", "REJECTED", "EXPIRED"}:
+                    return queried
+            else:
+                break
+            time.sleep(0.05)
+        rows = [row for row in self._read_positions() if row.get("symbol") == symbol]
         if rows:
             amt = abs(float(rows[0].get("positionAmt") or 0))
             entry = float(rows[0].get("entryPrice") or 0)
-            if amt > 0 and entry > 0:
-                return {"executedQty": str(amt), "avgPrice": str(entry), "orderId": order_id}
-        return filled or {}
+            if amt > 0 and entry > 0 and str(last.get("status") or "") in {"", "FILLED"}:
+                return {"executedQty": str(amt), "avgPrice": str(entry), "orderId": order_id, "status": "FILLED"}
+        return last
 
     def recover_unmanaged(self) -> None:
         """A restart must not leave an exchange position without a stop."""
@@ -697,7 +744,18 @@ class LiveBook:
     def _remember_pending(self, symbol: str, client_id: str, side: str, qty_s: str) -> None:
         with self.lock:
             pending = dict(self.state.get("pending_entries") or {})
-            pending[symbol] = {"id": client_id, "side": side, "qty": qty_s}
+            pending[symbol] = {"id": client_id, "side": side, "qty": qty_s, "at": time.time()}
+            self.state["pending_entries"] = pending
+            self.save()
+
+    def _mark_pending_missing(self, symbol: str) -> None:
+        with self.lock:
+            pending = dict(self.state.get("pending_entries") or {})
+            row = dict(pending.get(symbol) or {})
+            if not row:
+                return
+            row["missing_at"] = time.time()
+            pending[symbol] = row
             self.state["pending_entries"] = pending
             self.save()
 
@@ -743,7 +801,8 @@ class LiveBook:
         symbols = set()
         if self.client:
             try:
-                for row in self.client.positions():
+                rows = self._entry_positions if self._entry_positions is not None else self.client.positions()
+                for row in rows:
                     symbols.add(str(row.get("symbol") or ""))
                 exchange_n = len(symbols)
             except Exception:
@@ -812,22 +871,56 @@ class LiveBook:
                     pass
         return self._position_qty(symbol) == 0
 
-    def _ours(self, symbol: str) -> bool:
-        pending = (self.state.get("pending_entries") or {}).get(symbol)
-        if pending:
+    def _ours(self, symbol: str, row: dict | None = None) -> bool:
+        """Adopt only when the opening order has the bot id and the side and size match."""
+        pending = (self.state.get("pending_entries") or {}).get(symbol) or {}
+        client_id = str(pending.get("id") or "")
+        if client_id.startswith("tb") and row is not None:
+            amt = float(row.get("positionAmt") or 0)
+            want = "LONG" if amt > 0 else "SHORT"
+            pending_side = str(pending.get("side") or want)
+            pending_qty = abs(float(pending.get("qty") or 0))
+            if pending_side == want and pending_qty > 0 and abs(abs(amt) - pending_qty) <= max(pending_qty * 0.02, 1e-8):
+                return True
+        order = None
+        if client_id:
+            order = self._query_entry(symbol, None, client_id)
+        if not isinstance(order, dict):
+            order = self._opening_order(symbol)
+        if not isinstance(order, dict):
+            return False
+        if not str(order.get("clientOrderId") or "").startswith("tb"):
+            return False
+        if row is None:
             return True
+        amt = float(row.get("positionAmt") or 0)
+        side = "BUY" if amt > 0 else "SELL"
+        if str(order.get("side") or "") != side:
+            return False
+        filled = abs(float(order.get("executedQty") or 0))
+        qty = abs(amt)
+        if filled <= 0 or qty <= 0:
+            return False
+        return abs(filled - qty) <= max(qty * 0.02, 1e-8)
+
+    def _opening_order(self, symbol: str) -> dict | None:
         reader = getattr(self.client, "all_orders", None)
         if not reader:
-            return False
+            return None
         try:
             rows = reader(symbol)
         except Exception:
-            return False
+            return None
+        opening = []
         for row in rows or []:
-            client_id = str(row.get("clientOrderId") or "")
-            if client_id.startswith("tb"):
-                return True
-        return False
+            if str(row.get("reduceOnly") or "").lower() == "true":
+                continue
+            if float(row.get("executedQty") or 0) <= 0:
+                continue
+            opening.append(row)
+        if not opening:
+            return None
+        return opening[-1]
 
     def _adopt_unmanaged(self, live_rows: dict, unmanaged: list[str]) -> None:
         reported = []
@@ -857,12 +950,18 @@ class LiveBook:
             return
         side = "LONG" if amt > 0 else "SHORT"
         close_side = "SELL" if side == "LONG" else "BUY"
-        ours = self._ours(symbol)
+        ours = self._ours(symbol, row)
         has_stop = self._has_stop(symbol, close_side)
-        if not ours and not has_stop:
+        if not ours:
             reported.append(symbol)
             return
-        filters = self.client.filters(symbol)
+        filters = None
+        known = getattr(self.client, "known_filters", None)
+        if known:
+            filters = known(symbol)
+        if not filters:
+            self.last_error = f"{symbol}: exchange filters unavailable, stop not guessed"
+            return
         from trend_bot.signal_trade import dollar_exits, exit_dollars
 
         stop_usd, take_usd = exit_dollars(self.exits_path)
@@ -895,6 +994,136 @@ class LiveBook:
                 self.state["open"].append(pos)
             self.save()
         self._clear_pending(symbol)
+
+    def _read_positions(self) -> list[dict]:
+        if not self.client:
+            return []
+        try:
+            rows = self.client.positions()
+        except Exception:
+            return []
+        return rows if isinstance(rows, list) else []
+
+    def _position_qty_from(self, symbol: str, rows: list[dict]) -> float:
+        for row in rows:
+            if row.get("symbol") == symbol:
+                return abs(float(row.get("positionAmt") or 0))
+        return 0.0
+
+    def _query_entry(self, symbol: str, order_id, client_id: str | None) -> dict | None:
+        if order_id and getattr(self.client, "query_order", None):
+            try:
+                row = self.client.query_order(symbol, int(order_id))
+                if isinstance(row, dict):
+                    return row
+            except Exception:
+                pass
+        if client_id and getattr(self.client, "query_client_order", None):
+            try:
+                row = self.client.query_client_order(symbol, client_id)
+                if isinstance(row, dict):
+                    return row
+            except Exception as exc:
+                if "does not exist" in str(exc).lower():
+                    return None
+        return None
+
+    def _send_blocked(self, symbol: str, side: str) -> str:
+        """Live, side, and signal age, checked again just before the order is sent."""
+        from trend_bot.signal_trade import TRADE_WINDOW_SEC, side_trade_on, trade_switch_on
+
+        parent = self.path.parent
+        switch = parent / "trade_switch.json"
+        sides = parent / "trade_sides.json"
+        if switch.exists() and not trade_switch_on(switch):
+            return f"{symbol}: master switch off"
+        if sides.exists() and not side_trade_on(sides, side):
+            return f"{symbol}: {'SELL' if side == 'SHORT' else 'BUY'} trades off"
+        trigger = float(self.entry_trigger or 0)
+        if trigger and time.time() - trigger > TRADE_WINDOW_SEC:
+            return f"{symbol}: signal missed, older than a few seconds"
+        return ""
+
+    def _watch_missing(self, symbol: str, row: dict) -> None:
+        watched = dict(row or {})
+        watched["until"] = time.time() + 60
+        self._missing_watch[symbol] = watched
+
+    def _recheck_pending(self) -> None:
+        self._adopt_watched_fills()
+        """A not-found order stays counted for about 60 seconds, then it is looked up again."""
+        if not self.client:
+            return
+        pending = dict(self.state.get("pending_entries") or {})
+        if not pending:
+            return
+        try:
+            live = {str(row.get("symbol")) for row in self._read_positions()}
+        except Exception:
+            live = set()
+        now = time.time()
+        for symbol, row in list(pending.items()):
+            if symbol in live or symbol in self._sending:
+                continue
+            client_id = str((row or {}).get("id") or "")
+            order = self._query_entry(symbol, None, client_id) if client_id else None
+            if isinstance(order, dict) and float(order.get("executedQty") or 0) > 0:
+                continue
+            missing_at = float((row or {}).get("missing_at") or 0)
+            if order is None and missing_at <= 0:
+                self._mark_pending_missing(symbol)
+                missing_at = time.time()
+            # Keep the slot while another entry is being sent, so a late fill cannot become a ninth trade.
+            # Once that send has finished and Binance still has neither the order nor a position, free the slot.
+            # The client id stays watched for about 60 seconds so a later fill is still adopted.
+            if order is None and symbol not in live and missing_at and not self.order_lock.locked():
+                self._watch_missing(symbol, row)
+                if now - missing_at >= 60 or not self._sending:
+                    self._clear_pending(symbol)
+
+    def _adopt_watched_fills(self) -> None:
+        if not self.client or not self._missing_watch:
+            return
+        now = time.time()
+        try:
+            live_rows = {str(row.get("symbol")): row for row in self._read_positions()}
+        except Exception:
+            return
+        known = {pos.get("symbol") for pos in self.state.get("open") or []}
+        for symbol, row in list(self._missing_watch.items()):
+            if now > float(row.get("until") or 0):
+                self._missing_watch.pop(symbol, None)
+                continue
+            if symbol in live_rows and symbol not in known and symbol not in self._sending:
+                pending = dict(self.state.get("pending_entries") or {})
+                pending[symbol] = row
+                self.state["pending_entries"] = pending
+                self._adopt_one(symbol, live_rows[symbol], [])
+                self._missing_watch.pop(symbol, None)
+
+    def _adopt_pending_positions(self, live_rows: dict) -> None:
+        pending = self.state.get("pending_entries") or {}
+        known = {pos.get("symbol") for pos in self.state.get("open") or []}
+        for symbol in list(pending):
+            if symbol in live_rows and symbol not in known and symbol not in self._sending:
+                self._adopt_one(symbol, live_rows[symbol], [])
+
+    def _target_already_passed(self, exc: Exception) -> bool:
+        text = str(exc).lower()
+        return "immediately trigger" in text or "-2021" in text
+
+    def _plain_price(self, symbol: str, price) -> str:
+        known = None
+        reader = getattr(self.client, "known_filters", None) if self.client else None
+        if reader:
+            known = reader(symbol)
+        tick = str((known or {}).get("tick") or "")
+        if tick:
+            return _floor_step(float(price or 0), tick)
+        text = format(float(price or 0), "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text or "0"
 
     def _open_record(self, symbol, side, fill_px, stop_s, take_s, qty_s, margin_needed, risk_usdt) -> dict:
         return {
