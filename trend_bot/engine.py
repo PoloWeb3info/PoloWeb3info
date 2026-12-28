@@ -11,7 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
-from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, expected_weight
+from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, chart_marks, expected_weight
 
 MOVERS_PER_SIDE = 50
 
@@ -208,6 +208,16 @@ class Engine:
             self._sync_book(force=True)
         self._marks_at = time.time()
 
+    def _chart_analysis(self, symbol: str) -> str:
+        parts = []
+        for minutes in (30, 60):
+            reading = self.spike.window_reading(symbol, minutes)
+            if reading.get("reason") == "waiting":
+                parts.append(f"{minutes}m waiting for data")
+            elif reading.get("note"):
+                parts.append(f"{minutes}m {reading.get('note')}")
+        return " · ".join(parts)
+
     def chart(self, symbol: str, interval: str = "4h") -> dict:
         allowed = {"1m", "5m", "15m", "1h", "2h", "4h"}
         interval = interval if interval in allowed else "4h"
@@ -233,6 +243,7 @@ class Engine:
             except Exception:
                 live_px = 0.0
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
+        feed_bars = self.spike.feed.snapshot(symbol)
         payload = {
             "symbol": symbol,
             "interval": interval,
@@ -240,6 +251,8 @@ class Engine:
             "position": pos,
             "price": live_px or (float(bars[-1]["close"]) if bars else 0.0),
             "live": True,
+            "marks": chart_marks(feed_bars, bars, interval, time.time(), self.spike.settings) if feed_bars else [],
+            "analysis": self._chart_analysis(symbol),
         }
         self._chart_cache[(symbol, interval)] = payload
         return payload

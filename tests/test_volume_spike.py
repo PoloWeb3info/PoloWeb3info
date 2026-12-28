@@ -228,6 +228,11 @@ def _runner(tmp_path, enabled):
 
 
 def _load(spike, symbol, rows):
+    rows = [dict(bar) for bar in rows]
+    if len(rows) >= 3:
+        base = float(rows[-3]["quote_volume"])
+        rows[-2]["quote_volume"] = base + 10
+        rows[-1]["quote_volume"] = base + 20
     spike.feed.bars[symbol] = rows
     spike.feed.seeded.add(symbol)
 
@@ -410,3 +415,93 @@ def test_stop_and_target_rebuild_from_the_fill(tmp_path):
     assert opened["entry"] == 99.5
     assert opened["stop"] == 98.5
     assert opened["take"] == 103.48
+
+
+def _rising_spike(last_close=102.0, quote_tail=(200.0, 240.0, 280.0)):
+    start = 1_700_000_000
+    rows, now = _spike(start, None, quote=200.0, last_close=last_close)
+    rows = [dict(bar) for bar in rows]
+    rows[-3]["quote_volume"] = quote_tail[0]
+    rows[-2]["quote_volume"] = quote_tail[1]
+    rows[-1]["quote_volume"] = quote_tail[2]
+    return rows, now
+
+
+def test_signal_starts_after_three_rising_volume_candles():
+    from trend_bot.volume_spike import walk_signals
+
+    rows, now = _rising_spike()
+    walked = walk_signals(rows, now)
+    assert walked["reading"]["signal"] == "LONG"
+    assert walked["reading"]["status"] == "live"
+    assert walked["reading"]["start_time"] == rows[-1]["time"]
+    flat, flat_now = _spike(1_700_000_000, None, last_close=102.0)
+    assert walk_signals(flat, flat_now)["reading"]["signal"] == ""
+
+
+def test_move_beyond_ten_percent_is_blocked_both_ways():
+    from trend_bot.volume_spike import BLOCK_NOTE, walk_signals
+
+    up, up_now = _rising_spike(last_close=111.0)
+    up_read = walk_signals(up, up_now)["reading"]
+    assert up_read["signal"] == ""
+    assert up_read["status"] == "blocked"
+    assert up_read["note"] == BLOCK_NOTE
+
+    down, down_now = _rising_spike(last_close=89.0)
+    down_read = walk_signals(down, down_now)["reading"]
+    assert down_read["signal"] == ""
+    assert down_read["status"] == "blocked"
+    assert down_read["note"] == BLOCK_NOTE
+
+    edge, edge_now = _rising_spike(last_close=110.0)
+    assert walk_signals(edge, edge_now)["reading"]["signal"] == "LONG"
+
+
+def test_live_signal_continues_while_volume_rises_and_ends_when_it_falls():
+    from trend_bot.volume_spike import walk_signals
+
+    rows, now = _rising_spike()
+    nxt = dict(rows[-1])
+    nxt["time"] = int(rows[-1]["time"]) + BAR
+    nxt["quote_volume"] = 320.0
+    nxt["close"] = 102.5
+    continued = walk_signals(rows + [nxt], now + BAR)
+    assert continued["reading"]["status"] == "live"
+    assert continued["reading"]["signal"] == "LONG"
+    assert continued["reading"]["start_time"] == rows[-1]["time"]
+
+    drop = dict(nxt)
+    drop["time"] = int(nxt["time"]) + BAR
+    drop["quote_volume"] = 100.0
+    ended = walk_signals(rows + [nxt, drop], now + 2 * BAR)
+    assert ended["reading"]["signal"] == ""
+    assert ended["reading"]["status"] == "ended"
+    assert ended["reading"]["end_time"] == drop["time"]
+    assert ended["events"][-1]["status"] == "ended"
+
+
+def test_late_or_missing_candle_is_not_a_current_signal():
+    from trend_bot.volume_spike import walk_signals
+
+    rows, now = _rising_spike()
+    assert walk_signals(rows, now)["reading"]["signal"] == "LONG"
+    late = walk_signals(rows, now + BAR)["reading"]
+    assert late["ready"] is False
+    assert late["reason"] == "waiting"
+    assert late["signal"] == ""
+    missing = walk_signals(rows[:10], now)["reading"]
+    assert missing["ready"] is False
+    assert missing["signal"] == ""
+
+
+def test_chart_marks_land_on_the_candle_that_contains_the_start():
+    from trend_bot.volume_spike import chart_marks
+
+    rows, now = _rising_spike()
+    start = int(rows[-1]["time"])
+    chart = [{"time": start - (start % 14400), "open": 1, "high": 1, "low": 1, "close": 1}]
+    marks = chart_marks(rows, chart, "4h", now)
+    assert marks
+    assert marks[0]["time"] == chart[0]["time"]
+    assert marks[0]["shape"] == "arrowUp"

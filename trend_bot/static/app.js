@@ -3,7 +3,7 @@ let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
 let picked = false;
 let coinQuery = "";
-let chart, candleSeries, priceLines = [];
+let chart, candleSeries, volumeSeries, priceLines = [];
 let viewLocked = false;
 let savedLogical = null;
 let savedPrice = null;
@@ -88,7 +88,10 @@ function windowText(label, reading) {
   const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
   const moveValue = Number(reading.move || 0) * 100;
   const move = (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";
-  const signal = reading.signal || "no signal";
+  let signal = reading.signal || "no signal";
+  if (reading.status === "live" && reading.signal) signal = reading.signal + " live";
+  else if (reading.status === "ended") signal = "ended " + dhakaTime(reading.end_time);
+  else if (reading.status === "blocked") signal = reading.note || "no signal";
   const when = reading.signal && reading.signal_time ? " · " + dhakaTime(reading.signal_time) : "";
   return label + " " + multiple + " · " + move + " · " + signal + when;
 }
@@ -149,7 +152,14 @@ function ensureChart() {
     priceLineVisible: false,
     lastValueVisible: false,
   });
-  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 }, minimumWidth: 64 });
+  volumeSeries = chart.addHistogramSeries({
+    priceFormat: { type: "volume" },
+    priceScaleId: "volume",
+    lastValueVisible: false,
+    priceLineVisible: false,
+  });
+  chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
+  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.12, bottom: 0.26 }, minimumWidth: 64 });
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (viewLocked && !applyingView) rememberChartView();
   });
@@ -229,6 +239,8 @@ async function loadChart(symbol, fit) {
   const switched = chartFitted !== viewKey;
   if (switched) {
     candleSeries.setData([]);
+    if (volumeSeries) volumeSeries.setData([]);
+    candleSeries.setMarkers([]);
     clearPriceLines();
     unlockChartView();
     $("chartSig").textContent = "Loading · " + viewTf;
@@ -246,11 +258,20 @@ async function loadChart(symbol, fit) {
     }));
     candleSeries.applyOptions({ priceFormat: priceFormat(bars) });
     candleSeries.setData(bars);
+    if (volumeSeries) {
+      volumeSeries.setData((data.bars || []).map((b) => ({
+        time: b.time,
+        value: Number(b.quote_volume || b.volume || 0),
+        color: Number(b.close) >= Number(b.open) ? "rgba(61,214,140,0.45)" : "rgba(255,107,122,0.45)",
+      })));
+    }
+    candleSeries.setMarkers(data.marks || []);
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const pos = data.position;
     const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};
     $("chartSig").textContent = ruleText(reading);
     $("chartSig").className = sideClass(reading.signal);
+    $("signalNote").textContent = data.analysis || "সিগন্যাল নেই";
     clearPriceLines();
     sizeChart();
     if (viewLocked) restoreChartView();

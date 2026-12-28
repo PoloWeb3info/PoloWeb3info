@@ -58,6 +58,8 @@ SETTINGS = {
     "window_minutes": 30,  # PLACEHOLDER: 30 or 60
     "volume_multiple": 2.0,  # PLACEHOLDER
     "min_move": 0.02,  # PLACEHOLDER
+    "max_move": 0.10,  # No entry when the window move is beyond this.
+    "rising_candles": 3,  # Start needs this many closed 5m candles, each with higher quote volume.
     "stop_pct": 0.01,  # PLACEHOLDER
     "target_pct": 0.02,  # PLACEHOLDER
     "trail_pct": 0.0,  # PLACEHOLDER: 0 means trailing stop off
@@ -94,7 +96,16 @@ def _blank(reason: str) -> dict:
         "signal": "",
         "candle_time": 0,
         "close": 0.0,
+        "status": "",
+        "rising": 0,
+        "start_time": 0,
+        "end_time": 0,
+        "note": "",
     }
+
+
+BLOCK_NOTE = "10% এর বেশি move, entry নয়"
+INTERVAL_SEC = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400}
 
 
 def closed_bars(bars: list[dict], now: float) -> list[dict]:
@@ -172,7 +183,177 @@ def evaluate(bars: list[dict], now: float, settings: dict | None = None) -> dict
         "signal": signal,
         "candle_time": int(closed[-1]["time"]),
         "close": last_close,
+        "status": "",
+        "rising": 0,
+        "start_time": 0,
+        "end_time": 0,
+        "note": "",
     }
+
+
+def _rising_tail(closed: list[dict], count: int) -> bool:
+    if count < 2 or len(closed) < count:
+        return False
+    tail = closed[-count:]
+    try:
+        return all(
+            float(tail[i]["quote_volume"]) > float(tail[i - 1]["quote_volume"])
+            for i in range(1, count)
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _analysis(side: str, multiple, move, rising: int, status: str, reason: str) -> str:
+    move_pct = float(move or 0) * 100
+    move_text = ("+" if move_pct > 0 else "") + f"{move_pct:.2f}%"
+    state = "লাইভ" if status == "live" else "শেষ"
+    return (
+        f"{side} · ভলিউম {float(multiple or 0):.2f}x · মুভ {move_text} · "
+        f"বাড়তি ক্যান্ডেল {int(rising)} · {state} · {reason}"
+    )
+
+
+def walk_signals(bars: list[dict], now: float, settings: dict | None = None) -> dict:
+    """Start, continue, and end one window. Closed 5m candles only."""
+    cfg = settings or SETTINGS
+    base = evaluate(bars, now, cfg)
+    if not base.get("ready"):
+        return {"reading": base, "events": []}
+    closed = closed_bars(bars, now)
+    window = int(cfg["window_minutes"])
+    need = DAY_BARS + window // 5
+    rising_need = int(cfg["rising_candles"])
+    max_move = float(cfg["max_move"])
+    events = []
+    live = None
+    blocked = None
+    for i in range(need - 1, len(closed)):
+        prefix = closed[: i + 1]
+        stamp = int(closed[i]["time"]) + BAR_SEC
+        point = evaluate(prefix, stamp, cfg)
+        if not point.get("ready"):
+            continue
+        try:
+            volume = float(closed[i]["quote_volume"])
+            previous = float(closed[i - 1]["quote_volume"])
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        move = float(point.get("move") or 0)
+        if live:
+            if volume > previous and abs(move) <= max_move + 1e-12:
+                live["rising"] = int(live["rising"]) + 1
+                live["volume_multiple"] = point.get("volume_multiple")
+                live["move"] = move
+                live["candle_time"] = int(closed[i]["time"])
+                continue
+            live["status"] = "ended"
+            live["end_time"] = int(closed[i]["time"])
+            live["end_reason"] = "move" if abs(move) > max_move + 1e-12 else "volume"
+            events.append(live)
+            live = None
+            blocked = None
+            continue
+        if not _rising_tail(prefix, rising_need):
+            blocked = None
+            continue
+        side = point.get("signal") or ""
+        stretched = abs(move) > max_move + 1e-12 and float(point.get("volume_multiple") or 0) >= float(cfg["volume_multiple"]) and abs(move) >= float(cfg["min_move"])
+        if stretched:
+            blocked = {
+                "side": "LONG" if move > 0 else "SHORT",
+                "volume_multiple": point.get("volume_multiple"),
+                "move": move,
+                "rising": rising_need,
+                "candle_time": int(closed[i]["time"]),
+                "status": "blocked",
+                "note": BLOCK_NOTE,
+            }
+            continue
+        if side not in {"LONG", "SHORT"}:
+            blocked = None
+            continue
+        live = {
+            "side": side,
+            "start_time": int(closed[i]["time"]),
+            "candle_time": int(closed[i]["time"]),
+            "status": "live",
+            "rising": rising_need,
+            "volume_multiple": point.get("volume_multiple"),
+            "move": move,
+            "window_minutes": window,
+            "end_time": 0,
+            "end_reason": "",
+        }
+        blocked = None
+    reading = dict(base)
+    reading["signal"] = ""
+    reading["status"] = ""
+    reading["note"] = ""
+    reading["rising"] = 0
+    reading["start_time"] = 0
+    reading["end_time"] = 0
+    if live:
+        reading["signal"] = live["side"]
+        reading["status"] = "live"
+        reading["rising"] = live["rising"]
+        reading["start_time"] = live["start_time"]
+        reading["volume_multiple"] = live["volume_multiple"]
+        reading["move"] = live["move"]
+        reading["note"] = _analysis(
+            live["side"], live["volume_multiple"], live["move"], live["rising"], "live",
+            "ভলিউম বাড়ছে",
+        )
+        events.append(live)
+    elif blocked and int(blocked["candle_time"]) == int(closed[-1]["time"]):
+        reading["status"] = "blocked"
+        reading["note"] = BLOCK_NOTE
+        reading["move"] = blocked["move"]
+        reading["volume_multiple"] = blocked["volume_multiple"]
+        reading["rising"] = blocked["rising"]
+    elif events:
+        last = events[-1]
+        reading["status"] = "ended"
+        reading["end_time"] = int(last.get("end_time") or 0)
+        reading["start_time"] = int(last.get("start_time") or 0)
+        reading["rising"] = int(last.get("rising") or 0)
+        reading["note"] = _analysis(
+            last["side"], last.get("volume_multiple"), last.get("move"), last.get("rising") or 0, "ended",
+            "ভলিউম কমেছে" if last.get("end_reason") != "move" else BLOCK_NOTE,
+        )
+    return {"reading": reading, "events": events}
+
+
+def chart_marks(bars: list[dict], chart_bars: list[dict], interval: str, now: float, settings: dict | None = None) -> list[dict]:
+    """Map 5m start and end times onto the candle that contains that time."""
+    span = INTERVAL_SEC.get(interval) or BAR_SEC
+    marks = []
+    cfg = dict(settings or SETTINGS)
+    for minutes in (30, 60):
+        cfg["window_minutes"] = minutes
+        walked = walk_signals(bars, now, cfg)
+        for event in walked["events"]:
+            start_at = int(event["start_time"])
+            marks.append(_mark(chart_bars, span, start_at, event["side"], "start", minutes))
+            if event.get("status") == "ended" and event.get("end_time"):
+                marks.append(_mark(chart_bars, span, int(event["end_time"]), event["side"], "end", minutes))
+    return [mark for mark in marks if mark]
+
+
+def _mark(chart_bars: list[dict], span: int, stamp: int, side: str, kind: str, minutes: int) -> dict | None:
+    host = None
+    for bar in chart_bars or []:
+        start = int(bar["time"])
+        if start <= stamp < start + span:
+            host = start
+            break
+    if host is None:
+        return None
+    if kind == "start" and side == "LONG":
+        return {"time": host, "position": "belowBar", "color": "#3dd68c", "shape": "arrowUp", "text": f"{minutes}m LONG"}
+    if kind == "start":
+        return {"time": host, "position": "aboveBar", "color": "#ff6b7a", "shape": "arrowDown", "text": f"{minutes}m SHORT"}
+    return {"time": host, "position": "aboveBar" if side == "LONG" else "belowBar", "color": "#c9d4ee", "shape": "circle", "text": f"{minutes}m end"}
 
 
 def levels(side: str, price: float, settings: dict | None = None) -> tuple[float, float]:
@@ -496,15 +677,15 @@ class VolumeSpike:
                     fallbacks += 1
                     self.last_seed_weight += kline_weight(SEED_LIMIT)
             bars = self.feed.snapshot(symbol)
-            reading = evaluate(bars, stamp, self.settings)
+            reading = walk_signals(bars, stamp, self.settings)["reading"]
             readings[symbol] = reading
             both = {}
             for minutes in (30, 60):
                 cfg = dict(self.settings)
                 cfg["window_minutes"] = minutes
-                item = evaluate(bars, stamp, cfg)
-                item["first_seen"] = first_seen(bars, stamp, item.get("signal") or "", cfg) if item.get("signal") else 0
-                item["signal_time"] = (int(item["candle_time"]) + BAR_SEC) if item.get("ready") else 0
+                item = walk_signals(bars, stamp, cfg)["reading"]
+                item["first_seen"] = (int(item["start_time"]) + BAR_SEC) if item.get("signal") else 0
+                item["signal_time"] = (int(item["start_time"]) + BAR_SEC) if item.get("signal") else 0
                 both[str(minutes)] = item
             self.windows[symbol] = both
             if not reading["ready"]:

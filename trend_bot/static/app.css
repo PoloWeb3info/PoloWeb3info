@@ -186,6 +186,14 @@ tr:hover { background: #18233a; }
 }
 .chart-head .pair { font-size: 16px; }
 .chart-card { overflow: hidden; }
+.signal-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: #e8eefc;
+  font-size: 13px;
+  line-height: 1.4;
+}
 .chart-verdict {
   margin: 0;
   padding: 8px 12px 6px;
