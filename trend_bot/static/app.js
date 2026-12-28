@@ -86,6 +86,7 @@ function dhakaTime(stamp) {
 function windowText(label, reading) {
   if (!reading || !reading.ready) return label + (reading && reading.reason === "waiting" ? " waiting for data" : " —");
   const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
+  const minute = Number(reading.minute_multiple || 0).toFixed(2) + "x";
   const moveValue = Number(reading.move || 0) * 100;
   const move = (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";
   let signal = reading.signal || "no signal";
@@ -93,12 +94,11 @@ function windowText(label, reading) {
   else if (reading.status === "ended") signal = "ended " + dhakaTime(reading.end_time);
   else if (reading.status === "blocked") signal = reading.note || "no signal";
   const when = reading.signal && reading.signal_time ? " · " + dhakaTime(reading.signal_time) : "";
-  return label + " " + multiple + " · " + move + " · " + signal + when;
+  return label + " " + multiple + " · 1m " + minute + " · " + move + " · " + signal + when;
 }
 
 function ruleText(coin) {
-  const windows = (coin && coin.windows) || {};
-  return windowText("30m", windows["30"]) + " · " + windowText("60m", windows["60"]);
+  return windowText("15m", (coin && coin.spike) || {});
 }
 
 function changeClass(pct) {
@@ -420,8 +420,8 @@ function renderCoins(state) {
   const held = {};
   (state.open || []).forEach((p) => { held[p.symbol] = p; });
   const coins = (state.coins || []).filter(coinMatches).slice().sort((a, b) => {
-    const aSig = ((a.windows || {})["30"] || {}).signal || ((a.windows || {})["60"] || {}).signal ? 0 : 1;
-    const bSig = ((b.windows || {})["30"] || {}).signal || ((b.windows || {})["60"] || {}).signal ? 0 : 1;
+    const aSig = ((a.spike || {}).signal) ? 0 : 1;
+    const bSig = ((b.spike || {}).signal) ? 0 : 1;
     return aSig - bSig;
   });
   $("countAll").textContent = String((state.coins || []).length);
@@ -439,7 +439,7 @@ function renderCoins(state) {
     const el = list.children[i];
     el.querySelector(".coin-price").textContent = px(coin.price);
     const windows = coin.windows || {};
-    const side = ((windows["30"] || {}).signal) || ((windows["60"] || {}).signal) || "";
+    const side = ((coin.spike || {}).signal) || "";
     const pctEl = el.querySelector(".coin-pct");
     pctEl.className = "coin-pct " + sideClass(side);
     pctEl.textContent = side || "no signal";

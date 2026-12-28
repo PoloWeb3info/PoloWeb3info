@@ -208,14 +208,24 @@ class Engine:
             self._sync_book(force=True)
         self._marks_at = time.time()
 
+    def _signal_marks(self, symbol: str, chart_bars: list[dict], interval: str) -> list[dict]:
+        from trend_bot.volume_spike import INTERVAL_SEC, _mark
+
+        span = INTERVAL_SEC.get(interval) or 60
+        marks = []
+        for event in self.spike.events.get(symbol) or []:
+            marks.append(_mark(chart_bars, span, int(event.get("start_time") or 0), event.get("side") or "", "start"))
+            if event.get("status") == "ended" and event.get("end_time"):
+                marks.append(_mark(chart_bars, span, int(event["end_time"]), event.get("side") or "", "end"))
+        return [mark for mark in marks if mark]
+
     def _chart_analysis(self, symbol: str) -> str:
         parts = []
-        for minutes in (30, 60):
-            reading = self.spike.window_reading(symbol, minutes)
-            if reading.get("reason") == "waiting":
-                parts.append(f"{minutes}m waiting for data")
-            elif reading.get("note"):
-                parts.append(f"{minutes}m {reading.get('note')}")
+        reading = self.spike.reading(symbol)
+        if reading.get("reason") == "waiting":
+            parts.append("waiting for data")
+        elif reading.get("note"):
+            parts.append(str(reading.get("note")))
         return " · ".join(parts)
 
     def chart(self, symbol: str, interval: str = "4h") -> dict:
@@ -251,7 +261,7 @@ class Engine:
             "position": pos,
             "price": live_px or (float(bars[-1]["close"]) if bars else 0.0),
             "live": True,
-            "marks": chart_marks(feed_bars, bars, interval, time.time(), self.spike.settings) if feed_bars else [],
+            "marks": self._signal_marks(symbol, bars, interval),
             "analysis": self._chart_analysis(symbol),
         }
         self._chart_cache[(symbol, interval)] = payload
@@ -277,12 +287,9 @@ class Engine:
             row["volume_multiple"] = reading.get("volume_multiple")
             row["window_move"] = reading.get("move")
             row["signal"] = reading.get("signal") or ""
-            row["windows"] = {
-                "30": self.spike.window_reading(symbol, 30),
-                "60": self.spike.window_reading(symbol, 60),
-            }
+            row["spike"] = reading
         coins.sort(key=lambda row: (
-            0 if (row.get("windows") or {}).get("30", {}).get("signal") or (row.get("windows") or {}).get("60", {}).get("signal") else 1,
+            0 if row.get("signal") else 1,
             -float(row.get("quote_volume") or 0),
         ))
         keys = self.keys.public()
@@ -309,7 +316,7 @@ class Engine:
             "coins": coins,
             "signal_enabled": bool(SETTINGS.get("enabled")) and not DISPLAY_ONLY,
             "signal_display_only": DISPLAY_ONLY,
-            "signal_window_minutes": int(SETTINGS.get("window_minutes") or 30),
+            "signal_window_minutes": int(SETTINGS.get("window_minutes") or 15),
             "signal_weight": expected_weight(len(coins) or 100),
             "signal_seeded": self.spike.seeded_count(),
             "signal_seed_done": self.spike.seed_done([str(row.get("symbol") or "") for row in coins]),

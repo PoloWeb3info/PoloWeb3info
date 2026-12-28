@@ -132,7 +132,7 @@ def test_dashboard_has_no_analysis_boxes():
 
     page = Path("trend_bot/static/index.html").read_text()
     script = Path("trend_bot/static/app.js").read_text()
-    assert "app.js?v=120" in page
+    assert "app.js?v=121" in page
     assert "signalNote" in page
     assert "setMarkers" in script
     assert "addHistogramSeries" in script
