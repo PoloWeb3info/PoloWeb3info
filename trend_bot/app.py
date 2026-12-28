@@ -18,6 +18,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from trend_bot import __version__
 from trend_bot.engine import Engine
 from trend_bot.logos import LogoStore
+from trend_bot.signal_board import SignalBoard
 
 ROOT = Path(os.getenv("TREND_BOT_ROOT") or Path.cwd())
 DATA = Path(os.getenv("TREND_BOT_DATA") or (ROOT / "data" / "trend_bot"))
@@ -31,6 +32,7 @@ PORT = int(os.getenv("DASHBOARD_PORT") or "8080")
 
 engine = Engine(DATA)
 logos = LogoStore(DATA / "logos")
+board = SignalBoard(engine, DATA / "signal_board.json")
 SESSION_FILE = DATA / "sessions.json"
 WIDGET_KEY_FILE = DATA / "widget_key.txt"
 sessions: dict[str, str] = {}
@@ -86,10 +88,12 @@ def _startup() -> None:
         log.addHandler(handler)
         log.propagate = False
     engine.start()
+    board.start()
 
 
 @app.on_event("shutdown")
 def _shutdown() -> None:
+    board.stop()
     engine.stop()
 
 
@@ -174,7 +178,7 @@ def logout(request: Request) -> JSONResponse:
 
 @app.get("/api/state")
 def state() -> dict:
-    return engine.state()
+    return board.add_to_state(engine.state())
 
 
 @app.get("/api/widget-link")
@@ -255,7 +259,7 @@ def chart(symbol: str = "BTCUSDT", interval: str = "4h") -> dict:
     symbol = (symbol or "BTCUSDT").upper()
     engine.selected = symbol
     try:
-        return engine.chart(symbol, interval)
+        return board.add_to_chart(engine.chart(symbol, interval))
     except Exception as exc:
         engine.last_error = f"{symbol}: {exc}"
         return {"symbol": symbol, "interval": interval, "bars": [], "position": None, "price": 0, "error": str(exc)}
@@ -267,7 +271,7 @@ def scan_now() -> dict:
         engine.scan()
     except Exception as exc:
         engine.last_error = str(exc)
-    return engine.state()
+    return board.add_to_state(engine.state())
 
 
 @app.post("/api/close")
@@ -275,7 +279,7 @@ async def close_pos(request: Request) -> dict:
     body = await request.json()
     symbol = str(body.get("symbol") or "").upper()
     rec = engine.book.close_symbol(symbol, "MANUAL")
-    return {"ok": bool(rec), "trade": rec, "state": engine.state()}
+    return {"ok": bool(rec), "trade": rec, "state": board.add_to_state(engine.state())}
 
 
 @app.get("/api/keys")

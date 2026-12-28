@@ -6,7 +6,7 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=52" />
+  <link rel="stylesheet" href="/static/app.css?v=53" />
 </head>
 <body>
   <div id="login" class="login">
@@ -57,19 +57,21 @@
           <div class="coin-tools">
             <div class="coin-search">
               <input id="coinSearch" type="search" placeholder="Search coin" aria-label="Search coin" autocomplete="off" spellcheck="false" />
-              <button type="button" id="coinsClose" class="ghost">Close</button>
             </div>
-            <div class="sig-tabs" id="sigTabs">
-              <button type="button" class="sig-tab active" data-filter="all">All <span id="countAll">0</span></button>
-              <button type="button" class="sig-tab" data-filter="open">Open <span id="countLive">0</span></button>
+            <div class="sig-tabs" id="sigTabs" role="group" aria-label="Coin lists">
+              <button type="button" class="sig-tab" data-filter="all">All <span id="count-all">0</span></button>
+              <button type="button" class="sig-tab" data-filter="open">Open <span id="count-open">0</span></button>
+              <button type="button" class="sig-tab" data-filter="last">Last Signal <span id="count-last">0</span></button>
+              <button type="button" class="sig-tab" data-filter="old">Old Signal <span id="count-old">0</span></button>
             </div>
           </div>
+          <p id="listEmpty" class="coin-empty" role="status">লোড হচ্ছে</p>
           <div id="rows" class="coin-list"></div>
         </aside>
-        <div class="chart-card">
+        <div class="chart-card" id="chartCard">
           <div class="chart-head">
             <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
-            <button type="button" id="coinsBtn" class="ghost" aria-controls="coinPanel" aria-expanded="false">Change coin</button>
+            <button type="button" id="coinsBtn" class="ghost" aria-controls="coinPanel">Change coin</button>
             <span id="chartSig" class="muted">4h · live</span>
             <div class="chart-tools">
               <div class="tf" id="tfBox">
@@ -94,7 +96,7 @@
       </div>
       <details class="rules">
         <summary>Order size · <span id="sizeRule">$3 · 10x</span></summary>
-        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the 24h change at the signal, the side, the 15m volume multiple, the signal price, the time, and the change since. BUY is only looked for when the 24h change is +2% to +10%. SELL is only looked for when it is -2% to -10%. The signal is the first closed 1m candle where the last 15 minutes are at least 2x the 24h base, the last 3 closed 1m candles are each at least 3x, and the 15m price moved the same way. Later passes on the same side are ignored. The opposite side replaces it. A signal expires 24h after its candle, and it stays if the 24h change later leaves the range. Signals are display only. Orders from this signal stay off. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
+        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the 24h change at the signal, the side, the 15m volume multiple, the signal price, the time, and the change since. BUY is only looked for when the 24h change is +2% to +10%. SELL is only looked for when it is -2% to -10%. The signal is the first closed 1m candle where the last 15 minutes are at least 2x the 24h base, the last 3 closed 1m candles are each at least 3x, and the 15m price moved the same way. Later passes on the same side are ignored. The opposite side replaces it. A signal expires 24h after its candle, and it stays if the 24h change later leaves the range. All lists every coin. Open lists open trades. Last Signal lists signals from the last 15 minutes. Old Signal lists signals from 15 minutes to 24 hours ago. The line at the top of the page says if orders from this signal are on. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
       </details>
     </section>
 
@@ -136,6 +138,6 @@
     </section>
   </div>
   <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=126"></script>
+  <script src="/static/app.js?v=127"></script>
 </body>
 </html>

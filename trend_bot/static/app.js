@@ -5,6 +5,7 @@ let picked = false;
 let coinQuery = "";
 let chart, candleSeries, volumeSeries, priceLines = [];
 let chartMarks = [];
+let chartBars = [];
 let viewLocked = false;
 let savedLogical = null;
 let savedPrice = null;
@@ -13,8 +14,14 @@ let chartBusy = false;
 let chartFitted = "";
 let chartQueued = null;
 let timeframe = "4h";
-let coinFilter = "all";
+const TABS = ["all", "open", "last", "old"];
+const LAST_SEC = 15 * 60;
+const DAY_SEC = 24 * 3600;
+let coinFilter = TABS.includes(localStorage.getItem("tb_list_tab")) ? localStorage.getItem("tb_list_tab") : "all";
 let latestState = null;
+let clockOffset = 0;
+let focusTarget = null;
+let pickedRow = "";
 
 function headers() {
   return { "Content-Type": "application/json", "X-Session-Token": token };
@@ -66,6 +73,16 @@ function px(n) {
   return v.toFixed(6);
 }
 
+function sideWord(side) {
+  if (side === "LONG") return "BUY";
+  if (side === "SHORT") return "SELL";
+  return "";
+}
+
+function sideText(text) {
+  return String(text || "").replace(/\bLONG\b/g, "BUY").replace(/\bSHORT\b/g, "SELL");
+}
+
 function sideClass(side) {
   if (side === "LONG") return "long";
   if (side === "SHORT") return "short";
@@ -95,7 +112,7 @@ function windowText(label, reading) {
   if (!reading.signal) return "সিগন্যাল নেই";
   const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
   const when = reading.start_time ? dhakaTime(reading.start_time) : "";
-  return "24h change " + pctText(reading.day_change) + " · " + reading.signal + " · " + label + " " + multiple + " · " + px(reading.start_price) + " · " + when + " · " + pctText(reading.change);
+  return "24h change " + pctText(reading.day_change) + " · " + sideWord(reading.signal) + " · " + label + " " + multiple + " · " + px(reading.start_price) + " · " + when + " · " + pctText(reading.change);
 }
 
 function ruleText(coin) {
@@ -139,13 +156,6 @@ function formatTick(price, tick, bars) {
 function sizeChart() {
   if (!chart) return;
   const box = $("chart");
-  if (window.innerWidth <= 960) {
-    const top = box.getBoundingClientRect().top;
-    const fit = Math.floor(window.innerHeight - top - 8);
-    if (fit >= 240) box.style.height = Math.min(fit, 520) + "px";
-  } else {
-    box.style.height = "";
-  }
   chart.applyOptions({ width: box.clientWidth || 320, height: box.clientHeight || 420 });
   restoreChartView();
 }
@@ -225,35 +235,35 @@ function dhakaStamp(ts) {
 function renderSignalList(data) {
   const box = $("signalList");
   if (!box) return;
-  if (!data || !data.history_ready) {
-    box.textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
-    return;
-  }
-  const rows = data.signals || [];
+  const rows = (data && data.signals) || [];
   if (!rows.length) {
-    box.textContent = "গত ২৪ ঘণ্টায় এই কয়েনে কোনো সিগন্যাল নেই";
+    box.textContent = data && data.history_ready ? "গত ২৪ ঘণ্টায় এই কয়েনে কোনো সিগন্যাল নেই" : "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
     return;
   }
   box.innerHTML = rows.map((row, index) => {
-    const side = row.side === "SHORT" ? "SHORT" : "LONG";
-    const klass = side === "LONG" ? "long" : "short";
     const flip = row.flip ? " · উল্টো" : "";
-    return `<button type="button" data-signal="${index}"><span class="${klass}">${side}</span>${flip} · ${dhakaStamp(row.start_time)} · দাম ${px(row.price)} · 24h ${pctText(row.day_change)} · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x</button>`;
+    return `<button type="button" data-signal="${index}"><span class="${sideClass(row.side)}">${sideWord(row.side)}</span>${flip} · ${dhakaStamp(signalAt(row))} · দাম ${signalPrice(row, data.price_tick)} · 24h ${pctText(row.day_change)} · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x</button>`;
   }).join("");
   box.querySelectorAll("button").forEach((button) => {
-    button.onclick = () => focusSignal(rows[Number(button.dataset.signal)]);
+    button.onclick = () => {
+      const row = rows[Number(button.dataset.signal)];
+      focusTarget = { symbol: data.symbol, start: Number(row.start_time), side: row.side };
+      unlockChartView();
+      focusSignal();
+    };
   });
 }
 
-function focusSignal(row) {
-  if (!chart || !row) return;
+/* Center the candle that holds the signal. The view stays unlocked, so the price scale follows the arrow. */
+function focusSignal() {
+  if (!chart || !focusTarget || focusTarget.symbol !== selected) return false;
   const span = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 }[timeframe] || 60;
-  const start = Number(row.start_time || 0);
-  const end = Number(row.start_time || 0);
-  const pad = Math.max(span * 8, 60 * 20);
-  viewLocked = true;
-  chart.timeScale().setVisibleRange({ from: start - pad, to: Math.max(end, start) + pad });
-  rememberChartView();
+  const index = chartBars.findIndex((bar) => bar.time <= focusTarget.start && focusTarget.start < bar.time + span);
+  if (index < 0) return false;
+  const half = window.innerWidth <= 960 ? 18 : 35;
+  chart.timeScale().setVisibleLogicalRange({ from: index - half, to: index + half });
+  drawSignalLevels();
+  return true;
 }
 
 function lockChartView(box) {
@@ -330,6 +340,7 @@ async function loadChart(symbol, fit) {
     if (volumeSeries) volumeSeries.setData([]);
     candleSeries.setMarkers([]);
     chartMarks = [];
+    chartBars = [];
     drawSignalLevels();
     if ($("signalList")) $("signalList").textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
     clearPriceLines();
@@ -347,6 +358,7 @@ async function loadChart(symbol, fit) {
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));
+    chartBars = bars;
     candleSeries.applyOptions({ priceFormat: priceFormat(bars, data.price_tick) });
     candleSeries.setData(bars);
     if (volumeSeries) {
@@ -370,18 +382,16 @@ async function loadChart(symbol, fit) {
     drawSignalLevels();
     renderSignalList(data);
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
-    const pos = data.position;
-    const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};
-    $("chartSig").textContent = data.signal || (data.history_ready ? "no signal" : "waiting for data");
+    $("chartSig").textContent = sideWord(data.signal) || (data.history_ready ? "no signal" : "waiting for data");
     $("chartSig").className = sideClass(data.signal);
-    $("signalNote").textContent = data.analysis || "সিগন্যাল নেই";
+    $("signalNote").textContent = sideText(data.analysis) || "সিগন্যাল নেই";
     clearPriceLines();
     sizeChart();
     if (viewLocked) restoreChartView();
     drawSignalLevels();
     if ((fit || switched) && !viewLocked) {
-      chart.timeScale().fitContent();
       chartFitted = viewKey;
+      if (!focusSignal()) chart.timeScale().fitContent();
     }
     drawSignalLevels();
   } catch (err) {
@@ -420,8 +430,9 @@ function render(state) {
   if ((state.binance_pause || state.error) && (state.keys || {}).configured) $("keysErr").textContent = state.binance_pause || state.error;
 
   latestState = state;
+  if (state.now) clockOffset = Number(state.now) - Date.now() / 1000;
   renderScan(state);
-  renderCoins(state);
+  renderCoins();
 
   const box = $("posBox");
   const openSyms = (state.open || []).map((p) => p.symbol).join(",");
@@ -438,7 +449,7 @@ function render(state) {
         const el = document.createElement("div");
         el.className = "pos-row";
         el.dataset.symbol = p.symbol;
-        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${p.side}</span></div>
+        el.innerHTML = `<div class="pos-id">${pairHtml(p.symbol)}<span class="${sideClass(p.side)} pos-side">${sideWord(p.side) || p.side}</span></div>
           <div class="pos-cell"><span>Entry</span><b class="pos-entry"></b></div>
           <div class="pos-cell"><span>Mark</span><b class="pos-mark"></b></div>
           <div class="pos-cell"><span>SL</span><b class="pos-sl"></b></div>
@@ -489,7 +500,7 @@ function render(state) {
     }
     const tr = document.createElement("tr");
     const pnl = Number(t.pnl || 0);
-    tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${t.side}</td>
+    tr.innerHTML = `<td>${pairHtml(t.symbol)}</td><td class="${sideClass(t.side)}">${sideWord(t.side) || t.side}</td>
       <td>${t.why || ""}</td><td class="${pnl >= 0 ? "long" : "short"}">${pnl.toFixed(2)}</td>
       <td>${t.r_multiple == null || t.r_multiple === "" ? "—" : t.r_multiple}</td>`;
     hist.appendChild(tr);
@@ -506,55 +517,179 @@ function renderScan(state) {
   $("scanWhy").innerHTML = pause ? `<span class="scan-error">${escapeHtml(pause)}</span>` : "";
 }
 
-function coinMatches(coin) {
-  if (coinQuery && String(coin.symbol || "").indexOf(coinQuery) < 0) return false;
-  if (coinFilter === "open") {
-    return (latestState.open || []).some((pos) => pos.symbol === coin.symbol);
-  }
-  return true;
+function serverNow() {
+  return Date.now() / 1000 + clockOffset;
 }
 
-function renderCoins(state) {
-  const held = {};
-  (state.open || []).forEach((p) => { held[p.symbol] = p; });
-  const coins = (state.coins || []).filter(coinMatches).slice().sort((a, b) => {
-    const aSig = ((a.spike || {}).signal) ? 0 : 1;
-    const bSig = ((b.spike || {}).signal) ? 0 : 1;
-    return aSig - bSig;
-  });
-  $("countAll").textContent = String((state.coins || []).length);
-  $("countLive").textContent = String((state.open || []).length);
-  document.querySelectorAll("#sigTabs .sig-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.filter === coinFilter));
-  const list = $("rows");
-  const symbols = coins.map((coin) => coin.symbol).join(",");
-  if (list.dataset.symbols !== symbols || !coins.length) {
-    list.dataset.symbols = symbols;
-    list.innerHTML = coins.length ? coins.map((coin) => `<button type="button" class="coin" data-symbol="${escapeHtml(coin.symbol)}">
-      ${pairHtml(coin.symbol)}<span class="coin-price"></span><span class="coin-pct"></span>
-      <span class="coin-tags"><span class="coin-four"></span></span></button>`).join("") : `<p class="coin-empty">${coinQuery ? "No coin matches that search." : "No coin here right now."}</p>`;
+function signalAt(row) {
+  return Number(row.at || row.trigger_time || row.start_time || 0);
+}
+
+/* last below 15 minutes, old from 15 minutes up to 24 hours, then gone. Same rule as signal_board.py. */
+function signalTab(row, now) {
+  const age = now - signalAt(row);
+  if (age < LAST_SEC) return "last";
+  return age < DAY_SEC ? "old" : "";
+}
+
+function agoText(seconds) {
+  const minutes = Math.max(0, Math.floor(seconds / 60));
+  if (minutes < 1) return "এইমাত্র";
+  if (minutes < 60) return minutes + "m আগে";
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m আগে";
+}
+
+function signalPrice(row, tick) {
+  const known = row.tick || tick;
+  return known ? formatTick(row.price, known) : px(row.price);
+}
+
+function rowKey(symbol, signal) {
+  return signal ? symbol + ":" + signal.start_time + ":" + signal.side : symbol;
+}
+
+function listRows(now) {
+  const state = latestState || {};
+  const coins = {};
+  (state.coins || []).forEach((coin) => { coins[coin.symbol] = coin; });
+  const signals = (state.signals || []).filter((row) => signalTab(row, now));
+  const latest = {};
+  signals.forEach((row) => { if (!latest[row.symbol]) latest[row.symbol] = row; });
+  const open = (state.open || []).map((pos) => ({
+    key: "open:" + pos.symbol,
+    symbol: pos.symbol,
+    pos,
+    coin: coins[pos.symbol],
+    signal: signals.find((row) => row.symbol === pos.symbol && row.side === pos.side && signalAt(row) <= Number(pos.opened_at || now) + 60),
+  }));
+  const held = new Set(open.map((row) => row.symbol));
+  const signalRow = (signal) => ({ key: rowKey(signal.symbol, signal), symbol: signal.symbol, coin: coins[signal.symbol], signal, held: held.has(signal.symbol) });
+  return {
+    all: (state.coins || [])
+      .map((coin) => ({ key: "all:" + coin.symbol, symbol: coin.symbol, coin, signal: latest[coin.symbol], held: held.has(coin.symbol) }))
+      .sort((a, b) => (a.signal ? 0 : 1) - (b.signal ? 0 : 1)),
+    open,
+    last: signals.filter((row) => signalTab(row, now) === "last").map(signalRow),
+    old: signals.filter((row) => signalTab(row, now) === "old").map(signalRow),
+  };
+}
+
+function sinceHtml(from, coin) {
+  const price = Number((coin || {}).price || 0);
+  if (!price || !Number(from || 0)) return "";
+  const move = price / Number(from) - 1;
+  return `<span class="since ${changeClass(move)}">${pctText(move)}</span>`;
+}
+
+function pnlHtml(pos) {
+  const pnl = Number(pos.unrealized || 0);
+  return `<span class="since ${pnlClass(pnl)}">${pnlMoney(pnl)}</span>`;
+}
+
+function rowHead(row) {
+  const side = (row.pos || row.signal || {}).side;
+  const badge = side ? `<span class="side-tag ${sideClass(side)}">${sideWord(side)}</span>` : "";
+  const flip = row.signal && row.signal.flip && !row.pos ? '<span class="tag">উল্টো</span>' : "";
+  const held = row.held ? '<span class="tag">Open</span>' : "";
+  const side2 = row.pos ? pnlHtml(row.pos) : row.signal ? sinceHtml(row.signal.price, row.coin) : `<span class="since">${px(row.coin.price)}</span>`;
+  return badge + flip + held + side2;
+}
+
+function rowBody(row, now) {
+  const signal = row.signal;
+  const lines = [];
+  if (row.pos) lines.push(`Entry ${px(row.pos.entry)} · Mark ${px(row.pos.mark)}`);
+  if (signal) {
+    const at = signalAt(signal);
+    const when = now - at < DAY_SEC / 2 ? dhakaTime(at) : dhakaStamp(at);
+    lines.push(`দাম ${signalPrice(signal)} · ${when} · ${agoText(now - at)}`);
+    lines.push(`24h ${pctText(signal.day_change)} · 15m ${Number(signal.volume_multiple || 0).toFixed(2)}x` + (row.pos ? ` · ${"পরিবর্তন"} ${sinceHtml(signal.price, row.coin)}` : ""));
+  } else if (row.pos) {
+    lines.push(`খোলা ${dhakaStamp(row.pos.opened_at)} · ${agoText(now - Number(row.pos.opened_at || now))}`);
+  } else {
+    const change = Number(row.coin.change_pct || 0);
+    lines.push(`24h ${change > 0 ? "+" : ""}${change.toFixed(2)}%`);
+    lines.push(sideText(ruleText(row.coin)));
   }
-  coins.forEach((coin, i) => {
-    const el = list.children[i];
-    el.querySelector(".coin-price").textContent = px(coin.price);
-    const windows = coin.windows || {};
-    const side = ((coin.spike || {}).signal) || "";
-    const pctEl = el.querySelector(".coin-pct");
-    pctEl.className = "coin-pct " + sideClass(side);
-    pctEl.textContent = side || "no signal";
-    const tag = el.querySelector(".coin-four");
-    tag.className = "coin-four";
-    tag.textContent = ruleText(coin);
+  return lines.map((line) => `<span>${line}</span>`).join("");
+}
+
+const EMPTY_TEXT = {
+  all: "এখন তালিকায় কোনো কয়েন নেই",
+  open: "এখন কোনো খোলা ট্রেড নেই",
+  last: "গত ১৫ মিনিটে কোনো নতুন সিগন্যাল আসেনি",
+  old: "১৫ মিনিট থেকে ২৪ ঘণ্টা আগের কোনো সিগন্যাল নেই",
+};
+
+const rowNodes = new Map();
+let shownRows = [];
+
+function setHtml(node, html) {
+  if (node.dataset.html === html) return;
+  node.dataset.html = html;
+  node.innerHTML = html;
+}
+
+function renderCoins() {
+  document.querySelectorAll("#sigTabs .sig-tab").forEach((btn) => {
+    const on = btn.dataset.filter === coinFilter;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+  if (!latestState) return;
+  const now = serverNow();
+  const tabs = listRows(now);
+  TABS.forEach((name) => { $("count-" + name).textContent = String(tabs[name].length); });
+  const list = $("rows");
+  shownRows = tabs[coinFilter].filter((row) => !coinQuery || row.symbol.includes(coinQuery));
+  const keys = new Set(shownRows.map((row) => row.key));
+  rowNodes.forEach((node, key) => {
+    if (keys.has(key)) return;
+    node.remove();
+    rowNodes.delete(key);
+  });
+  const note = $("listEmpty");
+  note.classList.toggle("hidden", shownRows.length > 0);
+  note.textContent = coinQuery ? "এই নামে কোনো কয়েন নেই" : EMPTY_TEXT[coinFilter];
+  shownRows.forEach((row, index) => {
+    let node = rowNodes.get(row.key);
+    if (!node) {
+      node = document.createElement("button");
+      node.type = "button";
+      node.className = "coin";
+      node.dataset.symbol = row.symbol;
+      node.dataset.key = row.key;
+      node.innerHTML = `${pairHtml(row.symbol)}<span class="coin-head"></span><span class="coin-tags"></span>`;
+      rowNodes.set(row.key, node);
+    }
+    if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+    setHtml(node.children[1], rowHead(row));
+    setHtml(node.children[2], rowBody(row, now));
   });
   markSelected();
 }
 
 function markSelected() {
-  document.querySelectorAll("#rows .coin").forEach((el) => {
-    const on = el.dataset.symbol === selected;
-    el.classList.toggle("active", on);
-    if (on) el.setAttribute("aria-current", "true");
-    else el.removeAttribute("aria-current");
+  const exact = shownRows.some((row) => row.key === pickedRow && row.symbol === selected);
+  rowNodes.forEach((node, key) => {
+    const on = exact ? key === pickedRow : node.dataset.symbol === selected;
+    node.classList.toggle("active", on);
+    if (on) node.setAttribute("aria-current", "true");
+    else node.removeAttribute("aria-current");
   });
+}
+
+function openRow(row) {
+  picked = true;
+  pickedRow = row.key;
+  focusTarget = row.signal ? { symbol: row.symbol, start: Number(row.signal.start_time), side: row.signal.side } : null;
+  const loaded = chartFitted === row.symbol + ":" + timeframe && chartBars.length > 0;
+  if (loaded) {
+    unlockChartView();
+    if (!focusSignal()) chart.timeScale().fitContent();
+  }
+  loadChart(row.symbol, !loaded);
+  if (window.innerWidth <= 960) $("chartCard").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function pickChartSymbol(state) {
@@ -566,21 +701,18 @@ function pickChartSymbol(state) {
 }
 
 function setFilter(value) {
+  if (!TABS.includes(value)) return;
   coinFilter = value;
-  if (latestState) render(latestState);
-}
-
-function openCoins(open) {
-  $("coinPanel").classList.toggle("open", open);
-  document.body.classList.toggle("coins-open", open);
-  $("coinsBtn").setAttribute("aria-expanded", String(open));
-  (open ? $("coinsClose") : $("coinsBtn")).focus({ preventScroll: true });
+  localStorage.setItem("tb_list_tab", value);
+  $("rows").scrollTop = 0;
+  renderCoins();
 }
 
 function setTimeframe(value) {
   timeframe = value;
   document.querySelectorAll("#tfBox button").forEach((b) => b.classList.toggle("active", b.dataset.tf === value));
   chartFitted = "";
+  unlockChartView();
   loadChart(selected, true);
 }
 
@@ -639,11 +771,9 @@ $("scanBtn").onclick = async () => {
 };
 
 $("rows").onclick = (ev) => {
-  const row = ev.target.closest(".coin");
-  if (!row) return;
-  picked = true;
-  if ($("coinPanel").classList.contains("open")) openCoins(false);
-  loadChart(row.dataset.symbol, true);
+  const node = ev.target.closest(".coin");
+  const row = node && shownRows.find((item) => item.key === node.dataset.key);
+  if (row) openRow(row);
 };
 
 $("sigTabs").onclick = (ev) => {
@@ -653,7 +783,7 @@ $("sigTabs").onclick = (ev) => {
 
 $("coinSearch").oninput = (ev) => {
   coinQuery = ev.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (latestState) render(latestState);
+  renderCoins();
 };
 
 $("coinSearch").onkeydown = (ev) => {
@@ -663,11 +793,7 @@ $("coinSearch").onkeydown = (ev) => {
   first.click();
 };
 
-$("coinsBtn").onclick = () => openCoins(true);
-$("coinsClose").onclick = () => openCoins(false);
-window.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && $("coinPanel").classList.contains("open")) openCoins(false);
-});
+$("coinsBtn").onclick = () => $("coinPanel").scrollIntoView({ behavior: "smooth", block: "start" });
 
 $("tfBox").onclick = (ev) => {
   const btn = ev.target.closest("button[data-tf]");
@@ -729,4 +855,10 @@ setInterval(() => {
 
 setInterval(() => {
   if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});
+}, 1000);
+
+renderCoins();
+/* Ages and the 15 minute and 24 hour edges move on the clock, even when no update arrives. */
+setInterval(() => {
+  if (latestState && !$("app").classList.contains("hidden")) renderCoins();
 }, 1000);
