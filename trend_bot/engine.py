@@ -47,6 +47,7 @@ class Engine:
         self.order_queue: queue.Queue = queue.Queue()
         self.order_thread: threading.Thread | None = None
         self.prepared: set[str] = set()
+        self.prepare_skip: set[str] = set()
         self.book.prepared = self.prepared
         self.spike.on_signal = self._on_live_signal
         self._connect_saved_keys()
@@ -88,6 +89,8 @@ class Engine:
         self.thread.start()
         self.order_thread = threading.Thread(target=self._order_loop, name="trend-bot-orders", daemon=True)
         self.order_thread.start()
+        self.prepare_thread = threading.Thread(target=self._prepare_loop, name="trend-bot-prepare", daemon=True)
+        self.prepare_thread.start()
 
     def stop(self) -> None:
         self.running = False
@@ -103,7 +106,6 @@ class Engine:
             try:
                 self.scan()
                 self._run_signal()
-                self._prepare_ahead()
             except Exception as exc:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
@@ -132,6 +134,14 @@ class Engine:
             row = next((item for item in self.coins if item.get("symbol") == symbol), None) or {"symbol": symbol, "price": event.get("price"), "quote_volume": 0}
         self.order_queue.put((symbol, event, row))
 
+    def _prepare_loop(self) -> None:
+        while self.running:
+            try:
+                self._prepare_ahead()
+            except Exception as exc:
+                self.last_error = str(exc)
+            time.sleep(0.4)
+
     def _prepare_ahead(self) -> None:
         """Set isolated margin and 10x before a signal, so the order path only confirms them."""
         if not self.book.client or paused():
@@ -142,7 +152,7 @@ class Engine:
             symbols = [str(row.get("symbol") or "") for row in self.coins]
         prepared_now = 0
         for symbol in symbols:
-            if not symbol or symbol in self.prepared:
+            if not symbol or symbol in self.prepared or symbol in self.prepare_skip:
                 continue
             try:
                 self.book.client.set_isolated(symbol)
@@ -152,7 +162,10 @@ class Engine:
                 leverage = int(float(risk.get("leverage") or 0))
                 if margin == "isolated" and leverage == int(self.book.leverage):
                     self.prepared.add(symbol)
+                else:
+                    self.prepare_skip.add(symbol)
             except Exception as exc:
+                self.prepare_skip.add(symbol)
                 self.last_error = f"{symbol}: {exc}"
             prepared_now += 1
             if prepared_now >= 4:
@@ -610,6 +623,9 @@ class Engine:
             "prepared_coins": len(self.prepared),
             "armed_coins": len(self.trade_armed_coins),
             "oldest_state_age_sec": self._oldest_state_age(),
+            "stream_listener_calls": int(self.spike.feed.listener_calls),
+            "stream_listener_errors": int(self.spike.feed.listener_errors),
+            "stream_listener_error": self.spike.feed.listener_error,
             "signal_window_minutes": int(SETTINGS.get("window_minutes") or 15),
             "signal_weight": expected_weight(len(coins) or 100),
             "signal_seeded": self.spike.seeded_count(),

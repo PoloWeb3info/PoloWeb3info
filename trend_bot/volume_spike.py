@@ -759,6 +759,9 @@ class CandleFeed:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.listener = None
+        self.listener_calls = 0
+        self.listener_errors = 0
+        self.listener_error = ""
 
     def watch(self, symbols: list[str]) -> None:
         wanted = sorted({str(symbol).upper() for symbol in symbols if symbol})
@@ -982,12 +985,20 @@ class CandleFeed:
             return
         if not kline.get("x"):
             self.note_forming(symbol, bar)
-            if self.listener:
-                self.listener(symbol, bar, False)
+            self._tell(symbol, bar, False)
             return
         self.note_closed(symbol, bar)
-        if self.listener:
-            self.listener(symbol, bar, True)
+        self._tell(symbol, bar, True)
+
+    def _tell(self, symbol: str, bar: dict, closed: bool) -> None:
+        if not self.listener:
+            return
+        self.listener_calls += 1
+        try:
+            self.listener(symbol, bar, closed)
+        except Exception as exc:
+            self.listener_errors += 1
+            self.listener_error = f"{symbol}: {exc}"
 
 
 class SignalHistory:
@@ -1186,12 +1197,12 @@ class VolumeSpike:
         """Update this coin from its own stream event. Do not replay the history."""
         symbol = str(symbol).upper()
         now = time.time()
+        self.state_at[symbol] = now
         if closed:
             self.history.merge(symbol, [bar])
             walked = self.history.walk.get(symbol)
             if walked:
                 self.history.replay(symbol, now, self.settings)
-        self.state_at[symbol] = now
         if closed:
             return
         event = self.consider_running(symbol, now)
