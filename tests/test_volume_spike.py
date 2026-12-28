@@ -42,7 +42,7 @@ def _bars(count, start, quote, price, last_close=None):
 
 
 def _start_bars(last_close=102.0, last_quote=3000.0):
-    """16 closed 1m bars. Last 15 sum to 2x the average 15m volume. Last 3 are 3x the base."""
+    """16 closed 1m bars. Last 15 sum to 2x the average 15m volume."""
     start = 1_700_000_000
     rows = _bars(1, start, BASE, 100.0)
     rows.extend(_bars(12, start + BAR, 1750.0, 100.0))
@@ -55,7 +55,7 @@ def _start_bars(last_close=102.0, last_quote=3000.0):
 
 
 def _pass_tail(rows, close, quote=3000.0):
-    """Append the 15m pass: 12 bars at 1750 and 3 burst bars, last close sets the move."""
+    """Append the 15m pass: 12 bars at 1750 and 3 bars at the pass volume, last close sets the move."""
     start = int(rows[-1]["time"]) + BAR
     price = float(rows[-1]["close"])
     rows.extend(_bars(12, start, 1750.0, price))
@@ -70,6 +70,19 @@ def _history(extra=0):
     return rows
 
 
+def test_two_times_volume_signals_without_three_times_candles():
+    """Last 15 minutes at 2x is enough. The last candles do not each need 3x."""
+    rows = _history()
+    start = int(rows[-1]["time"]) + BAR
+    price = float(rows[-1]["close"])
+    # 15 bars at 2000 is 2x the 1000 base. None of them is 3x.
+    rows.extend(_bars(15, start, 2000.0, price, last_close=102.0))
+    now = int(rows[-1]["time"]) + BAR + 5
+    replay = replay_history(rows, now)
+    assert replay["current"]["side"] == "LONG"
+    assert replay["current"]["volume_multiple"] + 1e-9 >= 2.0
+
+
 def test_first_pass_gives_one_signal_and_a_later_same_side_pass_is_ignored():
     rows = _history()
     first = _pass_tail(rows, 102.0)
@@ -81,7 +94,7 @@ def test_first_pass_gives_one_signal_and_a_later_same_side_pass_is_ignored():
     assert [row["start_time"] for row in replay["signals"]] == [first]
     assert abs(replay["current"]["day_change"] - 0.02) < 1e-9
 
-    # Volume falls under 3x. The side stays, and there is no end.
+    # Volume falls. The side stays, and there is no end.
     rows.append({
         "time": first + BAR, "open": 102.0, "high": 102.0, "low": 102.0, "close": 102.0,
         "volume": 1.0, "quote_volume": BASE,
@@ -445,6 +458,9 @@ def test_stop_and_target_rebuild_from_the_fill(tmp_path):
 
         def filters(self, symbol):
             return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
+
+        def known_filters(self, symbol):
+            return self.filters(symbol)
 
         def set_isolated(self, symbol):
             return None

@@ -3,22 +3,38 @@ let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
 let picked = false;
 let coinQuery = "";
-let chart, candleSeries, volumeSeries, priceLines = [];
+let chart, candleSeries, volumeSeries;
 let chartMarks = [];
 let chartBars = [];
 let viewLocked = false;
 let savedLogical = null;
 let savedPrice = null;
 let applyingView = false;
-let chartBusy = false;
-let chartFitted = "";
-let chartQueued = null;
+let chartKey = "";
+let chartData = null;
+let chartRequest = null;
+let moved = false;
+const chartStore = new Map();
+const STORE_LIMIT = 24;
 let timeframe = "4h";
 const TABS = ["all", "open", "last", "old"];
 const LAST_SEC = 15 * 60;
 const DAY_SEC = 24 * 3600;
 let coinFilter = TABS.includes(localStorage.getItem("tb_list_tab")) ? localStorage.getItem("tb_list_tab") : "all";
 let latestState = null;
+const coinMap = new Map();
+let liveEpoch = "";
+let liveRev = 0;
+let pollBusy = false;
+let fastServer = true;
+let trueUpAt = 0;
+const TRUE_UP_SEC = 10;
+let tradeReady = false;
+let tradeDirty = false;
+let tradeHold = 0;
+let pollTimer = 0;
+const POLL_MS = 2000;
+const SPANS = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 };
 let clockOffset = 0;
 let focusTarget = null;
 let pickedRow = "";
@@ -34,7 +50,7 @@ async function api(path, opts = {}) {
     throw new Error("login required");
   }
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "request failed");
+  if (!res.ok) throw Object.assign(new Error(data.error || "request failed"), { status: res.status });
   return data;
 }
 
@@ -116,7 +132,7 @@ function windowText(label, reading) {
 }
 
 function ruleText(coin) {
-  return windowText("15m", (coin && coin.spike) || {});
+  return windowText("15m", coin || {});
 }
 
 function changeClass(pct) {
@@ -125,9 +141,13 @@ function changeClass(pct) {
   return "";
 }
 
-function pairHtml(symbol) {
+function pairInner(symbol) {
   const sym = String(symbol || "");
-  return `<span class="pair"><img alt="" src="/api/logo/${encodeURIComponent(sym)}" /><span>${sym}</span></span>`;
+  return `<img alt="" loading="lazy" decoding="async" src="/api/logo/${encodeURIComponent(sym)}" /><span>${sym}</span>`;
+}
+
+function pairHtml(symbol) {
+  return `<span class="pair">${pairInner(symbol)}</span>`;
 }
 
 function tickPrecision(tick, bars) {
@@ -232,32 +252,30 @@ function dhakaStamp(ts) {
   });
 }
 
-function renderSignalList(data) {
+function renderSignalList() {
   const box = $("signalList");
-  if (!box) return;
-  const rows = (data && data.signals) || [];
-  if (!rows.length) {
-    box.textContent = data && data.history_ready ? "গত ২৪ ঘণ্টায় এই কয়েনে কোনো সিগন্যাল নেই" : "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
-    return;
-  }
-  box.innerHTML = rows.map((row, index) => {
+  if (!box || !chartData) return;
+  const rows = chartSignals();
+  const html = rows.map((row, index) => {
     const flip = row.flip ? " · উল্টো" : "";
-    return `<button type="button" data-signal="${index}"><span class="${sideClass(row.side)}">${sideWord(row.side)}</span>${flip} · ${dhakaStamp(signalAt(row))} · দাম ${signalPrice(row, data.price_tick)} · 24h ${pctText(row.day_change)} · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x</button>`;
+    return `<button type="button" data-signal="${index}"><span class="${sideClass(row.side)}">${sideWord(row.side)}</span>${flip} · ${dhakaStamp(signalAt(row))} · দাম ${signalPrice(row, chartData.price_tick)} · 24h ${pctText(row.day_change)} · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x</button>`;
   }).join("");
-  box.querySelectorAll("button").forEach((button) => {
-    button.onclick = () => {
-      const row = rows[Number(button.dataset.signal)];
-      focusTarget = { symbol: data.symbol, start: Number(row.start_time), side: row.side };
-      unlockChartView();
-      focusSignal();
-    };
-  });
+  setHtml(box, html || (chartData.history_ready ? "গত ২৪ ঘণ্টায় এই কয়েনে কোনো সিগন্যাল নেই" : "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে"));
 }
+
+$("signalList").onclick = (ev) => {
+  const button = ev.target.closest("button[data-signal]");
+  const row = button && chartSignals()[Number(button.dataset.signal)];
+  if (!row) return;
+  focusTarget = { symbol: selected, start: Number(row.start_time), side: row.side };
+  unlockChartView();
+  focusSignal();
+};
 
 /* Center the candle that holds the signal. The view stays unlocked, so the price scale follows the arrow. */
 function focusSignal() {
   if (!chart || !focusTarget || focusTarget.symbol !== selected) return false;
-  const span = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 }[timeframe] || 60;
+  const span = SPANS[timeframe];
   const index = chartBars.findIndex((bar) => bar.time <= focusTarget.start && focusTarget.start < bar.time + span);
   if (index < 0) return false;
   const half = window.innerWidth <= 960 ? 18 : 35;
@@ -271,6 +289,7 @@ function lockChartView(box) {
   box.dataset.viewLock = "on";
   const mark = () => {
     viewLocked = true;
+    moved = true;
     if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: false });
     rememberChartView();
   };
@@ -312,101 +331,235 @@ function drawSignalLevels() {
   });
 }
 
-function clearPriceLines() {
-  priceLines.forEach((line) => {
-    try { candleSeries.removePriceLine(line); } catch (err) {}
-  });
-  priceLines = [];
+/* Oldest first. The tabs and the arrows read the same list. */
+function chartSignals() {
+  const now = serverNow();
+  if (!latestState) return (chartData.signals || []).filter((row) => signalTab(row, now));
+  return (latestState.signals || []).filter((row) => row.symbol === selected && signalTab(row, now)).reverse();
 }
 
-async function loadChart(symbol, fit) {
-  selected = symbol;
-  markSelected();
-  if (chartBusy) {
-    chartQueued = { symbol, fit: !!fit };
-    $("chartSym").innerHTML = pairHtml(symbol);
+function toCandle(row) {
+  return { time: row[0], open: row[1], high: row[2], low: row[3], close: row[4] };
+}
+
+function toVolume(row) {
+  return { time: row[0], value: row[5], color: row[4] >= row[1] ? "rgba(61,214,140,0.45)" : "rgba(255,107,122,0.45)" };
+}
+
+/* One arrow on the candle that holds the signal. */
+function drawMarks() {
+  if (!candleSeries || !chartData) return;
+  const span = SPANS[timeframe];
+  const times = new Set(chartBars.map((bar) => bar.time));
+  const marks = [];
+  chartSignals().forEach((row) => {
+    const time = row.start_time - (row.start_time % span);
+    if (!times.has(time)) return;
+    const up = row.side === "LONG";
+    marks.push({
+      time, price: row.price, text: formatTick(row.price, chartData.price_tick, chartBars),
+      position: up ? "belowBar" : "aboveBar", color: up ? "#3dd68c" : "#ff6b7a", shape: up ? "arrowUp" : "arrowDown",
+    });
+  });
+  const key = chartKey + JSON.stringify(marks);
+  if (key !== drawMarks.key) {
+    drawMarks.key = key;
+    chartMarks = marks;
+    candleSeries.setMarkers(marks.map((mark) => ({ ...mark, price: undefined, text: "", size: 2 })));
+  }
+  drawSignalLevels();
+}
+
+function drawChartHead() {
+  if (!chartData) return;
+  $("chartSig").textContent = sideWord(chartData.signal) || (chartData.history_ready ? "no signal" : "waiting for data");
+  $("chartSig").className = sideClass(chartData.signal);
+  $("signalNote").textContent = sideText(chartData.analysis) || "সিগন্যাল নেই";
+  renderSignalList();
+}
+
+/* A full draw happens only for another coin, another timeframe, or older candles. Updates touch the last candle. */
+function drawChart() {
+  chartBars = chartData.bars.map(toCandle);
+  candleSeries.applyOptions({ priceFormat: priceFormat(chartBars, chartData.price_tick) });
+  candleSeries.setData(chartBars);
+  volumeSeries.setData(chartData.bars.map(toVolume));
+  drawMarks.key = "";
+}
+
+function fitChart() {
+  if (!focusSignal()) chart.timeScale().fitContent();
+  drawSignalLevels();
+}
+
+function keepChart(data) {
+  const key = data.symbol + ":" + data.interval;
+  chartStore.delete(key);
+  chartStore.set(key, data);
+  if (chartStore.size > STORE_LIMIT) chartStore.delete(chartStore.keys().next().value);
+}
+
+function showChart(data) {
+  chartData = data;
+  chartKey = data.symbol + ":" + data.interval;
+  moved = false;
+  keepChart(data);
+  unlockChartView();
+  drawChart();
+  drawMarks();
+  drawChartHead();
+  fitChart();
+  if (data.more) loadOlder(data);
+}
+
+async function loadOlder(data) {
+  data.more = false;
+  const older = await api(`/api/bars?symbol=${encodeURIComponent(data.symbol)}&interval=${data.interval}&before=${data.bars[0][0]}`).catch(() => null);
+  const rows = older ? older.bars.filter((row) => row[0] < data.bars[0][0]) : [];
+  if (!rows.length) return;
+  data.bars = rows.concat(data.bars);
+  if (chartData !== data) return;
+  const range = chart.timeScale().getVisibleLogicalRange();
+  applyingView = true;
+  drawChart();
+  if (range && (moved || focusTarget)) {
+    chart.timeScale().setVisibleLogicalRange({ from: range.from + rows.length, to: range.to + rows.length });
+  } else {
+    chart.timeScale().fitContent();
+  }
+  applyingView = false;
+  if (viewLocked) rememberChartView();
+  drawMarks();
+}
+
+function updateChart(tail) {
+  if (!chartData || tail.symbol !== selected || tail.interval !== timeframe || chartKey !== tail.symbol + ":" + tail.interval) return;
+  if (tail.reload) {
+    chartStore.delete(chartKey);
+    loadChart(selected);
     return;
   }
-  chartBusy = true;
-  const viewSymbol = symbol;
-  const viewTf = timeframe;
-  $("chartSym").innerHTML = pairHtml(viewSymbol);
-  ensureChart();
-  sizeChart();
-  const viewKey = viewSymbol + ":" + viewTf;
-  const switched = chartFitted !== viewKey;
-  if (switched) {
-    candleSeries.setData([]);
-    if (volumeSeries) volumeSeries.setData([]);
-    candleSeries.setMarkers([]);
-    chartMarks = [];
-    chartBars = [];
-    drawSignalLevels();
-    if ($("signalList")) $("signalList").textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
-    clearPriceLines();
-    unlockChartView();
-    $("chartSig").textContent = "Loading · " + viewTf;
+  const { bars, ...info } = tail;
+  Object.assign(chartData, info);
+  bars.forEach((row) => {
+    const last = chartData.bars[chartData.bars.length - 1];
+    if (last && row[0] < last[0]) return;
+    if (last && row[0] === last[0]) {
+      if (row.every((value, index) => value === last[index])) return;
+      chartData.bars[chartData.bars.length - 1] = row;
+      chartBars[chartBars.length - 1] = toCandle(row);
+    } else {
+      chartData.bars.push(row);
+      chartBars.push(toCandle(row));
+    }
+    candleSeries.update(toCandle(row));
+    volumeSeries.update(toVolume(row));
+  });
+  drawMarks();
+  drawChartHead();
+}
+
+/* A server that was not restarted yet has only /api/state and /api/chart. These give the same shapes. */
+function fromState(state) {
+  const { coins, ...rest } = state;
+  return {
+    ...rest, full: true, epoch: "", rev: 0, now: state.now || Date.now() / 1000,
+    coins: (coins || []).map((coin) => {
+      const spike = coin.spike || {};
+      return {
+        symbol: coin.symbol, price: coin.price, change_pct: coin.change_pct, volume: Number(coin.quote_volume || 0) / 1e6,
+        ready: spike.ready, reason: spike.reason, note: spike.note,
+      };
+    }),
+  };
+}
+
+function fromChart(data) {
+  return { ...data, bars: (data.bars || []).map((b) => [b.time, b.open, b.high, b.low, b.close, Number(b.quote_volume || b.volume || 0)]) };
+}
+
+async function fetchChart(symbol, opts) {
+  const query = `?symbol=${encodeURIComponent(symbol)}&interval=${timeframe}`;
+  return fastServer ? api("/api/bars" + query, opts) : fromChart(await api("/api/chart" + query, opts));
+}
+
+/* Without /api/live the last candle follows the list price, and the real candles are read every 10 seconds. */
+async function pollChart() {
+  const data = chartData;
+  if (!data) return;
+  const span = SPANS[data.interval];
+  const now = serverNow();
+  const last = data.bars[data.bars.length - 1];
+  if (now - trueUpAt >= TRUE_UP_SEC || now >= last[0] + span) {
+    trueUpAt = now;
+    const fresh = fromChart(await api(`/api/chart?symbol=${encodeURIComponent(data.symbol)}&interval=${data.interval}`));
+    if (!fresh.stale && fresh.bars.length) updateChart({ ...fresh, bars: fresh.bars.filter((row) => row[0] >= last[0]) });
   }
-  try {
-    const data = await api("/api/chart?symbol=" + encodeURIComponent(viewSymbol) + "&interval=" + encodeURIComponent(viewTf));
-    if (selected !== viewSymbol || timeframe !== viewTf) return;
-    if (data.stale && !switched && chartFitted === viewKey) return;
-    if (data.error && !(data.bars || []).length) {
-      $("chartSig").textContent = "Chart read failed";
-      return;
-    }
-    const bars = (data.bars || []).map((b) => ({
-      time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
-    }));
-    chartBars = bars;
-    candleSeries.applyOptions({ priceFormat: priceFormat(bars, data.price_tick) });
-    candleSeries.setData(bars);
-    if (volumeSeries) {
-      volumeSeries.setData((data.bars || []).map((b) => ({
-        time: b.time,
-        value: Number(b.quote_volume || b.volume || 0),
-        color: Number(b.close) >= Number(b.open) ? "rgba(61,214,140,0.45)" : "rgba(255,107,122,0.45)",
-      })));
-    }
-    chartMarks = (data.marks || []).map((mark) => ({
-      time: mark.time,
-      position: mark.position,
-      color: mark.color,
-      shape: mark.shape,
-      price: mark.price,
-      text: mark.price == null ? "" : formatTick(mark.price, data.price_tick, bars),
-    }));
-    candleSeries.setMarkers(chartMarks.map((mark) => ({
-      time: mark.time, position: mark.position, color: mark.color, shape: mark.shape, text: "", size: 2,
-    })));
-    drawSignalLevels();
-    renderSignalList(data);
-    if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
-    $("chartSig").textContent = sideWord(data.signal) || (data.history_ready ? "no signal" : "waiting for data");
-    $("chartSig").className = sideClass(data.signal);
-    $("signalNote").textContent = sideText(data.analysis) || "সিগন্যাল নেই";
-    clearPriceLines();
-    sizeChart();
-    if (viewLocked) restoreChartView();
-    drawSignalLevels();
-    if ((fit || switched) && !viewLocked) {
-      chartFitted = viewKey;
-      if (!focusSignal()) chart.timeScale().fitContent();
-    }
-    drawSignalLevels();
-  } catch (err) {
-    $("chartSig").textContent = "Chart read failed";
-  } finally {
-    chartBusy = false;
-    if (chartQueued) {
-      const next = chartQueued;
-      chartQueued = null;
-      loadChart(next.symbol, next.fit);
-    }
+  if (chartData !== data) return;
+  const [time, open, high, low, , volume] = data.bars[data.bars.length - 1];
+  const price = Number((coinMap.get(data.symbol) || {}).price || 0);
+  if (price && serverNow() < time + span) {
+    updateChart({ symbol: data.symbol, interval: data.interval, bars: [[time, open, Math.max(high, price), Math.min(low, price), price, volume]] });
   }
 }
 
-function render(state) {
+async function loadChart(symbol) {
+  selected = symbol;
+  localStorage.setItem("tb_symbol", symbol);
+  markSelected();
+  ensureChart();
+  if (!chart) return;
+  setHtml($("chartSym"), pairInner(symbol));
+  const key = symbol + ":" + timeframe;
+  if (chartRequest) chartRequest.abort();
+  chartRequest = null;
+  const known = chartStore.get(key);
+  if (known) {
+    showChart(known);
+    poll();
+    return;
+  }
+  chartKey = "";
+  chartData = null;
+  chartBars = [];
+  chartMarks = [];
+  candleSeries.setData([]);
+  volumeSeries.setData([]);
+  candleSeries.setMarkers([]);
+  drawSignalLevels();
+  $("chartSig").textContent = "Loading · " + timeframe;
+  $("chartSig").className = "muted";
+  $("signalNote").textContent = "লোড হচ্ছে";
+  setHtml($("signalList"), "লোড হচ্ছে");
+  const request = new AbortController();
+  chartRequest = request;
+  try {
+    const data = await fetchChart(symbol, { signal: request.signal });
+    if (chartRequest !== request) return;
+    if (!data.bars.length) throw new Error("no candles");
+    showChart(data);
+  } catch (err) {
+    if (chartRequest === request) $("chartSig").textContent = "Chart read failed";
+  } finally {
+    if (chartRequest === request) chartRequest = null;
+  }
+}
+
+/* The first answer holds everything. Later answers hold only what changed. */
+function mergeLive(live) {
+  const next = { ...(live.full ? {} : latestState), ...live, ...(live.meta || {}) };
+  if (live.full) coinMap.clear();
+  (live.coins || []).forEach((coin) => coinMap.set(coin.symbol, coin));
+  (live.gone || []).forEach((symbol) => coinMap.delete(symbol));
+  next.coins = [...coinMap.values()].sort((a, b) => b.volume - a.volume);
+  liveEpoch = live.epoch;
+  liveRev = live.rev;
+  clockOffset = Number(live.now) - Date.now() / 1000;
+  latestState = next;
+  render(next, live);
+}
+
+function render(state, changed) {
   $("eq").textContent = money(state.equity);
   $("openN").textContent = String((state.open || []).length);
   const openPnl = Number(state.unrealized || 0);
@@ -414,33 +567,36 @@ function render(state) {
   $("openPnl").className = pnlClass(openPnl);
   $("posPnl").textContent = (state.open || []).length ? "· live " + pnlMoney(openPnl) : "";
   $("posPnl").className = "muted " + pnlClass(openPnl);
-  const st = state.stats || {};
-  $("wr").textContent = (st.win_rate || 0) + "%";
-  $("pf").textContent = String(st.profit_factor || 0);
-  $("avgR").textContent = String(st.avg_r || 0);
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 8);
   const keys = state.keys || {};
   $("modeLine").textContent = state.live_orders
     ? (state.signal_display_only ? "Signals on · orders from this signal off" : (state.signal_enabled ? "Live orders on · volume spike on" : "Live orders on · volume spike off"))
     : "Waiting for API keys";
   $("modeLine").classList.toggle("paused", !state.live_orders);
-  if ($("setLive") && document.activeElement !== $("setStop") && document.activeElement !== $("setTake")) {
-    $("setLive").value = state.trade_switch ? "on" : "off";
-    $("setBuy").value = state.buy_trades ? "on" : "off";
-    $("setSell").value = state.sell_trades ? "on" : "off";
-    $("setStop").value = state.stop_usd;
-    $("setTake").value = state.take_usd;
-  }
+  fillTradeForm(state);
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
     : "No API keys saved. Live orders stay off until keys work.";
-  if ((state.binance_pause || state.error) && (state.keys || {}).configured) $("keysErr").textContent = state.binance_pause || state.error;
-
-  latestState = state;
-  if (state.now) clockOffset = Number(state.now) - Date.now() / 1000;
+  if ((state.binance_pause || state.error) && keys.configured) $("keysErr").textContent = state.binance_pause || state.error;
   renderScan(state);
   renderCoins();
+  renderPositions(state);
+  if (changed.stats || changed.closed) renderHistory(state);
+}
 
+/* An edit that is not saved yet must survive the live updates. */
+function fillTradeForm(state) {
+  if (tradeDirty || Date.now() < tradeHold || state.trade_switch === undefined) return;
+  $("setLive").checked = !!state.trade_switch;
+  $("setBuy").checked = !!state.buy_trades;
+  $("setSell").checked = !!state.sell_trades;
+  $("setStop").value = state.stop_usd;
+  $("setTake").value = state.take_usd;
+  tradeReady = true;
+  $("saveTradeBtn").disabled = false;
+}
+
+function renderPositions(state) {
   const box = $("posBox");
   const openSyms = (state.open || []).map((p) => p.symbol).join(",");
   if (!(state.open || []).length) {
@@ -468,7 +624,7 @@ function render(state) {
       box.querySelectorAll("button[data-close]").forEach((btn) => {
         btn.onclick = async () => {
           await api("/api/close", { method: "POST", body: JSON.stringify({ symbol: btn.dataset.close }) });
-          refresh();
+          poll();
         };
       });
     }
@@ -496,8 +652,17 @@ function render(state) {
       }
     });
   }
+}
 
+function renderHistory(state) {
+  const st = state.stats || {};
+  $("wr").textContent = (st.win_rate || 0) + "%";
+  $("pf").textContent = String(st.profit_factor || 0);
+  $("avgR").textContent = String(st.avg_r || 0);
+  const key = JSON.stringify((state.closed || []).map((t) => [t.id, t.symbol, t.closed_at, t.pnl]));
   const hist = $("histRows");
+  if (hist.dataset.key === key) return;
+  hist.dataset.key = key;
   hist.innerHTML = "";
   const seenClosed = new Set();
   (state.closed || []).slice().reverse().forEach((t) => {
@@ -516,7 +681,7 @@ function render(state) {
 
 function renderScan(state) {
   const coins = state.coins || [];
-  const age = state.scan_age_sec;
+  const age = state.last_scan_at ? Math.max(0, Math.round(serverNow() - state.last_scan_at)) : null;
   $("scanHead").textContent = coins.length ? `${coins.length} coins` : (age == null ? "Waiting for the coin list" : "No coin passed the 10M volume list");
   $("scanHead").className = "";
   $("scanMeta").textContent = age == null ? "List starting" : `last refresh ${age}s ago · 10M+ volume`;
@@ -690,21 +855,15 @@ function openRow(row) {
   picked = true;
   pickedRow = row.key;
   focusTarget = row.signal ? { symbol: row.symbol, start: Number(row.signal.start_time), side: row.signal.side } : null;
-  const loaded = chartFitted === row.symbol + ":" + timeframe && chartBars.length > 0;
-  if (loaded) {
+  if (chartKey === row.symbol + ":" + timeframe) {
+    moved = false;
     unlockChartView();
-    if (!focusSignal()) chart.timeScale().fitContent();
+    fitChart();
+    markSelected();
+  } else {
+    loadChart(row.symbol);
   }
-  loadChart(row.symbol, !loaded);
   if (window.innerWidth <= 960) $("chartCard").scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-function pickChartSymbol(state) {
-  if (picked) return selected;
-  const coins = state.coins || [];
-  if (!coins.length) return selected;
-  picked = true;
-  return coins[0].symbol;
 }
 
 function setFilter(value) {
@@ -718,28 +877,94 @@ function setFilter(value) {
 function setTimeframe(value) {
   timeframe = value;
   document.querySelectorAll("#tfBox button").forEach((b) => b.classList.toggle("active", b.dataset.tf === value));
-  chartFitted = "";
-  unlockChartView();
-  loadChart(selected, true);
+  loadChart(selected);
 }
 
-async function refresh() {
-  const chartFirst = !$("tab-market").classList.contains("hidden")
-    ? loadChart(selected, true).catch(() => {})
-    : Promise.resolve();
-  const state = await api("/api/state");
-  render(state);
-  if (!$("tab-market").classList.contains("hidden")) {
-    const want = pickChartSymbol(state);
-    if (want !== selected) await loadChart(want, true);
-    else await chartFirst;
+/* The page head may already have asked. The last viewed coin opens first, or the first coin of the list. */
+async function boot() {
+  const early = window.early || {};
+  window.early = null;
+  const ask = (path) => fetch(path, { headers: headers(), credentials: "same-origin" });
+  const last = localStorage.getItem("tb_symbol") || "";
+  const query = `interval=${timeframe}` + (last ? "&symbol=" + encodeURIComponent(last) : "");
+  const answer = await (early.boot || ask("/api/boot?" + query));
+  if (answer.status === 401) {
+    showLogin();
+    return;
+  }
+  fastServer = answer.status !== 404;
+  localStorage.setItem("tb_fast", fastServer ? "1" : "0");
+  if (fastServer) {
+    if (!answer.ok) throw new Error("request failed");
+    const data = await answer.json();
+    mergeLive(data.live);
+    openFirst(data.chart);
+  } else {
+    if (last) {
+      (early.chart || ask("/api/chart?" + query)).then((res) => res.json()).then((data) => openFirst(fromChart(data))).catch(() => {});
+    }
+    const res = await (early.state || ask("/api/state"));
+    if (!res.ok) throw new Error("request failed");
+    mergeLive(fromState(await res.json()));
+    if (chartData) {
+      drawMarks();
+      drawChartHead();
+    } else if (!last && !picked) {
+      firstChart();
+    }
+  }
+  schedule(POLL_MS);
+}
+
+function openFirst(data) {
+  if (picked || chartData || timeframe !== data.interval || !data.bars.length) return;
+  selected = data.symbol;
+  setHtml($("chartSym"), pairInner(selected));
+  ensureChart();
+  showChart(data);
+  markSelected();
+}
+
+function firstChart() {
+  const rows = listRows(serverNow()).all;
+  if (picked || rows.length) loadChart(picked ? selected : rows[0].symbol);
+}
+
+function schedule(wait) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, wait);
+}
+
+async function poll() {
+  if (pollBusy) return;
+  if (!token || document.hidden || $("app").classList.contains("hidden")) return;
+  pollBusy = true;
+  const started = Date.now();
+  try {
+    const showing = !$("tab-market").classList.contains("hidden");
+    if (fastServer) {
+      let path = `/api/live?since=${liveRev}&epoch=${liveEpoch}`;
+      if (chartData && showing) {
+        path += `&symbol=${encodeURIComponent(chartData.symbol)}&interval=${chartData.interval}&bar=${chartData.bars[chartData.bars.length - 1][0]}`;
+      }
+      const live = await api(path);
+      mergeLive(live);
+      if (live.chart) updateChart(live.chart);
+    } else {
+      mergeLive(fromState(await api("/api/state")));
+      if (showing) await pollChart();
+    }
+    if (!chartData && !chartRequest) firstChart();
+  } catch (err) {
+    // The next poll asks again from the same point.
+    if (err.status === 404) fastServer = false;
+  } finally {
+    pollBusy = false;
+    schedule(Math.max(250, POLL_MS - (Date.now() - started)));
   }
 }
 
-async function refreshState() {
-  const state = await api("/api/state");
-  render(state);
-}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && latestState) poll(); });
 
 $("loginBtn").onclick = async () => {
   $("loginErr").textContent = "";
@@ -756,7 +981,7 @@ $("loginBtn").onclick = async () => {
   token = data.token;
   localStorage.setItem("tb_token", token);
   showApp();
-  await refresh();
+  await boot();
 };
 
 $("logoutBtn").onclick = async () => {
@@ -769,9 +994,8 @@ $("logoutBtn").onclick = async () => {
 $("scanBtn").onclick = async () => {
   $("scanBtn").disabled = true;
   try {
-    const state = await api("/api/scan", { method: "POST" });
-    render(state);
-    await loadChart(selected, true);
+    await api("/api/scan", { method: "POST" });
+    await poll();
   } finally {
     $("scanBtn").disabled = false;
   }
@@ -816,8 +1040,15 @@ document.querySelectorAll(".tab").forEach((btn) => {
     ["market", "positions", "history", "settings"].forEach((name) => {
       $("tab-" + name).classList.toggle("hidden", name !== btn.dataset.tab);
     });
+    if (btn.dataset.tab === "market") sizeChart();
   };
 });
+
+$("tradeForm").oninput = () => {
+  if (!tradeReady) return;
+  tradeDirty = true;
+  $("tradeSettingsStatus").textContent = "Not saved yet.";
+};
 
 $("saveTradeBtn").onclick = async () => {
   $("tradeSettingsErr").textContent = "";
@@ -827,9 +1058,9 @@ $("saveTradeBtn").onclick = async () => {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({
-        live: $("setLive").value === "on",
-        buy: $("setBuy").value === "on",
-        sell: $("setSell").value === "on",
+        live: $("setLive").checked,
+        buy: $("setBuy").checked,
+        sell: $("setSell").checked,
         stop_usd: Number($("setStop").value),
         take_usd: Number($("setTake").value),
       }),
@@ -840,7 +1071,11 @@ $("saveTradeBtn").onclick = async () => {
       return;
     }
     $("tradeSettingsStatus").textContent = "Saved. New trades use these settings.";
-    await refresh();
+    tradeDirty = false;
+    tradeHold = 0;
+    fillTradeForm({ trade_switch: data.live, buy_trades: data.buy, sell_trades: data.sell, stop_usd: data.stop_usd, take_usd: data.take_usd });
+    tradeHold = Date.now() + 5000; // An update that left the server before the save still holds the old values.
+    await poll();
   } finally {
     $("saveTradeBtn").disabled = false;
   }
@@ -862,7 +1097,7 @@ $("saveKeysBtn").onclick = async () => {
     }
     $("apiKey").value = "";
     $("apiSecret").value = "";
-    await refresh();
+    await poll();
   } finally {
     $("saveKeysBtn").disabled = false;
   }
@@ -871,28 +1106,20 @@ $("saveKeysBtn").onclick = async () => {
 $("clearKeysBtn").onclick = async () => {
   await api("/api/keys/clear", { method: "POST" });
   $("keysErr").textContent = "";
-  await refresh();
+  await poll();
 };
 
 if (token) {
   showApp();
-  refresh().catch(showLogin);
+  boot().catch(() => { $("scanWhy").textContent = "সার্ভারের উত্তর আসেনি, আবার চেষ্টা হচ্ছে"; schedule(POLL_MS); });
 } else {
   showLogin();
 }
 
-setInterval(() => {
-  if (token && !$("app").classList.contains("hidden") && !$("tab-market").classList.contains("hidden")) {
-    loadChart(latestState ? pickChartSymbol(latestState) : selected, false).catch(() => {});
-  }
-}, 3000);
-
-setInterval(() => {
-  if (token && !$("app").classList.contains("hidden")) refreshState().catch(() => {});
-}, 1000);
-
 renderCoins();
 /* Ages and the 15 minute and 24 hour edges move on the clock, even when no update arrives. */
 setInterval(() => {
-  if (latestState && !$("app").classList.contains("hidden")) renderCoins();
+  if (!latestState || document.hidden || $("app").classList.contains("hidden")) return;
+  renderCoins();
+  renderScan(latestState);
 }, 1000);

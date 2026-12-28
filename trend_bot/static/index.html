@@ -6,7 +6,27 @@
   <title>Trend Bot · Binance Futures</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/app.css?v=54" />
+  <link rel="stylesheet" href="/static/app.css?v=55" />
+  <script>
+    /* Ask for the first data while the scripts are still loading. A server without /api/boot answers the older two. */
+    (function () {
+      var token = localStorage.getItem("tb_token");
+      if (!token) return;
+      var last = localStorage.getItem("tb_symbol") || "";
+      var chart = "interval=4h" + (last ? "&symbol=" + encodeURIComponent(last) : "");
+      var ask = function (path) {
+        var answer = fetch(path, { headers: { "X-Session-Token": token }, credentials: "same-origin" });
+        answer.catch(function () {});
+        return answer;
+      };
+      window.early = { boot: ask("/api/boot?" + chart) };
+      if (localStorage.getItem("tb_fast") === "1") return;
+      window.early.state = ask("/api/state");
+      if (last) window.early.chart = ask("/api/chart?" + chart);
+    })();
+  </script>
+  <script defer src="/static/lightweight-charts.standalone.js?v=1"></script>
+  <script defer src="/static/app.js?v=129"></script>
 </head>
 <body>
   <div id="login" class="login">
@@ -70,7 +90,7 @@
         </aside>
         <div class="chart-card" id="chartCard">
           <div class="chart-head">
-            <strong id="chartSym" class="pair"><img alt="" src="/api/logo/BTCUSDT" /><span>BTCUSDT</span></strong>
+            <strong id="chartSym" class="pair"></strong>
             <button type="button" id="coinsBtn" class="ghost" aria-controls="coinPanel">Change coin</button>
             <span id="chartSig" class="muted">4h · live</span>
             <div class="chart-tools">
@@ -96,7 +116,7 @@
       </div>
       <details class="rules">
         <summary>Order size · <span id="sizeRule">$3 · 10x</span></summary>
-        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the 24h change at the signal, the side, the 15m volume multiple, the signal price, the time, and the change since. BUY is only looked for when the 24h change is +2% to +10%. SELL is only looked for when it is -2% to -10%. The signal is the first closed 1m candle where the last 15 minutes are at least 2x the 24h base, the last 3 closed 1m candles are each at least 3x, and the 15m price moved the same way. Later passes on the same side are ignored. The opposite side replaces it. A signal expires 24h after its candle, and it stays if the 24h change later leaves the range. All lists every coin. Open lists open trades. Last Signal lists signals from the last 15 minutes. Old Signal lists signals from 15 minutes to 24 hours ago. The line at the top of the page says if orders from this signal are on. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
+        <p class="note" id="liveNote">The coin list is the top 50 gainers and top 50 losers with at least 10M USDT of 24h volume, plus any open trade. Each coin shows the 24h change at the signal, the side, the 15m volume multiple, the signal price, the time, and the change since. BUY is only looked for when the 24h change is +2% to +10%. SELL is only looked for when it is -2% to -10%. The signal is the first closed 1m candle where the last 15 minutes are at least 2x the 24h base and the 15m price moved the same way. Later passes on the same side are ignored. The opposite side replaces it. A signal expires 24h after its candle, and it stays if the 24h change later leaves the range. All lists every coin. Open lists open trades. Last Signal lists signals from the last 15 minutes. Old Signal lists signals from 15 minutes to 24 hours ago. The line at the top of the page says if orders from this signal are on. Size stays at or under $30. An exchange minimum above that cap is skipped. $3 margin · 10x · max 8. Open trades keep their own stop and target.</p>
       </details>
     </section>
 
@@ -125,13 +145,13 @@
     <section id="tab-settings" class="panel hidden">
       <h2>Trade settings</h2>
       <p class="muted">Changes apply to new trades only. A trade already open keeps its stop and target.</p>
-      <div class="settings">
-        <label>Live trade <select id="setLive"><option value="on">On</option><option value="off">Off</option></select></label>
-        <label>BUY trades <select id="setBuy"><option value="on">On</option><option value="off">Off</option></select></label>
-        <label>SELL trades <select id="setSell"><option value="on">On</option><option value="off">Off</option></select></label>
+      <div class="settings" id="tradeForm">
+        <label class="switch"><span>Live trade</span><input id="setLive" type="checkbox" role="switch" /></label>
+        <label class="switch"><span>BUY trades</span><input id="setBuy" type="checkbox" role="switch" /></label>
+        <label class="switch"><span>SELL trades</span><input id="setSell" type="checkbox" role="switch" /></label>
         <label>Stop loss, dollars <input id="setStop" inputmode="decimal" /></label>
         <label>Target, dollars <input id="setTake" inputmode="decimal" /></label>
-        <div class="toolbar"><button id="saveTradeBtn">Save trade settings</button></div>
+        <div class="toolbar"><button id="saveTradeBtn" disabled>Save trade settings</button></div>
         <p id="tradeSettingsStatus" class="muted"></p>
         <p id="tradeSettingsErr" class="err"></p>
       </div>
@@ -149,7 +169,5 @@
       </div>
     </section>
   </div>
-  <script src="/static/lightweight-charts.standalone.js?v=1"></script>
-  <script src="/static/app.js?v=128"></script>
 </body>
 </html>

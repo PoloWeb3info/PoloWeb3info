@@ -17,7 +17,9 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from trend_bot import __version__
 from trend_bot.engine import Engine
+from trend_bot.logo_feed import LogoFeed
 from trend_bot.logos import LogoStore
+from trend_bot.page_feed import PageFeed
 from trend_bot.signal_board import SignalBoard
 
 ROOT = Path(os.getenv("TREND_BOT_ROOT") or Path.cwd())
@@ -31,8 +33,9 @@ HOST = (os.getenv("DASHBOARD_HOST") or "127.0.0.1").strip()
 PORT = int(os.getenv("DASHBOARD_PORT") or "8080")
 
 engine = Engine(DATA)
-logos = LogoStore(DATA / "logos")
+logos = LogoFeed(LogoStore(DATA / "logos"))
 board = SignalBoard(engine, DATA / "signal_board.json")
+page = PageFeed(engine, board)
 SESSION_FILE = DATA / "sessions.json"
 WIDGET_KEY_FILE = DATA / "widget_key.txt"
 sessions: dict[str, str] = {}
@@ -89,10 +92,12 @@ def _startup() -> None:
         log.propagate = False
     engine.start()
     board.start()
+    page.start()
 
 
 @app.on_event("shutdown")
 def _shutdown() -> None:
+    page.stop()
     board.stop()
     engine.stop()
 
@@ -106,13 +111,17 @@ async def _auth_gate(request: Request, call_next):
         or path in {"/", "/favicon.ico", "/widget", "/widget.html", "/manifest.webmanifest", "/positions-widget.apk", "/api/health", "/api/login", "/api/widget", "/api/widget/close"}
     )
     if open_paths or _authed(request):
-        return await call_next(request)
+        response = await call_next(request)
+        if path.startswith("/static") and request.query_params.get("v") and response.status_code == 200:
+            # The file name carries its version, so a returning page needs no request for it.
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
     return JSONResponse({"ok": False, "error": "login required"}, status_code=401)
 
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/favicon.ico")
@@ -250,8 +259,47 @@ async def widget_close(request: Request, key: str = "") -> JSONResponse:
 
 @app.get("/api/logo/{asset}")
 def logo(asset: str) -> Response:
-    data, mime = logos.get(asset)
-    return Response(content=data, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+    data, mime, keep = logos.get(asset)
+    return Response(content=data, media_type=mime, headers={"Cache-Control": f"public, max-age={keep}"})
+
+
+def _fast(payload: dict) -> Response:
+    """Plain JSON. FastAPI's own encoder walks every value and is slow on candle lists."""
+    return Response(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), media_type="application/json")
+
+
+@app.get("/api/boot")
+def boot(interval: str = "4h", symbol: str = "") -> Response:
+    """The first page load in one request: the live state and one coin's chart."""
+    live = page.live()
+    chart = None
+    if symbol:
+        try:
+            chart = page.chart(symbol.upper(), interval)
+        except Exception:
+            pass  # The remembered coin may be delisted.
+    if not chart or not chart["bars"]:
+        chart = page.chart(page.first_symbol(), interval)
+    engine.selected = chart["symbol"]
+    return _fast({"live": live, "chart": chart})
+
+
+@app.get("/api/live")
+def live(since: int = 0, epoch: str = "", symbol: str = "", interval: str = "4h", bar: int = 0) -> Response:
+    """What changed since the page's last poll, plus the newest candles of its chart."""
+    payload = page.live(since, epoch)
+    if symbol:
+        payload["chart"] = page.tail(symbol.upper(), interval, bar)
+    return _fast(payload)
+
+
+@app.get("/api/bars")
+def bars(symbol: str, interval: str = "4h", before: int = 0) -> Response:
+    symbol = symbol.upper()
+    if before:
+        return _fast(page.older_bars(symbol, interval, before))
+    engine.selected = symbol
+    return _fast(page.chart(symbol, interval))
 
 
 @app.get("/api/chart")
