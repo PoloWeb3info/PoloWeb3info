@@ -527,8 +527,10 @@ class LiveBook:
         close_side = "SELL" if side == "LONG" else "BUY"
         margin_needed = self.margin_usdt
         try:
-            self.client.set_isolated(symbol)
-            self.client.set_leverage(symbol, int(self.leverage))
+            ready = getattr(self, "prepared", set())
+            if symbol not in ready:
+                self.client.set_isolated(symbol)
+                self.client.set_leverage(symbol, int(self.leverage))
             risk = self.client.symbol_risk(symbol) if hasattr(self.client, "symbol_risk") else {}
             margin = str(risk.get("marginType") or "").lower()
             leverage = int(float(risk.get("leverage") or 0))

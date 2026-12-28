@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from pathlib import Path
@@ -42,6 +43,12 @@ class Engine:
         self.orders = SignalOrders(data_dir / "signal_orders.json", self.trade_log)
         self.trade_armed_coins: set[str] = set()
         self.trade_checked_at: dict[str, float] = {}
+        self.trade_lock = threading.Lock()
+        self.order_queue: queue.Queue = queue.Queue()
+        self.order_thread: threading.Thread | None = None
+        self.prepared: set[str] = set()
+        self.book.prepared = self.prepared
+        self.spike.on_signal = self._on_live_signal
         self._connect_saved_keys()
         try:
             self.book.recover_unmanaged()
@@ -79,6 +86,8 @@ class Engine:
         self.running = True
         self.thread = threading.Thread(target=self._loop, name="trend-bot", daemon=True)
         self.thread.start()
+        self.order_thread = threading.Thread(target=self._order_loop, name="trend-bot-orders", daemon=True)
+        self.order_thread.start()
 
     def stop(self) -> None:
         self.running = False
@@ -94,17 +103,60 @@ class Engine:
             try:
                 self.scan()
                 self._run_signal()
+                self._prepare_ahead()
             except Exception as exc:
                 self.last_error = str(exc)
-            deadline = time.time() + self.scan_sec
-            while self.running and time.time() < deadline:
-                time.sleep(0.5)
-                try:
-                    with self.lock:
-                        coins = list(self.coins)
-                    self._trade_running(coins)
-                except Exception as exc:
-                    self.last_error = str(exc)
+            time.sleep(self.scan_sec)
+
+    def _order_loop(self) -> None:
+        while self.running:
+            try:
+                symbol, event, row = self.order_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                self._maybe_order(symbol, event, row, time.time())
+            except Exception as exc:
+                self.last_error = str(exc)
+
+    def _on_live_signal(self, symbol: str, event: dict) -> None:
+        """A stream update completed the rule. Arming happens first, then a later signal may order."""
+        with self.trade_lock:
+            if symbol not in self.trade_armed_coins:
+                self._mark_existing(symbol, event)
+                self.trade_armed_coins.add(symbol)
+                self.trade_checked_at[symbol] = time.time()
+                self.trade_log.write({"status": "armed", "symbol": symbol, "marked": True})
+                return
+        with self.lock:
+            row = next((item for item in self.coins if item.get("symbol") == symbol), None) or {"symbol": symbol, "price": event.get("price"), "quote_volume": 0}
+        self.order_queue.put((symbol, event, row))
+
+    def _prepare_ahead(self) -> None:
+        """Set isolated margin and 10x before a signal, so the order path only confirms them."""
+        if not self.book.client or paused():
+            return
+        if int(getattr(self.api, "used_weight_1m", 0) or 0) >= 700:
+            return
+        with self.lock:
+            symbols = [str(row.get("symbol") or "") for row in self.coins]
+        prepared_now = 0
+        for symbol in symbols:
+            if not symbol or symbol in self.prepared:
+                continue
+            try:
+                self.book.client.set_isolated(symbol)
+                self.book.client.set_leverage(symbol, int(self.book.leverage))
+                risk = self.book.client.symbol_risk(symbol)
+                margin = str(risk.get("marginType") or "").lower()
+                leverage = int(float(risk.get("leverage") or 0))
+                if margin == "isolated" and leverage == int(self.book.leverage):
+                    self.prepared.add(symbol)
+            except Exception as exc:
+                self.last_error = f"{symbol}: {exc}"
+            prepared_now += 1
+            if prepared_now >= 4:
+                break
 
     def _run_signal(self) -> None:
         """One new volume-spike signal may call the entry point. Scan itself does not."""
@@ -113,7 +165,7 @@ class Engine:
         opened = {p["symbol"] for p in self.book.snapshot().get("open") or []}
         free = max(0, int(self.book.max_open) - len(opened))
         self.spike.step(coins, opened, free, self.open_from_signal)
-        self._trade_running(coins)
+        self._arm_ready(coins)
         self._manage_holds()
 
     def _manage_holds(self) -> None:
@@ -130,6 +182,13 @@ class Engine:
                 continue
             if trail > 0:
                 self.book.trail_stop(pos["symbol"], trail)
+
+    def _oldest_state_age(self) -> float | None:
+        now = time.time()
+        ages = [now - stamp for stamp in self.spike.state_at.values() if stamp]
+        if not ages:
+            return None
+        return round(max(ages), 3)
 
     def trade_enabled(self) -> bool:
         return (not DISPLAY_ONLY) and bool(SETTINGS.get("enabled")) and trade_switch_on(self.switch_path)
@@ -150,6 +209,24 @@ class Engine:
         current = replay.get("current") if replay.get("ready") else None
         if current and current.get("side"):
             self.orders.remember(self.spike.state.signal_id(symbol, int(current.get("start_time") or 0), str(current.get("side") or "")))
+
+    def _arm_ready(self, coins: list[dict]) -> None:
+        """Mark signals that already exist. Orders come only from a later stream update."""
+        now = time.time()
+        for row in coins:
+            symbol = str(row.get("symbol") or "")
+            if not symbol or symbol in self.trade_armed_coins:
+                continue
+            if not self.spike.history.walk.get(symbol):
+                continue
+            event = self.spike.consider_running(symbol, now)
+            with self.trade_lock:
+                if symbol in self.trade_armed_coins:
+                    continue
+                self._mark_existing(symbol, event)
+                self.trade_armed_coins.add(symbol)
+                self.trade_checked_at[symbol] = now
+            self.trade_log.write({"status": "armed", "symbol": symbol, "marked": bool(event)})
 
     def _trade_running(self, coins: list[dict]) -> None:
         """Order only a signal that fired on the running candle after this coin was armed."""
@@ -530,6 +607,9 @@ class Engine:
             "stop_usd": 0.20,
             "take_usd": 0.60,
             "daily_loss_limit": bool(self.book.daily_loss_limit),
+            "prepared_coins": len(self.prepared),
+            "armed_coins": len(self.trade_armed_coins),
+            "oldest_state_age_sec": self._oldest_state_age(),
             "signal_window_minutes": int(SETTINGS.get("window_minutes") or 15),
             "signal_weight": expected_weight(len(coins) or 100),
             "signal_seeded": self.spike.seeded_count(),

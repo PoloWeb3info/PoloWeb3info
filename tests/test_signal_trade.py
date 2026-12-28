@@ -25,6 +25,19 @@ def _bars(count, start, quote, price):
     return rows
 
 
+def test_fast_replay_matches_the_signal_and_continue_stays_cheap():
+    from tests.test_volume_spike import _history, _pass_tail
+    from trend_bot.volume_spike import continue_replay, replay_history
+
+    rows = _history()
+    first = _pass_tail(rows, 102.0)
+    replay = replay_history(rows, first + BAR + 5)
+    assert replay["current"]["side"] == "LONG"
+    walk = {"last": replay["last"], "current": replay["current"], "events": replay["events"]}
+    again = continue_replay(walk, rows, first + BAR + 5)
+    assert again["current"]["start_time"] == replay["current"]["start_time"]
+
+
 def test_running_candle_can_complete_the_rule_before_it_closes():
     start = 1_700_000_000
     closed = _bars(1440, start, BASE, 100.0)
