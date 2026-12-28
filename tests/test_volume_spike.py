@@ -415,7 +415,7 @@ def test_request_weight_for_a_full_list():
 def test_display_only_blocks_orders_even_if_enabled(tmp_path):
     from trend_bot.volume_spike import DISPLAY_ONLY
 
-    assert DISPLAY_ONLY is True
+    assert DISPLAY_ONLY is False
     settings = dict(SETTINGS)
     settings["enabled"] = True
     spike = VolumeSpike(tmp_path, type("Api", (), {"klines": lambda *args, **kwargs: []})(), settings)
@@ -452,6 +452,9 @@ def test_stop_and_target_rebuild_from_the_fill(tmp_path):
         def set_leverage(self, symbol, leverage):
             return None
 
+        def symbol_risk(self, symbol):
+            return {"marginType": "isolated", "leverage": "10"}
+
         def positions(self):
             if abs(self.amt) <= 0:
                 return []
@@ -481,5 +484,6 @@ def test_stop_and_target_rebuild_from_the_fill(tmp_path):
     opened = book.open_signal("BTCUSDT", "LONG", 100.0, 99.0, 104.0, 50_000_000)
     assert opened is not None, book.last_error
     assert opened["entry"] == 99.5
-    assert opened["stop"] == 98.5
-    assert opened["take"] == 103.48
+    qty = float(opened["qty"])
+    assert abs((opened["entry"] - opened["stop"]) * qty - 0.20) < 0.02
+    assert abs((opened["take"] - opened["entry"]) * qty - 0.60) < 0.02

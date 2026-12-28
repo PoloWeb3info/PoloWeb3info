@@ -30,6 +30,7 @@ Restart and slots:
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import time
 from pathlib import Path
@@ -55,14 +56,13 @@ STREAM_INTERVAL = "1m"
 STREAM_URL = "wss://fstream.binance.com/market/stream"
 STREAM_CHUNK = 40
 
-# Orders from this signal stay off until the user says yes after the backtest.
-# DISPLAY_ONLY keeps calculation and the page on, and blocks every entry.
-DISPLAY_ONLY = True
+# The master switch file turns orders on. Missing or unreadable means off.
+# DISPLAY_ONLY stays False so that file is the one switch.
+DISPLAY_ONLY = False
 
-# PLACEHOLDER values. The backtest supplies the final numbers.
-# ENABLED is the one switch that turns trading on. It stays off until that decision.
+# ENABLED must be True for the master switch to be able to order.
 SETTINGS = {
-    "enabled": False,
+    "enabled": True,
     "window_minutes": 15,
     "day_minutes": 1440,
     "volume_multiple": 2.0,
@@ -132,35 +132,30 @@ def closed_bars(bars: list[dict], now: float) -> list[dict]:
     return out
 
 
-def evaluate(bars: list[dict], now: float, settings: dict | None = None, ticker_quote: float | None = None) -> dict:
-    """Metrics for the latest closed 1m candle. Does not decide live or ended."""
+def evaluate_at(closed: list[dict], index: int, stamp: float, settings: dict | None = None, day_quote: float | None = None) -> dict:
+    """Metrics for one already-closed candle. `closed` is sorted and contains no running candle."""
     cfg = settings or SETTINGS
     window = int(cfg["window_minutes"])
     day = int(cfg.get("day_minutes") or DAY_MINUTES)
-    if window <= 0 or day <= window:
-        return _blank("window")
-    closed = closed_bars(bars, now)
-    if len(closed) < window + 1:
+    if window <= 0 or day <= window or index < window or index >= len(closed):
         return _blank("missing")
-    history = closed
-    closed = closed[-(window + 1) :]
-    for prev, cur in zip(closed, closed[1:]):
-        if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
+    start = index - window
+    for cursor in range(start, index):
+        if int(closed[cursor + 1]["time"]) - int(closed[cursor]["time"]) != BAR_SEC:
             return _blank("missing")
-    last_close_at = int(closed[-1]["time"]) + BAR_SEC
-    if now >= last_close_at + BAR_SEC:
+    last_close_at = int(closed[index]["time"]) + BAR_SEC
+    if stamp >= last_close_at + BAR_SEC:
         return _blank("waiting")
     try:
-        recent = closed[-window:]
-        volume = sum(float(bar["quote_volume"]) for bar in recent)
-        prior_close = float(closed[0]["close"])
-        last_close = float(closed[-1]["close"])
-        last_quote = float(closed[-1]["quote_volume"])
-        day_quote = float(ticker_quote or 0)
+        volume = sum(float(closed[cursor]["quote_volume"]) for cursor in range(index - window + 1, index + 1))
+        prior_close = float(closed[index - window]["close"])
+        last_close = float(closed[index]["close"])
+        last_quote = float(closed[index]["quote_volume"])
+        quote = float(day_quote or 0)
     except (KeyError, TypeError, ValueError):
         return _blank("missing")
     base_minutes = day - window
-    prior = day_quote - volume
+    prior = quote - volume
     if prior <= 0 or prior_close <= 0 or last_close <= 0 or base_minutes <= 0:
         return _blank("missing")
     base = prior / base_minutes
@@ -170,18 +165,18 @@ def evaluate(bars: list[dict], now: float, settings: dict | None = None, ticker_
     minute_multiple = last_quote / base
     move = last_close / prior_close - 1.0
     day_change = None
-    if len(history) > day:
-        earlier = history[-(day + 1)]
+    if index >= day:
+        earlier = closed[index - day]
         try:
             earlier_close = float(earlier["close"])
         except (KeyError, TypeError, ValueError):
             earlier_close = 0.0
-        if earlier_close > 0 and int(history[-1]["time"]) - int(earlier["time"]) == day * BAR_SEC:
+        if earlier_close > 0 and int(closed[index]["time"]) - int(earlier["time"]) == day * BAR_SEC:
             day_change = last_close / earlier_close - 1.0
     burst = float(cfg["burst_multiple"])
     minutes_above = 0
-    for bar in reversed(history):
-        if float(bar["quote_volume"]) + 1e-12 >= burst * base:
+    for cursor in range(index, -1, -1):
+        if float(closed[cursor]["quote_volume"]) + 1e-12 >= burst * base:
             minutes_above += 1
         else:
             break
@@ -194,7 +189,96 @@ def evaluate(bars: list[dict], now: float, settings: dict | None = None, ticker_
         "move": move,
         "day_change": day_change,
         "signal": "",
-        "candle_time": int(closed[-1]["time"]),
+        "candle_time": int(closed[index]["time"]),
+        "close": last_close,
+        "status": "",
+        "rising": minutes_above,
+        "start_time": 0,
+        "end_time": 0,
+        "note": "",
+    }
+
+
+def evaluate(bars: list[dict], now: float, settings: dict | None = None, ticker_quote: float | None = None) -> dict:
+    """Metrics for the latest closed 1m candle. Does not decide live or ended."""
+    cfg = settings or SETTINGS
+    window = int(cfg["window_minutes"])
+    day = int(cfg.get("day_minutes") or DAY_MINUTES)
+    if window <= 0 or day <= window:
+        return _blank("window")
+    closed = closed_bars(bars, now)
+    if len(closed) < window + 1:
+        return _blank("missing")
+    return evaluate_at(closed, len(closed) - 1, now, cfg, ticker_quote)
+
+
+def evaluate_running(closed: list[dict], forming: dict, now: float, settings: dict | None = None) -> dict:
+    """Metrics for the running 1m candle. The 15m window includes that candle."""
+    cfg = settings or SETTINGS
+    window = int(cfg["window_minutes"])
+    day = int(cfg.get("day_minutes") or DAY_MINUTES)
+    if not forming or window <= 0 or day <= window:
+        return _blank("missing")
+    try:
+        form_time = int(forming["time"])
+    except (KeyError, TypeError, ValueError):
+        return _blank("missing")
+    if form_time + BAR_SEC <= now:
+        return _blank("waiting")
+    history = [bar for bar in closed if int(bar["time"]) < form_time]
+    if len(history) < day or int(history[-1]["time"]) != form_time - BAR_SEC:
+        return _blank("missing")
+    bars = history + [forming]
+    if len(bars) < window + 1:
+        return _blank("missing")
+    recent_window = bars[-(window + 1) :]
+    for prev, cur in zip(recent_window, recent_window[1:]):
+        if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
+            return _blank("missing")
+    try:
+        recent = bars[-window:]
+        volume = sum(float(bar["quote_volume"]) for bar in recent)
+        prior_close = float(bars[-(window + 1)]["close"])
+        last_close = float(forming["close"])
+        last_quote = float(forming["quote_volume"])
+        day_quote = 0.0
+        for bar in bars[-day:]:
+            day_quote += float(bar["quote_volume"])
+    except (KeyError, TypeError, ValueError):
+        return _blank("missing")
+    base_minutes = day - window
+    prior = day_quote - volume
+    if prior <= 0 or prior_close <= 0 or last_close <= 0 or base_minutes <= 0:
+        return _blank("missing")
+    base = prior / base_minutes
+    if base <= 0:
+        return _blank("missing")
+    day_change = None
+    if len(bars) > day:
+        earlier = bars[-(day + 1)]
+        try:
+            earlier_close = float(earlier["close"])
+        except (KeyError, TypeError, ValueError):
+            earlier_close = 0.0
+        if earlier_close > 0 and form_time - int(earlier["time"]) == day * BAR_SEC:
+            day_change = last_close / earlier_close - 1.0
+    burst = float(cfg["burst_multiple"])
+    minutes_above = 0
+    for bar in reversed(bars):
+        if float(bar["quote_volume"]) + 1e-12 >= burst * base:
+            minutes_above += 1
+        else:
+            break
+    return {
+        "ready": True,
+        "reason": "",
+        "volume_multiple": volume / (base * window),
+        "minute_multiple": last_quote / base,
+        "base": base,
+        "move": last_close / prior_close - 1.0,
+        "day_change": day_change,
+        "signal": "",
+        "candle_time": form_time,
         "close": last_close,
         "status": "",
         "rising": minutes_above,
@@ -384,26 +468,33 @@ def replay_history(bars: list[dict], now: float, settings: dict | None = None) -
     events: list[dict] = []
     last_point = None
     last_prefix: list[dict] = []
+    prefix_quote = [0.0]
+    for bar in closed:
+        prefix_quote.append(prefix_quote[-1] + float(bar["quote_volume"]))
     for index in range(day - 1, len(closed)):
-        prefix = closed[: index + 1]
         stamp = int(closed[index]["time"]) + BAR_SEC
-        day_quote = candle_day_quote(closed, index, day)
+        day_quote = None
+        if index + 1 >= day and int(closed[index]["time"]) - int(closed[index + 1 - day]["time"]) == (day - 1) * BAR_SEC:
+            day_quote = prefix_quote[index + 1] - prefix_quote[index + 1 - day]
         if day_quote is None:
             continue
-        point = evaluate(prefix, stamp, cfg, day_quote)
+        point = evaluate_at(closed, index, stamp, cfg, day_quote)
         last_point = point
-        last_prefix = prefix
+        last_prefix = closed[max(0, index - 2) : index + 1]
         if not point.get("ready"):
             candle = int(closed[index]["time"])
             if current and candle >= int(current.get("start_time") or 0) + hold * BAR_SEC:
                 current = None
             continue
-        current, event = apply_pass(current, point, prefix, cfg)
+        current, event = apply_pass(current, point, closed[max(0, index - 2) : index + 1], cfg)
         if event:
             events.append(event)
     if current and last_point and int(last_point.get("candle_time") or 0) >= int(current.get("start_time") or 0) + hold * BAR_SEC:
         current = None
-    return _replay_result(closed, current, events, last_point, last_prefix, cfg)
+    result = _replay_result(closed, current, events, last_point, last_prefix, cfg)
+    if result.get("ready"):
+        result["last"] = int(closed[-1]["time"])
+    return result
 
 
 def continue_replay(walked: dict, bars: list[dict], now: float, settings: dict | None = None) -> dict:
@@ -426,23 +517,27 @@ def continue_replay(walked: dict, bars: list[dict], now: float, settings: dict |
             break
     else:
         return replay_history(bars, now, settings)
+    prefix_quote = [0.0]
+    for bar in closed:
+        prefix_quote.append(prefix_quote[-1] + float(bar["quote_volume"]))
     for index in range(start, len(closed)):
-        prefix = closed[: index + 1]
         stamp = int(closed[index]["time"]) + BAR_SEC
-        day_quote = candle_day_quote(closed, index, day)
+        day_quote = None
+        if index + 1 >= day and int(closed[index]["time"]) - int(closed[index + 1 - day]["time"]) == (day - 1) * BAR_SEC:
+            day_quote = prefix_quote[index + 1] - prefix_quote[index + 1 - day]
         candle = int(closed[index]["time"])
         if day_quote is None:
             if current and candle >= int(current.get("start_time") or 0) + hold * BAR_SEC:
                 current = None
             continue
-        point = evaluate(prefix, stamp, cfg, day_quote)
+        point = evaluate_at(closed, index, stamp, cfg, day_quote)
         last_point = point
-        last_prefix = prefix
+        last_prefix = closed[max(0, index - 2) : index + 1]
         if not point.get("ready"):
             if current and candle >= int(current.get("start_time") or 0) + hold * BAR_SEC:
                 current = None
             continue
-        current, event = apply_pass(current, point, prefix, cfg)
+        current, event = apply_pass(current, point, closed[max(0, index - 2) : index + 1], cfg)
         if event:
             events.append(event)
     if last_point is None and closed:
@@ -450,9 +545,14 @@ def continue_replay(walked: dict, bars: list[dict], now: float, settings: dict |
         index = len(closed) - 1
         prefix = closed
         stamp = int(closed[index]["time"]) + BAR_SEC
-        day_quote = candle_day_quote(closed, index, day)
+        day_quote = None
+        quotes = [0.0]
+        for bar in closed:
+            quotes.append(quotes[-1] + float(bar["quote_volume"]))
+        if index + 1 >= day and int(closed[index]["time"]) - int(closed[index + 1 - day]["time"]) == (day - 1) * BAR_SEC:
+            day_quote = quotes[index + 1] - quotes[index + 1 - day]
         if day_quote is not None:
-            last_point = evaluate(prefix, stamp, cfg, day_quote)
+            last_point = evaluate_at(closed, index, stamp, cfg, day_quote)
             last_prefix = prefix
         candle = int(closed[index]["time"])
         if current and candle >= int(current.get("start_time") or 0) + hold * BAR_SEC:
@@ -649,6 +749,8 @@ class CandleFeed:
         self.cache_path = cache_path
         self.lock = threading.Lock()
         self.bars: dict[str, list[dict]] = {}
+        self.forming: dict[str, dict] = {}
+        self.forming_at: dict[str, float] = {}
         self.seeded: set[str] = set()
         self.stream_updates = 0
         self.fallback_updates = 0
@@ -659,6 +761,14 @@ class CandleFeed:
         self._saved_at = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.listener = None
+        self.listener_calls = 0
+        self.listener_errors = 0
+        self.listener_error = ""
+        self.connected = False
+        self.last_message_at = 0.0
+        self.last_beat_at = 0.0
+        self.reconnects = 0
 
     def watch(self, symbols: list[str]) -> None:
         wanted = sorted({str(symbol).upper() for symbol in symbols if symbol})
@@ -784,6 +894,18 @@ class CandleFeed:
         with self.lock:
             return list(self.bars.get(symbol) or [])
 
+    def forming_bar(self, symbol: str) -> tuple[dict | None, float]:
+        symbol = str(symbol).upper()
+        with self.lock:
+            bar = self.forming.get(symbol)
+            return (dict(bar) if bar else None), float(self.forming_at.get(symbol) or 0)
+
+    def note_forming(self, symbol: str, bar: dict, now: float | None = None) -> None:
+        symbol = str(symbol).upper()
+        with self.lock:
+            self.forming[symbol] = dict(bar)
+            self.forming_at[symbol] = time.time() if now is None else float(now)
+
     def note_closed(self, symbol: str, bar: dict) -> None:
         symbol = str(symbol).upper()
         with self.lock:
@@ -791,6 +913,8 @@ class CandleFeed:
             rows.append(bar)
             rows.sort(key=lambda row: int(row["time"]))
             self.bars[symbol] = rows[-SEED_LIMIT:]
+            self.forming.pop(symbol, None)
+            self.forming_at.pop(symbol, None)
             self.seeded.add(symbol)
             self.stream_updates += 1
             close_at = int(bar["time"]) + BAR_SEC
@@ -811,6 +935,9 @@ class CandleFeed:
                 continue
             try:
                 with connect(STREAM_URL, open_timeout=5, close_timeout=1) as socket:
+                    self.connected = True
+                    self.last_message_at = time.time()
+                    self.last_beat_at = time.time()
                     subscribed: set[str] = set()
                     request_id = 1
                     while not self._stop.is_set():
@@ -820,9 +947,16 @@ class CandleFeed:
                         try:
                             raw = socket.recv(timeout=1)
                         except TimeoutError:
+                            # A quiet market sends no kline. The socket is still alive.
+                            self.last_beat_at = time.time()
                             continue
+                        self.last_message_at = time.time()
+                        self.last_beat_at = time.time()
                         self._note_stream(raw)
+                    self.connected = False
             except Exception:
+                self.connected = False
+                self.reconnects += 1
                 time.sleep(0.5)
 
     def _sync_streams(self, socket, subscribed: set[str], wanted: set[str], request_id: int) -> int:
@@ -851,9 +985,11 @@ class CandleFeed:
         if not isinstance(row, dict):
             return
         kline = row.get("k") if isinstance(row.get("k"), dict) else row
-        if not kline.get("x"):
-            return
         symbol = str(row.get("s") or kline.get("s") or "").upper()
+        try:
+            event_at = float(row.get("E") or 0) / 1000.0
+        except (TypeError, ValueError):
+            event_at = 0.0
         try:
             bar = {
                 "time": int(kline["t"]) // 1000,
@@ -866,8 +1002,24 @@ class CandleFeed:
             }
         except (KeyError, TypeError, ValueError):
             return
-        if symbol:
-            self.note_closed(symbol, bar)
+        if not symbol:
+            return
+        if not kline.get("x"):
+            self.note_forming(symbol, bar)
+            self._tell(symbol, bar, False, event_at)
+            return
+        self.note_closed(symbol, bar)
+        self._tell(symbol, bar, True, event_at)
+
+    def _tell(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
+        if not self.listener:
+            return
+        self.listener_calls += 1
+        try:
+            self.listener(symbol, bar, closed, event_at)
+        except Exception as exc:
+            self.listener_errors += 1
+            self.listener_error = f"{symbol}: {exc}"
 
 
 class SignalHistory:
@@ -885,7 +1037,19 @@ class SignalHistory:
         self._saved_stamp: dict[str, int] = {}
         self._load()
 
+    def _dir(self) -> Path:
+        return self.path.with_suffix("")
+
     def _load(self) -> None:
+        folder = self._dir()
+        if folder.is_dir():
+            for file in folder.glob("*.json"):
+                try:
+                    rows = json.loads(file.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if isinstance(rows, list) and rows:
+                    self.bars[file.stem.upper()] = rows[-HISTORY_BARS:]
         if not self.path.exists():
             return
         try:
@@ -908,18 +1072,32 @@ class SignalHistory:
                 except (KeyError, TypeError, ValueError):
                     continue
             cleaned.sort(key=lambda row: int(row["time"]))
-            if cleaned:
-                self.bars[str(symbol).upper()] = cleaned[-HISTORY_BARS:]
+            symbol = str(symbol).upper()
+            if cleaned and symbol not in self.bars:
+                self.bars[symbol] = cleaned[-HISTORY_BARS:]
 
     def _save(self) -> None:
-        payload = {"bars": {symbol: rows[-HISTORY_BARS:] for symbol, rows in self.bars.items()}}
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        tmp.replace(self.path)
+        for symbol in list(self.bars):
+            self._save_symbol(symbol)
+
+    def _save_symbol(self, symbol: str) -> None:
+        """Write one coin. A full history dump holds the process for seconds."""
+        symbol = str(symbol).upper()
+        with self.lock:
+            rows = list(self.bars.get(symbol) or [])
+        if not rows:
+            return
+        folder = self._dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = folder / f"{symbol}.tmp"
+        tmp.write_text(json.dumps(rows[-HISTORY_BARS:], separators=(",", ":")), encoding="utf-8")
+        tmp.replace(folder / f"{symbol}.json")
 
     def merge(self, symbol: str, rows: list[dict]) -> None:
         symbol = str(symbol).upper()
         if not rows:
+            return
+        if len(rows) == 1 and self._merge_one(symbol, rows[0]):
             return
         with self.lock:
             current = {int(row["time"]): row for row in self.bars.get(symbol) or []}
@@ -943,16 +1121,40 @@ class SignalHistory:
                 keep = [symbol] + [key for key in self.bars if key != symbol][-139:]
                 self.bars = {key: self.bars[key] for key in keep if key in self.bars}
 
+    def _merge_one(self, symbol: str, row: dict) -> bool:
+        try:
+            bar = {
+                "time": int(row["time"]),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row.get("volume") or 0),
+                "quote_volume": float(row["quote_volume"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            return True
+        with self.lock:
+            current = self.bars.get(symbol) or []
+            if current and int(current[-1]["time"]) == bar["time"]:
+                self.bars[symbol] = current[:-1] + [bar]
+                return True
+            if not current or bar["time"] > int(current[-1]["time"]):
+                self.bars[symbol] = (current + [bar])[-HISTORY_BARS:]
+                return True
+        return False
+
     def snapshot(self, symbol: str) -> list[dict]:
         with self.lock:
             return list(self.bars.get(str(symbol).upper()) or [])
 
     def covered(self, symbol: str, now: float) -> bool:
-        rows = self.snapshot(symbol)
-        closed = closed_bars(rows, now)
-        if len(closed) < HISTORY_BARS - 5:
-            return False
-        return int(closed[-1]["time"]) + BAR_SEC >= int(now) - BAR_SEC
+        with self.lock:
+            rows = self.bars.get(str(symbol).upper()) or []
+            if len(rows) < HISTORY_BARS - 5:
+                return False
+            last = int(rows[-1]["time"])
+        return last + BAR_SEC >= int(now) - BAR_SEC
 
     def ensure(self, symbol: str, feed_bars: list[dict], now: float) -> list[dict]:
         """Load 48h once for this coin, then follow the live 1m feed."""
@@ -962,7 +1164,7 @@ class SignalHistory:
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
         if stamp and self._saved_stamp.get(symbol) != stamp and self.covered(symbol, now):
-            self._save()
+            self._save_symbol(symbol)
             self._saved_stamp[symbol] = stamp
         if self.covered(symbol, now):
             return rows
@@ -974,7 +1176,7 @@ class SignalHistory:
         self._pulled_at[symbol] = now
         self.last_weight = self._pull(symbol)
         self.merge(symbol, feed_bars)
-        self._save()
+        self._save_symbol(symbol)
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         if closed:
@@ -1004,6 +1206,8 @@ class SignalHistory:
         pulled = 0
         for symbol in symbols:
             symbol = str(symbol).upper()
+            if self.covered(symbol, now):
+                continue
             self.merge(symbol, feed.snapshot(symbol))
             if self.covered(symbol, now):
                 continue
@@ -1012,19 +1216,21 @@ class SignalHistory:
             self._pulled_at[symbol] = now
             spent += self._pull(symbol)
             self.merge(symbol, feed.snapshot(symbol))
+            self._save_symbol(symbol)
             pulled += 1
             if pulled >= HISTORY_SEED_PER_TICK:
                 break
-        if pulled and now - getattr(self, "_saved_at", 0) >= 20:
-            self._save()
-            self._saved_at = now
         return spent
 
     def replay(self, symbol: str, now: float, settings: dict | None = None) -> dict:
+        minute = int(now) // BAR_SEC
+        cached = self.replay_cache.get(symbol)
+        walked = self.walk.get(symbol)
+        if cached and walked and cached[0][1] == minute and int(walked.get("last") or 0) == int(cached[0][0]):
+            return cached[1]
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
-        minute = int(now) // BAR_SEC
         cached = self.replay_cache.get(symbol)
         if cached and cached[0] == (stamp, minute):
             return cached[1]
@@ -1056,9 +1262,93 @@ class VolumeSpike:
         self.runs: dict[str, dict] = {}
         self.events: dict[str, list] = {}
         self.last_seed_weight = 0
+        self.live_events: dict[str, list[dict]] = {}
+        self.state_at: dict[str, float] = {}
+        self.check_delays: list[tuple[float, float, str, bool]] = []
+        self.on_signal = None
+        self._checks: queue.Queue = queue.Queue()
+        self._check_stop = threading.Event()
+        self.feed.listener = self._queue_stream
+        self._check_thread = threading.Thread(target=self._check_loop, name="trend-bot-checks", daemon=True)
+        self._check_thread.start()
         self._load_runs()
 
+    def stream_healthy(self, now: float | None = None) -> bool:
+        """Quiet coins are fine while the socket loop is alive. A silent loop is a disconnect."""
+        stamp = time.time() if now is None else now
+        if not self.feed.connected:
+            return False
+        beat = float(self.feed.last_beat_at or self.feed.last_message_at or 0)
+        return stamp - beat <= 3.0
+
+    def delay_report(self, now: float | None = None) -> dict:
+        stamp = time.time() if now is None else now
+        window = [row for row in self.check_delays if stamp - row[0] <= 300]
+        rows = [row[1] for row in window]
+        if not rows:
+            return {"count": 0, "median_sec": None, "p95_sec": None, "window_sec": 300}
+        ordered = sorted(rows)
+        mid = ordered[len(ordered) // 2]
+        p95 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
+        closed = [row[1] for row in window if row[3]]
+        busy = [row[1] for row in window if row[2] == "BTCUSDT"]
+        return {
+            "count": len(ordered),
+            "median_sec": round(mid, 4),
+            "p95_sec": round(p95, 4),
+            "max_sec": round(ordered[-1], 4),
+            "window_sec": 300,
+            "coins": len({row[2] for row in window}),
+            "closed_count": len(closed),
+            "closed_p95_sec": round(sorted(closed)[min(len(closed) - 1, int(len(closed) * 0.95))], 4) if closed else None,
+            "btc_count": len(busy),
+            "btc_p95_sec": round(sorted(busy)[min(len(busy) - 1, int(len(busy) * 0.95))], 4) if busy else None,
+            "queued": self._checks.qsize(),
+        }
+
+    def _queue_stream(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
+        """Socket thread only stores the event. The check runs on its own thread."""
+        self._checks.put((symbol, bar, closed, event_at))
+
+    def _check_loop(self) -> None:
+        while not self._check_stop.is_set():
+            try:
+                symbol, bar, closed, event_at = self._checks.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                self.on_stream(symbol, bar, closed, event_at)
+            except Exception as exc:
+                self.feed.listener_errors += 1
+                self.feed.listener_error = f"{symbol}: {exc}"
+
+    def on_stream(self, symbol: str, bar: dict, closed: bool, event_at: float = 0.0) -> None:
+        """Update this coin from its own stream event. Do not replay the history."""
+        symbol = str(symbol).upper()
+        now = time.time()
+        self.state_at[symbol] = now
+        if closed:
+            self.history.merge(symbol, [bar])
+            walked = self.history.walk.get(symbol)
+            if walked:
+                self.history.replay(symbol, now, self.settings)
+            self._note_delay(symbol, event_at, True)
+            return
+        event = self.consider_running(symbol, now)
+        self._note_delay(symbol, event_at, False)
+        if event and self.on_signal:
+            self.on_signal(symbol, event)
+
+    def _note_delay(self, symbol: str, event_at: float, closed: bool) -> None:
+        if event_at <= 0:
+            return
+        now = time.time()
+        self.check_delays.append((now, max(0.0, now - event_at), symbol, closed))
+        if len(self.check_delays) > 60000:
+            self.check_delays = self.check_delays[-40000:]
+
     def stop(self) -> None:
+        self._check_stop.set()
         self.feed.stop()
 
     def reading(self, symbol: str) -> dict:
@@ -1089,7 +1379,81 @@ class VolumeSpike:
     def chart_history(self, symbol: str, now: float | None = None) -> dict:
         stamp = time.time() if now is None else now
         self.history.ensure(symbol, self.feed.snapshot(symbol), stamp)
-        return self.history.replay(symbol, stamp, self.settings)
+        return self.with_live(symbol, self.history.replay(symbol, stamp, self.settings))
+
+    def with_live(self, symbol: str, replay: dict) -> dict:
+        """Put the running-candle signal on the same replay the chart and the order use."""
+        live = list(self.live_events.get(symbol) or [])
+        if not live or not replay.get("ready"):
+            return replay
+        merged = dict(replay)
+        signals = list(replay.get("signals") or [])
+        known = {(int(row.get("start_time") or 0), str(row.get("side") or "")) for row in signals}
+        for event in live:
+            key = (int(event.get("start_time") or 0), str(event.get("side") or ""))
+            if key in known:
+                for row in signals:
+                    if (int(row.get("start_time") or 0), str(row.get("side") or "")) == key:
+                        row["price"] = event.get("price")
+                        row["trigger_time"] = event.get("trigger_time")
+                continue
+            signals.append({
+                "side": event.get("side") or "",
+                "start_time": int(event.get("start_time") or 0),
+                "price": event.get("price"),
+                "flip": bool(event.get("flip")),
+                "volume_multiple": event.get("volume_multiple"),
+                "move": event.get("move"),
+                "day_change": event.get("day_change"),
+                "trigger_time": event.get("trigger_time"),
+            })
+            known.add(key)
+        signals.sort(key=lambda row: int(row.get("start_time") or 0))
+        merged["signals"] = signals
+        last = live[-1]
+        merged["current"] = {
+            "side": last.get("side"),
+            "start_time": int(last.get("start_time") or 0),
+            "price": last.get("price"),
+            "flip": bool(last.get("flip")),
+            "volume_multiple": last.get("volume_multiple"),
+            "move": last.get("move"),
+            "day_change": last.get("day_change"),
+            "trigger_time": last.get("trigger_time"),
+            "status": "current",
+        }
+        return merged
+
+    def consider_running(self, symbol: str, now: float | None = None) -> dict | None:
+        """Fire once when the running candle first completes the 15m rule."""
+        stamp = time.time() if now is None else now
+        symbol = str(symbol).upper()
+        forming, updated = self.feed.forming_bar(symbol)
+        if not forming:
+            return None
+        rows = self.history.snapshot(symbol)
+        closed = [bar for bar in rows if int(bar["time"]) + BAR_SEC <= stamp]
+        point = evaluate_running(closed, forming, stamp, self.settings)
+        if not point.get("ready"):
+            return None
+        prefix = closed[-3:] + [forming]
+        walked = self.history.walk.get(symbol)
+        if not walked:
+            return None
+        current = walked.get("current")
+        live = self.live_events.get(symbol) or []
+        if live:
+            current = live[-1]
+        current, event = apply_pass(current, point, prefix, self.settings)
+        if not event:
+            return None
+        event = dict(event)
+        event["trigger_time"] = stamp
+        event["stream_at"] = updated
+        event["price"] = float(point.get("close") or 0)
+        event["start_time"] = int(forming["time"])
+        self.live_events.setdefault(symbol, []).append(event)
+        return event
 
     def seeded_count(self) -> int:
         with self.feed.lock:
@@ -1123,16 +1487,27 @@ class VolumeSpike:
                     fallbacks += 1
                     self.last_seed_weight += kline_weight(SEED_LIMIT)
             bars = self.feed.snapshot(symbol)
-            self.history.merge(symbol, bars)
+            hist = self.history.snapshot(symbol)
+            if bars and (not hist or int(hist[-1]["time"]) < int(bars[-1]["time"])):
+                self.history.merge(symbol, bars)
+                hist = self.history.snapshot(symbol)
             ticker_quote = volumes.get(symbol, 0.0)
             self.ticker_quote[symbol] = ticker_quote
             closed = closed_bars(bars, stamp)
             late = bool(closed) and stamp >= int(closed[-1]["time"]) + BAR_SEC + BAR_SEC
             if not closed:
                 late = True
-            hist_closed = closed_bars(self.history.snapshot(symbol), stamp)
-            have_history = len(hist_closed) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
-            replay = self.history.replay(symbol, stamp, self.settings) if have_history else {"ready": False}
+            have_history = len(hist) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
+            walked = self.history.walk.get(symbol)
+            cached = self.history.replay_cache.get(symbol)
+            if walked and cached:
+                replay = cached[1]
+            elif have_history:
+                replay = self.history.replay(symbol, stamp, self.settings)
+            else:
+                replay = {"ready": False}
+            if replay.get("ready"):
+                replay = self.with_live(symbol, replay)
             reading = reading_from_replay(replay, prices.get(symbol, 0.0), late)
             reading["first_seen"] = int(reading["start_time"]) if reading.get("signal") else 0
             reading["signal_time"] = int(reading["start_time"]) if reading.get("signal") else 0
@@ -1180,15 +1555,7 @@ class VolumeSpike:
             sid = self.state.signal_id(symbol, int(reading["candle_time"]), side)
             self.state.seen.add(sid)
             self.state.disarmed.add(symbol)
-            if DISPLAY_ONLY or not self.settings.get("enabled"):
-                continue
-            if slots <= 0:
-                continue
-            price = float(reading["close"])
-            stop, take = levels(side, price, self.settings)
-            trade = open_trade(symbol, side, price, stop, take)
-            if trade:
-                slots -= 1
-                opened.append(trade)
+            # Closed-candle replay never opens a trade. Only a running-candle trigger may.
+            continue
         self.state.save()
         return opened

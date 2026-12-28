@@ -22,6 +22,9 @@ class FakeClient:
     def set_leverage(self, symbol, leverage):
         return None
 
+    def symbol_risk(self, symbol):
+        return {"symbol": symbol, "marginType": "isolated", "leverage": "10", "positionAmt": str(self.amt)}
+
     def positions(self):
         if abs(self.amt) <= 0:
             return []
@@ -58,8 +61,9 @@ def test_fake_signal_places_size_stop_and_target(tmp_path):
     opened = book.open_signal("BTCUSDT", "LONG", 100.0, 99.0, 104.0, 50_000_000)
     assert opened is not None
     assert opened["side"] == "LONG"
-    assert opened["stop"] == 99.0
-    assert opened["take"] == 104.0
+    qty = float(opened["qty"])
+    assert abs((opened["entry"] - opened["stop"]) * qty - 0.20) < 0.02
+    assert abs((opened["take"] - opened["entry"]) * qty - 0.60) < 0.02
     assert client.orders and client.orders[0][2] is False
     assert [row["kind"] for row in client.protect] == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
     assert float(opened["qty"]) * 100 <= 30
@@ -118,7 +122,7 @@ def test_scan_does_not_open_a_trade(tmp_path, monkeypatch):
     assert engine.book.snapshot()["open"] == []
 
 
-def test_live_loop_never_names_the_entry_point():
+def test_live_loop_never_names_the_entry_point(tmp_path):
     root = Path(__file__).resolve().parents[1] / "trend_bot"
     engine = (root / "engine.py").read_text()
     app = (root / "app.py").read_text()
@@ -130,7 +134,9 @@ def test_live_loop_never_names_the_entry_point():
     assert "def open_from_signal" in engine
     assert "self.spike.step" in engine
     from trend_bot.volume_spike import SETTINGS
-    assert SETTINGS["enabled"] is False
+    assert SETTINGS["enabled"] is True
+    engine = Engine(tmp_path)
+    assert engine.trade_enabled() is False
 
 
 def test_engine_entry_point_uses_the_coin_volume(tmp_path):
@@ -142,5 +148,6 @@ def test_engine_entry_point_uses_the_coin_volume(tmp_path):
     engine.coins = [{"symbol": "BTCUSDT", "price": 100, "quote_volume": 50_000_000}]
     opened = engine.open_from_signal("BTCUSDT", "LONG", 100.0, 99.0, 104.0)
     assert opened is not None
-    assert opened["stop"] == 99.0
-    assert opened["take"] == 104.0
+    qty = float(opened["qty"])
+    assert abs((opened["entry"] - opened["stop"]) * qty - 0.20) < 0.02
+    assert abs((opened["take"] - opened["entry"]) * qty - 0.60) < 0.02

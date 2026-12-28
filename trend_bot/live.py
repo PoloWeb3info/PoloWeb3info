@@ -84,6 +84,15 @@ class BinanceSigned:
     def account(self) -> dict:
         return self._request("GET", "/fapi/v2/account")
 
+    def symbol_risk(self, symbol: str) -> dict:
+        """Leverage and margin type for one coin, including a flat coin."""
+        rows = self._request("GET", "/fapi/v2/positionRisk", {"symbol": symbol}, protect=True)
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        if isinstance(rows, dict):
+            return rows
+        return {}
+
     def positions(self) -> list[dict]:
         rows = self._request("GET", "/fapi/v2/positionRisk", protect=True)
         out = []
@@ -170,7 +179,12 @@ class BinanceSigned:
         }
         if reduce_only:
             params["reduceOnly"] = "true"
+        # ACK returns executedQty 0. RESULT returns the market fill.
+        params["newOrderRespType"] = "RESULT"
         return self._request("POST", "/fapi/v1/order", params, protect=reduce_only)
+
+    def query_order(self, symbol: str, order_id: int) -> dict:
+        return self._request("GET", "/fapi/v1/order", {"symbol": symbol, "orderId": int(order_id)}, protect=True)
 
     def close_protect(self, symbol: str, side: str, stop: str, kind: str) -> dict:
         # Binance USD-M conditional SL/TP now live on the Algo Order API.
@@ -253,6 +267,7 @@ class LiveBook:
         self.leverage = leverage
         self.margin_usdt = margin_usdt
         self.max_open = max_open
+        self.daily_loss_limit = False
         self.lock = threading.Lock()
         self.client: BinanceSigned | None = None
         self.order_lock = threading.Lock()
@@ -369,12 +384,12 @@ class LiveBook:
             return
         reader = getattr(self.client, "algo_orders", None)
         with self.lock:
-            opens = [dict(pos) for pos in self.state.get("open") or [] if pos.get("stop_missing") or pos.get("take_missing")]
+            opens = [dict(pos) for pos in self.state.get("open") or []]
         for pos in opens:
             symbol = str(pos.get("symbol") or "")
             close_side = "SELL" if pos.get("side") == "LONG" else "BUY"
             rows = reader(symbol) if reader else None
-            if rows is None and reader is not None:
+            if reader is None or rows is None:
                 self.last_error = f"{symbol}: could not read protections, repair skipped"
                 continue
             kinds = []
@@ -382,7 +397,7 @@ class LiveBook:
                 kinds.append(str(order.get("orderType") or order.get("type") or ""))
             has_stop = any("STOP" in kind and "TAKE_PROFIT" not in kind for kind in kinds)
             has_take = any("TAKE_PROFIT" in kind for kind in kinds)
-            if pos.get("stop_missing") and not has_stop:
+            if not has_stop:
                 try:
                     self.client.close_protect(symbol, close_side, str(pos.get("stop")), "STOP_MARKET")
                     has_stop = True
@@ -393,7 +408,7 @@ class LiveBook:
                     except Exception as close_exc:
                         self.last_error = f"{symbol}: stop repair failed and close failed ({exc}; {close_exc})"
                     continue
-            if has_stop and pos.get("take_missing") and not has_take:
+            if has_stop and not has_take:
                 try:
                     self.client.close_protect(symbol, close_side, str(pos.get("take")), "TAKE_PROFIT_MARKET")
                     has_take = True
@@ -460,10 +475,25 @@ class LiveBook:
                 self.last_error = "Max open trades reached"
                 return None
             start = float(self.state.get("day_start_equity") or self.wallet or 0)
-            if start > 0 and (start - self.wallet) / start * 100 >= 2.0:
+            if self.daily_loss_limit and start > 0 and (start - self.wallet) / start * 100 >= 2.0:
                 self.last_error = "Daily loss limit reached"
                 return None
-        if entry <= 0 or stop <= 0 or take <= 0 or self.wallet <= 0:
+        if entry <= 0 or self.wallet <= 0:
+            self.last_error = f"{symbol}: entry is required"
+            return None
+        preview = self.client.filters(symbol)
+        preview_qty = size_quantity(
+            entry,
+            float(preview["step"]),
+            float(preview["min_qty"]),
+            float(preview["min_notional"]),
+        )
+        if preview_qty > 0:
+            from trend_bot.signal_trade import dollar_exits
+
+            stop_s, take_s = dollar_exits(side, entry, preview_qty, preview["tick"])
+            stop, take = float(stop_s), float(take_s)
+        if stop <= 0 or take <= 0:
             self.last_error = f"{symbol}: entry, stop, and target are required"
             return None
         if not fill_still_open(side, entry, stop, take):
@@ -493,18 +523,23 @@ class LiveBook:
         if float(qty_s) * entry > 30:
             self.last_error = f"{symbol}: notional above $30"
             return None
-        stop_s = _floor_step(stop, filters["tick"])
-        take_s = _floor_step(take, filters["tick"])
-        stop_frac = abs(entry - float(stop_s)) / entry
-        take_frac = abs(float(take_s) - entry) / entry
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"
         margin_needed = self.margin_usdt
         try:
-            self.client.set_isolated(symbol)
-            self.client.set_leverage(symbol, int(self.leverage))
+            ready = getattr(self, "prepared", set())
+            if symbol not in ready:
+                self.client.set_isolated(symbol)
+                self.client.set_leverage(symbol, int(self.leverage))
+            risk = self.client.symbol_risk(symbol) if hasattr(self.client, "symbol_risk") else {}
+            margin = str(risk.get("marginType") or "").lower()
+            leverage = int(float(risk.get("leverage") or 0))
+            if margin != "isolated" or leverage != int(self.leverage):
+                self.last_error = f"{symbol}: isolated margin and {int(self.leverage)}x were not confirmed"
+                return None
             opened_ms = int(time.time() * 1000) - 5_000
             filled = self.client.market_order(symbol, order_side, qty_s)
+            filled = self._fill_or_query(symbol, filled)
             filled_qty = float(filled.get("executedQty") or 0)
             if filled_qty <= 0:
                 self.last_error = f"{symbol}: market order did not fill"
@@ -519,12 +554,9 @@ class LiveBook:
             if float(qty_s) <= 0 or fill_px <= 0:
                 self._flatten_fill(symbol, close_side, qty_s or format(filled_qty, "f"), "fill price missing")
                 return None
-            if side == "LONG":
-                stop_s = _floor_step(fill_px * (1.0 - stop_frac), filters["tick"])
-                take_s = _floor_step(fill_px * (1.0 + take_frac), filters["tick"])
-            else:
-                stop_s = _floor_step(fill_px * (1.0 + stop_frac), filters["tick"])
-                take_s = _floor_step(fill_px * (1.0 - take_frac), filters["tick"])
+            from trend_bot.signal_trade import dollar_exits
+
+            stop_s, take_s = dollar_exits(side, fill_px, float(qty_s), filters["tick"])
             if not fill_still_open(side, fill_px, float(stop_s), float(take_s)):
                 self._flatten_fill(symbol, close_side, qty_s, "fill already through the stop or target")
                 return None
@@ -571,6 +603,68 @@ class LiveBook:
             self.state["open"].append(pos)
             self.save()
         return pos
+
+    def _fill_or_query(self, symbol: str, filled: dict) -> dict:
+        """Use the order result. If the fill is missing, read the order once. Do not send again."""
+        qty = float((filled or {}).get("executedQty") or 0)
+        price = float((filled or {}).get("avgPrice") or 0)
+        if qty > 0 and price > 0:
+            return filled
+        order_id = (filled or {}).get("orderId")
+        reader = getattr(self.client, "query_order", None)
+        if order_id and reader:
+            try:
+                queried = reader(symbol, int(order_id))
+            except Exception:
+                queried = None
+            if isinstance(queried, dict) and float(queried.get("executedQty") or 0) > 0:
+                return queried
+        rows = [row for row in self.client.positions() if row.get("symbol") == symbol]
+        if rows:
+            amt = abs(float(rows[0].get("positionAmt") or 0))
+            entry = float(rows[0].get("entryPrice") or 0)
+            if amt > 0 and entry > 0:
+                return {"executedQty": str(amt), "avgPrice": str(entry), "orderId": order_id}
+        return filled or {}
+
+    def recover_unmanaged(self) -> None:
+        """A restart must not leave an exchange position without a stop."""
+        if not self.client:
+            return
+        self.sync()
+        known = {pos["symbol"] for pos in self.state.get("open") or []}
+        for row in self.client.positions():
+            symbol = str(row.get("symbol") or "")
+            if not symbol or symbol in known:
+                continue
+            amt = float(row.get("positionAmt") or 0)
+            qty = abs(amt)
+            entry = float(row.get("entryPrice") or 0)
+            if qty <= 0 or entry <= 0:
+                continue
+            side = "LONG" if amt > 0 else "SHORT"
+            close_side = "SELL" if side == "LONG" else "BUY"
+            filters = self.client.filters(symbol)
+            from trend_bot.signal_trade import dollar_exits
+
+            stop_s, take_s = dollar_exits(side, entry, qty, filters["tick"])
+            try:
+                self.client.close_protect(symbol, close_side, stop_s, "STOP_MARKET")
+            except Exception as exc:
+                try:
+                    self.client.market_order(symbol, close_side, _floor_step(qty, filters["step"]), reduce_only=True)
+                    self.last_error = f"{symbol}: restart found no stop, position closed ({exc})"
+                except Exception as close_exc:
+                    self.last_error = f"{symbol}: restart stop failed and close failed ({exc}; {close_exc})"
+                continue
+            try:
+                self.client.close_protect(symbol, close_side, take_s, "TAKE_PROFIT_MARKET")
+            except Exception as exc:
+                self.last_error = f"{symbol}: restart target failed, stop remains ({exc})"
+            pos = self._open_record(symbol, side, entry, stop_s, take_s, _floor_step(qty, filters["step"]), self.margin_usdt, abs(entry - float(stop_s)) * qty)
+            with self.lock:
+                self.state["open"].append(pos)
+                self.save()
 
     def _flatten_fill(self, symbol: str, close_side: str, qty_s: str, why: str) -> None:
         try:
