@@ -1152,10 +1152,14 @@ class SignalHistory:
         return spent
 
     def replay(self, symbol: str, now: float, settings: dict | None = None) -> dict:
+        minute = int(now) // BAR_SEC
+        cached = self.replay_cache.get(symbol)
+        walked = self.walk.get(symbol)
+        if cached and walked and cached[0][1] == minute and int(walked.get("last") or 0) == int(cached[0][0]):
+            return cached[1]
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
-        minute = int(now) // BAR_SEC
         cached = self.replay_cache.get(symbol)
         if cached and cached[0] == (stamp, minute):
             return cached[1]
@@ -1358,9 +1362,10 @@ class VolumeSpike:
             hist_closed = closed_bars(self.history.snapshot(symbol), stamp)
             have_history = len(hist_closed) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
             walked = self.history.walk.get(symbol)
-            if have_history and not walked:
-                replay = self.history.replay(symbol, stamp, self.settings)
-            elif walked:
+            cached = self.history.replay_cache.get(symbol)
+            if walked and cached:
+                replay = cached[1]
+            elif have_history:
                 replay = self.history.replay(symbol, stamp, self.settings)
             else:
                 replay = {"ready": False}

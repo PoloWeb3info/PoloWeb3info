@@ -196,6 +196,19 @@ class Engine:
             if trail > 0:
                 self.book.trail_stop(pos["symbol"], trail)
 
+    def _stale_coins(self) -> list[dict]:
+        now = time.time()
+        with self.lock:
+            symbols = [str(row.get("symbol") or "") for row in self.coins]
+        stale = []
+        for symbol in symbols:
+            stamp = float(self.spike.state_at.get(symbol) or 0)
+            age = None if not stamp else round(now - stamp, 3)
+            if age is None or age > 2:
+                stale.append({"symbol": symbol, "age": age})
+        stale.sort(key=lambda row: float(row["age"] or 999), reverse=True)
+        return stale[:8]
+
     def _oldest_state_age(self) -> float | None:
         now = time.time()
         with self.lock:
@@ -629,6 +642,7 @@ class Engine:
             "prepared_coins": len(self.prepared),
             "armed_coins": len(self.trade_armed_coins),
             "oldest_state_age_sec": self._oldest_state_age(),
+            "stale_coins": self._stale_coins(),
             "stream_listener_calls": int(self.spike.feed.listener_calls),
             "stream_listener_errors": int(self.spike.feed.listener_errors),
             "stream_listener_error": self.spike.feed.listener_error,
