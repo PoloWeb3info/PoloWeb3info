@@ -196,12 +196,40 @@ class Engine:
             self.stream_was_down = True
             self._feed_was_connected = False
 
+    def _history_complete(self, symbol: str) -> bool:
+        """History is complete only when the closed candles are continuous up to the running candle."""
+        from trend_bot.volume_spike import BAR_SEC, DAY_MINUTES, closed_bars
+
+        now = time.time()
+        closed = closed_bars(self.spike.history.snapshot(symbol), now)
+        forming, _updated = self.spike.feed.forming_bar(symbol)
+        if len(closed) < int(DAY_MINUTES):
+            return False
+        if forming and int(closed[-1]["time"]) != int(forming["time"]) - BAR_SEC:
+            return False
+        if not forming and int(closed[-1]["time"]) + BAR_SEC < int(now) - 2 * BAR_SEC:
+            return False
+        for prev, cur in zip(closed, closed[1:]):
+            if int(cur["time"]) - int(prev["time"]) != BAR_SEC:
+                return False
+        return True
+
+    def _unarm(self, symbol: str) -> None:
+        with self.trade_lock:
+            self.trade_armed_coins.discard(symbol)
+            self._message_armed.discard(symbol)
+
     def _after_stream_check(self, symbol: str) -> None:
-        """The first message after a connect only arms the coin."""
+        """Arm only after a complete-history evaluation. That evaluation only records."""
         symbol = str(symbol or "").upper()
-        if symbol not in self._pending_first:
+        if not self._history_complete(symbol):
+            self._unarm(symbol)
+            return
+        if symbol not in self._pending_first and symbol in self._message_armed:
             return
         self._pending_first.discard(symbol)
+        event = self.spike.consider_running(symbol)
+        self._mark_existing(symbol, event)
         with self.trade_lock:
             self.trade_armed_coins.add(symbol)
             self._message_armed.add(symbol)
@@ -210,6 +238,10 @@ class Engine:
     def _on_live_signal(self, symbol: str, event: dict) -> None:
         """A stream update completed the rule. Arming happens first, then a later signal may order."""
         self._note_connect_edge()
+        if not self._history_complete(symbol):
+            self._unarm(symbol)
+            self._mark_existing(symbol, event)
+            return
         with self.trade_lock:
             if symbol in self._pending_first or symbol not in self._message_armed:
                 self._mark_existing(symbol, event)
@@ -402,7 +434,12 @@ class Engine:
         now = time.time()
         for row in coins:
             symbol = str(row.get("symbol") or "")
-            if not symbol or symbol in self.trade_armed_coins:
+            if not symbol:
+                continue
+            if not self._history_complete(symbol):
+                self._unarm(symbol)
+                continue
+            if symbol in self.trade_armed_coins:
                 continue
             if not self.spike.history.walk.get(symbol):
                 continue
@@ -470,8 +507,6 @@ class Engine:
         filters = None
         try:
             filters = self.book.client.known_filters(symbol) if self.book.client else None
-            if not filters and self.book.client:
-                filters = self.book.client.filters(symbol)
         except Exception:
             filters = None
         min_reason = ""
