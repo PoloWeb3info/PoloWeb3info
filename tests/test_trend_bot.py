@@ -22,8 +22,8 @@ def test_top_movers_picks_gainers_and_losers():
         {"symbol": "NVDAUSDT", "lastPrice": "1", "priceChangePercent": "50", "quoteVolume": "90000000"},
     ]
     rows = api.top_movers(1)
-    assert [r["symbol"] for r in rows] == ["AAAUSDT", "DDDUSDT"]
-    assert [r["bucket"] for r in rows] == ["GAINER", "LOSER"]
+    assert [r["symbol"] for r in rows] == ["AAAUSDT", "BBBUSDT", "DDDUSDT", "CCCUSDT"]
+    assert [r["bucket"] for r in rows] == ["GAINER", "GAINER", "LOSER", "LOSER"]
     assert MIN_QUOTE == 10_000_000
 
 

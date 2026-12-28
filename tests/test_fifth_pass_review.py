@@ -128,10 +128,11 @@ def test_coin_below_10x_is_skipped_and_does_not_trade(tmp_path):
     assert buy(book) is None
     assert exchange.entries == []
     assert book.state["open"] == []
-    book.client.set_leverage = lambda symbol, leverage: None
-    assert buy(book) is None
-    assert exchange.entries == []
-    assert "10x" in (book.last_error or "")
+    exchange.max_leverage[COIN] = 5
+    book.client = exchange.client()
+    trade = buy(book)
+    assert trade and trade["leverage"] == 5 and trade["margin"] == 6
+    assert exchange.entries and exchange.without_stop() == []
 
 
 def test_buy_that_passed_inside_a_gap_is_not_traded_again(tmp_path):

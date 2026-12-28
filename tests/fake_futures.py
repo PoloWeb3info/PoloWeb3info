@@ -20,6 +20,8 @@ class FakeFutures:
         self.prices = dict(prices)
         self.step, self.tick = step, tick
         self.pos, self.algo, self.orders = {}, {}, {}
+        self.leverage = {}
+        self.max_leverage = {}
         self.calls, self.log, self.faults = {}, [], {}
         self.entries = []
         self.max_open = 0
@@ -84,6 +86,13 @@ class FakeFutures:
         return {"totalWalletBalance": "100", "availableBalance": "100"}
 
     def _ok(self, q):
+        if "leverage" in q and q.get("symbol"):
+            want = int(q["leverage"])
+            cap = int(self.max_leverage.get(q["symbol"], 10))
+            if want > cap:
+                return refuse(-4028, f"Current symbol leverage cannot exceed {cap}x leverage.")
+            self.leverage[q["symbol"]] = want
+            return {"symbol": q["symbol"], "leverage": want, "maxNotionalValue": "60000"}
         return {}
 
     def _none(self, q):
@@ -100,7 +109,7 @@ class FakeFutures:
             mark = self.prices[symbol]
             rows.append({
                 "symbol": symbol, "positionAmt": str(amt), "entryPrice": str(entry), "markPrice": str(mark),
-                "unRealizedProfit": str((mark - entry) * amt), "leverage": "10", "marginType": "isolated",
+                "unRealizedProfit": str((mark - entry) * amt), "leverage": str(self.leverage.get(symbol, 10)), "marginType": "isolated",
                 "notional": str(amt * mark),
             })
         return rows
