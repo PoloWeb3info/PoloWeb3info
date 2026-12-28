@@ -16,6 +16,9 @@ class FakeClient:
     def filters(self, symbol):
         return {"step": "0.001", "tick": "0.01", "min_qty": 0.001, "min_notional": 5}
 
+    def known_filters(self, symbol):
+        return self.filters(symbol)
+
     def set_isolated(self, symbol):
         return None
 

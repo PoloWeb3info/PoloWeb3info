@@ -1232,6 +1232,7 @@ class VolumeSpike:
         self.last_seed_weight = 0
         self.live_events: dict[str, list[dict]] = {}
         self.last_signals_path = data_dir / "volume_spike_last_signals.json"
+        self._signal_lock = threading.Lock()
         self.saved_signals: dict[str, dict] = self._load_last_signals()
         self.state_at: dict[str, float] = {}
         self.check_delays: list[tuple[float, float, str, bool]] = []
@@ -1461,34 +1462,80 @@ class VolumeSpike:
         self._save_last_signal(symbol, event)
         return event
 
-    def _load_last_signals(self) -> dict[str, dict]:
+    def _clean_signal(self, symbol: str, row) -> dict | None:
+        if not isinstance(row, dict) or not row.get("side"):
+            return None
         try:
-            raw = json.loads(self.last_signals_path.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
+            start = int(row.get("start_time") or 0)
+            trigger = float(row.get("trigger_time") or start or 0)
+        except (TypeError, ValueError):
+            print(f"{symbol}: last signal ignored, bad value", flush=True)
+            return None
+        if start <= 0:
+            print(f"{symbol}: last signal ignored, bad value", flush=True)
+            return None
+        cleaned = dict(row)
+        cleaned["start_time"] = start
+        cleaned["trigger_time"] = trigger
+        return cleaned
+
+    def _load_last_signals(self) -> dict[str, dict]:
+        raw = None
+        if self.last_signals_path.exists():
+            try:
+                raw = json.loads(self.last_signals_path.read_text(encoding="utf-8"))
+            except Exception:
+                print("last signal file unreadable", flush=True)
+                raw = {}
+        else:
+            raw = self._signals_from_board()
         if not isinstance(raw, dict):
+            print("last signal file ignored, not an object", flush=True)
             return {}
         out = {}
         for symbol, row in raw.items():
-            if isinstance(row, dict) and row.get("side"):
-                out[str(symbol).upper()] = dict(row)
+            cleaned = self._clean_signal(str(symbol).upper(), row)
+            if cleaned:
+                out[str(symbol).upper()] = cleaned
         return out
+
+    def _signals_from_board(self) -> dict:
+        """The first start has no last-signal file. The signal board still has the last 24h."""
+        path = self.last_signals_path.parent / "signal_board.json"
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        found = {}
+        for symbol, events in dict(raw.get("signals") or {}).items():
+            newest = None
+            for event in events or []:
+                cleaned = self._clean_signal(str(symbol).upper(), event)
+                if not cleaned:
+                    continue
+                if newest is None or cleaned["start_time"] >= newest["start_time"]:
+                    newest = cleaned
+            if newest:
+                found[str(symbol).upper()] = newest
+        return found
 
     def _save_last_signal(self, symbol: str, event: dict) -> None:
         symbol = str(symbol).upper()
-        row = {
-            "side": event.get("side"),
-            "start_time": int(event.get("start_time") or 0),
-            "price": event.get("price"),
-            "trigger_time": event.get("trigger_time") or event.get("start_time"),
-        }
-        previous = self.saved_signals.get(symbol) or {}
-        if int(previous.get("start_time") or 0) > int(row["start_time"] or 0):
+        cleaned = self._clean_signal(symbol, event)
+        if not cleaned:
             return
-        self.saved_signals[symbol] = row
-        tmp = self.last_signals_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.saved_signals), encoding="utf-8")
-        tmp.replace(self.last_signals_path)
+        with self._signal_lock:
+            previous = self.saved_signals.get(symbol) or {}
+            try:
+                newer = int(previous.get("start_time") or 0) > int(cleaned["start_time"])
+            except (TypeError, ValueError):
+                newer = False
+            if newer:
+                return
+            self.saved_signals[symbol] = cleaned
+            tmp = self.last_signals_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.saved_signals), encoding="utf-8")
+            tmp.replace(self.last_signals_path)
 
     def note_closed_signal(self, symbol: str, current: dict | None) -> None:
         """Remember a closed-candle signal so a later same-side pass cannot trade again."""
