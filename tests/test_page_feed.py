@@ -195,6 +195,28 @@ def test_trade_settings_keep_an_unsaved_edit_and_the_field_names():
         assert field in script.split('fetch("/api/trade-settings"')[1].split("});")[0]
 
 
+def test_coin_off_the_list_gets_a_short_live_read(feed):
+    feed.engine.coins = []
+    minute = int(time.time()) // 60 * 60
+    assert feed.tail("AUSDT", "1m", minute)["bars"][-1][0] >= minute
+    symbol, interval, limit = feed.engine.api.calls[-1]
+    assert (symbol, interval) == ("AUSDT", "1m") and limit <= 3
+
+
+def test_boot_opens_the_first_coin_when_the_remembered_one_is_gone(monkeypatch):
+    from trend_bot import app
+
+    def chart(symbol, interval):
+        if symbol == "GONEUSDT":
+            raise RuntimeError("Invalid symbol")
+        return {"symbol": symbol, "interval": interval, "bars": [[1, 1, 1, 1, 1, 1]]}
+
+    monkeypatch.setattr(app, "page", SimpleNamespace(live=dict, first_symbol=lambda: "AUSDT", chart=chart))
+    monkeypatch.setattr(app, "engine", SimpleNamespace(selected=""))
+    assert b'"AUSDT"' in app.boot("4h", "GONEUSDT").body
+    assert b'"BUSDT"' in app.boot("4h", "busdt").body
+
+
 def test_live_answer_carries_the_trade_settings(feed):
     meta = feed.live()["meta"]
     assert (meta["trade_switch"], meta["buy_trades"], meta["sell_trades"], meta["stop_usd"], meta["take_usd"]) == (False, True, False, 0.2, 0.6)

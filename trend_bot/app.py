@@ -272,9 +272,16 @@ def _fast(payload: dict) -> Response:
 def boot(interval: str = "4h", symbol: str = "") -> Response:
     """The first page load in one request: the live state and one coin's chart."""
     live = page.live()
-    symbol = symbol.upper() or page.first_symbol()
-    engine.selected = symbol
-    return _fast({"live": live, "chart": page.chart(symbol, interval)})
+    chart = None
+    if symbol:
+        try:
+            chart = page.chart(symbol.upper(), interval)
+        except Exception:
+            pass  # The remembered coin may be delisted.
+    if not chart or not chart["bars"]:
+        chart = page.chart(page.first_symbol(), interval)
+    engine.selected = chart["symbol"]
+    return _fast({"live": live, "chart": chart})
 
 
 @app.get("/api/live")
