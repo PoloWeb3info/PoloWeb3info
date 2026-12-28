@@ -98,7 +98,14 @@ class Engine:
         self.prepare_thread.start()
 
     def stop(self) -> None:
+        """Stop new entries, then wait for the order already being sent and its stop."""
         self.running = False
+        self.book.shutting_down = True
+        deadline = time.time() + 15
+        while self.book.order_lock.locked() and time.time() < deadline:
+            time.sleep(0.05)
+        if self.order_thread and self.order_thread.is_alive():
+            self.order_thread.join(timeout=max(0.0, deadline - time.time()))
         try:
             self.api.close()
         except Exception:
@@ -366,6 +373,12 @@ class Engine:
             self.last_error = str(exc)
         opened = self.book.snapshot().get("open") or []
         held = next((pos for pos in opened if pos.get("symbol") == symbol), None)
+        with self.lock:
+            listed = any(str(item.get("symbol") or "") == symbol for item in self.coins)
+        if not listed and not held:
+            self.orders.remember(signal_id)
+            self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "side": side, "status": "skipped", "reason": "coin left the list", "price": event.get("price")})
+            return
         slots = max(0, int(self.book.max_open) - len(opened))
         if held and held.get("side") != side:
             slots += 1

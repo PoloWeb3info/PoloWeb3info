@@ -25,6 +25,41 @@ def _bars(count, start, quote, price):
     return rows
 
 
+def test_recent_signal_coin_stays_on_the_watch_list(tmp_path):
+    from trend_bot.volume_spike import VolumeSpike
+
+    spike = VolumeSpike(tmp_path, type("Api", (), {"klines": lambda *args, **kwargs: []})())
+    now = time.time()
+    spike.history.walk["OLDUSDT"] = {"events": [{"side": "LONG", "start_time": int(now) - 3600, "price": 1.0}]}
+    spike.live_events["GONEUSDT"] = [{"side": "SHORT", "start_time": int(now) - 7200, "price": 2.0}]
+    spike.history.walk["EXPIREDUSDT"] = {"events": [{"side": "LONG", "start_time": int(now) - 90000, "price": 3.0}]}
+    watched = spike.recent_signal_symbols(now)
+    assert "OLDUSDT" in watched
+    assert "GONEUSDT" in watched
+    assert "EXPIREDUSDT" not in watched
+    spike.stop()
+
+
+def test_off_list_coin_does_not_open_a_trade(tmp_path):
+    from trend_bot.engine import Engine
+
+    engine = Engine(tmp_path)
+    engine.coins = [{"symbol": "BTCUSDT", "price": 100.0, "quote_volume": 50_000_000}]
+    engine.switch_path.write_text('{"enabled": true}')
+    engine.sides_path.write_text('{"buy": true, "sell": false}')
+    engine.spike.feed.connected = True
+    engine.spike.feed.last_beat_at = time.time()
+    engine.spike.started_at = time.time() - 30
+    engine._maybe_order(
+        "OLDUSDT",
+        {"side": "LONG", "start_time": int(time.time()), "price": 1.0, "trigger_time": time.time()},
+        {"symbol": "OLDUSDT", "price": 1.0, "quote_volume": 0},
+        time.time(),
+    )
+    assert engine.book.snapshot().get("open") == []
+    engine.spike.stop()
+
+
 def test_quiet_coin_is_not_a_disconnect_when_the_socket_is_alive(tmp_path):
     from trend_bot.volume_spike import VolumeSpike
 
@@ -165,7 +200,7 @@ class FakeExchange:
     def account(self):
         return {"totalWalletBalance": 100, "availableBalance": 100}
 
-    def market_order(self, symbol, side, qty, reduce_only=False):
+    def market_order(self, symbol, side, qty, reduce_only=False, client_order_id=None):
         if self.fail_entry and not reduce_only:
             raise RuntimeError("429 rate limit")
         self.orders.append((side, qty, reduce_only))
@@ -240,7 +275,7 @@ def test_daily_loss_limit_stays_off(tmp_path):
 def test_ack_without_a_fill_is_queried_and_not_sent_again(tmp_path):
     client = FakeExchange()
 
-    def ack(symbol, side, qty, reduce_only=False):
+    def ack(symbol, side, qty, reduce_only=False, client_order_id=None):
         client.orders.append((side, qty, reduce_only))
         if reduce_only:
             client.amt = 0.0

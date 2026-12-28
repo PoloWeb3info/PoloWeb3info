@@ -34,7 +34,7 @@ class ProtectClient:
     def account(self):
         return {"totalWalletBalance": 100, "availableBalance": 100}
 
-    def market_order(self, symbol, side, qty, reduce_only=False):
+    def market_order(self, symbol, side, qty, reduce_only=False, client_order_id=None):
         if reduce_only:
             if self.reject_close:
                 raise RuntimeError("close rejected")

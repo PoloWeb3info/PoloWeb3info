@@ -4,18 +4,22 @@ from __future__ import annotations
 
 MIN_QUOTE = 10_000_000
 HARD_NOTIONAL = 30.0
+# Leave room so a normal worse fill still lands near $30.
+ORDER_NOTIONAL = 29.70
+# A real sizing error, not ordinary slippage.
+FILL_HARD_NOTIONAL = 31.50
 
 
 def size_quantity(price: float, step: float, min_qty: float, min_notional: float) -> float:
-    """Hard $30 cap. Skip when the exchange minimum is above the cap."""
+    """Size a little under $30. Skip when the exchange minimum is above the $30 cap."""
     if price <= 0 or step <= 0:
         return 0.0
     if min_notional > HARD_NOTIONAL or min_qty * price > HARD_NOTIONAL:
         return 0.0
-    raw = HARD_NOTIONAL / price
+    raw = ORDER_NOTIONAL / price
     steps = int(raw / step + 1e-9)
     qty = round(steps * step, 12)
-    if qty * price > HARD_NOTIONAL:
+    if qty * price > ORDER_NOTIONAL:
         qty -= step
     if qty < min_qty or qty * price < min_notional or qty <= 0:
         return 0.0
