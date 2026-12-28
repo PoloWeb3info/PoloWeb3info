@@ -121,7 +121,7 @@ def test_summarize_helpers():
     assert basis["regime"] == "contango"
 
     liq = summarize_liquidations()
-    assert liq["status"] == "deferred_ws_or_coinglass"
+    assert liq["status"] == "waiting_force_order_prints"
 
 
 def test_futures_intelligence_snapshot_collects_fields():

@@ -11,6 +11,7 @@ from trend_bot.binance import BinancePublic
 from trend_bot.keys import KeyStore
 from trend_bot.live import LiveBook
 from trend_bot.orders import MIN_QUOTE
+from trend_bot.volume_spike import DISPLAY_ONLY, SETTINGS, VolumeSpike, _analysis, chart_limit, chart_marks, expected_weight, history_marks
 
 MOVERS_PER_SIDE = 50
 
@@ -34,6 +35,7 @@ class Engine:
         self._sync_at = 0.0
         self._marks_at = 0.0
         self._chart_cache: dict[tuple[str, str], dict] = {}
+        self.spike = VolumeSpike(data_dir, self.api)
         self._connect_saved_keys()
 
     def _connect_saved_keys(self) -> None:
@@ -73,17 +75,43 @@ class Engine:
         except Exception:
             pass
         self.book.disconnect()
+        self.spike.stop()
 
     def _loop(self) -> None:
         while self.running:
             try:
                 self.scan()
+                self._run_signal()
             except Exception as exc:
                 self.last_error = str(exc)
             time.sleep(self.scan_sec)
 
+    def _run_signal(self) -> None:
+        """One new volume-spike signal may call the entry point. Scan itself does not."""
+        with self.lock:
+            coins = list(self.coins)
+        opened = {p["symbol"] for p in self.book.snapshot().get("open") or []}
+        free = max(0, int(self.book.max_open) - len(opened))
+        self.spike.step(coins, opened, free, self.open_from_signal)
+        self._manage_holds()
+
+    def _manage_holds(self) -> None:
+        hold = int(SETTINGS.get("max_hold_sec") or 0)
+        trail = float(SETTINGS.get("trail_pct") or 0)
+        if hold <= 0 and trail <= 0:
+            return
+        if not self.book.ready():
+            return
+        now = time.time()
+        for pos in list(self.book.snapshot().get("open") or []):
+            if hold > 0 and now - float(pos.get("opened_at") or now) >= hold:
+                self.book.close_symbol(pos["symbol"], "MAX_HOLD")
+                continue
+            if trail > 0:
+                self.book.trail_stop(pos["symbol"], trail)
+
     def open_from_signal(self, coin: str, side: str, entry: float, stop: float, take: float) -> dict | None:
-        """One entry point for a later signal. Nothing in the live loop calls this."""
+        """One entry point. The volume-spike runner calls this once per new signal."""
         volume = 0.0
         symbol = str(coin or "").upper()
         with self.lock:
@@ -138,12 +166,17 @@ class Engine:
         uni = self._with_open_pairs(self.api.top_movers(MOVERS_PER_SIDE, min_quote_volume=MIN_QUOTE))
         coins = []
         for row in uni:
+            symbol = str(row.get("symbol") or "")
+            reading = self.spike.reading(symbol)
             coins.append({
-                "symbol": str(row.get("symbol") or ""),
+                "symbol": symbol,
                 "price": float(row.get("price") or 0),
                 "change_pct": row.get("change_pct"),
                 "quote_volume": float(row.get("quote_volume") or 0),
                 "bucket": str(row.get("bucket") or ""),
+                "volume_multiple": reading.get("volume_multiple"),
+                "window_move": reading.get("move"),
+                "signal": reading.get("signal") or "",
             })
         self.api_ok = True
         if not self.last_error.startswith("Exchange position"):
@@ -175,6 +208,75 @@ class Engine:
             self._sync_book(force=True)
         self._marks_at = time.time()
 
+    def _price_tick(self, symbol: str) -> str:
+        try:
+            known = self.book.client.known_filters(symbol)
+        except Exception:
+            known = None
+        if not known:
+            return ""
+        return str(known.get("tick") or "")
+
+    def _priced_reading(self, symbol: str, reading: dict) -> dict:
+        if not reading or not reading.get("signal"):
+            return reading
+        priced = dict(reading)
+        priced["note"] = _analysis(
+            priced.get("signal") or "",
+            int(priced.get("start_time") or 0),
+            float(priced.get("start_price") or 0),
+            priced.get("change"),
+            priced.get("volume_multiple"),
+            priced.get("day_change"),
+            self._price_tick(symbol),
+        )
+        return priced
+
+    def _signal_marks(self, symbol: str, chart_bars: list[dict], interval: str) -> list[dict]:
+        from trend_bot.volume_spike import INTERVAL_SEC, _mark
+
+        span = INTERVAL_SEC.get(interval) or 60
+        marks = []
+        for event in self.spike.events.get(symbol) or []:
+            marks.append(_mark(chart_bars, span, int(event.get("start_time") or 0), event.get("side") or "", "start"))
+            if event.get("status") == "ended" and event.get("end_time"):
+                marks.append(_mark(chart_bars, span, int(event["end_time"]), event.get("side") or "", "end"))
+        return [mark for mark in marks if mark]
+
+    def _chart_reading(self, symbol: str, replay: dict | None = None) -> dict:
+        from trend_bot.volume_spike import closed_bars, reading_from_replay
+
+        if replay and replay.get("ready"):
+            bars = self.spike.feed.snapshot(symbol)
+            closed = closed_bars(bars, time.time())
+            late = (not closed) or time.time() >= int(closed[-1]["time"]) + 120
+            price = 0.0
+            with self.lock:
+                row = next((item for item in self.coins if item.get("symbol") == symbol), None)
+            if row:
+                price = float(row.get("price") or 0)
+            reading = reading_from_replay(replay, price, late)
+        else:
+            reading = self.spike.reading(symbol)
+        return self._priced_reading(symbol, reading)
+
+    def _chart_signal(self, symbol: str, replay: dict | None = None) -> str:
+        reading = self._chart_reading(symbol, replay)
+        if reading.get("reason") == "waiting" or not reading.get("ready"):
+            return ""
+        return str(reading.get("signal") or "")
+
+    def _chart_analysis(self, symbol: str, replay: dict | None = None) -> str:
+        parts = []
+        reading = self._chart_reading(symbol, replay)
+        if reading.get("reason") == "waiting":
+            parts.append("waiting for data")
+        elif reading.get("note"):
+            parts.append(str(reading.get("note")))
+        elif not reading.get("ready"):
+            parts.append("waiting for data")
+        return " · ".join(parts)
+
     def chart(self, symbol: str, interval: str = "4h") -> dict:
         allowed = {"1m", "5m", "15m", "1h", "2h", "4h"}
         interval = interval if interval in allowed else "4h"
@@ -188,7 +290,14 @@ class Engine:
             raise
 
     def _chart_live(self, symbol: str, interval: str) -> dict:
-        bars = self.api.klines(symbol, interval, 250, max_age=2)
+        # Cache until the candle closes. klines() already drops a closed cached bar.
+        # The 1m chart uses the selected coin's cached 48h history when that history is ready.
+        replay = self.spike.chart_history(symbol)
+        hist = self.spike.history.snapshot(symbol) if interval == "1m" else []
+        if interval == "1m" and len(hist) >= chart_limit("1m"):
+            bars = hist[-chart_limit("1m") :]
+        else:
+            bars = self.api.klines(symbol, interval, chart_limit(interval), max_age=120)
         live_px = 0.0
         with self.lock:
             row = next((item for item in self.coins if item.get("symbol") == symbol), None)
@@ -200,6 +309,7 @@ class Engine:
             except Exception:
                 live_px = 0.0
         pos = next((p for p in self.book.snapshot()["open"] if p["symbol"] == symbol), None)
+        marks = history_marks(replay, bars, interval) if replay.get("ready") else []
         payload = {
             "symbol": symbol,
             "interval": interval,
@@ -207,6 +317,12 @@ class Engine:
             "position": pos,
             "price": live_px or (float(bars[-1]["close"]) if bars else 0.0),
             "live": True,
+            "marks": marks,
+            "signals": replay.get("signals") or [],
+            "history_ready": bool(replay.get("ready")),
+            "analysis": self._chart_analysis(symbol, replay),
+            "price_tick": self._price_tick(symbol),
+            "signal": self._chart_signal(symbol, replay),
         }
         self._chart_cache[(symbol, interval)] = payload
         return payload
@@ -225,6 +341,17 @@ class Engine:
             selected = self.selected
             last_scan = self.last_scan_at
             err = self.last_error or self.book.last_error
+        for row in coins:
+            symbol = str(row.get("symbol") or "")
+            reading = self._priced_reading(symbol, self.spike.reading(symbol))
+            row["volume_multiple"] = reading.get("volume_multiple")
+            row["window_move"] = reading.get("move")
+            row["signal"] = reading.get("signal") or ""
+            row["spike"] = reading
+        coins.sort(key=lambda row: (
+            0 if row.get("signal") else 1,
+            -float(row.get("quote_volume") or 0),
+        ))
         keys = self.keys.public()
         return {
             "ok": True,
@@ -247,5 +374,15 @@ class Engine:
             "error": pause_message() or err,
             "binance_pause": pause_message(),
             "coins": coins,
+            "signal_enabled": bool(SETTINGS.get("enabled")) and not DISPLAY_ONLY,
+            "signal_display_only": DISPLAY_ONLY,
+            "signal_window_minutes": int(SETTINGS.get("window_minutes") or 15),
+            "signal_weight": expected_weight(len(coins) or 100),
+            "signal_seeded": self.spike.seeded_count(),
+            "signal_seed_done": self.spike.seed_done([str(row.get("symbol") or "") for row in coins]),
+            "signal_stream_updates": int(self.spike.feed.stream_updates),
+            "signal_fallback_updates": int(self.spike.feed.fallback_updates),
+            "signal_close_seen": self.spike.feed.close_report(),
+            "used_weight_1m": int(getattr(self.api, "used_weight_1m", 0) or 0),
             **snap,
         }

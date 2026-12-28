@@ -125,7 +125,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .coin-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: #2a3a5c transparent; scrollbar-width: thin; }
 .coin {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 66px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 4px 8px;
   align-items: center;
   width: 100%;
@@ -145,8 +145,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .coin .pair span { overflow: hidden; text-overflow: ellipsis; }
 .coin .pair img { width: 20px; height: 20px; }
 .coin-price, .coin-pct { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
-.coin-tags { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-left: 28px; color: var(--muted); font-size: 11px; }
-.coin-tags span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coin-tags { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr; gap: 8px; padding-left: 28px; color: var(--muted); font-size: 11px; }
+.coin-tags span { overflow: hidden; white-space: normal; }
 .coin-four.ready, .coin-two.ready { color: #7dd3fc; }
 .coin-four.failed, .coin-four.unissued { color: var(--amber); }
 .coin-empty { margin: 0; padding: 20px 14px; color: var(--muted); font-size: 13px; }
@@ -186,6 +186,14 @@ tr:hover { background: #18233a; }
 }
 .chart-head .pair { font-size: 16px; }
 .chart-card { overflow: hidden; }
+.signal-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: #e8eefc;
+  font-size: 13px;
+  line-height: 1.4;
+}
 .chart-verdict {
   margin: 0;
   padding: 8px 12px 6px;
@@ -204,6 +212,31 @@ tr:hover { background: #18233a; }
 }
 .chart-stage #chart { min-width: 0; width: 100%; }
 .chart-plot { position: relative; min-width: 0; width: 100%; }
+.signal-levels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+.signal-level {
+  position: absolute;
+  width: 22px;
+  height: 0;
+  border-top: 2px solid currentColor;
+}
+.signal-level.long { color: #3dd68c; }
+.signal-level.short { color: #ff6b7a; }
+.signal-price {
+  position: absolute;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(8, 14, 26, 0.92);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.signal-price.long { color: #3dd68c; }
+.signal-price.short { color: #ff6b7a; }
 .zone-bands {
   position: absolute;
   inset: 0;
@@ -350,6 +383,10 @@ tr:hover { background: #18233a; }
 .chart-plan .pass { color: #3dd68c; font-weight: 800; }
 .chart-plan .fail { color: #ff6b7a; font-weight: 800; }
 .chart-plan .wait { color: #f0c14b; font-weight: 800; }
+.signal-list { margin: 0 12px 8px; display: flex; flex-direction: column; gap: 4px; color: #c9d4ee; font-size: 12px; }
+.signal-list button { text-align: left; background: #0d1526; color: #e8eefc; border: 1px solid #243049; border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+.signal-list .long { color: #3dd68c; }
+.signal-list .short { color: #ff6b7a; }
 .chart-head { padding: 10px 12px 8px; display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
 #chartSig { font-size: 13px; }
 .chart-tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }

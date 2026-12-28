@@ -123,13 +123,14 @@ def test_live_loop_never_names_the_entry_point():
     engine = (root / "engine.py").read_text()
     app = (root / "app.py").read_text()
     scan = engine.split("def scan(")[1].split("def chart(")[0]
-    loop = engine.split("def _loop(")[1].split("def open_from_signal(")[0]
     assert "open_from_signal" not in scan
     assert "open_signal" not in scan
-    assert "open_from_signal" not in loop
     assert "open_from_signal" not in app
     assert "open_signal" not in app
     assert "def open_from_signal" in engine
+    assert "self.spike.step" in engine
+    from trend_bot.volume_spike import SETTINGS
+    assert SETTINGS["enabled"] is False
 
 
 def test_engine_entry_point_uses_the_coin_volume(tmp_path):

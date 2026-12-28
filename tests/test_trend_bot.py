@@ -132,10 +132,23 @@ def test_dashboard_has_no_analysis_boxes():
 
     page = Path("trend_bot/static/index.html").read_text()
     script = Path("trend_bot/static/app.js").read_text()
-    assert "app.js?v=114" in page
+    assert "app.js?v=126" in page
+    assert "signal-price" in Path("trend_bot/static/app.css").read_text()
+    assert "fitContent" in script
+    assert "signalLevels" in page
+    assert "signalNote" in page
+    assert "signalList" in page
+    assert "setMarkers" in script
+    assert "addHistogramSeries" in script
+    assert "waiting for data" in script
     assert 't.r_multiple == null' in Path("trend_bot/static/app.js").read_text()
-    for banned in ("chartVerdict", "chartPlan", "patternLine", "pendingPanel", "WAIT", "inside-bar", "4H signal", "2H trading", "signal"):
+    for banned in ("chartVerdict", "chartPlan", "patternLine", "pendingPanel", "WAIT", "inside-bar", "4H signal", "2H trading"):
         assert banned not in page
         assert banned not in script
+    assert "volume multiple" in page
+    assert "createPriceLine" not in script
+    assert "drawSignalLevels" in script
+    assert "circle" not in script
+    assert "drawPositionLines" not in script
     assert 'id="chart"' in page
     assert "restoreChartView" in script

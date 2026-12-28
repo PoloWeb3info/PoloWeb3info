@@ -72,7 +72,7 @@ class BinancePublic:
     def __init__(self, timeout: float = 12.0) -> None:
         self._client = httpx.Client(timeout=timeout, headers={"User-Agent": "trend-bot/1.0"})
         self._crypto: set[str] | None = None
-        self._kline_cache: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
+        self._kline_cache: dict[tuple, tuple[float, list[dict]]] = {}
         self._ticker_cache: tuple[float, list] | None = None
         self._cache_lock = threading.Lock()
         self._weight_lock = threading.Lock()
@@ -187,11 +187,11 @@ class BinancePublic:
             row["bucket"] = "UNKNOWN"
         return gainers + losers + flat + missing
 
-    def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None, tries: int = 4) -> list[dict]:
+    def klines(self, symbol: str, interval: str, limit: int = 250, max_age: float | None = None, tries: int = 4, end_time: int | None = None) -> list[dict]:
         ttl = 0.8 if interval == "15m" else 15.0
         if max_age is not None:
             ttl = max_age
-        key = (symbol, interval, limit)
+        key = (symbol, interval, limit, int(end_time or 0))
         now = time.time()
         with self._cache_lock:
             hit = self._kline_cache.get(key)
@@ -199,13 +199,19 @@ class BinancePublic:
                 bars = hit[1]
                 step = INTERVAL_SEC.get(interval)
                 # After the cached candle's close, do not serve it. The next read must fetch the closed bar.
+                # A page that ends in the past does not grow a new candle.
+                if end_time:
+                    return bars
                 if bars and step and bars[-1]["time"] + step <= now:
                     pass
                 elif not step or not bars or bars[-1]["time"] + step > now:
                     return bars
+        params = {"symbol": symbol, "interval": interval, "limit": limit}
+        if end_time:
+            params["endTime"] = int(end_time)
         raw = self._get(
             "/fapi/v1/klines",
-            {"symbol": symbol, "interval": interval, "limit": limit},
+            params,
             tries,
         )
         bars = []

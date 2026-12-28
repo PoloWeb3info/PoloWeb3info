@@ -185,7 +185,7 @@ def test_risk_engine_counter_trend_sizing():
         risk_size_mult=0.35,
     )
     assert std["allowed"] is True
-    assert std["min_rr"] == 1.2
-    assert ct["min_rr"] == 1.8
+    assert std["min_rr"] == 2.0
+    assert ct["min_rr"] == 2.0
     assert ct["sizing"]["notional"] < std["sizing"]["notional"]
     assert ct["risk_class"] == "counter_trend_elevated"

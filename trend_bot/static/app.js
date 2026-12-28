@@ -3,7 +3,8 @@ let token = localStorage.getItem("tb_token") || "";
 let selected = "BTCUSDT";
 let picked = false;
 let coinQuery = "";
-let chart, candleSeries, priceLines = [];
+let chart, candleSeries, volumeSeries, priceLines = [];
+let chartMarks = [];
 let viewLocked = false;
 let savedLogical = null;
 let savedPrice = null;
@@ -77,6 +78,30 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+function dhakaTime(stamp) {
+  const value = Number(stamp || 0);
+  if (!value) return "";
+  return new Date(value * 1000).toLocaleTimeString("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" });
+}
+
+function pctText(value) {
+  const moveValue = Number(value || 0) * 100;
+  return (moveValue > 0 ? "+" : "") + moveValue.toFixed(2) + "%";
+}
+
+function windowText(label, reading) {
+  if (!reading || !reading.ready) return (reading && reading.reason === "waiting" ? "waiting for data" : "ইতিহাস লোড হচ্ছে");
+  if (reading.note) return reading.note;
+  if (!reading.signal) return "সিগন্যাল নেই";
+  const multiple = Number(reading.volume_multiple).toFixed(2) + "x";
+  const when = reading.start_time ? dhakaTime(reading.start_time) : "";
+  return "24h change " + pctText(reading.day_change) + " · " + reading.signal + " · " + label + " " + multiple + " · " + px(reading.start_price) + " · " + when + " · " + pctText(reading.change);
+}
+
+function ruleText(coin) {
+  return windowText("15m", (coin && coin.spike) || {});
+}
+
 function changeClass(pct) {
   if (pct > 0) return "long";
   if (pct < 0) return "short";
@@ -88,13 +113,27 @@ function pairHtml(symbol) {
   return `<span class="pair"><img alt="" src="/api/logo/${encodeURIComponent(sym)}" /><span>${sym}</span></span>`;
 }
 
-function priceFormat(bars) {
+function tickPrecision(tick, bars) {
+  const text = String(tick || "").trim();
+  if (text) {
+    if (!text.includes(".")) return 0;
+    return text.split(".")[1].replace(/0+$/, "").length;
+  }
   const pxNow = Number((bars[bars.length - 1] || {}).close || 0);
-  let precision = 2;
-  if (pxNow > 0 && pxNow < 0.01) precision = 6;
-  else if (pxNow > 0 && pxNow < 1) precision = 5;
-  else if (pxNow > 0 && pxNow < 100) precision = 4;
-  return { type: "price", precision, minMove: Number((10 ** -precision).toFixed(precision)) };
+  if (pxNow > 0 && pxNow < 0.01) return 6;
+  if (pxNow > 0 && pxNow < 1) return 5;
+  if (pxNow > 0 && pxNow < 100) return 4;
+  return 2;
+}
+
+function priceFormat(bars, tick) {
+  const precision = tickPrecision(tick, bars);
+  const minMove = precision > 0 ? Number((10 ** -precision).toFixed(precision)) : 1;
+  return { type: "price", precision, minMove };
+}
+
+function formatTick(price, tick, bars) {
+  return Number(price || 0).toFixed(tickPrecision(tick, bars || []));
 }
 
 function sizeChart() {
@@ -128,9 +167,17 @@ function ensureChart() {
     priceLineVisible: false,
     lastValueVisible: false,
   });
-  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 }, minimumWidth: 64 });
+  volumeSeries = chart.addHistogramSeries({
+    priceFormat: { type: "volume" },
+    priceScaleId: "volume",
+    lastValueVisible: false,
+    priceLineVisible: false,
+  });
+  chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
+  chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.12, bottom: 0.26 }, minimumWidth: 64 });
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (viewLocked && !applyingView) rememberChartView();
+    drawSignalLevels();
   });
   lockChartView(box);
 }
@@ -168,6 +215,47 @@ function unlockChartView() {
   if (candleSeries) candleSeries.priceScale().applyOptions({ autoScale: true });
 }
 
+function dhakaStamp(ts) {
+  if (!ts) return "—";
+  return new Date(Number(ts) * 1000).toLocaleString("en-GB", {
+    timeZone: "Asia/Dhaka", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
+function renderSignalList(data) {
+  const box = $("signalList");
+  if (!box) return;
+  if (!data || !data.history_ready) {
+    box.textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
+    return;
+  }
+  const rows = data.signals || [];
+  if (!rows.length) {
+    box.textContent = "গত ২৪ ঘণ্টায় এই কয়েনে কোনো সিগন্যাল নেই";
+    return;
+  }
+  box.innerHTML = rows.map((row, index) => {
+    const side = row.side === "SHORT" ? "SHORT" : "LONG";
+    const klass = side === "LONG" ? "long" : "short";
+    const flip = row.flip ? " · উল্টো" : "";
+    return `<button type="button" data-signal="${index}"><span class="${klass}">${side}</span>${flip} · ${dhakaStamp(row.start_time)} · দাম ${px(row.price)} · 24h ${pctText(row.day_change)} · 15m ${Number(row.volume_multiple || 0).toFixed(2)}x</button>`;
+  }).join("");
+  box.querySelectorAll("button").forEach((button) => {
+    button.onclick = () => focusSignal(rows[Number(button.dataset.signal)]);
+  });
+}
+
+function focusSignal(row) {
+  if (!chart || !row) return;
+  const span = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 }[timeframe] || 60;
+  const start = Number(row.start_time || 0);
+  const end = Number(row.start_time || 0);
+  const pad = Math.max(span * 8, 60 * 20);
+  viewLocked = true;
+  chart.timeScale().setVisibleRange({ from: start - pad, to: Math.max(end, start) + pad });
+  rememberChartView();
+}
+
 function lockChartView(box) {
   if (!box || box.dataset.viewLock === "on") return;
   box.dataset.viewLock = "on";
@@ -183,31 +271,42 @@ function lockChartView(box) {
   box.addEventListener("touchend", () => { if (viewLocked) rememberChartView(); });
 }
 
+function drawSignalLevels() {
+  const layer = $("signalLevels");
+  if (!layer) return;
+  layer.innerHTML = "";
+  if (!chart || !candleSeries) return;
+  chartMarks.forEach((mark) => {
+    const x = chart.timeScale().timeToCoordinate(mark.time);
+    const y = candleSeries.priceToCoordinate(Number(mark.price));
+    if (x == null || y == null || mark.price == null) return;
+    const side = mark.shape === "arrowUp" ? "long" : "short";
+    const tick = document.createElement("div");
+    tick.className = "signal-level " + side;
+    tick.style.left = Math.round(x - 11) + "px";
+    tick.style.top = Math.round(y) + "px";
+    layer.appendChild(tick);
+    if (mark.text) {
+      const label = document.createElement("div");
+      label.className = "signal-price " + side;
+      label.textContent = mark.text;
+      layer.appendChild(label);
+      const width = label.offsetWidth || 52;
+      const plot = layer.clientWidth || 320;
+      let left = Math.round(x + 8);
+      if (left + width > plot - 68) left = Math.round(x - width - 8);
+      if (left < 2) left = 2;
+      label.style.left = left + "px";
+      label.style.top = Math.round(side === "long" ? y + 8 : y - 18) + "px";
+    }
+  });
+}
+
 function clearPriceLines() {
   priceLines.forEach((line) => {
     try { candleSeries.removePriceLine(line); } catch (err) {}
   });
   priceLines = [];
-}
-
-function addPriceLine(price, color, title) {
-  if (!price || price <= 0 || !candleSeries) return;
-  priceLines.push(candleSeries.createPriceLine({
-    price,
-    color,
-    lineWidth: 2,
-    lineStyle: 0,
-    axisLabelVisible: true,
-    title,
-  }));
-}
-
-function drawPositionLines(pos) {
-  clearPriceLines();
-  if (!pos) return;
-  addPriceLine(Number(pos.entry), "#c9d4ee", "Entry");
-  addPriceLine(Number(pos.stop), "#ff6b7a", "Stop");
-  addPriceLine(Number(pos.take), "#3dd68c", "Target");
 }
 
 async function loadChart(symbol, fit) {
@@ -228,6 +327,11 @@ async function loadChart(symbol, fit) {
   const switched = chartFitted !== viewKey;
   if (switched) {
     candleSeries.setData([]);
+    if (volumeSeries) volumeSeries.setData([]);
+    candleSeries.setMarkers([]);
+    chartMarks = [];
+    drawSignalLevels();
+    if ($("signalList")) $("signalList").textContent = "২৪ ঘণ্টার ইতিহাস লোড হচ্ছে";
     clearPriceLines();
     unlockChartView();
     $("chartSig").textContent = "Loading · " + viewTf;
@@ -243,26 +347,43 @@ async function loadChart(symbol, fit) {
     const bars = (data.bars || []).map((b) => ({
       time: b.time, open: b.open, high: b.high, low: b.low, close: b.close,
     }));
-    candleSeries.applyOptions({ priceFormat: priceFormat(bars) });
+    candleSeries.applyOptions({ priceFormat: priceFormat(bars, data.price_tick) });
     candleSeries.setData(bars);
+    if (volumeSeries) {
+      volumeSeries.setData((data.bars || []).map((b) => ({
+        time: b.time,
+        value: Number(b.quote_volume || b.volume || 0),
+        color: Number(b.close) >= Number(b.open) ? "rgba(61,214,140,0.45)" : "rgba(255,107,122,0.45)",
+      })));
+    }
+    chartMarks = (data.marks || []).map((mark) => ({
+      time: mark.time,
+      position: mark.position,
+      color: mark.color,
+      shape: mark.shape,
+      price: mark.price,
+      text: mark.price == null ? "" : formatTick(mark.price, data.price_tick, bars),
+    }));
+    candleSeries.setMarkers(chartMarks.map((mark) => ({
+      time: mark.time, position: mark.position, color: mark.color, shape: mark.shape, text: "", size: 2,
+    })));
+    drawSignalLevels();
+    renderSignalList(data);
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const pos = data.position;
-    $("chartSig").textContent = pos ? (pos.side + " open · " + viewTf) : (viewTf + " · live");
-    $("chartSig").className = pos ? sideClass(pos.side) : "muted";
-    drawPositionLines(pos);
+    const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};
+    $("chartSig").textContent = data.signal || (data.history_ready ? "no signal" : "waiting for data");
+    $("chartSig").className = sideClass(data.signal);
+    $("signalNote").textContent = data.analysis || "সিগন্যাল নেই";
+    clearPriceLines();
     sizeChart();
     if (viewLocked) restoreChartView();
+    drawSignalLevels();
     if ((fit || switched) && !viewLocked) {
-      const scale = chart.timeScale();
-      const narrow = window.innerWidth < 760;
-      const shown = narrow ? 36 : 64;
-      if (bars.length > shown) {
-        scale.setVisibleLogicalRange({ from: bars.length - shown, to: bars.length + (narrow ? 13 : 8) });
-      } else {
-        scale.fitContent();
-      }
+      chart.timeScale().fitContent();
       chartFitted = viewKey;
     }
+    drawSignalLevels();
   } catch (err) {
     $("chartSig").textContent = "Chart read failed";
   } finally {
@@ -289,7 +410,9 @@ function render(state) {
   $("avgR").textContent = String(st.avg_r || 0);
   $("sizeRule").textContent = "$" + (state.margin_usdt || 3) + " · " + (state.leverage || 10) + "x · max " + (state.max_open || 8);
   const keys = state.keys || {};
-  $("modeLine").textContent = state.live_orders ? "Live orders on · no automatic entries" : "Waiting for API keys";
+  $("modeLine").textContent = state.live_orders
+    ? (state.signal_display_only ? "Signals on · orders from this signal off" : (state.signal_enabled ? "Live orders on · volume spike on" : "Live orders on · volume spike off"))
+    : "Waiting for API keys";
   $("modeLine").classList.toggle("paused", !state.live_orders);
   $("keysStatus").textContent = keys.configured
     ? `Keys saved · ${keys.api_key_masked || "••••"} · wallet ${money(state.equity)}`
@@ -394,7 +517,11 @@ function coinMatches(coin) {
 function renderCoins(state) {
   const held = {};
   (state.open || []).forEach((p) => { held[p.symbol] = p; });
-  const coins = (state.coins || []).filter(coinMatches);
+  const coins = (state.coins || []).filter(coinMatches).slice().sort((a, b) => {
+    const aSig = ((a.spike || {}).signal) ? 0 : 1;
+    const bSig = ((b.spike || {}).signal) ? 0 : 1;
+    return aSig - bSig;
+  });
   $("countAll").textContent = String((state.coins || []).length);
   $("countLive").textContent = String((state.open || []).length);
   document.querySelectorAll("#sigTabs .sig-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.filter === coinFilter));
@@ -408,16 +535,15 @@ function renderCoins(state) {
   }
   coins.forEach((coin, i) => {
     const el = list.children[i];
-    const missingChange = coin.change_pct == null || coin.change_pct === "";
-    const pct = missingChange ? 0 : Number(coin.change_pct);
     el.querySelector(".coin-price").textContent = px(coin.price);
+    const windows = coin.windows || {};
+    const side = ((coin.spike || {}).signal) || "";
     const pctEl = el.querySelector(".coin-pct");
-    pctEl.className = "coin-pct " + (missingChange ? "" : changeClass(pct));
-    pctEl.textContent = missingChange ? "—" : (pct > 0 ? "+" : "") + pct.toFixed(2) + "%";
+    pctEl.className = "coin-pct " + sideClass(side);
+    pctEl.textContent = side || "no signal";
     const tag = el.querySelector(".coin-four");
-    const open = held[coin.symbol];
-    tag.className = "coin-four " + (open ? sideClass(open.side) : "");
-    tag.textContent = open ? `Open ${open.side} ${pnlMoney(open.unrealized)}` : "";
+    tag.className = "coin-four";
+    tag.textContent = ruleText(coin);
   });
   markSelected();
 }
