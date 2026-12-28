@@ -243,10 +243,9 @@ class Engine:
                 marks.append(_mark(chart_bars, span, int(event["end_time"]), event.get("side") or "", "end"))
         return [mark for mark in marks if mark]
 
-    def _chart_analysis(self, symbol: str, replay: dict | None = None) -> str:
+    def _chart_reading(self, symbol: str, replay: dict | None = None) -> dict:
         from trend_bot.volume_spike import closed_bars, reading_from_replay
 
-        parts = []
         if replay and replay.get("ready"):
             bars = self.spike.feed.snapshot(symbol)
             closed = closed_bars(bars, time.time())
@@ -259,7 +258,17 @@ class Engine:
             reading = reading_from_replay(replay, price, late)
         else:
             reading = self.spike.reading(symbol)
-        reading = self._priced_reading(symbol, reading)
+        return self._priced_reading(symbol, reading)
+
+    def _chart_signal(self, symbol: str, replay: dict | None = None) -> str:
+        reading = self._chart_reading(symbol, replay)
+        if reading.get("reason") == "waiting" or not reading.get("ready"):
+            return ""
+        return str(reading.get("signal") or "")
+
+    def _chart_analysis(self, symbol: str, replay: dict | None = None) -> str:
+        parts = []
+        reading = self._chart_reading(symbol, replay)
         if reading.get("reason") == "waiting":
             parts.append("waiting for data")
         elif reading.get("note"):
@@ -313,6 +322,7 @@ class Engine:
             "history_ready": bool(replay.get("ready")),
             "analysis": self._chart_analysis(symbol, replay),
             "price_tick": self._price_tick(symbol),
+            "signal": self._chart_signal(symbol, replay),
         }
         self._chart_cache[(symbol, interval)] = payload
         return payload

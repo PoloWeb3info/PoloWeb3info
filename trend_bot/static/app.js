@@ -280,11 +280,25 @@ function drawSignalLevels() {
     const x = chart.timeScale().timeToCoordinate(mark.time);
     const y = candleSeries.priceToCoordinate(Number(mark.price));
     if (x == null || y == null || mark.price == null) return;
+    const side = mark.shape === "arrowUp" ? "long" : "short";
     const tick = document.createElement("div");
-    tick.className = "signal-level " + (mark.shape === "arrowUp" ? "long" : "short");
+    tick.className = "signal-level " + side;
     tick.style.left = Math.round(x - 11) + "px";
     tick.style.top = Math.round(y) + "px";
     layer.appendChild(tick);
+    if (mark.text) {
+      const label = document.createElement("div");
+      label.className = "signal-price " + side;
+      label.textContent = mark.text;
+      layer.appendChild(label);
+      const width = label.offsetWidth || 52;
+      const plot = layer.clientWidth || 320;
+      let left = Math.round(x + 8);
+      if (left + width > plot - 68) left = Math.round(x - width - 8);
+      if (left < 2) left = 2;
+      label.style.left = left + "px";
+      label.style.top = Math.round(side === "long" ? y + 8 : y - 18) + "px";
+    }
   });
 }
 
@@ -351,15 +365,15 @@ async function loadChart(symbol, fit) {
       text: mark.price == null ? "" : formatTick(mark.price, data.price_tick, bars),
     }));
     candleSeries.setMarkers(chartMarks.map((mark) => ({
-      time: mark.time, position: mark.position, color: mark.color, shape: mark.shape, text: mark.text,
+      time: mark.time, position: mark.position, color: mark.color, shape: mark.shape, text: "", size: 2,
     })));
     drawSignalLevels();
     renderSignalList(data);
     if (!viewLocked) chart.priceScale("right").applyOptions({ autoScale: true });
     const pos = data.position;
     const reading = ((latestState && latestState.coins) || []).find((coin) => coin.symbol === viewSymbol) || {};
-    $("chartSig").textContent = reading.signal || (reading.ready ? "no signal" : "waiting for data");
-    $("chartSig").className = sideClass(reading.signal);
+    $("chartSig").textContent = data.signal || (data.history_ready ? "no signal" : "waiting for data");
+    $("chartSig").className = sideClass(data.signal);
     $("signalNote").textContent = data.analysis || "সিগন্যাল নেই";
     clearPriceLines();
     sizeChart();

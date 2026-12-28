@@ -226,6 +226,17 @@ tr:hover { background: #18233a; }
 }
 .signal-level.long { color: #3dd68c; }
 .signal-level.short { color: #ff6b7a; }
+.signal-price {
+  position: absolute;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(8, 14, 26, 0.92);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.signal-price.long { color: #3dd68c; }
+.signal-price.short { color: #ff6b7a; }
 .zone-bands {
   position: absolute;
   inset: 0;
