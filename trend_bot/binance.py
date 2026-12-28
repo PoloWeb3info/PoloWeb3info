@@ -74,6 +74,11 @@ class BinancePublic:
         self._crypto: set[str] | None = None
         self._kline_cache: dict[tuple, tuple[float, list[dict]]] = {}
         self._ticker_cache: tuple[float, list] | None = None
+        self._ticker_stream_rows: list | None = None
+        self._ticker_stream_at = 0.0
+        self._ticker_base_at = 0.0
+        self._ticker_stop = threading.Event()
+        self._ticker_thread: threading.Thread | None = None
         self._cache_lock = threading.Lock()
         self._weight_lock = threading.Lock()
         self._weight_events: list[tuple[float, int]] = []
@@ -89,7 +94,66 @@ class BinancePublic:
 
     def close(self) -> None:
         self._trade_stop.set()
+        self._ticker_stop.set()
         self._client.close()
+
+    def start_ticker_stream(self) -> None:
+        """Keep the 24h ticker from the stream. REST is only the slow fallback."""
+        if self._ticker_thread and self._ticker_thread.is_alive():
+            return
+        self._ticker_stop.clear()
+        self._ticker_thread = threading.Thread(target=self._ticker_loop, name="trend-bot-ticker", daemon=True)
+        self._ticker_thread.start()
+
+    def _ticker_loop(self) -> None:
+        try:
+            from websockets.sync.client import connect
+        except Exception:
+            return
+        url = "wss://fstream.binance.com/market/ws/!ticker@arr"
+        while not self._ticker_stop.is_set():
+            try:
+                with connect(url, open_timeout=5, close_timeout=1) as socket:
+                    while not self._ticker_stop.is_set():
+                        try:
+                            raw = socket.recv(timeout=5)
+                        except TimeoutError:
+                            continue
+                        self._note_ticker_stream(raw)
+            except Exception:
+                if self._ticker_stop.wait(1.0):
+                    return
+
+    def _note_ticker_stream(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except Exception:
+            return
+        rows = message.get("data") if isinstance(message, dict) and "data" in message else message
+        if not isinstance(rows, list) or not rows:
+            return
+        mapped = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            symbol = str(row.get("s") or row.get("symbol") or "")
+            if not symbol:
+                continue
+            mapped.append({
+                "symbol": symbol,
+                "lastPrice": row.get("c") if row.get("c") is not None else row.get("lastPrice"),
+                "priceChangePercent": row.get("P") if row.get("P") is not None else row.get("priceChangePercent"),
+                "quoteVolume": row.get("q") if row.get("q") is not None else row.get("quoteVolume"),
+            })
+        if not mapped:
+            return
+        with self._cache_lock:
+            # The stream sends only coins that changed. Keep the quiet coins from the last full list.
+            merged = {str(row.get("symbol") or ""): row for row in (self._ticker_stream_rows or []) if row.get("symbol")}
+            for row in mapped:
+                merged[row["symbol"]] = row
+            self._ticker_stream_rows = list(merged.values())
+            self._ticker_stream_at = time.time()
 
     def _get(self, path: str, params: dict | None = None, tries: int = 4) -> Any:
         check()
@@ -128,13 +192,30 @@ class BinancePublic:
     def _tickers(self) -> list:
         now = time.time()
         with self._cache_lock:
+            stream = getattr(self, "_ticker_stream_rows", None)
+            stream_at = float(getattr(self, "_ticker_stream_at", 0) or 0)
             hit = self._ticker_cache
+        base_at = float(getattr(self, "_ticker_base_at", 0) or 0)
+        # No full list yet. Keep the old short REST cache when the stream has not started.
+        if not stream:
             if hit and now - hit[0] <= 3:
                 return hit[1]
+        elif hit and now - base_at <= 30:
+            return stream
         rows = self._get("/fapi/v1/ticker/24hr")
+        pulled_at = time.time()
         with self._cache_lock:
-            self._ticker_cache = (time.time(), rows)
-        return rows
+            self._ticker_cache = (pulled_at, rows)
+            self._ticker_base_at = pulled_at
+            merged = {str(row.get("symbol") or ""): row for row in rows if row.get("symbol")}
+            # A stream update that arrived during the pull stays. A coin missing from REST is delisted.
+            if float(getattr(self, "_ticker_stream_at", 0) or 0) >= pulled_at - 1:
+                for row in self._ticker_stream_rows or []:
+                    symbol = str(row.get("symbol") or "")
+                    if symbol in merged:
+                        merged[symbol] = row
+            self._ticker_stream_rows = list(merged.values())
+        return list(merged.values())
 
     def crypto_perps(self) -> set[str]:
         if self._crypto is not None:

@@ -47,6 +47,9 @@ class BinanceSigned:
         self._filters: dict[str, dict] = {}
         self._filters_at = 0.0
         self.filter_note = ""
+        self._read_lock = threading.Lock()
+        self._positions_cache: tuple[float, list[dict]] | None = None
+        self._algo_cache: dict[str, tuple[float, list | None]] = {}
 
     def close(self) -> None:
         self._client.close()
@@ -95,6 +98,13 @@ class BinanceSigned:
         return {}
 
     def positions(self) -> list[dict]:
+        now = time.time()
+        lock = getattr(self, "_read_lock", None)
+        if lock is not None:
+            with lock:
+                hit = self._positions_cache
+                if hit and now - hit[0] <= 1.0:
+                    return [dict(row) for row in hit[1]]
         rows = self._request("GET", "/fapi/v2/positionRisk", protect=True)
         out = []
         for row in rows:
@@ -102,7 +112,22 @@ class BinanceSigned:
             if abs(amt) < 1e-12:
                 continue
             out.append(row)
-        return out
+        # Do not reuse an empty read. A fill can arrive just after it.
+        if lock is not None and out:
+            with lock:
+                self._positions_cache = (time.time(), out)
+        return [dict(row) for row in out]
+
+    def _forget_reads(self, symbol: str = "") -> None:
+        lock = getattr(self, "_read_lock", None)
+        if lock is None:
+            return
+        with lock:
+            self._positions_cache = None
+            if symbol:
+                self._algo_cache.pop(symbol, None)
+            else:
+                self._algo_cache.clear()
 
     def set_leverage(self, symbol: str, leverage: int) -> None:
         self._request("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(leverage)})
@@ -184,7 +209,12 @@ class BinanceSigned:
             params["newClientOrderId"] = str(client_order_id)
         # ACK returns executedQty 0. RESULT returns the market fill.
         params["newOrderRespType"] = "RESULT"
-        return self._request("POST", "/fapi/v1/order", params, protect=reduce_only)
+        # A read from before this order must not hide the fill, including when the reply is lost.
+        self._forget_reads(symbol)
+        try:
+            return self._request("POST", "/fapi/v1/order", params, protect=reduce_only)
+        finally:
+            self._forget_reads(symbol)
 
     def query_order(self, symbol: str, order_id: int) -> dict:
         return self._request("GET", "/fapi/v1/order", {"symbol": symbol, "orderId": int(order_id)}, protect=True)
@@ -206,7 +236,8 @@ class BinanceSigned:
         # TP uses the last traded price so a mark spike alone cannot close it.
         # SL stays on mark price.
         working = "CONTRACT_PRICE" if kind == "TAKE_PROFIT_MARKET" else "MARK_PRICE"
-        return self._request(
+        self._forget_reads(symbol)
+        placed = self._request(
             "POST",
             "/fapi/v1/algoOrder",
             {
@@ -220,6 +251,8 @@ class BinanceSigned:
             },
             protect=kind in {"STOP_MARKET", "TAKE_PROFIT_MARKET"},
         )
+        self._forget_reads(symbol)
+        return placed
 
     def trade_fees(self, symbol: str, start_ms: int) -> float | None:
         try:
@@ -241,16 +274,29 @@ class BinanceSigned:
 
     def algo_orders(self, symbol: str):
         """Read protective orders. None means the read failed and callers must not cancel."""
+        now = time.time()
+        lock = getattr(self, "_read_lock", None)
+        if lock is not None:
+            with lock:
+                hit = self._algo_cache.get(symbol)
+                if hit and now - hit[0] <= 1.0:
+                    return None if hit[1] is None else [dict(row) for row in hit[1]]
         try:
             data = self._request("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol}, protect=True)
         except RuntimeError:
             return None
+        rows = None
         if isinstance(data, list):
-            return data
-        if isinstance(data, dict):
-            rows = data.get("orders") or data.get("data")
-            return rows if isinstance(rows, list) else None
-        return None
+            rows = data
+        elif isinstance(data, dict):
+            found = data.get("orders") or data.get("data")
+            rows = found if isinstance(found, list) else None
+        if rows is None:
+            return None
+        if lock is not None:
+            with lock:
+                self._algo_cache[symbol] = (time.time(), rows)
+        return [dict(row) for row in rows]
 
     def cancel_all(self, symbol: str) -> None:
         try:
@@ -261,6 +307,7 @@ class BinanceSigned:
             self._request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol}, protect=True)
         except Exception:
             pass
+        self._forget_reads(symbol)
 
     def dual_side(self) -> bool:
         data = self._request("GET", "/fapi/v1/positionSide/dual")
