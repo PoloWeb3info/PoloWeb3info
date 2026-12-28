@@ -59,6 +59,7 @@ class Engine:
         self._message_armed: set[str] = set()
         self._seen_since_connect: set[str] = set()
         self._pending_first: set[str] = set()
+        self._history_was_short: set[str] = set()
         self.book.prepared = self.prepared
         self.spike.on_signal = self._on_live_signal
         self.spike.feed.on_connect = self._on_stream_connect
@@ -116,6 +117,8 @@ class Engine:
         self.order_thread.start()
         self.prepare_thread = threading.Thread(target=self._prepare_loop, name="trend-bot-prepare", daemon=True)
         self.prepare_thread.start()
+        self.api._clock_live = True
+        self.api.clock_offset()
 
     def stop(self) -> None:
         """Stop new entries, then wait for the order already being sent and its stop."""
@@ -450,7 +453,16 @@ class Engine:
                 continue
             if not self._history_complete(symbol):
                 self._unarm(symbol)
+                self._history_was_short.add(symbol)
                 continue
+            if symbol in self._history_was_short:
+                # The gap is filled. Replay the full history before this coin can trade again.
+                self.spike.history.walk.pop(symbol, None)
+                self.spike.history.replay_cache.pop(symbol, None)
+                replay = self.spike.history.replay(symbol, time.time(), self.spike.settings)
+                self.spike.note_closed_signal(symbol, replay.get("current"))
+                self._history_was_short.discard(symbol)
+                self._unarm(symbol)
             if symbol in self.trade_armed_coins:
                 continue
             if not self.spike.history.walk.get(symbol):
@@ -482,14 +494,15 @@ class Engine:
                 self.trade_checked_at[symbol] = now
                 self.trade_log.write({"status": "armed", "symbol": symbol, "marked": bool(event)})
                 continue
-            gap = now - float(self.trade_checked_at.get(symbol) or 0)
             self.trade_checked_at[symbol] = now
             if not event:
                 continue
-            if gap > TRADE_WINDOW_SEC:
+            # The 5-second limit counts from the event, not from when this check ran.
+            event_at = float(event.get("trigger_time") or 0)
+            if event_at <= 0 or now - event_at > TRADE_WINDOW_SEC:
                 signal_id = self.spike.state.signal_id(symbol, int(event.get("start_time") or 0), str(event.get("side") or ""))
                 self.orders.remember(signal_id)
-                self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "status": "skipped", "reason": "signal missed during a gap"})
+                self.trade_log.write({"signal_id": signal_id, "symbol": symbol, "status": "skipped", "reason": "signal missed, older than a few seconds"})
                 continue
             self._maybe_order(symbol, event, row, now)
 

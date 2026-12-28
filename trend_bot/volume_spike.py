@@ -706,6 +706,7 @@ class CandleFeed:
         self.bars: dict[str, list[dict]] = {}
         self.forming: dict[str, dict] = {}
         self.forming_at: dict[str, float] = {}
+        self.forming_event: dict[str, float] = {}
         self.seeded: set[str] = set()
         self.stream_updates = 0
         self.fallback_updates = 0
@@ -857,11 +858,13 @@ class CandleFeed:
             bar = self.forming.get(symbol)
             return (dict(bar) if bar else None), float(self.forming_at.get(symbol) or 0)
 
-    def note_forming(self, symbol: str, bar: dict, now: float | None = None) -> None:
+    def note_forming(self, symbol: str, bar: dict, now: float | None = None, event_at: float = 0.0) -> None:
         symbol = str(symbol).upper()
         with self.lock:
             self.forming[symbol] = dict(bar)
             self.forming_at[symbol] = time.time() if now is None else float(now)
+            if event_at:
+                self.forming_event[symbol] = float(event_at)
 
     def note_closed(self, symbol: str, bar: dict) -> None:
         symbol = str(symbol).upper()
@@ -966,7 +969,7 @@ class CandleFeed:
         if not symbol:
             return
         if not kline.get("x"):
-            self.note_forming(symbol, bar)
+            self.note_forming(symbol, bar, event_at=event_at)
             self._tell(symbol, bar, False, event_at)
             return
         self.note_closed(symbol, bar)
@@ -1192,28 +1195,31 @@ class SignalHistory:
 
     def replay(self, symbol: str, now: float, settings: dict | None = None) -> dict:
         minute = int(now) // BAR_SEC
-        cached = self.replay_cache.get(symbol)
-        walked = self.walk.get(symbol)
-        if cached and walked and cached[0][1] == minute and int(walked.get("last") or 0) == int(cached[0][0]):
-            return cached[1]
         rows = self.snapshot(symbol)
         closed = closed_bars(rows, now)
         stamp = int(closed[-1]["time"]) if closed else 0
+        first = int(closed[0]["time"]) if closed else 0
         cached = self.replay_cache.get(symbol)
-        if cached and cached[0] == (stamp, minute):
+        walked = self.walk.get(symbol)
+        # A filled gap can replace older candles without moving the last close or the count.
+        if cached and walked and cached[0] == (stamp, minute, len(closed), first):
             return cached[1]
         walked = self.walk.get(symbol)
-        if walked and closed and int(walked.get("last") or 0) <= stamp:
+        gap = bool(closed) and stamp - first != BAR_SEC * (len(closed) - 1)
+        # A full replay is only for a gap that was already seen. The first candle moves every minute once history is full.
+        filled = bool(walked) and bool(walked.get("gap"))
+        if walked and closed and int(walked.get("last") or 0) <= stamp and not filled:
             result = continue_replay(walked, rows, now, settings)
         else:
             result = replay_history(rows, now, settings)
         if result.get("ready"):
             self.walk[symbol] = {
                 "last": stamp,
+                "gap": gap,
                 "current": result.get("current"),
                 "events": list(result.get("events") or []),
             }
-        self.replay_cache[symbol] = ((stamp, minute), result)
+        self.replay_cache[symbol] = ((stamp, minute, len(closed), first), result)
         return result
 
 
@@ -1433,6 +1439,24 @@ class VolumeSpike:
         }
         return merged
 
+    def _event_time(self, symbol: str, received: float, check_at: float) -> float:
+        """Age starts at the Binance event, corrected for the server clock. If that offset is unknown, use when the message arrived."""
+        del check_at
+        offset = None
+        reader = getattr(getattr(self.feed, "api", None), "clock_offset", None)
+        if callable(reader):
+            try:
+                offset = reader()
+            except Exception:
+                offset = None
+        with self.feed.lock:
+            binance_at = float(self.feed.forming_event.get(symbol) or 0)
+        if binance_at > 0 and offset is not None:
+            return binance_at + float(offset)
+        if received > 0:
+            return received
+        return 0.0
+
     def consider_running(self, symbol: str, now: float | None = None) -> dict | None:
         """Fire once when the running candle first completes the 15m rule."""
         stamp = time.time() if now is None else now
@@ -1454,7 +1478,7 @@ class VolumeSpike:
         if not event:
             return None
         event = dict(event)
-        event["trigger_time"] = stamp
+        event["trigger_time"] = self._event_time(symbol, updated, stamp)
         event["stream_at"] = updated
         event["price"] = float(point.get("close") or 0)
         event["start_time"] = int(forming["time"])
@@ -1613,11 +1637,7 @@ class VolumeSpike:
             if not closed:
                 late = True
             have_history = len(hist) >= int(self.settings.get("day_minutes") or DAY_MINUTES) + int(self.settings.get("hold_minutes") or HOLD_MINUTES) + SHOW_MINUTES
-            walked = self.history.walk.get(symbol)
-            cached = self.history.replay_cache.get(symbol)
-            if walked and cached:
-                replay = cached[1]
-            elif have_history:
+            if have_history:
                 replay = self.history.replay(symbol, stamp, self.settings)
             else:
                 replay = {"ready": False}
