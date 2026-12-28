@@ -1117,8 +1117,8 @@ class SignalHistory:
             merged = [current[stamp] for stamp in sorted(current)]
             self.bars[symbol] = merged[-HISTORY_BARS:]
             # The live list needs every coin. Drop only coins that left the list long ago.
-            if len(self.bars) > 140:
-                keep = [symbol] + [key for key in self.bars if key != symbol][-139:]
+            if len(self.bars) > 220:
+                keep = [symbol] + [key for key in self.bars if key != symbol][-219:]
                 self.bars = {key: self.bars[key] for key in keep if key in self.bars}
 
     def _merge_one(self, symbol: str, row: dict) -> bool:
@@ -1272,6 +1272,39 @@ class VolumeSpike:
         self._check_thread = threading.Thread(target=self._check_loop, name="trend-bot-checks", daemon=True)
         self._check_thread.start()
         self._load_runs()
+
+    def recent_signal_symbols(self, now: float | None = None) -> list[str]:
+        """Coins with a signal in the last 24h, including coins that left the list."""
+        stamp = time.time() if now is None else now
+        found: list[str] = []
+        seen: set[str] = set()
+
+        def add(symbol: str, events) -> None:
+            symbol = str(symbol or "").upper()
+            if not symbol or symbol in seen:
+                return
+            for event in events or []:
+                try:
+                    start = float(event.get("trigger_time") or event.get("start_time") or 0)
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if start and stamp - start < 24 * 3600:
+                    seen.add(symbol)
+                    found.append(symbol)
+                    return
+
+        for symbol, walked in list(self.history.walk.items()):
+            add(symbol, (walked or {}).get("events"))
+        for symbol, events in list(self.live_events.items()):
+            add(symbol, events)
+        path = self.feed.cache_path.parent / "signal_board.json"
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+        for symbol, events in dict(raw.get("signals") or {}).items():
+            add(symbol, events if isinstance(events, list) else [])
+        return found
 
     def stream_healthy(self, now: float | None = None) -> bool:
         """Quiet coins are fine while the socket loop is alive. A silent loop is a disconnect."""
@@ -1470,6 +1503,10 @@ class VolumeSpike:
         """Evaluate the list. Call open_trade once per new signal. Returns the readings."""
         stamp = time.time() if now is None else now
         symbols = [str(row.get("symbol") or "") for row in coins if row.get("symbol")]
+        # A coin that left the list still needs its stream so the opposite signal can show.
+        for symbol in self.recent_signal_symbols(stamp):
+            if symbol not in symbols:
+                symbols.append(symbol)
         self.feed.watch(symbols)
         self.last_seed_weight = self.feed.seed_some(stamp)
         self.last_seed_weight += self.history.seed_missing(symbols, self.feed, stamp)
