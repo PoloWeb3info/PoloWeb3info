@@ -1202,8 +1202,10 @@ class SignalHistory:
         if cached and walked and cached[0] == (stamp, minute, len(closed), first):
             return cached[1]
         walked = self.walk.get(symbol)
+        gap = bool(closed) and stamp - first != BAR_SEC * (len(closed) - 1)
         # Candles filled into an earlier gap sit before the last replayed close. Walk them from the start.
-        filled = bool(walked) and int(walked.get("first") or 0) != first
+        # The first candle moves every minute once the history is full, so it cannot show a filled gap.
+        filled = bool(walked) and bool(walked.get("gap"))
         if walked and closed and int(walked.get("last") or 0) <= stamp and not filled:
             result = continue_replay(walked, rows, now, settings)
         else:
@@ -1211,7 +1213,7 @@ class SignalHistory:
         if result.get("ready"):
             self.walk[symbol] = {
                 "last": stamp,
-                "first": first,
+                "gap": gap,
                 "current": result.get("current"),
                 "events": list(result.get("events") or []),
             }

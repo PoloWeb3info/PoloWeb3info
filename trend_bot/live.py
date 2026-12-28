@@ -296,6 +296,7 @@ class LiveBook:
         self._pause_read_at = 0.0
         self._entry_positions: list[dict] | None = None
         self._missing_watch: dict[str, dict] = {}
+        self._unsure: set[str] = set()
         self.state = {"open": [], "closed": [], "day_start_equity": 0.0, "day_key": time.strftime("%Y-%m-%d")}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
@@ -368,10 +369,11 @@ class LiveBook:
                 still = []
                 for pos in self.state["open"]:
                     row = live_rows.get(pos["symbol"])
-                    if row and not self._still_same_trade(pos, row):
+                    same = self._still_same_trade(pos, row) if row else True
+                    if same is False:
                         continue
                     still.append(pos)
-                    if not row:
+                    if not row or same is None:
                         continue
                     pos["mark"] = float(row.get("markPrice") or pos.get("mark") or pos["entry"])
                     pos["qty"] = abs(float(row.get("positionAmt") or 0))
@@ -394,8 +396,13 @@ class LiveBook:
                     self._remember_closed(still_closed)
                     continue
                 amt = float(row.get("positionAmt") or 0)
-                if not self._still_same_trade(pos, row):
+                same = self._still_same_trade(pos, row)
+                if same is False:
                     self.last_error = f"{pos['symbol']}: saved trade no longer matches the exchange position, left alone"
+                    continue
+                if same is None:
+                    self.last_error = f"{pos['symbol']}: order read failed, size change checked again on the next sync"
+                    still.append(pos)
                     continue
                 exchange_entry = float(row.get("entryPrice") or 0)
                 if exchange_entry > 0:
@@ -426,7 +433,7 @@ class LiveBook:
             return
         reader = getattr(self.client, "algo_orders", None)
         with self.lock:
-            opens = [dict(pos) for pos in self.state.get("open") or []]
+            opens = [dict(pos) for pos in self.state.get("open") or [] if pos.get("symbol") not in self._unsure]
         for pos in opens:
             symbol = str(pos.get("symbol") or "")
             close_side = "SELL" if pos.get("side") == "LONG" else "BUY"
@@ -937,8 +944,19 @@ class LiveBook:
         side = "LONG" if amt > 0 else "SHORT"
         return pos.get("side") == side and (saved <= 0 or abs(abs(amt) - saved) <= max(saved * 0.02, 1e-8))
 
-    def _still_same_trade(self, pos: dict, row: dict) -> bool:
-        """The rest of a part-closed bot trade is still the same trade. A new hand trade is not."""
+    def _still_same_trade(self, pos: dict, row: dict) -> bool | None:
+        """The rest of a part-closed bot trade is still the same trade. A new hand trade is not.
+
+        None means the order read failed. The trade stays saved and untouched until a read works.
+        """
+        same = self._match_trade(pos, row)
+        if same is None:
+            self._unsure.add(pos["symbol"])
+        else:
+            self._unsure.discard(pos["symbol"])
+        return same
+
+    def _match_trade(self, pos: dict, row: dict) -> bool | None:
         if self._same_size(pos, row):
             return True
         amt = float(row.get("positionAmt") or 0)
@@ -950,8 +968,7 @@ class LiveBook:
             return self._ours(pos["symbol"], row)
         order = self._opening_order(pos["symbol"])
         if not isinstance(order, dict):
-            # The order read failed. Decide on the next sync, and do not treat this as the saved trade now.
-            return False
+            return None
         if str(order.get("side") or "") != ("BUY" if amt > 0 else "SELL"):
             return False
         return str(order.get("clientOrderId") or "").startswith("tb")
